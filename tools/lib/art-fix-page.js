@@ -34,7 +34,7 @@
     lines: el('lines'), form: el('form'), replace: el('replace'), size: el('size'), fontok: el('fontok'),
     fontokbox: el('fontokbox'), save: el('save'), saveonly: el('saveonly'), saving: el('saving'),
   };
-  const st = { live: null, win: null, lines: [], skipped: [], missing: [], vb: null, origAttrs: {}, size: null, busy: false };
+  const st = { live: null, win: null, lines: [], skipped: [], missing: [], approx: [], vb: null, origAttrs: {}, size: null, dpi: null, busy: false };
 
   function say(msg, bad) {
     ui.status.textContent = msg;
@@ -47,13 +47,23 @@
   const DROP = ['script', 'foreignObject', 'iframe', 'object', 'embed', 'audio', 'video', 'canvas', 'handler', 'listener',
     'animate', 'animateMotion', 'animateTransform', 'set', 'discard'];
   const SAFE_HREF = /^(#|data:image\/(png|jpe?g|gif|webp);)/i;
+  /* An allow-list: SVG elements only (Affinity writes nothing else), and
+     attributes with no namespace, xlink:href (checked like href), xml:* and
+     namespace declarations. An element from another namespace, such as an
+     XHTML frame, could load a page if the preview were opened on its own. */
+  const XLINK = 'http://www.w3.org/1999/xlink', XMLNS = 'http://www.w3.org/XML/1998/namespace', NSDECL = 'http://www.w3.org/2000/xmlns/';
+  const URL_ATTRS = ['src', 'srcdoc', 'action', 'formaction', 'data', 'background', 'lowsrc', 'ping', 'codebase'];
   function clean(root) {
     const all = [root].concat(Array.prototype.slice.call(root.getElementsByTagName('*')));
     for (const e of all) {
-      if (DROP.indexOf(e.localName) >= 0) { if (e.parentNode) e.parentNode.removeChild(e); continue; }
+      if (e !== root && (e.namespaceURI !== SVGNS || DROP.indexOf(e.localName) >= 0)) { if (e.parentNode) e.parentNode.removeChild(e); continue; }
       for (const a of Array.prototype.slice.call(e.attributes)) {
-        const n = a.localName.toLowerCase();
-        if (n.indexOf('on') === 0 || (n === 'href' && !SAFE_HREF.test(String(a.value).trim()))) e.removeAttributeNode(a);
+        const n = a.localName.toLowerCase(), ns = a.namespaceURI;
+        const nsOk = ns == null || ns === XMLNS || ns === NSDECL || (ns === XLINK && n === 'href');
+        const v = String(a.value).replace(/[\s\u0000-\u001f]+/g, '').toLowerCase();
+        if (!nsOk || n.indexOf('on') === 0 || URL_ATTRS.indexOf(n) >= 0 || /^(javascript|vbscript):/.test(v)
+            || (/^data:/.test(v) && !SAFE_HREF.test(v))
+            || (n === 'href' && !SAFE_HREF.test(String(a.value).trim()))) e.removeAttributeNode(a);
       }
     }
   }
@@ -99,6 +109,8 @@
           const doc = frame.contentDocument;
           st.win = frame.contentWindow;
           st.live = doc.importNode(root, true);
+          /* Without a viewBox, a new width and height would crop, not scale. */
+          if (!st.live.hasAttribute('viewBox')) st.live.setAttribute('viewBox', st.vb.join(' '));
           st.live.setAttribute('width', String(st.vb[2]));
           st.live.setAttribute('height', String(st.vb[3]));
           doc.body.appendChild(st.live);
@@ -126,7 +138,7 @@
 
   /* ── 2. Fonts ──────────────────────────────────────────────────────────── */
   const GENERIC = ['serif', 'sans-serif', 'cursive', 'fantasy', 'monospace', 'system-ui', 'emoji', 'math', 'fangsong',
-    'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'inherit', 'initial', 'unset'];
+    'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'inherit', 'initial', 'unset', 'default'];
   const NAME_OK = /^[\p{L}\p{N} ._'-]{1,100}$/u;
   function families(css) {
     const out = [];
@@ -142,7 +154,7 @@
     const cs = st.win.getComputedStyle(n);
     const names = families(cs.fontFamily);
     if (!names.length) return null;
-    const w = String(Math.round((parseFloat(cs.fontWeight) || 400) / 100) * 100);
+    const w = String(Math.min(900, Math.max(100, Math.round((parseFloat(cs.fontWeight) || 400) / 100) * 100)));
     const italic = /italic|oblique/.test(cs.fontStyle) ? 1 : 0;
     return { key: names[0] + '|' + w + '|' + italic, names, weight: w, italic };
   }
@@ -157,8 +169,9 @@
   function loadFonts() {
     say('Loading the fonts…');
     const faces = {};
+    /* Every text, also one only used as a clip or mask: the print file is
+       redrawn whole, so all of it must be in its own font. */
     for (const n of textNodes()) {
-      if (hiddenPlace(n)) continue;
       const f = faceOf(n);
       if (f) faces[f.key] = f;
     }
@@ -166,17 +179,22 @@
     return Promise.all(list.map((f) => fetch(cfg.font + '?n=' + encodeURIComponent(f.names.join('|')) + '&w=' + f.weight + '&i=' + f.italic,
       { credentials: 'same-origin' })
       .then((r) => {
-        if (r.status === 404) return null;
+        if (r.status === 404 || r.status === 400) return null;
         if (!r.ok) throw new Error('The fonts could not be fetched just now. Reload the page in a minute.');
+        f.approx = r.headers.get('X-Font-Approx') === '1';
         return r.blob().then(asDataUrl);
       })
       .then((url) => { f.url = url; })))
       .then(() => {
         let css = '';
         for (const f of list) {
-          if (!f.url) { st.missing.push(f.names[0] + (f.weight !== '400' ? ' (weight ' + f.weight + ')' : '') + (f.italic ? ' italic' : '')); continue; }
-          css += '@font-face{font-family:' + cssString(f.names[0]) + ';font-style:' + (f.italic ? 'italic' : 'normal')
-            + ';font-weight:' + f.weight + ';src:url(' + f.url + ')}';
+          const label = f.names[0] + (f.weight !== '400' ? ' (weight ' + f.weight + ')' : '') + (f.italic ? ' italic' : '');
+          if (!f.url) { st.missing.push(label); continue; }
+          /* Only the regular file of a bold or italic face: declared as
+             regular, so the browser thickens or slants it, and she is told. */
+          if (f.approx) st.approx.push(label);
+          css += '@font-face{font-family:' + cssString(f.names[0]) + ';font-style:' + (f.italic && !f.approx ? 'italic' : 'normal')
+            + ';font-weight:' + (f.approx ? '400' : f.weight) + ';src:url(' + f.url + ')}';
         }
         const style = st.live.ownerDocument.createElementNS(SVGNS, 'style');
         style.setAttribute('data-jt-fonts', '1');
@@ -190,6 +208,8 @@
   }
 
   /* ── 3. Lines ──────────────────────────────────────────────────────────── */
+  const hasLists = (t) => ['x', 'y', 'dx', 'dy', 'rotate'].some((k) => String(t.getAttribute(k) || '').trim().split(/[\s,]+/).length > 1)
+    || t.hasAttribute('textLength');
   function textOf(nodes) {
     return nodes.map((p) => (p.gap ? p.node.nodeValue : p.node.textContent)).join('')
       .replace(/[\r\n]/g, '').replace(/\t/g, ' ').replace(/ {2,}/g, ' ').trim();
@@ -215,6 +235,7 @@
       }
       if (!ok) { if (/\S/.test(t.textContent)) st.skipped.push(textOf([{ node: t }])); continue; }
       let cur = null;
+      const first = st.lines.length;
       const done = () => { if (cur && /\S/.test(textOf(cur.nodes))) { cur.text = textOf(cur.nodes); st.lines.push(cur); } };
       for (const p of parts) {
         const count = p.gap ? 0 : p.node.getNumberOfChars();
@@ -235,6 +256,10 @@
         }
       }
       done();
+      /* Letter-by-letter positions on the <text> itself cover all its lines.
+         Retyping one line would have to rewrite them and move the others,
+         so a <text> like that with more than one line is left as it is. */
+      if (hasLists(t) && st.lines.length - first > 1) st.skipped.push(st.lines.splice(first).map((L) => L.text).join(' / '));
     }
     if (!st.lines.length) {
       throw new Error(st.skipped.length
@@ -259,8 +284,7 @@
      no line in it is edited. */
   function looseText(t) {
     if (t.__jt) return;
-    const many = ['x', 'y', 'dx', 'dy', 'rotate'].some((k) => String(t.getAttribute(k) || '').trim().split(/[\s,]+/).length > 1)
-      || t.hasAttribute('textLength');
+    const many = hasLists(t);
     t.__jt = { edits: 0, attrs: null, added: [] };
     if (!many) return;
     t.__jt.attrs = {};
@@ -337,10 +361,13 @@
     say('');
     ui.grid.style.display = '';
     ui.form.style.display = '';
-    if (st.missing.length) {
+    if (st.missing.length || st.approx.length) {
       ui.fonts.style.display = '';
-      ui.fonts.textContent = 'Not in the designer\'s fonts or Google Fonts: ' + st.missing.join(', ')
-        + '. The preview uses this computer\'s copy if it has one, and the print file will look exactly like the preview. '
+      ui.fonts.textContent = (st.missing.length ? 'Not in the designer\'s fonts or Google Fonts: ' + st.missing.join(', ')
+        + '. The preview uses this computer\'s copy if it has one. ' : '')
+        + (st.approx.length ? 'Only the regular style is on the designer\'s Fonts page for: ' + st.approx.join(', ')
+        + ', so the browser thickens or slants it. ' : '')
+        + 'The print file will look exactly like the preview. '
         + 'If those words look wrong, add the font on the designer\'s Fonts page (design.jtees.net) and open this page again.';
       ui.fontok.style.display = '';
     }
@@ -396,10 +423,13 @@
     draw();
   }
 
+  /* Compared as the server compares them (cleanLine): spacing alone is no change. */
+  const same = (s) => String(s).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
   const changes = () => st.lines.filter((L) => L.edited).map((L) => ({ from: L.text, to: L.path ? L.path.textContent : L.node.textContent }))
-    .filter((c) => c.from !== c.to);
+    .filter((c) => same(c.from) !== same(c.to));
   function canSave() {
-    ui.save.disabled = ui.saveonly.disabled = st.busy || !changes().length || !st.size || (st.missing.length > 0 && !ui.fontokbox.checked);
+    ui.save.disabled = ui.saveonly.disabled = st.busy || !changes().length || !st.size
+      || ((st.missing.length > 0 || st.approx.length > 0) && !ui.fontokbox.checked);
   }
 
   let drawTimer = null;
@@ -439,15 +469,20 @@
   function sizeUp() {
     showOriginal();
     const vw = st.vb[2], vh = st.vb[3];
-    const fit = (w, h, why) => {
+    const pic = picture();
+    /* dpi: the replaced picture's own print resolution, when it says one,
+       so the fixed file prints at the same size; scaled with the pixels. */
+    const fit = (w, h, why, dpi) => {
       let s = 1;
       if (w * h > MAX_PIXELS) s = Math.sqrt(MAX_PIXELS / (w * h));
       st.size = { w: Math.max(1, Math.round(w * s)), h: Math.max(1, Math.round(h * s)) };
-      ui.size.textContent = 'Your print file: ' + st.size.w + ' x ' + st.size.h + ' pixels' + (why ? ' (' + why + ')' : '')
-        + (s < 1 ? '. Made smaller to fit, as the page is very large' : '') + '.';
+      st.dpi = dpi ? dpi * (st.size.w / w) : null;
+      const inches = st.dpi ? ', ' + (st.size.w / st.dpi).toFixed(2) + ' x ' + (st.size.h / st.dpi).toFixed(2) + ' in at ' + Math.round(st.dpi) + ' dpi' : '';
+      ui.size.textContent = 'Your print file: ' + st.size.w + ' x ' + st.size.h + ' pixels' + inches + (why ? ' (' + why + ')' : '')
+        + (s < 1 ? '. Made smaller to fit, as the page is very large' : '') + '.'
+        + (pic && dpi == null && why && why.indexOf('the same as') === 0 ? ' ' + pic.name + ' carries no print size (dpi), so this file will not either.' : '');
       canSave();
     };
-    const pic = picture();
     if (!pic) return fit(vw, vh, 'the size of the SVG page');
     st.size = null;
     canSave();
@@ -455,7 +490,7 @@
     const img = new Image();
     img.onload = () => {
       const same = Math.abs(img.naturalWidth / img.naturalHeight - vw / vh) / (vw / vh) < 0.01;
-      if (same) fit(img.naturalWidth, img.naturalHeight, 'the same as ' + pic.name);
+      if (same) fit(img.naturalWidth, img.naturalHeight, 'the same as ' + pic.name, pic.dpi > 0 ? pic.dpi : null);
       else fit(vw, vh, pic.name + ' is a different shape, so the size of the SVG page');
     };
     img.onerror = () => fit(vw, vh, 'the size of the SVG page');
@@ -463,6 +498,30 @@
   }
 
   /* ── 5. Save ───────────────────────────────────────────────────────────── */
+  /* The PNG with its print resolution written in (a pHYs chunk right after
+     IHDR, any other dropped): a canvas writes none, and print software then
+     guesses 72 dpi and prints it four times too big. */
+  const CRC = (() => { const t = []; for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  const crc32 = (u8) => { let c = 0xffffffff; for (let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  function withDpi(blob, dpi) {
+    if (!(dpi > 0)) return Promise.resolve(blob);
+    return blob.arrayBuffer().then((ab) => {
+      const b = new Uint8Array(ab), dv = new DataView(ab);
+      if (b.length < 33 || dv.getUint32(12) !== 0x49484452) return blob;
+      const ppm = Math.round(dpi / 0.0254);
+      const phys = new Uint8Array(21), pv = new DataView(phys.buffer);
+      pv.setUint32(0, 9); phys.set([0x70, 0x48, 0x59, 0x73], 4); pv.setUint32(8, ppm); pv.setUint32(12, ppm); phys[16] = 1;
+      pv.setUint32(17, crc32(phys.subarray(4, 17)));
+      const parts = [b.subarray(0, 33), phys];
+      for (let p = 33; p + 12 <= b.length;) {
+        const len = dv.getUint32(p), end = p + 12 + len;
+        if (end > b.length) return blob;
+        if (dv.getUint32(p + 4) !== 0x70485973) parts.push(b.subarray(p, end));
+        p = end;
+      }
+      return new Blob(parts, { type: 'image/png' });
+    });
+  }
   function printFile(w, h) {
     return new Promise((resolve, reject) => {
       const url = svgUrl(w, h);
@@ -473,9 +532,9 @@
             const c = document.createElement('canvas');
             c.width = w; c.height = h;
             const ctx = c.getContext('2d');
-            if (!ctx) throw new Error('canvas');
+            if (!ctx) throw new Error('too-big');
             ctx.drawImage(img, 0, 0, w, h);
-            c.toBlob((b) => { URL.revokeObjectURL(url); b ? resolve(b) : reject(new Error('canvas')); }, 'image/png');
+            c.toBlob((b) => { URL.revokeObjectURL(url); b ? resolve(b) : reject(new Error('too-big')); }, 'image/png');
           } catch (e) { URL.revokeObjectURL(url); reject(e); }
         });
       };
@@ -511,7 +570,12 @@
     const svgName = baseName(cfg.svgName) + ' (fixed).svg';
     const f = ui.form;
     printFile(st.size.w, st.size.h)
-      .catch(() => { throw new Error('This browser could not make a picture that big. Open this page in Chrome and try again.'); })
+      .catch((e) => {
+        throw new Error(e && e.message === 'too-big'
+          ? 'This browser could not make a picture that big. Open this page in Chrome and try again.'
+          : 'The print file could not be made. Try again; if it keeps failing, send the art back to the designer.');
+      })
+      .then((png) => withDpi(png, st.dpi))
       .then((png) => {
         if (png.size > cfg.maxBytes) {
           throw new Error('The print file is ' + (png.size / 1048576).toFixed(1) + ' MB, more than the 10 MB our file storage takes. Nothing was saved.');

@@ -198,12 +198,61 @@ async function readCapped(r, max) {
   return buf;
 }
 
+/** The print resolution (dots per inch) a PNG (pHYs) or JPEG (JFIF) says it
+ *  has, from its first bytes; null when it says none. */
+function dpiOf(buf) {
+  if (!buf || buf.length < 24) return null;
+  if (buf.readUInt32BE(0) === 0x89504e47) {
+    for (let p = 8; p + 8 <= buf.length;) {
+      const len = buf.readUInt32BE(p), type = buf.toString('latin1', p + 4, p + 8);
+      if (type === 'pHYs') {
+        if (p + 17 > buf.length) return null;
+        const x = buf.readUInt32BE(p + 8);
+        /* Stored as whole dots per metre: 300 dpi reads back as 299.9994. */
+        return buf[p + 16] === 1 && x > 0 ? Math.round(x * 0.0254 * 10) / 10 : null;
+      }
+      if (type === 'IDAT' || type === 'IEND') return null;
+      p += 12 + len;
+    }
+    return null;
+  }
+  if (buf[0] === 0xff && buf[1] === 0xd8) {
+    for (let p = 2; p + 4 <= buf.length && buf[p] === 0xff;) {
+      const marker = buf[p + 1], len = buf.readUInt16BE(p + 2);
+      if (marker === 0xe0 && p + 16 <= buf.length && buf.toString('latin1', p + 4, p + 9) === 'JFIF\u0000') {
+        const units = buf[p + 11], x = buf.readUInt16BE(p + 12);
+        if (units === 1 && x > 1) return x;
+        if (units === 2 && x > 1) return Math.round(x * 2.54 * 10) / 10;
+        return null;
+      }
+      if (marker === 0xda) return null;
+      p += 2 + len;
+    }
+  }
+  return null;
+}
+
+/** The first `max` bytes of a response, without reading the rest. */
+async function readHead(r, max) {
+  if (!r.body || typeof r.body.getReader !== 'function') return Buffer.from(await r.arrayBuffer()).subarray(0, max);
+  const rd = r.body.getReader(), parts = [];
+  let n = 0;
+  try {
+    while (n < max) {
+      const { done, value } = await rd.read();
+      if (done) break;
+      parts.push(Buffer.from(value)); n += value.length;
+    }
+  } finally { rd.cancel().catch(() => {}); }
+  return Buffer.concat(parts).subarray(0, max);
+}
+
 /* ── Routes ─────────────────────────────────────────────────────────────── */
 
 function registerArtFix(app, d) {
   const { requireAdmin, isOwner, adminPage, pageHeader, esc, pool, studioFetch, STUDIO_BASE, ART, cloudName,
     jobPath, notifyAdd, logActivity, actor, QUOTE_CODE_RE, uploadFn, uploadMax, approve } = d;
-  const fetchOut = d.fetch || ((url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(8000) }));
+  const fetchOut = d.fetch || ((url, init) => fetch(url, { ...init, signal: AbortSignal.timeout((init && init.timeoutMs) || 8000) }));
   const now = d.now || (() => Date.now());
   const pageJs = d.pageJs || (() => fs.readFileSync(PAGE_JS, 'utf8'));
   let pageJsCache = null;
@@ -269,16 +318,23 @@ function registerArtFix(app, d) {
     const hit = fontCache.get(key);
     if (hit && now() - hit.at < (hit.missing ? MISS_TTL : FONT_TTL)) return hit;
     const own = customMatch(fq.names, await customNames());
-    if (own) {
+    const fromDesigner = async (approx) => {
       const r = await studioFetch(`${STUDIO_BASE}/jt-fonts.php?name=${encodeURIComponent(own)}`);
       if (!r.ok) throw new Error(`designer font ${own} answered ${r.status}`);
       const buf = await readCapped(r, FONT_MAX);
       const mime = fontMime(buf);
       if (!mime) throw new Error(`designer font ${own} is not a font file`);
-      const v = { buf, mime, from: own };
+      const v = { buf, mime, from: own, approx };
       remember(key, v);
       return v;
-    }
+    };
+    /* The Fonts page holds one file per name. It is the face asked for when
+       the text is regular, or when the upload is named after the exact face
+       ('Montserrat Bold' for 'Montserrat-Bold'). A bold or italic text that
+       only matched the family tries Google for the real face first; failing
+       that, the regular file is sent marked approximate, and the page says so. */
+    const named = flat(fq.names[0]) === flat(own || '') && flat(stripWeight(stripFace(fq.names[0]))) !== flat(fq.names[0]);
+    if (own && ((fq.weight === 400 && !fq.italic) || named)) return fromDesigner(false);
     for (const fam of googleFamilies(fq.names)) {
       const r = await fetchOut(googleCssUrl(fam, fq.weight, fq.italic), { headers: { 'User-Agent': 'jtees-server' } });
       if (r.status === 400 || r.status === 404) continue;
@@ -294,6 +350,7 @@ function registerArtFix(app, d) {
       remember(key, v);
       return v;
     }
+    if (own) return fromDesigner(true);
     const miss = { missing: true };
     remember(key, miss);
     return miss;
@@ -320,6 +377,7 @@ function registerArtFix(app, d) {
       res.set('Cache-Control', 'private, max-age=3600');
       res.set('X-Content-Type-Options', 'nosniff');
       res.set('X-Font-From', encodeURIComponent(f.from));
+      if (f.approx) res.set('X-Font-Approx', '1');
       return res.send(f.buf);
     } catch (err) {
       console.error('art fix font failed:', err.message);
@@ -361,11 +419,16 @@ function registerArtFix(app, d) {
       const cloud = cloudName();
       const pics = t.files.map((f, i) => ({ f, i })).filter(({ f }) => isPictureFile(f, cloud, ART));
       const pair = pairFor(t.files, n, cloud, ART);
+      /* Each picture's print resolution, read from its first bytes, so her
+         file can carry the same; unknown (null) when it cannot be read. */
+      const dpis = await Promise.all(pics.map(({ f }, k) => (k >= 12 ? null
+        : fetchOut(f.url, { headers: { Range: 'bytes=0-65535' }, timeoutMs: 4000 })
+          .then((r) => (r.ok ? readHead(r, 65536) : null)).then(dpiOf).catch(() => null))));
       const cfg = {
         code, n, svgWas: t.file.url, svgName: t.file.name || 'art.svg',
         source: `/admin/quote/${code}/art/fix/${n}/source`, font: '/admin/art-fix/font',
         signature: '/admin/api/art-signature', maxBytes: uploadMax,
-        pictures: pics.map(({ f, i }) => ({ i, url: f.url, name: f.name || `file ${i + 1}` })),
+        pictures: pics.map(({ f, i }, k) => ({ i, url: f.url, name: f.name || `file ${i + 1}`, dpi: dpis[k] })),
       };
       const json = JSON.stringify(cfg).replace(/</g, '\\u003c').replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
       const opts = pics.map(({ f, i }) => `<option value="${i}"${i === pair ? ' selected' : ''}>${esc(f.name || `File ${i + 1}`)}</option>`).join('');
@@ -490,7 +553,7 @@ function registerArtFix(app, d) {
     if (approveToo) {
       approved = await approve(code).catch((e) => {
         console.error(`art fix approve ${code} failed:`, e.message);
-        return { ok: false, msg: 'That did not save. Try again.' };
+        return { ok: false, msg: 'Approving did not work.' };
       });
     }
     /* The designer who submitted it hears what changed (the bell): it is his
@@ -510,5 +573,5 @@ function registerArtFix(app, d) {
 
 module.exports = {
   registerArtFix, parseIndex, isSvgFile, isPictureFile, stemOf, pairFor, fixedName, cleanChanges, changeNote, applyFix,
-  fontQuery, customMatch, googleFamilies, googleCssUrl, fontUrlFromCss, fontMime, extOf,
+  fontQuery, customMatch, googleFamilies, googleCssUrl, fontUrlFromCss, fontMime, extOf, dpiOf, readHead,
 };

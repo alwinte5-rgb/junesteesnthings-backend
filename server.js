@@ -26842,11 +26842,11 @@ async function jobArtCard(q, query) {
       <b>${escEmail(ART_ACTIONS[e.action] || e.action)}</b> &middot; ${escEmail(e.by == null && (e.auto || e.system) ? 'Automatic' : who(e.by))}
       ${e.note ? `<div class="row-sub" style="white-space:pre-wrap">${escEmail(e.note)}</div>` : ''}${replacedBy(e)}</span>
       <span class="row-end muted">${escEmail(whenShort(e.at))}</span></div>`).join('');
-  const fileRows = files.map((f, n) => `<div class="row-i"><span class="row-main"><a href="${escEmail(f.url)}" target="_blank" rel="noopener"><b>${
+  const fileRows = files.map((f) => `<div class="row-i"><span class="row-main"><a href="${escEmail(f.url)}" target="_blank" rel="noopener"><b>${
       escEmail(f.name || 'File')}</b></a><div class="row-sub">${escEmail(who(f.by))} &middot; ${escEmail(whenShort(f.at))}</div></span>
       <span class="row-end">${mine && ART.canAddFile(st) ? `<form method="post" action="/admin/quote/${escEmail(q.code)}/art/file" style="margin:0">
-        <input type="hidden" name="remove" value="${n}"><button type="submit" class="btn btn-ghost">Remove</button></form>` : ''}${
-        /* The row's place in the stored list, not in this filtered one: the fix routes read the stored list. */
+        <input type="hidden" name="remove" value="${a.files.indexOf(f)}"><button type="submit" class="btn btn-ghost">Remove</button></form>` : ''}${
+        /* The row's place in the stored list, not in this filtered one: Remove and the fix routes read the stored list. */
         owner && st === 'submitted' && ART_FIX.isSvgFile(f, cloud, ART)
           ? `<a class="btn" href="/admin/quote/${escEmail(q.code)}/art/fix/${a.files.indexOf(f)}">Fix the words</a>` : ''}</span></div>`).join('');
   return `<div class="card" id="art" style="margin-top:14px">

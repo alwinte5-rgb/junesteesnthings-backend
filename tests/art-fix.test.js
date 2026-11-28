@@ -94,6 +94,7 @@ test('the Artwork card offers Fix the words only to the owner, on submitted art,
   const card = src.slice(src.indexOf('async function jobArtCard('), src.indexOf('const artBack ='));
   assert.match(card, /owner && st === 'submitted' && ART_FIX\.isSvgFile\(f, cloud, ART\)\s*\? `<a class="btn" href="\/admin\/quote\/\$\{escEmail\(q\.code\)\}\/art\/fix\/\$\{a\.files\.indexOf\(f\)\}">Fix the words<\/a>`/);
   assert.match(card, /Text as curves<\/b> off\), so June can fix a word herself/, 'the designer is asked for the SVG');
+  assert.match(card, /name="remove" value="\$\{a\.files\.indexOf\(f\)\}"/, 'Remove names the stored place too, never the filtered one');
   assert.match(src, /require\('\.\/tools\/lib\/art-fix'\)\.registerArtFix\(app, \{/);
   assert.ok(src.indexOf("registerArtFix(app") < src.indexOf('// ─── 404 catch-all'), 'registered before the catch-all');
 });
@@ -224,6 +225,29 @@ test('fonts: the designer\'s own first, then Google; missing is 404, an outage i
     'the designer being down never reads as a missing font');
   const gdown = setup({ studio, fetchImpl: async () => new Response('', { status: 500 }) });
   assert.equal((await call(gdown, 'GET /admin/art-fix/font', { query: { n: 'Arial' } })).code, 502);
+  /* Bold or italic text that only matched the family on the Fonts page: Google's real face first, else the
+     regular file marked approximate (the page then declares it regular and says so). */
+  const boldAsked = [];
+  const bold = setup({
+    studio: async (u) => (u.endsWith('/jt-fonts.php') ? new Response(JSON.stringify({ fonts: [{ name: 'Montserrat' }, { name: 'Jimmy Script' }, { name: 'Freshman Bold' }] })) : new Response(TTF)),
+    fetchImpl: async (u) => { boldAsked.push(u); return u.includes('family=Montserrat:') ? new Response("src: url(https://fonts.gstatic.com/s/m/v1/b.ttf) format('truetype');")
+      : u.startsWith('https://fonts.gstatic.com/') ? new Response(TTF) : new Response('', { status: 400 }); },
+  });
+  const mb = await call(bold, 'GET /admin/art-fix/font', { query: { n: 'Montserrat-Bold|Montserrat', w: '700' } });
+  assert.equal(mb.code, 200);
+  assert.equal(mb.headers['X-Font-From'], 'Montserrat');
+  assert.ok(boldAsked.some((u) => u.endsWith('family=Montserrat:ital,wght@0,700')), 'the real bold came from Google');
+  assert.equal(mb.headers['X-Font-Approx'], undefined);
+  const jb = await call(bold, 'GET /admin/art-fix/font', { query: { n: 'JimmyScript-Bold|Jimmy Script', w: '700' } });
+  assert.equal(jb.code, 200);
+  assert.equal(jb.headers['X-Font-Approx'], '1', 'only the regular file exists: sent, and marked approximate');
+  const ji = await call(bold, 'GET /admin/art-fix/font', { query: { n: 'Jimmy Script', w: '400', i: '1' } });
+  assert.equal(ji.headers['X-Font-Approx'], '1', 'italic too');
+  const fb = await call(bold, 'GET /admin/art-fix/font', { query: { n: 'FreshmanBold|Freshman', w: '700' } });
+  assert.equal(fb.code, 200);
+  assert.equal(fb.headers['X-Font-Approx'], undefined, 'an upload named after the exact face is that face');
+  const jr = await call(bold, 'GET /admin/art-fix/font', { query: { n: 'JimmyScript-Regular|Jimmy Script', w: '400' } });
+  assert.equal(jr.headers['X-Font-Approx'], undefined, 'regular text gets the file as it is');
   const notFont = setup({ studio: async (u) => (u.endsWith('.php') ? new Response(JSON.stringify({ fonts: [{ name: 'X' }] })) : new Response('<html>not a font</html>')) });
   assert.equal((await call(notFont, 'GET /admin/art-fix/font', { query: { n: 'X' } })).code, 502, 'a page in place of a font is refused');
 });
@@ -322,4 +346,44 @@ test('Save and approve: a refused or failed approval keeps the fix and says to p
   const stale = setup({ row: { ...submitted(), status: 'approved' } });
   await post(stale, good({ approve: '1' }));
   assert.deepEqual(stale.approvals, [], 'nothing is approved when the save was refused');
+});
+
+/* A PNG with a pHYs chunk (dots per metre), or none. */
+function pngHead(dpi) {
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const chunk = (type, data) => { const l = Buffer.alloc(4); l.writeUInt32BE(data.length); return Buffer.concat([l, Buffer.from(type, 'latin1'), data, Buffer.alloc(4)]); };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(10, 0); ihdr.writeUInt32BE(10, 4);
+  const phys = Buffer.alloc(9); if (dpi) { phys.writeUInt32BE(Math.round(dpi / 0.0254), 0); phys.writeUInt32BE(Math.round(dpi / 0.0254), 4); phys[8] = 1; }
+  return Buffer.concat([sig, chunk('IHDR', ihdr), ...(dpi ? [chunk('pHYs', phys)] : []), chunk('IDAT', Buffer.alloc(20))]);
+}
+test('the print resolution a PNG or JPEG says it has', () => {
+  assert.equal(FIX.dpiOf(pngHead(300)), 300);
+  assert.equal(FIX.dpiOf(pngHead(150)), 150);
+  assert.equal(FIX.dpiOf(pngHead(0)), null, 'no pHYs before the image data: none');
+  const jfif = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x01, 0x2c, 0x01, 0x2c, 0x00, 0x00, 0xff, 0xda, 0, 0, 0, 0]);
+  assert.equal(FIX.dpiOf(jfif), 300);
+  const aspect = Buffer.from(jfif); aspect[13] = 0;
+  assert.equal(FIX.dpiOf(aspect), null, 'a JFIF with only an aspect ratio: none');
+  for (const bad of [null, Buffer.alloc(0), Buffer.from('<html>not a picture</html>'), pngHead(300).subarray(0, 40)]) assert.equal(FIX.dpiOf(bad), null);
+});
+
+test('the fix page carries each picture\'s print resolution, and a picture that cannot be read is just unknown', async () => {
+  const asked = [];
+  const s = setup({ row: { ...submitted(), files: [SVG, BACK, PNG] }, fetchImpl: async (u, init) => {
+    asked.push([u, init && init.headers && init.headers.Range]);
+    if (u === PNG.url) return new Response(pngHead(300));
+    throw new Error('down');
+  } });
+  const r = await call(s, 'GET /admin/quote/:code/art/fix/:n', { params: { code: 'ABC123', n: '0' } });
+  assert.equal(r.code, 200);
+  const cfg = JSON.parse(r.body.slice(r.body.indexOf('id="artfix-cfg">') + 16, r.body.indexOf('</script>', r.body.indexOf('id="artfix-cfg">'))));
+  assert.deepEqual(cfg.pictures.map((p) => [p.name, p.dpi]), [['Back.png', null], ['Front.png', 300]]);
+  assert.ok(asked.every(([, range]) => range === 'bytes=0-65535'), 'only the first bytes are asked for');
+});
+
+test('Save and approve: an approval that throws says approving did not work, never that the save failed', async () => {
+  const s = setup({ row: submitted(), approve: async () => { throw new Error('db blip'); } });
+  const to = decodeURIComponent((await post(s, good({ approve: '1' }))).to);
+  assert.match(to, /not approved: Approving did not work\. Press Approve final art\./);
+  assert.doesNotMatch(to, /did not save/);
 });
