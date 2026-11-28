@@ -123,7 +123,8 @@ const sameAddress = (a, b) => ['name', 'street1', 'street2', 'city', 'state', 'z
 
 function registerGooten(app, d) {
   const { pool, requireAdmin, adminPage, pageHeader, back, esc, money, quoteCodeRe, SHIP, ART, PHOTOS, shop,
-          mayUse, staffId, quoteTotals, balanceOf, moveToShipped, inTextingHours, reportError, env = process.env, fetcher, designer } = d;
+          mayUse, staffId, quoteTotals, balanceOf, moveToShipped, inTextingHours, reportError, env = process.env, fetcher, designer,
+          pricePauseMs = 200 } = d;   // the pause between batches of Gooten price calls (tests: 0)
   const api = () => G.client({ env, ...(fetcher ? { fetcher } : {}) });
   const jobPath = (code) => `/admin/production/${code}#gooten`;
   const codeOf = (req) => { const c = String(req.params.code || '').toUpperCase(); return quoteCodeRe.test(c) ? c : null; };
@@ -607,6 +608,13 @@ function registerGooten(app, d) {
      owner approves each size, and nothing here puts a product on sale. */
 
   const pricing = new Map();   // product id -> { at, done, total, priced, more, failed, notes }
+  /* A run stops starting sizes after RUN_MS; one still "working" after
+     STALE_MS (a database call that never returned) no longer locks its
+     product. Only one product is worked out at a time, so Gooten is asked
+     no more than four prices at once. */
+  const RUN_MS = 20 * 60 * 1000;
+  const STALE_MS = 60 * 60 * 1000;
+  const running = (st) => !!st && !st.done && Date.now() - st.at < STALE_MS;
   const productOf = (v) => (/^\d{1,9}$/.test(String(v || '')) ? Number(v) : null);
   const pricesBack = (res, pid, ok, msg) => back(res, `/admin/gooten?product=${pid}#prices`, ok ? 'prices_ok' : 'prices_err', msg);
   const priceText = (v) => (/^\d{1,6}(\.\d{1,2})?$/.test(String(v)) ? String(v) : null);
@@ -619,17 +627,22 @@ function registerGooten(app, d) {
     const list = await productsWithin(4000);
     const p = (list || []).find((x) => x.id === pid);
     const g = api();
-    const { total, picked } = GD.pickSkus(G.variantRows(await g.variants(pid)), PRICE_MAX);
+    const variants = G.variantRows(await g.variants(pid));
+    const { total, picked } = GD.pickSkus(variants, PRICE_MAX);
     Object.assign(state, { total: picked.length, more: total > picked.length });
     if (!picked.length) { state.failed.push('Gooten lists no sizes for this product, so there is nothing to price.'); return; }
     /* One price per size, so it is worked out from that size's dearest colour. */
     const picks = picked.map((grp) => ({ grp, pick: P.dearestSku(grp) }));
-    for (const { grp, pick } of picks) {
+    for (const [i, { grp, pick }] of picks.entries()) {
+      if (Date.now() - state.at > RUN_MS) {
+        state.failed.push(`Stopped after ${RUN_MS / 60000} minutes: ${picks.length - i} size${picks.length - i === 1 ? ' was' : 's were'} not checked. Press again to finish.`);
+        break;
+      }
       try {
         /* The approve button posts the SKU back and only takes one SKU_RE
            accepts, so a size priced from any other could never be approved. */
         if (!G.SKU_RE.test(pick.sku)) throw new G.GootenError('its SKU has characters the shop cannot take, so it cannot be priced here.', 'refused');
-        const q = await P.quoteSku(g, pick.sku);
+        const q = await P.quoteSku(g, pick.sku, { pauseMs: pricePauseMs });
         const f = P.firmPrice(q);
         if (!f) throw new G.GootenError('Gooten’s figures could not make a safe price.', 'refused');
         await pool.query(
@@ -640,35 +653,51 @@ function registerGooten(app, d) {
              fast_adds = EXCLUDED.fast_adds, dearest = EXCLUDED.dearest, checked_at = NOW()`,
           [pid, pick.sku, p ? p.name : `Gooten product ${pid}`, grp.label, q.item, q.std, q.fast, f.price, f.fastAdds, q.dearest]);
         state.priced++;
+        /* The size now has its new price, so a row for another of its
+           colours (priced from it before) is a second price for the same
+           size: removed here, whatever the other sizes do. Only after the
+           new row is written, so a size never ends up with no row. */
+        const others = (grp.costs || []).map((c) => c.sku).filter((s) => s && s !== pick.sku);
+        if (others.length) {
+          const { rows: gone } = await pool.query('DELETE FROM gooten_prices WHERE product_id = $1 AND sku = ANY($2::text[]) RETURNING sku, approved_price',
+            [pid, others]);
+          if (gone.length) state.notes.push(`${grp.label}: now priced from ${pick.sku}; the older price from ${gone.map((r) => r.sku).join(', ')} was removed${
+            gone.some((r) => r.approved_price != null) ? ' with its approval, so approve the new one' : ''}.`);
+        }
         if (q.itemVaries) state.notes.push(`${grp.label}: Gooten’s item cost was not the same for every address, so the highest was used.`);
         if (pick.varies) state.notes.push(`${grp.label}: the colors cost Gooten different amounts, so the price is worked out from the dearest (${pick.sku}).`);
         if (pick.unknown) state.notes.push(`${grp.label}: Gooten lists no cost for some colors, so this price may not cover them. Check them on the table above before approving.`);
+        if (pick.left.length) state.notes.push(`${grp.label}: ${pick.left.length} color${pick.left.length === 1 ? ' has a SKU' : 's have SKUs'} the shop cannot take (${pick.left.slice(0, 3).join(', ')}${pick.left.length > 3 ? '…' : ''}), so ${pick.left.length === 1 ? 'it was' : 'they were'} left out; ${pick.left.length === 1 ? 'it' : 'they'} cannot be ordered here either.`);
       } catch (e) {
         if (!(e instanceof G.GootenError)) console.error(`gooten prices ${pid} ${pick.sku}:`, e.message);
         state.failed.push(`${grp.label} (${pick.sku}): ${e instanceof G.GootenError ? e.message : 'could not be priced'}`);
       }
     }
-    /* A size now priced from another colour, or gone from Gooten, must not
-       leave its old row (and approval) behind as a second price for it. Only
-       after a clean run: a size whose new SKU failed keeps its old row, and
-       an empty answer from Gooten removes nothing (returned above). */
-    const keep = picks.map((x) => x.pick.sku);
+    /* A row for a SKU Gooten no longer lists for this product at all. Only
+       after a clean run (a partial answer must not cost an approval), and
+       measured against Gooten's whole list, never just the sizes priced, so
+       sizes past PRICE_MAX keep theirs. An empty list returned above. */
+    const listed = variants.map((v) => v.sku);
     if (state.failed.length) {
-      const { rows: [old] } = await pool.query('SELECT COUNT(*)::int AS n FROM gooten_prices WHERE product_id = $1 AND NOT (sku = ANY($2::text[]))', [pid, keep]);
-      if (old && old.n) state.notes.push(`${old.n} older price${old.n === 1 ? ' is' : 's are'} kept until every size prices cleanly: see the date on each row.`);
+      const { rows: [old] } = await pool.query('SELECT COUNT(*)::int AS n FROM gooten_prices WHERE product_id = $1 AND NOT (sku = ANY($2::text[]))', [pid, listed]);
+      if (old && old.n) state.notes.push(`${old.n} price${old.n === 1 ? ' is' : 's are'} for a SKU Gooten no longer lists, kept until every size prices cleanly: see the date on each row.`);
       return;
     }
-    const { rowCount } = await pool.query('DELETE FROM gooten_prices WHERE product_id = $1 AND NOT (sku = ANY($2::text[]))', [pid, keep]);
-    if (rowCount) state.notes.push(`${rowCount} older price${rowCount === 1 ? ' was' : 's were'} removed: ${rowCount === 1 ? 'its size is' : 'their sizes are'} now priced from another color, or Gooten no longer lists ${rowCount === 1 ? 'it' : 'them'}.`);
+    const { rowCount } = await pool.query('DELETE FROM gooten_prices WHERE product_id = $1 AND NOT (sku = ANY($2::text[]))', [pid, listed]);
+    if (rowCount) state.notes.push(`${rowCount} older price${rowCount === 1 ? ' was' : 's were'} removed: Gooten no longer lists ${rowCount === 1 ? 'that SKU' : 'those SKUs'} for this product.`);
   }
 
   async function pricesCard(pid, query = {}) {
     if (!mayUse('POST', '/admin/gooten/prices')) return '';
     const { rows } = await pool.query('SELECT * FROM gooten_prices WHERE product_id = $1 ORDER BY label, sku', [pid]);
     const st = pricing.get(pid);
-    const busy = st && !st.done;
+    const busy = running(st);
+    /* "Started" is not a message: the busy line says it while the run lasts,
+       and a reload after it ends must not still say "working out". */
     const said = query.prices_ok ? `<div class="ok">${esc(String(query.prices_ok).slice(0, 300))}</div>`
       : query.prices_err ? `<div class="warn">${esc(String(query.prices_err).slice(0, 300))}</div>` : '';
+    const hung = st && !st.done && !busy
+      ? `<div class="warn">The check started ${esc(when(st.at, true))} never finished. Press the button to start a new one.</div>` : '';
     const run = st && st.done ? `<p class="muted" style="font-size:13px;margin-bottom:4px">Last check: ${esc(when(st.at, true))}.</p>
       ${st.failed.length ? `<div class="warn">Not priced:<ul>${st.failed.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
       ${st.notes.map((x) => `<div class="muted">${esc(x)}</div>`).join('')}
@@ -687,6 +716,8 @@ function registerGooten(app, d) {
       if (c.fast === 'risen') out.push(`faster shipping now needs +${m(r.fast_adds)} (approved +${m(r.approved_fast)})`);
       if (c.fast === 'new') out.push(`Gooten now offers faster shipping, +${m(r.fast_adds)}, which was not approved`);
       if (c.fast === 'gone') out.push(`Gooten no longer offers faster shipping to every address (approved +${m(r.approved_fast)})`);
+      /* Approving takes the price shown, so a lower one is said out loud. */
+      if (!c.price && Number(r.price) < Number(r.approved_price)) out.push(`approving also lowers the price to ${m(r.price)} (approved ${m(r.approved_price)})`);
       return out.join('; ');
     };
     const line = (r) => {
@@ -694,7 +725,7 @@ function registerGooten(app, d) {
       const status = s === 'ok'
         ? `<b>Approved ${m(r.approved_price)}</b>${r.approved_fast != null ? ` <span class="muted">(faster +${m(r.approved_fast)})</span>` : ''} ${approve(r, 'Withdraw')}`
         : s === 'changed'
-          ? `<div class="warn">Changed since you approved it: ${why(r)}.</div>${approve(r, 'Approve the new price')}`
+          ? `<div class="warn">Changed since you approved it: ${why(r)}.</div>${approve(r, 'Approve the new price')} ${approve(r, 'Withdraw')}`
           : `<span class="muted">Not approved</span> ${approve(r, 'Approve')}`;
       return `<tr><td style="padding:6px">${esc(r.label)}<div class="muted" style="font-size:12px"><code>${esc(r.sku)}</code> · checked ${esc(when(r.checked_at))}</div></td>
         <td style="padding:6px;white-space:nowrap">2 × ${m(r.item_cost)} + ${m(r.ship_std)} = <b>${m(r.price)}</b>
@@ -704,8 +735,8 @@ function registerGooten(app, d) {
     };
     return `<div class="card" id="prices"><h2 class="card-title">Firm prices for customers</h2>${said}
       <p class="muted">Price = 2 × Gooten’s item cost + Gooten’s standard shipping at cost, to the dearest of ${P.PROBES.length} addresses across the lower 48.
-        Faster shipping adds Gooten’s difference, at cost. Gooten products ship to the lower 48 only. Approving a price does not put anything on sale yet.</p>
-      ${busy ? `<div class="muted">Working out the sizes${st.total ? `: ${st.priced + st.failed.length} of ${st.total} done` : ''}… reload in a minute.</div>`
+        Faster shipping adds Gooten’s difference, at cost. The prices cover the lower 48 only (Alaska, Hawaii and Puerto Rico customers contact the shop). Approving a price does not put anything on sale yet.</p>
+      ${hung}${busy ? `<div class="muted">Working out the sizes${st.total ? `: ${st.priced + st.failed.length} of ${st.total} done` : ''}… reload in a minute.</div>`
         : `<form method="post" action="/admin/gooten/prices" style="margin:8px 0" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Starting…'">
             <input type="hidden" name="product" value="${pid}"><button type="submit">${rows.length ? 'Check the prices again' : 'Work out firm prices'}</button></form>`}
       ${run}
@@ -717,8 +748,10 @@ function registerGooten(app, d) {
     const pid = productOf((req.body || {}).product);
     if (!pid) return res.redirect('/admin/gooten');
     if (!G.configured(env)) return pricesBack(res, pid, false, 'Gooten is not set up on the server.');
-    const cur = pricing.get(pid);
-    if (cur && !cur.done) return pricesBack(res, pid, false, 'These prices are already being worked out.');
+    if (running(pricing.get(pid))) return pricesBack(res, pid, false, 'These prices are already being worked out.');
+    if ([...pricing.values()].some(running)) {
+      return pricesBack(res, pid, false, 'Another product’s prices are being worked out. Try again when it finishes: Gooten is asked about one product at a time.');
+    }
     const state = { at: Date.now(), done: false, total: 0, priced: 0, more: false, failed: [], notes: [] };
     pricing.set(pid, state);
     workOutPrices(pid, state)
@@ -727,8 +760,19 @@ function registerGooten(app, d) {
         state.failed.push(e instanceof G.GootenError ? e.message : 'The prices could not be worked out. Try again.');
       })
       .finally(() => { state.done = true; });
-    return pricesBack(res, pid, true, 'Working out the prices. Reload in a minute to see them.');
+    return back(res, `/admin/gooten?product=${pid}#prices`, 'prices_started', '1');
   });
+
+  /** Why an approve or withdraw changed no row, from the row itself: never
+   *  the likeliest reason guessed. `posted` is { price, fast } for an approve. */
+  async function notDone(pid, sku, posted) {
+    const { rows: [r] } = await pool.query('SELECT price, fast_adds, approved_price FROM gooten_prices WHERE product_id = $1 AND sku = $2', [pid, sku]);
+    if (!r) return 'That size is no longer on the list: a newer check replaced or removed it. Reload the page.';
+    const n = (v) => (v == null ? null : Number(v));
+    if (posted && (n(r.price) !== n(posted.price) || n(r.fast_adds) !== n(posted.fast))) return 'That price changed since the page loaded. Nothing was approved: read it again.';
+    if (!posted && r.approved_price == null) return 'There was no approval to withdraw: reload the page.';
+    return 'That could not be done. Reload the page and try again.';
+  }
 
   app.post('/admin/gooten/prices/approve', requireAdmin, async (req, res) => {
     const b = req.body || {};
@@ -740,7 +784,7 @@ function registerGooten(app, d) {
       if (b.withdraw === '1') {
         const { rowCount } = await pool.query(`UPDATE gooten_prices SET approved_price = NULL, approved_fast = NULL, approved_at = NULL
           WHERE sku = $1 AND product_id = $2 AND approved_price IS NOT NULL`, [sku, pid]);
-        return pricesBack(res, pid, !!rowCount, rowCount ? 'Approval withdrawn.' : 'There was no approval to withdraw: reload the page.');
+        return pricesBack(res, pid, !!rowCount, rowCount ? 'Approval withdrawn.' : await notDone(pid, sku, null));
       }
       const price = priceText(b.price), fast = b.fast === '' ? null : priceText(b.fast);
       if (!price || (b.fast !== '' && !fast)) return pricesBack(res, pid, false, 'That price could not be read. Nothing was approved.');
@@ -750,7 +794,7 @@ function registerGooten(app, d) {
         `UPDATE gooten_prices SET approved_price = price, approved_fast = fast_adds, approved_at = NOW()
          WHERE sku = $1 AND product_id = $2 AND price = $3::numeric AND fast_adds IS NOT DISTINCT FROM $4::numeric`,
         [sku, pid, price, fast]);
-      return pricesBack(res, pid, !!rowCount, rowCount ? 'Approved.' : 'That price changed since the page loaded. Nothing was approved: read it again.');
+      return pricesBack(res, pid, !!rowCount, rowCount ? 'Approved.' : await notDone(pid, sku, { price, fast }));
     } catch (e) {
       console.error('gooten price approve:', e.message);
       return pricesBack(res, pid, false, 'That did not save. Try again.');

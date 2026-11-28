@@ -40,8 +40,12 @@ function live(env = process.env) { return String(env.GOOTEN_LIVE || '').trim() =
 class GootenError extends Error {
   /** kind: 'refused' Gooten said no, nothing was made;
    *        'unknown' no clear answer, it may or may not have been made.
-   *  status: the HTTP status Gooten answered with, when there was one. */
-  constructor(message, kind, status = null) { super(message); this.name = 'GootenError'; this.kind = kind; this.status = status; }
+   *  status: the HTTP status Gooten answered with, when there was one.
+   *  said:   true when this is Gooten's own answer (its JSON said HadError, or
+   *          answered without the figure), not a status or an unreadable body. */
+  constructor(message, kind, status = null, said = false) {
+    super(message); this.name = 'GootenError'; this.kind = kind; this.status = status; this.said = said;
+  }
 }
 
 /** Gooten's own words for an error, without our key or what was sent. */
@@ -97,7 +101,7 @@ function client({ env = process.env, fetcher = fetch } = {}) {
   }
   async function read(method, path, opts) {
     const { status, json } = await call(method, path, opts);
-    if (isObj(json) && json.HadError === true) throw new GootenError(errorText(json, billing) || 'Gooten refused that.', 'refused', status);
+    if (isObj(json) && json.HadError === true) throw new GootenError(errorText(json, billing) || 'Gooten refused that.', 'refused', status, true);
     if (status < 200 || status >= 300 || json == null) {
       throw new GootenError(`Gooten answered ${status}${status === 401 || status === 403 ? ': check the two Gooten keys' : ''}.`, 'refused', status);
     }

@@ -31,7 +31,9 @@ const PROBES = [
 /** The speeds a customer can choose, and Gooten's name for each. */
 const SPEEDS = { std: 'standard', fast: 'expedited' };
 
-/** Gooten products ship only here (no AK, HI, PR or the territories). */
+/** Gooten products ship only here (no AK, HI, PR or the territories). For the
+ *  customer checkout (plan step 2): nothing on this branch enforces it yet, so
+ *  the price card says only that the prices cover the lower 48. */
 const LOWER_48 = new Set(('AL AZ AR CA CO CT DE DC FL GA ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND '
   + 'OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY').split(' '));
 const shipsTo = (state) => LOWER_48.has(String(state || '').trim().toUpperCase());
@@ -51,22 +53,28 @@ function firmPrice({ item, std, fast }) {
 
 /** The SKU a size is priced from (gooten-designer.js pickSkus group): the
  *  colour with the highest catalog cost, so the one price covers every colour
- *  of that size. Ties keep pickSkus's order (plain white first).
- *  { sku, varies: colours cost different amounts, unknown: some have no cost }. */
+ *  of that size. Ties keep pickSkus's order (plain white first). A colour whose
+ *  SKU the shop cannot take (G.SKU_RE) is left out: it cannot be ordered here
+ *  (gooten.js parseLines refuses it) and must not stop its size being priced.
+ *  { sku, varies: colours cost different amounts, unknown: some have no cost,
+ *    left: SKUs left out }. */
 function dearestSku(grp) {
-  const costs = (grp && Array.isArray(grp.costs) ? grp.costs : []).filter((c) => c && c.sku);
-  const known = costs.filter((c) => typeof c.cost === 'number' && c.cost > 0);
-  let sku = grp.sku;
+  const all = (grp && Array.isArray(grp.costs) ? grp.costs : []).filter((c) => c && c.sku);
+  const ok = all.filter((c) => G.SKU_RE.test(c.sku));
+  const known = ok.filter((c) => typeof c.cost === 'number' && c.cost > 0);
+  let sku = G.SKU_RE.test(String(grp.sku || '')) || !ok.length ? grp.sku : ok[0].sku;
   let top = (known.find((c) => c.sku === sku) || {}).cost;
   for (const c of known) if (top == null || c.cost > top) { sku = c.sku; top = c.cost; }
-  return { sku, varies: new Set(known.map((c) => c.cost)).size > 1, unknown: known.length < costs.length };
+  return { sku, varies: new Set(known.map((c) => c.cost)).size > 1, unknown: known.length < ok.length,
+    left: all.filter((c) => !G.SKU_RE.test(c.sku)).map((c) => c.sku) };
 }
 
-/** Gooten itself saying it has no such price (it refused, or answered without
- *  one), as against no answer at all: a timeout, a throttle or a server error
- *  says nothing about whether the speed is sold. */
-const saidNo = (e) => e instanceof G.GootenError && e.kind === 'refused'
-  && !(e.status >= 500 || [408, 425, 429].includes(e.status));
+/** Gooten itself saying it has no such price (its own HadError answer, or a
+ *  well-formed answer without one), as against no answer at all: a timeout, a
+ *  throttle, a server error, a key refusal or an unreadable body says nothing
+ *  about whether the speed is sold. */
+const saidNo = (e) => e instanceof G.GootenError && e.kind === 'refused' && e.said === true
+  && !(e.status >= 500 || [401, 403, 408, 425, 429].includes(e.status));
 
 /** One SKU's costs: { item, std, fast, dearest, itemVaries }. Every standard
  *  answer is required: a probe left out could be the dearest address, so one
@@ -81,18 +89,23 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 
   for (let i = 0; i < jobs.length; i += concurrency) {
     /* A short pause between batches: one press asks Gooten hundreds of prices. */
     if (i && pauseMs) await new Promise((r) => setTimeout(r, pauseMs));
-    out.push(...await Promise.all(jobs.slice(i, i + concurrency).map(async (j) => {
+    /* allSettled: a failed batch finishes before the next SKU starts, so no
+       more than `concurrency` calls are ever out at once. */
+    const settled = await Promise.allSettled(jobs.slice(i, i + concurrency).map(async (j) => {
       const at = `${j.to.city}, ${j.to.state}`;
       try {
         const est = G.estimate(await api.price([{ sku, qty: 1 }], j.to, j.speed));
-        if (!est) throw new G.GootenError(`Gooten gave no ${j.speed} price to ${at}.`, 'refused');
+        if (!est) throw new G.GootenError(`Gooten gave no ${j.speed} price to ${at}.`, 'refused', null, true);
         return { ...j, est };
       } catch (e) {
         if (j.k === 'fast' && saidNo(e)) return { ...j, est: null };
-        if (e instanceof G.GootenError && !e.message.includes(at)) throw new G.GootenError(`${j.speed} to ${at}: ${e.message}`, e.kind, e.status);
+        if (e instanceof G.GootenError && !e.message.includes(at)) throw new G.GootenError(`${j.speed} to ${at}: ${e.message}`, e.kind, e.status, e.said);
         throw e;
       }
-    })));
+    }));
+    const bad = settled.find((s) => s.status === 'rejected');
+    if (bad) throw bad.reason;
+    out.push(...settled.map((s) => s.value));
   }
   const std = out.filter((o) => o.k === 'std');
   const fast = out.filter((o) => o.k === 'fast');
