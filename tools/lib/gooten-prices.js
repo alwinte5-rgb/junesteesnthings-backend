@@ -62,23 +62,35 @@ function dearestSku(grp) {
   return { sku, varies: new Set(known.map((c) => c.cost)).size > 1, unknown: known.length < costs.length };
 }
 
+/** Gooten itself saying it has no such price (it refused, or answered without
+ *  one), as against no answer at all: a timeout, a throttle or a server error
+ *  says nothing about whether the speed is sold. */
+const saidNo = (e) => e instanceof G.GootenError && e.kind === 'refused'
+  && !(e.status >= 500 || [408, 425, 429].includes(e.status));
+
 /** One SKU's costs: { item, std, fast, dearest, itemVaries }. Every standard
  *  answer is required: a probe left out could be the dearest address, so one
  *  failure fails the SKU and nothing is priced from the rest. Faster shipping
- *  is all or nothing too: if any probe has none, the SKU offers no faster speed. */
-async function quoteSku(api, sku, { probes = PROBES, concurrency = 4 } = {}) {
+ *  is all or nothing too: if Gooten says any probe has none, the SKU offers no
+ *  faster speed; if Gooten did not answer for one, the SKU fails, so a stored
+ *  faster figure is never wiped by a throttle. */
+async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 200 } = {}) {
   const jobs = [];
   for (const to of probes) for (const [k, speed] of Object.entries(SPEEDS)) jobs.push({ to, k, speed });
   const out = [];
   for (let i = 0; i < jobs.length; i += concurrency) {
+    /* A short pause between batches: one press asks Gooten hundreds of prices. */
+    if (i && pauseMs) await new Promise((r) => setTimeout(r, pauseMs));
     out.push(...await Promise.all(jobs.slice(i, i + concurrency).map(async (j) => {
+      const at = `${j.to.city}, ${j.to.state}`;
       try {
         const est = G.estimate(await api.price([{ sku, qty: 1 }], j.to, j.speed));
-        if (!est) throw new G.GootenError(`Gooten gave no ${j.speed} price to ${j.to.city}, ${j.to.state}.`, 'refused');
+        if (!est) throw new G.GootenError(`Gooten gave no ${j.speed} price to ${at}.`, 'refused');
         return { ...j, est };
       } catch (e) {
-        if (j.k === 'std') throw e;
-        return { ...j, est: null };
+        if (j.k === 'fast' && saidNo(e)) return { ...j, est: null };
+        if (e instanceof G.GootenError && !e.message.includes(at)) throw new G.GootenError(`${j.speed} to ${at}: ${e.message}`, e.kind, e.status);
+        throw e;
       }
     })));
   }
@@ -98,8 +110,8 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4 } = {}) {
 async function ensureTable(pool) {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS gooten_prices (
-      sku             TEXT PRIMARY KEY,
       product_id      INT NOT NULL,
+      sku             TEXT NOT NULL,
       product_name    TEXT NOT NULL,
       label           TEXT NOT NULL,
       item_cost       NUMERIC(10,2) NOT NULL,
@@ -112,20 +124,34 @@ async function ensureTable(pool) {
       approved_price  NUMERIC(10,2),
       approved_fast   NUMERIC(10,2),
       approved_at     TIMESTAMPTZ,
-      approved_by     INT
+      /* One product's price per SKU: a SKU Gooten lists under two products
+         is priced, and approved, for each on its own. */
+      PRIMARY KEY (product_id, sku)
     )`);
-  await pool.query('CREATE INDEX IF NOT EXISTS gooten_prices_product ON gooten_prices (product_id)');
+}
+
+/** What has changed since the owner approved a row:
+ *  { price: Gooten's price now needs more than was approved,
+ *    fast: 'risen' (faster needs more), 'new' (faster is offered and was not
+ *          approved), 'gone' (faster was approved and Gooten no longer sells
+ *          it to every address), or null }. */
+function changes(row) {
+  const n = (v) => (v == null ? null : Number(v));
+  const fa = n(row.fast_adds), af = n(row.approved_fast);
+  return {
+    price: n(row.price) > n(row.approved_price),
+    fast: fa == null ? (af == null ? null : 'gone') : af == null ? 'new' : fa > af ? 'risen' : null,
+  };
 }
 
 /** Where a row stands, for the page: 'new' (never approved), 'ok' (approved
- *  and Gooten's cost has not risen past it), 'risen' (Gooten now costs more
- *  than the approved price covers: it must be approved again). */
+ *  and it still covers what Gooten sells and charges), 'changed' (Gooten costs
+ *  more, or its faster shipping came or went: it must be approved again).
+ *  A cheaper Gooten keeps the approved price. */
 function standing(row) {
   if (row.approved_price == null) return 'new';
-  const n = (v) => (v == null ? null : Number(v));
-  if (n(row.price) > n(row.approved_price)) return 'risen';
-  if (n(row.fast_adds) != null && (n(row.approved_fast) == null || n(row.fast_adds) > n(row.approved_fast))) return 'risen';
-  return 'ok';
+  const c = changes(row);
+  return c.price || c.fast ? 'changed' : 'ok';
 }
 
-module.exports = { PROBES, SPEEDS, LOWER_48, shipsTo, upCent, firmPrice, dearestSku, quoteSku, ensureTable, standing };
+module.exports = { PROBES, SPEEDS, LOWER_48, shipsTo, upCent, firmPrice, dearestSku, saidNo, quoteSku, ensureTable, changes, standing };
