@@ -298,8 +298,12 @@ app.use((req, res, next) => {
   return res.redirect(301, 'https://www.jtees.net' + req.originalUrl);
 });
 
-// Grad season pages are retired — redirect old links home.
-app.get(['/grad', '/grad/', '/grad/*'], (_req, res) => res.redirect(302, '/'));
+/* The graduation and prom page, on short addresses for the Instagram bio,
+   flyers and texts (owner, 2026-11-28: "build the graduation landing page").
+   The old /grad season pages land there too. Fixed destination, never taken
+   from the request. */
+app.get(['/grad', '/grad/', '/grad/*', '/graduation', '/graduation/', '/prom', '/prom/'],
+  (_req, res) => res.redirect(301, '/occasions/graduation-prom-chicago.html'));
 // One customer gallery for current links and old Design Ideas bookmarks.
 app.get(['/design-ideas.html','/design-ideas'], (_req,res)=>res.redirect(301,'/shop-designs'));
 /* A garment's page in the designer, on a jtees.net address: lead replies link
@@ -39993,7 +39997,10 @@ app.post('/admin/projects', requireAdmin, async (req, res) => {
     } else if (season) {
       const e = projectSeasonOptions().find((x) => `${x.id}:${x.year}` === season);
       if (!e) return back(res, backTo, 'err', 'That season is not open any more. Pick another.');
-      p = PROJECTS.seasonProject(e, { today: shopToday(), longDate: MKT_CAL.longDate });
+      /* A helper off the design track gets the season's sales project where
+         one is written (Grad Era 2027); otherwise the same steps as before. */
+      const lane = require('./tools/lib/tracks').audiencesFor(helper.training_track).includes('design') ? 'design' : 'sales';
+      p = PROJECTS.seasonProject(e, { today: shopToday(), longDate: MKT_CAL.longDate, lane });
       if (!p) return back(res, backTo, 'err', 'That season\'s last day to order has passed.');
     }
     const title = text(b.title, PROJECTS.TITLE_MAX).replace(/\s+/g, ' ') || p.title;

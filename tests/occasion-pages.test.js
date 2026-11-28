@@ -78,3 +78,12 @@ test('a holiday page gives the date rule and lead time, never a computed date th
 test('the calendar order-by leaves room for 7 business days (owner, 2026-10-28: small orders 5-7; 5-10 since 2026-11-14)', () => {
   assert.ok(CAL.DEFAULT_LEAD.orderByDays >= 14);
 });
+
+test('the short grad addresses lead to the graduation page', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const m = src.match(/app\.get\(\[('\/grad'[^\]]*)\],\s*\(_req, res\) => res\.redirect\(301, '([^']+)'\)\)/);
+  assert.ok(m, 'the /grad route');
+  for (const p of ["'/graduation'", "'/prom'", "'/grad/*'"]) assert.ok(m[1].includes(p), p);
+  assert.ok(pages.some((p) => `/${p.path}` === m[2]), `${m[2]} is an occasion page`);
+  assert.strictEqual(CAL.OCCASIONS.find((o) => o.id === 'graduation').page, m[2], 'the calendar points at the same page');
+});

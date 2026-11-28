@@ -48,7 +48,7 @@ const OCCASIONS = [
   { id: 'senior-night-winter', name: 'Senior night (winter sports)', event: (y) => d(y, 2, 1), season: (y) => d(y - 1, 12, 1), page: '/services/big-head-cutouts.html', push: 'Big head cutouts, senior posters, parent shirts' },
   { id: 'valentines', note: "Valentine's Day is February 14.", name: "Valentine's Day", event: (y) => d(y, 2, 14), season: (y) => d(y - 1, 12, 15), page: '/occasions/valentines-day-gifts-chicago.html', push: 'Wine glass gift sets, couples paint kits, couples shirts' },
   { id: 'easter', name: 'Easter', event: easter, season: (y) => addDays(easter(y), -56), page: '', push: 'Family Easter shirts, kids tees, baskets and bags' },
-  { id: 'graduation', name: 'Graduation and prom', event: (y) => d(y, 5, 29), end: (y) => d(y, 6, 15), season: (y) => d(y, 3, 15), page: 'https://design.jtees.net/collection.php?c=graduation', push: 'Big head cutouts, grad family shirts, senior jeans, yard signs, prom send-offs' },
+  { id: 'graduation', note: 'Graduation and prom season runs from April through June.', name: 'Graduation and prom', event: (y) => d(y, 5, 29), end: (y) => d(y, 6, 30), season: (y) => d(y, 3, 15), page: '/occasions/graduation-prom-chicago.html', push: 'Big head cutouts, grad family shirts, senior jeans, yard signs, prom send-offs' },
   { id: 'senior-night-spring', name: 'Senior night (spring sports)', event: (y) => d(y, 5, 1), season: (y) => d(y, 3, 1), page: '/services/big-head-cutouts.html', push: 'Big head cutouts, senior posters, parent shirts' },
   { id: 'mothers-day', note: "Mother's Day is the second Sunday in May.", name: "Mother's Day", event: (y) => nthWeekday(y, 5, 0, 2), season: (y) => d(y, 3, 15), page: '/occasions/mothers-day-gifts-chicago.html', push: 'Mom and grandma shirts, photo gifts, mugs, totes' },
   { id: 'fathers-day', name: "Father's Day", event: (y) => nthWeekday(y, 6, 0, 3), season: (y) => d(y, 5, 1), page: '', push: 'Dad shirts, photo mugs, engraved flasks and tumblers' },
@@ -65,9 +65,12 @@ const OCCASIONS = [
 
 /* `end` marks an occasion that is a whole season, not one day: weddings run
    May to September, reunions all summer, Black History Month all February,
-   and graduation and prom May into mid-June (owner, 2026-10-17: "graduation
+   and graduation and prom May through June (owner, 2026-10-17: "graduation
    should be a season too"; its event is the late-May peak, the same date the
-   email campaign in tools/lib/events.js counts from). Orders stay open until
+   email campaign in tools/lib/events.js counts from). The Grad Era 2027
+   campaign runs February to June (owner, 2026-11-28): with the season (orders)
+   opening Mar 15, the 6-week ads date lands on Feb 1, and the end moved from
+   June 15 to June 30 for late-June ceremonies. Orders stay open until
    2 weeks before the season's LAST day, so a season reads "orders closed"
    only once even its last date can no longer be made. Without `end`, the
    event day is the end. A season opens at least 2 weeks before its last

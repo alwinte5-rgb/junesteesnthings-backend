@@ -84,6 +84,17 @@ function addWorkDays(iso, n) {
   return ymd(t);
 }
 
+/** How many work days `toIso` is after `fromIso` (both moved off a weekend):
+ *  the offset that puts a step on that day. Never negative. */
+function workDaysBetween(fromIso, toIso) {
+  let t = workdayOnOrAfter(fromIso);
+  const end = workdayOnOrAfter(toIso);
+  if (t == null || end == null) throw new Error(`workDaysBetween: not a date (${fromIso}, ${toIso})`);
+  let n = 0;
+  while (t < end) { t = addWorkDays(t, 1); n += 1; }
+  return n;
+}
+
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const short = (iso) => { const t = new Date(parse(iso)); return `${MONTHS[t.getUTCMonth()]} ${t.getUTCDate()}`; };
@@ -208,8 +219,16 @@ const CHRISTMAS_2026 = {
   ],
 };
 
-/* The hand-written projects that stand in for a season's generic steps. */
-const SEASON_PRESETS = { 'christmas:2026': CHRISTMAS_2026 };
+/* Grad Era 2027 (owner, 2026-11-28): one project for the designer, who leads
+   it, and one for the sales helper, with shared steps on the same days. */
+const { GRAD_2027_DESIGN, GRAD_2027_SALES } = require('./grad-2027-projects')({ step, res, R, RULES_DONE, workDaysBetween });
+
+/* The hand-written projects that stand in for a season's generic steps: the
+   designer's (the calendar makes these by itself), and a sales helper's,
+   made from the Projects page when the owner gives the season to someone not
+   on the design track. */
+const SEASON_PRESETS = { 'christmas:2026': CHRISTMAS_2026, 'graduation:2027': GRAD_2027_DESIGN };
+const SALES_PRESETS = { 'graduation:2027': GRAD_2027_SALES };
 
 /** The steps for a season of the marketing calendar `e` (datesFor's shape:
  *  id, name, year, page, push, orderBy, ...), seven steps of about two hours. */
@@ -271,17 +290,22 @@ function dateSteps(steps, firstIso) {
 
 /** The project the calendar makes for a season, or null for a season whose
  *  last order day has passed. `now` decides the first step's day: the preset's
- *  own first day, or the next work day when that has gone by. */
-function seasonProject(e, { now = new Date(), today: todayIso, longDate }) {
+ *  own first day, or the next work day when that has gone by. `lane` 'sales'
+ *  picks the season's sales project where one is written (its own auto_ref,
+ *  so it sits beside the designer's); otherwise the designer's steps, as
+ *  before. */
+function seasonProject(e, { now = new Date(), today: todayIso, longDate, lane = 'design' }) {
   /* `today` is the shop's own date (Chicago); UTC runs a day ahead every evening. */
   const today = validDate(todayIso) || ymd(now);
   if (ymd(e.orderBy) < today) return null;
-  const preset = SEASON_PRESETS[`${e.id}:${e.year}`];
+  const key = `${e.id}:${e.year}`;
+  const sales = lane === 'sales' && Object.hasOwn(SALES_PRESETS, key) ? SALES_PRESETS[key] : null;
+  const preset = sales || (Object.hasOwn(SEASON_PRESETS, key) ? SEASON_PRESETS[key] : null);
   const next = addWorkDays(today, 1);
   if (preset) {
     const first = preset.first > next ? preset.first : next;
     return { title: preset.title, summary: preset.summary, guide: preset.guide || null, key_date: preset.key_date, key_label: preset.key_label,
-      auto_ref: `mcal:${e.id}:${e.year}`, steps: dateSteps(preset.steps, first) };
+      auto_ref: `mcal:${key}${sales ? ':sales' : ''}`, steps: dateSteps(preset.steps, first) };
   }
   return {
     title: `${e.name} ${e.year} campaign`,
@@ -464,6 +488,6 @@ function ymdOf(v) {
 }
 
 module.exports = {
-  RULES, RULES_DONE, CHRISTMAS_2026, SEASON_PRESETS, STEP_MAX, TITLE_MAX, GUIDE_MAX, guideHtml,
-  addWorkDays, workdayOnOrAfter, validDate, seasonSteps, seasonProject, dateSteps, stepStates, canStart, shapeStepEdit, timelineSvg, ymdOf, withDay,
+  RULES, RULES_DONE, CHRISTMAS_2026, GRAD_2027_DESIGN, GRAD_2027_SALES, SEASON_PRESETS, SALES_PRESETS, STEP_MAX, TITLE_MAX, GUIDE_MAX, guideHtml,
+  addWorkDays, workDaysBetween, workdayOnOrAfter, validDate, seasonSteps, seasonProject, dateSteps, stepStates, canStart, shapeStepEdit, timelineSvg, ymdOf, withDay,
 };

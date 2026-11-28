@@ -88,6 +88,60 @@ test('no step anywhere offers a product we do not sell', () => {
   assert.ok(P.RULES.some((g) => g.items.some((x) => /No gift wrap, no holiday cards/.test(x))));
 });
 
+test('Grad Era 2027: a design project and a sales project, their shared steps on the same days', () => {
+  const e = season('graduation', 2027);
+  const early = { today: '2026-12-01', longDate: CAL.longDate };
+  const d = P.seasonProject(e, { ...early, lane: 'design' });
+  const s = P.seasonProject(e, { ...early, lane: 'sales' });
+  assert.strictEqual(d.auto_ref, 'mcal:graduation:2027');
+  assert.strictEqual(s.auto_ref, 'mcal:graduation:2027:sales', 'its own ref, so both can exist');
+  assert.match(d.title, /Ely/);
+  assert.match(s.title, /Myra/);
+  for (const p of [d, s]) {
+    assert.ok(p.steps.length > 0 && p.steps.length <= P.STEP_MAX, `${p.title}: ${p.steps.length} steps`);
+    assert.ok(p.guide && p.guide.length <= P.GUIDE_MAX, 'the guide fits');
+    assert.ok(P.guideHtml(p.guide).includes('<table>'), 'the guide renders');
+    for (const st of p.steps) {
+      assert.ok(st.brief && st.brief.why && st.brief.done.length && st.brief.example && st.brief.time, `${st.title}: full brief`);
+      assert.ok(FLOW.shapeBrief(st.brief), st.title);
+      assert.ok(st.how_to && /^1\. /.test(st.how_to), `${st.title}: numbered how-to`);
+      assert.ok(!P.workdayOnOrAfter(st.starts_on) || P.workdayOnOrAfter(st.starts_on) === st.starts_on, `${st.title}: a work day`);
+    }
+    const days = p.steps.map((x) => x.starts_on);
+    assert.deepStrictEqual([...days].sort(), days, `${p.title}: steps in date order`);
+  }
+  const together = (p) => p.steps.filter((x) => /^Together with/.test(x.title)).map((x) => x.starts_on);
+  assert.deepStrictEqual(together(d), together(s), 'each Together step is in both projects on the same day');
+  assert.deepStrictEqual(together(d), ['2027-01-04', '2027-01-21', '2027-02-25', '2027-05-27', '2027-07-07']);
+  assert.strictEqual(s.steps[0].starts_on, '2026-12-07', 'Myra starts with December research');
+  assert.strictEqual(d.steps[0].starts_on, '2027-01-04', 'Ely starts after the Christmas rush');
+  const lastCall = s.steps.find((x) => /Last call/.test(x.title));
+  assert.match(lastCall.description, /June 16/);
+  assert.strictEqual(CAL.ymd(e.orderBy), '2027-06-16', 'the date the steps name is the calendar\'s');
+});
+
+test('Grad Era 2027 steps keep the shop\'s words: no free shipping, no fee amounts, no fast promises, no numbers from the web', () => {
+  const all = [...P.GRAD_2027_DESIGN.steps, ...P.GRAD_2027_SALES.steps].map((x) => JSON.stringify(x)).join(' ') + P.GRAD_2027_DESIGN.guide;
+  assert.doesNotMatch(all, /(?<!no )free shipping|same[- ]day (print|turnaround|pickup|delivery|shipping|order)|24 hours|1.2 days|guarantee|Oak Lawn|849-1854|rush[^.]{0,40}\d+ ?%/i);
+  assert.match(all, /Never call or text a (phone )?number (you )?found online/i);
+  assert.match(all, /5 to 10 business days/);
+});
+
+test('a season with no sales project gives a sales helper the same steps as before', () => {
+  const e = season('valentines', 2027);
+  const a = P.seasonProject(e, { now, longDate: CAL.longDate });
+  const b = P.seasonProject(e, { now, longDate: CAL.longDate, lane: 'sales' });
+  assert.deepStrictEqual(b, a);
+  assert.match(route("app.post('/admin/projects', requireAdmin"), /audiencesFor\(helper\.training_track\)\.includes\('design'\) \? 'design' : 'sales'/);
+});
+
+test('work days between two dates', () => {
+  assert.strictEqual(P.workDaysBetween('2026-12-07', '2026-12-07'), 0);
+  assert.strictEqual(P.workDaysBetween('2026-12-04', '2026-12-07'), 1, 'Friday to Monday');
+  assert.strictEqual(P.workDaysBetween('2026-12-07', '2027-01-04'), 20);
+  assert.throws(() => P.workDaysBetween('nope', '2026-12-07'));
+});
+
 test('steps open one at a time', () => {
   const steps = [{ id: 3, step_no: 3 }, { id: 1, step_no: 1, done_at: new Date() }, { id: 2, step_no: 2 }];
   assert.deepStrictEqual(P.stepStates(steps).map((s) => [s.id, s.state]), [[1, 'done'], [2, 'current'], [3, 'locked']]);
