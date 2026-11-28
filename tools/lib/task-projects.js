@@ -224,7 +224,9 @@ const CHRISTMAS_2026 = {
 const { GRAD_2027_DESIGN, GRAD_2027_SALES } = require('./grad-2027-projects')({ step, res, R, RULES_DONE, workDaysBetween });
 
 /* The hand-written projects that stand in for a season's generic steps: the
-   designer's (the calendar makes these by itself), and a sales helper's,
+   designer's (the calendar makes it from the season's prep date, ahead of
+   seasons with generic steps, once the designer has no open season project;
+   the owner can also make it from the Projects page), and a sales helper's,
    made from the Projects page when the owner gives the season to someone not
    on the design track. */
 const SEASON_PRESETS = { 'christmas:2026': CHRISTMAS_2026, 'graduation:2027': GRAD_2027_DESIGN };
@@ -283,7 +285,14 @@ function seasonSteps(e, { longDate }) {
  *  the same day (about two hours of work). */
 function dateSteps(steps, firstIso) {
   return steps.map((s, i) => {
-    const day = addWorkDays(firstIso, Number.isInteger(s.offset) ? s.offset : Number.isInteger(s.day) ? s.day : i);
+    /* A step written for a fixed day (`on`: Grad Era 2027) keeps that day, so
+       steps shared by two projects stay on the same day and a "last call"
+       never slides past the last day to order; one whose day has gone by
+       moves to the first day instead. */
+    const fixed = validDate(s.on);
+    const day = fixed
+      ? workdayOnOrAfter(fixed > firstIso ? fixed : firstIso)
+      : addWorkDays(firstIso, Number.isInteger(s.offset) ? s.offset : Number.isInteger(s.day) ? s.day : i);
     return { title: s.title, description: s.description, how_to: s.how_to, brief: s.brief, step_no: i + 1, starts_on: day, due_on: day };
   });
 }
@@ -303,7 +312,10 @@ function seasonProject(e, { now = new Date(), today: todayIso, longDate, lane = 
   const preset = sales || (Object.hasOwn(SEASON_PRESETS, key) ? SEASON_PRESETS[key] : null);
   const next = addWorkDays(today, 1);
   if (preset) {
-    const first = preset.first > next ? preset.first : next;
+    /* Fixed-day steps may start today (a shared kickoff made that morning
+       stays on its day); offset steps start the next work day, as before. */
+    const soonest = preset.steps.some((s) => validDate(s.on)) ? workdayOnOrAfter(today) : next;
+    const first = preset.first > soonest ? preset.first : soonest;
     return { title: preset.title, summary: preset.summary, guide: preset.guide || null, key_date: preset.key_date, key_label: preset.key_label,
       auto_ref: `mcal:${key}${sales ? ':sales' : ''}`, steps: dateSteps(preset.steps, first) };
   }

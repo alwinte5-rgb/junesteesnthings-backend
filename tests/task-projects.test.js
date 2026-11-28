@@ -120,6 +120,31 @@ test('Grad Era 2027: a design project and a sales project, their shared steps on
   assert.strictEqual(CAL.ymd(e.orderBy), '2027-06-16', 'the date the steps name is the calendar\'s');
 });
 
+test('Grad Era 2027 made late keeps its fixed days: shared steps stay together, the last call stays before June 16', () => {
+  const e = season('graduation', 2027);
+  const at = (today, lane) => P.seasonProject(e, { today, longDate: CAL.longDate, lane });
+  const shared = (p) => p.steps.filter((x) => /^Together with/.test(x.title)).map((x) => x.starts_on);
+  // Ely's made by the calendar the morning of the kickoff; Myra's made weeks earlier.
+  assert.deepStrictEqual(shared(at('2027-01-04', 'design')), shared(at('2026-12-01', 'sales')));
+  assert.strictEqual(at('2027-01-04', 'design').steps[0].starts_on, '2027-01-04', 'the kickoff stays on its day');
+  // Myra's made late (Feb 15): past steps move to that day, later ones keep theirs.
+  const late = at('2027-02-15', 'sales');
+  const days = late.steps.map((x) => x.starts_on);
+  assert.ok(days.every((d) => d >= '2027-02-15'), 'nothing dated in the past');
+  assert.deepStrictEqual([...days].sort(), days, 'still in order');
+  assert.strictEqual(late.steps.find((x) => /Last call/.test(x.title)).starts_on, '2027-06-07');
+  assert.deepStrictEqual(shared(late).slice(-3), ['2027-02-25', '2027-05-27', '2027-07-07']);
+  // Steps without fixed days (Christmas) still count from the next work day.
+  assert.strictEqual(P.seasonProject(season('christmas', 2026), { today: '2026-10-28', longDate: CAL.longDate }).steps[0].starts_on, '2026-10-29');
+});
+
+test('the calendar makes a season with written steps before generic ones', () => {
+  assert.match(src, /const written = \(e\) => \(Object\.hasOwn\(PROJECTS\.SEASON_PRESETS, `\$\{e\.id\}:\$\{e\.year\}`\) \? 0 : 1\);\n  for \(const e of MKT_CAL\.dueNow\(now\)\.sort\(\(a, b\) => written\(a\) - written\(b\) \|\| a\.ads - b\.ads\)\)/);
+  const due = CAL.dueNow(new Date(Date.UTC(2027, 0, 4, 15))).map((x) => `${x.id}:${x.year}`);
+  assert.ok(due.includes('graduation:2027'), 'graduation is due on Jan 4');
+  assert.ok(due.some((k) => !Object.hasOwn(P.SEASON_PRESETS, k)), 'beside seasons with generic steps');
+});
+
 test('Grad Era 2027 steps keep the shop\'s words: no free shipping, no fee amounts, no fast promises, no numbers from the web', () => {
   const all = [...P.GRAD_2027_DESIGN.steps, ...P.GRAD_2027_SALES.steps].map((x) => JSON.stringify(x)).join(' ') + P.GRAD_2027_DESIGN.guide;
   assert.doesNotMatch(all, /(?<!no )free shipping|same[- ]day (print|turnaround|pickup|delivery|shipping|order)|24 hours|1.2 days|guarantee|Oak Lawn|849-1854|rush[^.]{0,40}\d+ ?%/i);

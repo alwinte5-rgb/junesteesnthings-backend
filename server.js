@@ -39818,7 +39818,11 @@ async function makeAutoTasks(roster, now = new Date()) {
   ]);
   const had = new Set(made0.map((r) => r.auto_ref));
   const finished = new Set(kitsDone.map((r) => r.auto_ref));
-  for (const e of MKT_CAL.dueNow(now).sort((a, b) => a.ads - b.ads)) {
+  /* A season with hand-written steps goes first (Grad Era 2027: its first
+     step is a kickoff shared with the sales helper's project), then the
+     soonest ads date. */
+  const written = (e) => (Object.hasOwn(PROJECTS.SEASON_PRESETS, `${e.id}:${e.year}`) ? 0 : 1);
+  for (const e of MKT_CAL.dueNow(now).sort((a, b) => written(a) - written(b) || a.ads - b.ads)) {
     const ref = `mcal:${e.id}:${e.year}`;
     if (had.has(ref) || (finished.has(ref) && !PROJECTS.SEASON_PRESETS[`${e.id}:${e.year}`])) continue;
     const p = PROJECTS.seasonProject(e, { now, today: shopToday(now), longDate: MKT_CAL.longDate });
