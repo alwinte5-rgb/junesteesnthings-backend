@@ -75,6 +75,13 @@ test('font requests: real names only, generic ones dropped, weights in hundreds'
     assert.deepEqual(FIX.fontQuery({ n }), { names: [n], weight: 400, italic: 0 }, n);
   }
   for (const n of ['a"b', 'a\\b', 'a\u0001b']) assert.equal(FIX.fontQuery({ n }), null, JSON.stringify(n));
+  assert.deepEqual(FIX.fontQuery({ n: '\u{1F393}'.repeat(100) }).names[0].length, 200, '100 emoji are 100 characters');
+  assert.equal(FIX.fontQuery({ n: '\u{1F393}'.repeat(101) }), null);
+  /* Google is never asked for a different font: Pro, Std, MT and PS name their own fonts. */
+  for (const n of ['BebasNeuePro-Regular', 'Bebas Neue Pro', 'HelveticaNeueLTStd-Bd', 'ArialMT', 'MinionPro']) {
+    const fams = FIX.googleFamilies([n]);
+    assert.ok(!fams.some((f) => /^(Bebas Neue|Bebas|Arial|Minion|Helvetica Neue LT)$/i.test(f)), `${n} -> ${fams.join(', ')}`);
+  }
   assert.deepEqual(FIX.googleFamilies(['AlfaSlabOne-Regular']).slice(0, 3), ['AlfaSlabOne Regular', 'AlfaSlabOne', 'Alfa Slab One']);
   assert.ok(FIX.googleFamilies(['Montserrat-Bold']).includes('Montserrat'));
   assert.equal(FIX.googleCssUrl('Alfa Slab One', 400, 0), 'https://fonts.googleapis.com/css2?family=Alfa+Slab+One:ital,wght@0,400');
@@ -278,6 +285,27 @@ test('fonts: the designer\'s site down, or a listed font it cannot send, never s
   assert.equal((await call(gone, 'GET /admin/art-fix/font', { query: { n: 'Lost Script' } })).code, 404, 'and with no Google copy it is missing, not an outage');
 });
 
+test('fonts: a bold text drawn from the regular file is a stand-in, kept seconds, and the real face is used once added', async () => {
+  let t = 1767225600000;
+  let list = [{ name: 'Jimmy Script' }];
+  const asked = [];
+  const s = setup({
+    clock: () => t,
+    studio: async (u) => { asked.push(u); return u.endsWith('/jt-fonts.php') ? new Response(JSON.stringify({ fonts: list })) : new Response(TTF); },
+    fetchImpl: async () => new Response('', { status: 400 }),
+  });
+  const q = { query: { n: 'JimmyScript-Bold|Jimmy Script', w: '700' } };
+  const first = await call(s, 'GET /admin/art-fix/font', q);
+  assert.equal(first.headers['X-Font-Approx'], '1');
+  assert.equal(first.headers['Cache-Control'], 'private, no-store', 'the browser does not keep a stand-in');
+  list = [{ name: 'Jimmy Script' }, { name: 'Jimmy Script Bold' }];
+  t += 6000;
+  const again = await call(s, 'GET /admin/art-fix/font', q);
+  assert.equal(again.headers['X-Font-Approx'], undefined, 'the bold she added is the face sent now');
+  assert.equal(again.headers['X-Font-From'], encodeURIComponent('Jimmy Script Bold'));
+  assert.equal(again.headers['Cache-Control'], 'private, max-age=3600');
+});
+
 test('fonts: a font she has just added on the Fonts page is found when she opens the page again', async () => {
   let t = 1767225600000;
   let list = [{ name: 'Jimmy Script' }];
@@ -381,6 +409,34 @@ test('a refused save names its own reason, and an unknown one is a plain "try ag
   assert.equal(r.code, 302);
   assert.match(decodeURIComponent(r.to), /That did not save\. Try again\./);
   assert.equal(nodb.notes.length, 0);
+});
+
+test('check=1: before anything is uploaded the page learns whether the save would be taken, and nothing is written', async () => {
+  const ask = (s, over = {}) => call(s, 'POST /admin/quote/:code/art/fix/:n', { params: { code: 'ABC123', n: '0' },
+    body: { check: '1', svg_was: SVG.url, replace: '2', replace_was: PNG.url, changes: JSON.stringify([{ from: 'GRAUDATE', to: 'GRADUATE' }]), ...over } });
+  const s = setup({ row: submitted() });
+  const before = JSON.stringify(s.state.row);
+  const ok = await ask(s);
+  assert.equal(ok.code, 200);
+  assert.deepEqual(ok.body, { ok: true });
+  assert.equal(JSON.stringify(s.state.row), before);
+  assert.ok(!s.sql.some(([q]) => /^(UPDATE|BEGIN)/.test(q.trim())), 'no write, no lock');
+  assert.equal(s.notes.length + s.logs.length + s.approvals.length, 0);
+  for (const [over, row, msg] of [
+    [{ svg_was: url('older', 'svg') }, submitted(), /changed while you were fixing/],
+    [{}, { ...submitted(), status: 'approved' }, /changed while you were fixing/],
+    [{ replace: '-1', replace_was: '' }, { ...submitted(), files: [SVG, ...Array(ART.MAX_FILES - 1).fill(BACK)] }, /already has 30 final files/],
+    [{}, null, /cancelled or has no final art/],
+    [{ changes: '[]' }, submitted(), /No words were changed/],
+  ]) {
+    const r = await ask(setup({ row }), over);
+    assert.equal(r.code, 409, JSON.stringify(over));
+    assert.equal(r.body.ok, false);
+    assert.match(r.body.msg, msg);
+  }
+  assert.equal((await ask(setup({ row: submitted() }), { replace: 'x' })).code, 400);
+  const helper = setup({ owner: false, row: submitted() });
+  assert.equal((await ask(helper)).code, 403, 'owner only, like the save');
 });
 
 test('the page posts the choice the save started with, and offers no new file when the job is full', async () => {

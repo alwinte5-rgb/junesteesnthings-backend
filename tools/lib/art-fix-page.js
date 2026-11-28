@@ -53,19 +53,33 @@
      XHTML frame, could load a page if the preview were opened on its own. */
   const XLINK = 'http://www.w3.org/1999/xlink', XMLNS = 'http://www.w3.org/XML/1998/namespace', NSDECL = 'http://www.w3.org/2000/xmlns/';
   const URL_ATTRS = ['src', 'srcdoc', 'action', 'formaction', 'data', 'background', 'lowsrc', 'ping', 'codebase'];
+  /* What would have shown in the art if it stayed: a picture linked to
+     another file (or embedded as anything but png/jpeg/gif/webp), and
+     embedded web content. Scripts, handlers and outside links show nothing. */
+  const SHOWN_DROP = ['foreignObject', 'iframe', 'object', 'embed', 'video', 'canvas'];
+  const PICTURE_REFS = ['image', 'feImage', 'use'];
+  /** Cleans the file in place; returns how many visible things it took out. */
   function clean(root) {
+    let lost = 0;
     const all = [root].concat(Array.prototype.slice.call(root.getElementsByTagName('*')));
     for (const e of all) {
-      if (e !== root && (e.namespaceURI !== SVGNS || DROP.indexOf(e.localName) >= 0)) { if (e.parentNode) e.parentNode.removeChild(e); continue; }
+      if (e !== root && (e.namespaceURI !== SVGNS || DROP.indexOf(e.localName) >= 0)) {
+        if (e.parentNode) { if (SHOWN_DROP.indexOf(e.localName) >= 0) lost++; e.parentNode.removeChild(e); }
+        continue;
+      }
       for (const a of Array.prototype.slice.call(e.attributes)) {
         const n = a.localName.toLowerCase(), ns = a.namespaceURI;
         const nsOk = ns == null || ns === XMLNS || ns === NSDECL || (ns === XLINK && n === 'href');
         const v = String(a.value).replace(/[\s\u0000-\u001f]+/g, '').toLowerCase();
         if (!nsOk || n.indexOf('on') === 0 || URL_ATTRS.indexOf(n) >= 0 || /^(javascript|vbscript):/.test(v)
             || (/^data:/.test(v) && !SAFE_HREF.test(v))
-            || (n === 'href' && !SAFE_HREF.test(String(a.value).trim()))) e.removeAttributeNode(a);
+            || (n === 'href' && !SAFE_HREF.test(String(a.value).trim()))) {
+          if (n === 'href' && v && PICTURE_REFS.indexOf(e.localName) >= 0) lost++;
+          e.removeAttributeNode(a);
+        }
       }
     }
+    return lost;
   }
   function viewBoxOf(root) {
     const v = String(root.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
@@ -88,7 +102,13 @@
     if (xml.getElementsByTagName('parsererror').length || !root || root.localName !== 'svg' || root.namespaceURI !== SVGNS) {
       throw new Error('This file could not be read as an SVG. Export it from Affinity again.');
     }
-    clean(root);
+    /* A picture this page cannot keep would be missing from the print file
+       she approves, so the file is refused rather than saved without it. */
+    const lost = clean(root);
+    if (lost) {
+      throw new Error('This SVG has ' + (lost === 1 ? 'a picture' : lost + ' pictures') + ' linked to other files instead of embedded in it,'
+        + ' so ' + (lost === 1 ? 'it' : 'they') + ' would be missing from your print file. Ask the designer to export the SVG again with the pictures embedded, or send the art back.');
+    }
     st.vb = viewBoxOf(root);
     if (!st.vb) throw new Error('This SVG has no page size. Export it from Affinity again.');
     st.origAttrs = { width: root.getAttribute('width'), height: root.getAttribute('height') };
@@ -141,7 +161,7 @@
     'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'inherit', 'initial', 'unset', 'default'];
   /* The server's rule (art-fix.js FONT_NAME_RE): real names carry
      apostrophes, brackets, + and symbols. */
-  const NAME_OK = /^[^\p{Cc}|<>"\\]{1,100}$/u;
+  const NAME_OK = /^(?!\s)[^\p{Cc}|<>"\\]{1,100}(?<!\s)$/u;
   /* Every non-generic name in a font-family list, usable or not. */
   function families(css) {
     const out = [];
@@ -216,6 +236,12 @@
   }
 
   /* ── 3. Lines ──────────────────────────────────────────────────────────── */
+  /* A line's look, piece by piece: a word in another color, weight or font
+     is its own part, retyped on its own, so no fix redraws it in its
+     neighbour's style. */
+  const LOOK = ['fill', 'fillOpacity', 'stroke', 'strokeWidth', 'strokeOpacity', 'fontFamily', 'fontWeight', 'fontStyle', 'fontSize',
+    'fontVariant', 'fontStretch', 'textDecoration', 'letterSpacing', 'wordSpacing', 'opacity', 'baselineShift', 'paintOrder', 'filter'];
+  const lookOf = (n) => { const cs = st.win.getComputedStyle(n); return LOOK.map((k) => cs[k]).join('|'); };
   const hasLists = (t) => ['x', 'y', 'dx', 'dy', 'rotate'].some((k) => String(t.getAttribute(k) || '').trim().split(/[\s,]+/).length > 1)
     || t.hasAttribute('textLength');
   function textOf(nodes) {
@@ -234,7 +260,7 @@
       const paths = t.getElementsByTagNameNS(SVGNS, 'textPath');
       if (paths.length) {
         const p = paths[0];
-        if (paths.length === 1 && !p.children.length && /\S/.test(p.textContent)) {
+        if (paths.length === 1 && !p.children.length && /\S/.test(p.textContent) && textOf([{ node: p }]).length <= TEXT_MAX) {
           st.lines.push({ t, path: p, text: textOf([{ node: p }]), anchor: null });
         } else if (/\S/.test(t.textContent)) st.skipped.push(textOf([{ node: t }]));
         continue;
@@ -250,23 +276,34 @@
       if (!ok) { if (/\S/.test(t.textContent)) st.skipped.push(textOf([{ node: t }])); continue; }
       let cur = null;
       const first = st.lines.length;
-      const done = () => { if (cur && /\S/.test(textOf(cur.nodes))) { cur.text = textOf(cur.nodes); st.lines.push(cur); } };
+      const done = () => {
+        if (!cur || !/\S/.test(textOf(cur.nodes))) return;
+        cur.text = textOf(cur.nodes);
+        /* Longer than a box takes: offered as it is, never cut short. */
+        if (cur.text.length > TEXT_MAX) st.skipped.push(cur.text.slice(0, 60) + '…');
+        else st.lines.push(cur);
+      };
       for (const p of parts) {
         const count = p.gap ? 0 : p.node.getNumberOfChars();
         if (!count) { if (cur) cur.pending.push(p); continue; }
         const a = p.node.getStartPositionOfChar(0), b = p.node.getEndPositionOfChar(count - 1);
         p.x = a.x; p.y = a.y;
         const size = parseFloat(st.win.getComputedStyle(p.node).fontSize) || 10;
-        if (cur && Math.abs(a.y - cur.y) <= Math.max(0.5, size * 0.1)) {
+        const look = lookOf(p.node);
+        const sameLine = cur && Math.abs(a.y - cur.y) <= Math.max(0.5, size * 0.1);
+        if (sameLine && look === cur.look) {
           cur.nodes = cur.nodes.concat(cur.pending, [p]);
           cur.pending = [];
           cur.x0 = Math.min(cur.x0, a.x, b.x);
           cur.x1 = Math.max(cur.x1, a.x, b.x);
         } else {
+          const prev = sameLine ? cur : null;
           done();
           const anchor = st.win.getComputedStyle(p.node).textAnchor;
-          cur = { t, nodes: [p], pending: [], y: a.y, x0: Math.min(a.x, b.x), x1: Math.max(a.x, b.x),
+          cur = { t, nodes: [p], pending: [], y: a.y, x0: Math.min(a.x, b.x), x1: Math.max(a.x, b.x), look,
             anchor: anchor === 'end' ? 'right' : 'center' };
+          /* A part of a line in its own style: both parts say so. */
+          if (prev) { prev.part = true; cur.part = true; }
         }
       }
       done();
@@ -292,33 +329,42 @@
     node.setAttribute('style', parts.join(';'));
     node.removeAttribute(prop);
   }
-  /* A <text> carrying a list of letter positions would place the new letters
-     by their number in that list. Before its first edit, every piece of it
-     gets its own start, and the list is cut to its first value. Put back once
-     no line in it is edited. */
+  /* Before the first edit in a <text>, every piece of it with no start of
+     its own gets the start it was measured at: such a piece begins where the
+     one before it ended, and a retyped line ends somewhere else. Its dx/dy
+     are already in that start, so they go (a list keeps its rest, from 0).
+     A <text> carrying a list of letter positions would also place the new
+     letters by their number in that list, so the list is cut to its first
+     value. All of it is put back once no line in it is edited. */
+  function pin(n, axis, v, saved) {
+    const d = 'd' + axis;
+    saved.push([n, axis, n.getAttribute(axis), d, n.getAttribute(d)]);
+    n.setAttribute(axis, num(v));
+    const parts = String(n.getAttribute(d) || '').trim().split(/[\s,]+/).filter(Boolean);
+    if (parts.length > 1) { parts[0] = '0'; n.setAttribute(d, parts.join(' ')); } else n.removeAttribute(d);
+  }
   function looseText(t) {
     if (t.__jt) return;
-    const many = hasLists(t);
-    t.__jt = { edits: 0, attrs: null, added: [] };
-    if (!many) return;
-    t.__jt.attrs = {};
-    for (const k of ['x', 'y', 'dx', 'dy', 'rotate', 'textLength', 'lengthAdjust']) t.__jt.attrs[k] = t.getAttribute(k);
+    t.__jt = { edits: 0, attrs: null, saved: [] };
     for (const L of st.lines) {
       if (L.t !== t || L.path) continue;
       for (const p of L.nodes) {
-        if (p.gap || p.x == null || p.node.hasAttribute('x')) continue;
-        p.node.setAttribute('x', num(p.x));
-        p.node.setAttribute('y', num(p.y));
-        t.__jt.added.push(p.node);
+        if (p.gap || p.x == null) continue;
+        if (!p.node.hasAttribute('x')) pin(p.node, 'x', p.x, t.__jt.saved);
+        if (!p.node.hasAttribute('y')) pin(p.node, 'y', p.y, t.__jt.saved);
       }
     }
+    if (!hasLists(t)) return;
+    t.__jt.attrs = {};
+    for (const k of ['x', 'y', 'dx', 'dy', 'rotate', 'textLength', 'lengthAdjust']) t.__jt.attrs[k] = t.getAttribute(k);
     for (const k of ['x', 'y']) { const v = t.getAttribute(k); if (v) t.setAttribute(k, v.trim().split(/[\s,]+/)[0]); }
     for (const k of ['dx', 'dy', 'rotate', 'textLength', 'lengthAdjust']) t.removeAttribute(k);
   }
   function putBackText(t) {
-    if (!t.__jt || t.__jt.edits || !t.__jt.attrs) return;
-    for (const k of Object.keys(t.__jt.attrs)) { if (t.__jt.attrs[k] == null) t.removeAttribute(k); else t.setAttribute(k, t.__jt.attrs[k]); }
-    for (const n of t.__jt.added) { n.removeAttribute('x'); n.removeAttribute('y'); }
+    if (!t.__jt || t.__jt.edits) return;
+    const back = (n, k, v) => { if (v == null) n.removeAttribute(k); else n.setAttribute(k, v); };
+    if (t.__jt.attrs) for (const k of Object.keys(t.__jt.attrs)) back(t, k, t.__jt.attrs[k]);
+    for (const [n, axis, was, d, dWas] of t.__jt.saved.reverse()) { back(n, axis, was); back(n, d, dWas); }
     t.__jt = null;
   }
 
@@ -387,7 +433,8 @@
     }
     st.lines.forEach((L, i) => {
       const row = make('div', { class: 'af-line' });
-      row.appendChild(make('div', { class: 'af-was' }, 'Line ' + (i + 1) + (L.path ? ' (on a curve)' : '')));
+      row.appendChild(make('div', { class: 'af-was' }, 'Line ' + (i + 1) + (L.path ? ' (on a curve)' : '')
+        + (L.part ? ' (part of a line, in its own style)' : '')));
       const input = make('input', { type: 'text', maxlength: String(TEXT_MAX), 'aria-label': 'Line ' + (i + 1) });
       input.value = L.text;
       row.appendChild(input);
@@ -504,11 +551,12 @@
     ui.size.textContent = 'Working out the size…';
     const img = new Image();
     img.onload = () => {
+      if (picture() !== pic) return;
       const same = Math.abs(img.naturalWidth / img.naturalHeight - vw / vh) / (vw / vh) < 0.01;
       if (same) fit(img.naturalWidth, img.naturalHeight, 'the same as ' + pic.name, pic.dpi > 0 ? pic.dpi : null);
       else fit(vw, vh, pic.name + ' is a different shape, so the size of the SVG page');
     };
-    img.onerror = () => fit(vw, vh, 'the size of the SVG page');
+    img.onerror = () => { if (picture() === pic) fit(vw, vh, 'the size of the SVG page'); };
     img.src = pic.url;
   }
 
@@ -537,12 +585,36 @@
       return new Blob(parts, { type: 'image/png' });
     });
   }
+  /* Some browsers say a picture has loaded before the fonts inside it are
+     drawn. It is drawn small until two drawings a moment apart match, so
+     the print file is made only once its words are in their own fonts. */
+  function settled(img, w, h) {
+    const k = Math.min(1, 480 / Math.max(w, h));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));
+    const ctx = c.getContext('2d');
+    if (!ctx) return Promise.resolve();
+    const look = () => { ctx.clearRect(0, 0, c.width, c.height); ctx.drawImage(img, 0, 0, c.width, c.height); return ctx.getImageData(0, 0, c.width, c.height).data; };
+    const alike = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false; return true; };
+    return new Promise((resolve, reject) => {
+      let last, tries = 0;
+      const step = () => {
+        let now;
+        try { now = look(); } catch (e) { return resolve(); }
+        if (last && alike(last, now)) return resolve();
+        last = now;
+        if (++tries >= 12) return reject(new Error('fonts'));
+        setTimeout(() => requestAnimationFrame(step), 150);
+      };
+      step();
+    });
+  }
   function printFile(w, h) {
     return new Promise((resolve, reject) => {
       const url = svgUrl(w, h);
       const img = new Image();
       img.onload = () => {
-        (img.decode ? img.decode().catch(() => {}) : Promise.resolve()).then(() => {
+        (img.decode ? img.decode().catch(() => {}) : Promise.resolve()).then(() => settled(img, w, h)).then(() => {
           try {
             const c = document.createElement('canvas');
             c.width = w; c.height = h;
@@ -551,7 +623,7 @@
             ctx.drawImage(img, 0, 0, w, h);
             c.toBlob((b) => { URL.revokeObjectURL(url); b ? resolve(b) : reject(new Error('too-big')); }, 'image/png');
           } catch (e) { URL.revokeObjectURL(url); reject(e); }
-        });
+        }, (e) => { URL.revokeObjectURL(url); reject(e); });
       };
       img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('draw')); };
       img.src = url;
@@ -575,11 +647,28 @@
   }
   const baseName = (s) => String(s || 'art').replace(/\.[A-Za-z0-9]{2,5}$/, '').replace(/\s*\((fixed|edited)\)$/i, '').trim().slice(0, 100) || 'art';
   const CHANGES_MAX = 60;
+  /* A save's progress, and why it stopped, sit next to the buttons, where she
+     is looking (the line at the top may be off the screen). */
+  function near(msg, bad) {
+    ui.saving.textContent = msg;
+    ui.saving.style.color = bad ? '#b71c1c' : '';
+    ui.saving.style.fontWeight = bad ? '600' : '';
+  }
+  /* Before anything is uploaded: would the server take this save now? */
+  function preCheck(fields) {
+    const body = new URLSearchParams(Object.assign({ check: '1' }, fields));
+    return fetch(ui.form.action, { method: 'POST', credentials: 'same-origin', cache: 'no-store',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }, body: body.toString() })
+      .then((r) => r.json().catch(() => null).then((j) => {
+        if (r.ok && j && j.ok) return;
+        throw new Error(j && j.msg ? j.msg : 'That did not save. Try again.');
+      }), () => { throw new Error('The server could not be reached, so nothing was saved. Try again.'); });
+  }
   function save(approve) {
     const list = changes();
     if (st.busy || !list.length || !st.size) return;
     if (list.length > CHANGES_MAX) {
-      fail('More than ' + CHANGES_MAX + ' lines are changed. Undo some, save, then open the page again for the rest.');
+      near('More than ' + CHANGES_MAX + ' lines are changed. Undo some, save, then open the page again for the rest.', true);
       return;
     }
     /* Everything the save is made from is fixed here: the menu is locked
@@ -589,15 +678,20 @@
     const size = { w: st.size.w, h: st.size.h }, dpi = st.dpi;
     st.busy = true;
     canSave();
-    ui.saving.textContent = 'Making the print file…';
+    near('Checking…');
     const pngName = baseName(pic ? pic.name : cfg.svgName) + ' (fixed).png';
     const svgName = baseName(cfg.svgName) + ' (fixed).svg';
     const f = ui.form;
-    printFile(size.w, size.h)
-      .catch((e) => {
-        throw new Error(e && e.message === 'too-big'
-          ? 'This browser could not make a picture that big. Open this page in Chrome and try again.'
-          : 'The print file could not be made. Try again; if it keeps failing, send the art back to the designer.');
+    preCheck({ svg_was: f.elements.svg_was.value, replace, replace_was: pic ? pic.url : '', changes: JSON.stringify(list) })
+      .then(() => {
+        near('Making the print file…');
+        return printFile(size.w, size.h).catch((e) => {
+          throw new Error(e && e.message === 'too-big'
+            ? 'This browser could not make a picture that big. Open this page in Chrome and try again.'
+            : e && e.message === 'fonts'
+              ? 'The fonts had not finished drawing, so the print file was not made. Try again; if it keeps happening, use Chrome.'
+              : 'The print file could not be made. Try again; if it keeps failing, send the art back to the designer.');
+        });
       })
       .then((png) => withDpi(png, dpi))
       .then((png) => {
@@ -607,11 +701,11 @@
         const tooBig = (b, what) => 'The ' + what + ' is ' + (b.size / 1048576).toFixed(1) + ' MB, more than the 10 MB our file storage takes. Nothing was saved.';
         if (png.size > cfg.maxBytes) throw new Error(tooBig(png, 'print file'));
         if (svg.size > cfg.maxBytes) throw new Error(tooBig(svg, 'fixed SVG') + ' Ask the designer for a smaller export.');
-        ui.saving.textContent = 'Uploading…';
+        near('Uploading…');
         return upload(png, pngName).then((pngUrl) => upload(svg, svgName).then((svgUrl) => ({ pngUrl, svgUrl })));
       })
       .then((r) => {
-        ui.saving.textContent = 'Saving…';
+        near('Saving…');
         f.elements.png_url.value = r.pngUrl;
         f.elements.png_name.value = pngName;
         f.elements.svg_url.value = r.svgUrl;
@@ -624,8 +718,7 @@
       })
       .catch((e) => {
         st.busy = false;
-        ui.saving.textContent = '';
-        fail(e && e.message ? e.message : 'That did not save. Try again.');
+        near(e && e.message ? e.message : 'That did not save. Try again.', true);
         canSave();
       });
   }

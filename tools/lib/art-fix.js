@@ -132,10 +132,15 @@ function applyFix(files, { n, replace, svg, png }) {
    "IMPOS+30"); a name is only ever an encoded query value or a CSS string, so
    a stricter pattern loses those fonts and protects nothing. The designer
    applies the same rule (jt-fonts-lib.php jt_fonts_name_ok), and so does the
-   page (art-fix-page.js NAME_OK). */
-const FONT_NAME_RE = /^[^\p{Cc}|<>"\\]{1,100}$/u;
+   page (art-fix-page.js NAME_OK). No space at either end: the designer's
+   database ignores trailing spaces when it compares names. */
+const FONT_NAME_RE = /^(?!\s)[^\p{Cc}|<>"\\]{1,100}(?<!\s)$/u;
 const flat = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 const stripFace = (s) => s.replace(/[-_ ]?(Regular|Roman|Book|Normal|MT|PS|Std|Pro)$/i, '').trim();
+/* For Google only the regular-face words go: 'Bebas Neue Pro' is not the
+   free 'Bebas Neue', and asking for the wrong one would draw it with no
+   warning. (The designer's own uploads may still match without them.) */
+const stripRegular = (s) => s.replace(/[-_ ]?(Regular|Roman|Book|Normal)$/i, '').trim();
 const stripWeight = (s) => s.replace(/[-_ ]?(Thin|Hairline|ExtraLight|UltraLight|Light|Medium|SemiBold|DemiBold|Bold|ExtraBold|UltraBold|Black|Heavy)?(Italic|Oblique)?$/i, '').trim();
 const camelSplit = (s) => s.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2');
 
@@ -177,7 +182,7 @@ function customMatch(names, list) {
 function googleFamilies(names) {
   const out = [];
   for (const n of names) {
-    for (const v of [n, stripWeight(stripFace(n)), camelSplit(stripWeight(stripFace(n)))]) {
+    for (const v of [n, stripWeight(stripRegular(n)), camelSplit(stripWeight(stripRegular(n)))]) {
       const s = v.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
       if (s && /^[\p{L}\p{N} ]+$/u.test(s) && !out.includes(s)) out.push(s);
     }
@@ -306,9 +311,11 @@ function registerArtFix(app, d) {
   }
 
   /* ── Fonts, cached: the designer's list for 10 minutes, files for 6 hours ──
-     A font the list does not name re-reads a list over 5 seconds old, and a
-     miss is kept only 5 seconds, so a font she has just added on the Fonts
-     page is found when she opens the page again, as the page tells her to. */
+     A font the list does not name, or names only in its regular style for a
+     bold or italic text, re-reads a list over 5 seconds old; a miss and an
+     approximate answer are kept only 5 seconds (and never by the browser).
+     So a font she has just added on the Fonts page is used when she opens
+     the page again, as the page tells her to. */
   let custom = { at: 0, names: null };
   let customLoading = null;
   const fontCache = new Map();
@@ -354,10 +361,15 @@ function registerArtFix(app, d) {
   async function resolveFont(fq) {
     const key = `${fq.names.join('|')}|${fq.weight}|${fq.italic}`;
     const hit = fontCache.get(key);
-    if (hit && now() - hit.at < (hit.missing ? MISS_TTL : FONT_TTL)) return hit;
+    if (hit && now() - hit.at < (hit.missing || hit.approx ? MISS_TTL : FONT_TTL)) return hit;
+    const regular = fq.weight === 400 && !fq.italic;
+    /* The upload is that exact face: the text is regular, or the upload is
+       named after the face ('Montserrat Bold' for 'Montserrat-Bold'). */
+    const exactFace = (o) => !!o && (regular
+      || (flat(fq.names[0]) === flat(o) && flat(stripWeight(stripFace(fq.names[0]))) !== flat(fq.names[0])));
     let list = await customNames(false);
     let own = list ? customMatch(fq.names, list) : null;
-    if (!own && list) {
+    if (list && !exactFace(own)) {
       list = await customNames(true);
       own = list ? customMatch(fq.names, list) : null;
     }
@@ -381,8 +393,7 @@ function registerArtFix(app, d) {
        ('Montserrat Bold' for 'Montserrat-Bold'). A bold or italic text that
        only matched the family tries Google for the real face first; failing
        that, the regular file is sent marked approximate, and the page says so. */
-    const named = flat(fq.names[0]) === flat(own || '') && flat(stripWeight(stripFace(fq.names[0]))) !== flat(fq.names[0]);
-    if (own && ((fq.weight === 400 && !fq.italic) || named)) {
+    if (exactFace(own)) {
       const v = await fromDesigner(false);
       if (v) return v;
     }
@@ -431,7 +442,9 @@ function registerArtFix(app, d) {
       const f = await resolveFont(fq);
       if (f.missing) return res.status(404).json({ missing: true });
       res.set('Content-Type', f.mime);
-      res.set('Cache-Control', 'private, max-age=3600');
+      /* A stand-in is never kept by the browser: once the real face is on
+         the Fonts page, the next open must ask again. */
+      res.set('Cache-Control', f.approx ? 'private, no-store' : 'private, max-age=3600');
       res.set('X-Content-Type-Options', 'nosniff');
       res.set('X-Font-From', encodeURIComponent(f.from));
       if (f.approx) res.set('X-Font-Approx', '1');
@@ -555,6 +568,30 @@ function registerArtFix(app, d) {
     }
   });
 
+  /* Why nothing in `changes` can be saved, for her. */
+  const noChangesMsg = (raw) => {
+    const why = whyNoChanges(raw);
+    return why === 'none' ? 'No words were changed, so nothing was saved.'
+      : why === 'too-many' ? `More than ${CHANGES_MAX} lines were changed at once, so nothing was saved. Fix up to ${CHANGES_MAX}, save, then open it again for the rest.`
+        : 'That did not save. Try again.';
+  };
+  /* Why the art row no longer takes this fix, or null. The art must still be
+     the one she fixed: waiting for her, the same SVG, and the same picture to
+     replace. A resubmit or an approval in another tab means her fix is of
+     files no longer there. Each refusal says its own reason. */
+  function refusalFor(a, { n, replace, svgWas, replaceWas }, cloud) {
+    const files = a && Array.isArray(a.files) ? a.files : [];
+    if (!a) return 'This job is cancelled or has no final art now, so nothing was saved.';
+    if (a.status !== 'submitted' || !isSvgFile(files[n], cloud, ART) || files[n].url !== svgWas
+        || (replace >= 0 && !(isPictureFile(files[replace], cloud, ART) && files[replace].url === replaceWas))) {
+      return 'The final art changed while you were fixing it, so nothing was saved. Open it again.';
+    }
+    if (replace < 0 && files.length >= ART.MAX_FILES) {
+      return `The job already has ${ART.MAX_FILES} final files, the most it can hold, so nothing was saved. Choose a picture for your print file to replace.`;
+    }
+    return null;
+  }
+
   app.post('/admin/quote/:code/art/fix/:n', requireAdmin, async (req, res) => {
     if (!ownerOnly(req, res)) return;
     const code = codeOf(req), n = parseIndex(req.params.n);
@@ -564,16 +601,31 @@ function registerArtFix(app, d) {
     const pngUrl = String(b.png_url || ''), svgUrl = String(b.svg_url || '');
     const replace = String(b.replace) === '-1' ? -1 : parseIndex(b.replace);
     const changes = cleanChanges(b.changes);
+    const was = { n, replace, svgWas: String(b.svg_was || ''), replaceWas: String(b.replace_was || '') };
+    /* check=1: the page asks before it uploads anything whether this save
+       would be taken, so a refused save never leaves files stored for
+       nothing. Nothing is written; the save itself checks again. */
+    if (String(b.check || '') === '1') {
+      const no = (status, msg) => res.status(status).json({ ok: false, msg });
+      if (n == null || replace == null) return no(400, 'That did not save. Try again.');
+      if (!changes) return no(409, noChangesMsg(b.changes));
+      try {
+        const { rows: [a] } = await pool.query(
+          `SELECT a.status, a.files FROM art_requests a JOIN quotes q ON q.code = a.quote_code
+            WHERE a.quote_code = $1 AND q.cancelled_at IS NULL`, [code]);
+        const msg = refusalFor(a, was, cloud);
+        res.set('Cache-Control', 'no-store');
+        return msg ? no(409, msg) : res.json({ ok: true });
+      } catch (err) {
+        console.error(`art fix check ${code}/${n} failed:`, err.message);
+        return no(502, 'That did not save. Try again.');
+      }
+    }
     if (n == null || replace == null || !ART.artUrlOk(pngUrl, cloud) || extOf(pngUrl) !== 'png'
         || !ART.artUrlOk(svgUrl, cloud) || extOf(svgUrl) !== 'svg') {
       return res.redirect(back(code, false, 'The fixed files did not upload, so nothing was saved. Fix the words again.'));
     }
-    if (!changes) {
-      const why = whyNoChanges(b.changes);
-      return res.redirect(back(code, false, why === 'none' ? 'No words were changed, so nothing was saved.'
-        : why === 'too-many' ? `More than ${CHANGES_MAX} lines were changed at once, so nothing was saved. Fix up to ${CHANGES_MAX}, save, then open it again for the rest.`
-          : 'That did not save. Try again.'));
-    }
+    if (!changes) return res.redirect(back(code, false, noChangesMsg(b.changes)));
     const approveToo = String(b.approve || '') === '1';
     const by = null;
     const at = new Date(now()).toISOString();
@@ -588,17 +640,7 @@ function registerArtFix(app, d) {
         `SELECT a.status, a.files, a.events, a.assigned_to FROM art_requests a JOIN quotes q ON q.code = a.quote_code
           WHERE a.quote_code = $1 AND q.cancelled_at IS NULL FOR UPDATE OF a`, [code]);
       const files = a && Array.isArray(a.files) ? a.files : [];
-      /* The art must still be the one she fixed: waiting for her, the same
-         SVG, and the same picture to replace. A resubmit or an approval in
-         another tab means her fix is of files no longer there. Each refusal
-         says its own reason. */
-      const refuse = !a ? 'This job is cancelled or has no final art now, so nothing was saved.'
-        : (a.status !== 'submitted' || !isSvgFile(files[n], cloud, ART) || files[n].url !== String(b.svg_was || '')
-          || (replace >= 0 && !(isPictureFile(files[replace], cloud, ART) && files[replace].url === String(b.replace_was || ''))))
-          ? 'The final art changed while you were fixing it, so nothing was saved. Open it again.'
-          : replace < 0 && files.length >= ART.MAX_FILES
-            ? `The job already has ${ART.MAX_FILES} final files, the most it can hold, so nothing was saved. Choose a picture for your print file to replace.`
-            : null;
+      const refuse = refusalFor(a, was, cloud);
       if (refuse) {
         await client.query('ROLLBACK');
         return res.redirect(back(code, false, refuse));
