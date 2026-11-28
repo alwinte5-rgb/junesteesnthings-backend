@@ -17,6 +17,10 @@
 
 const G = require('./gooten');
 const GD = require('./gooten-designer');
+const P = require('./gooten-prices');
+
+/* Sizes priced per "Work out firm prices" press: each costs 14 Gooten calls. */
+const PRICE_MAX = 40;
 
 /* draft    prepared and priced, not sent
  * sending  claimed by a click; still here after 10 minutes is 'unknown'
@@ -100,6 +104,7 @@ async function ensureTables(pool) {
   /* One order being prepared or sent per job at a time. */
   await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS gooten_orders_one_open ON gooten_orders (quote_code)
     WHERE status IN ('draft', 'sending', 'unknown')`);
+  await P.ensureTable(pool);
 }
 
 /** Why a job cannot go to Gooten, or ''. Refunded and cancelled jobs never. */
@@ -572,12 +577,17 @@ function registerGooten(app, d) {
         const p = list.find((x) => x.id === pid);
         if (!G.configured(env)) return res.send(adminPage('Gooten', `${head}<div class="warn">Gooten is not set up: the server needs GOOTEN_RECIPE_ID and GOOTEN_PARTNER_BILLING_KEY.</div>`, 'gooten'));
         const all = G.variantRows(await api().variants(pid)).filter((v) => hit(`${v.sku} ${v.options}`));
+        /* The price card must never take the product page down with it. */
+        const firm = await pricesCard(pid, req.query).catch((e) => {
+          console.error('gooten prices card:', e.message);
+          return '<div class="card" id="prices"><div class="warn">The firm prices could not be loaded. Reload the page to try again.</div></div>';
+        });
         return res.send(adminPage('Gooten', `${head}<p><a href="/admin/gooten">All products</a></p>${search}
           <div class="card"><h2 class="card-title">${esc(p ? p.name : `Product ${pid}`)}</h2>
           ${mayUse('POST', '/admin/gooten/designer') ? `<form method="post" action="/admin/gooten/designer" class="row" style="gap:8px;margin-bottom:8px" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Adding… (up to a minute)'"><input type="hidden" name="product" value="${pid}"><button type="submit">Add blank to the designer</button><span class="muted">Hidden from the shop; opens by its link to view and design on. Re-adding refreshes it.</span></form>` : ''}
           <p class="muted">${all.length} option${all.length === 1 ? '' : 's'}${all.length > 200 ? ', first 200 shown: search to narrow it' : ''} (<a href="/admin/gooten?product=${pid}&amp;format=json">all as data</a>). Cost is Gooten’s price to the shop, before shipping (from ${esc(p ? p.ship : '—')}).</p>
           <div style="overflow-x:auto"><table style="width:100%"><thead><tr><th align="left">SKU</th><th align="left">Options</th><th align="left">Cost</th><th align="left">Artwork sides</th><th align="left">Template</th></tr></thead><tbody>${
-            all.slice(0, 200).map((v) => `<tr><td style="padding:6px"><code>${esc(v.sku)}</code></td><td style="padding:6px">${esc(v.options)}</td><td style="padding:6px">${v.cost != null ? money(v.cost) : 'not given'}</td><td style="padding:6px">${v.images || ''}</td><td style="padding:6px">${G.SKU_RE.test(v.sku) ? `<a href="/admin/gooten?sku=${encodeURIComponent(v.sku)}">View</a>` : ''}</td></tr>`).join('')}</tbody></table></div></div>`, 'gooten'));
+            all.slice(0, 200).map((v) => `<tr><td style="padding:6px"><code>${esc(v.sku)}</code></td><td style="padding:6px">${esc(v.options)}</td><td style="padding:6px">${v.cost != null ? money(v.cost) : 'not given'}</td><td style="padding:6px">${v.images || ''}</td><td style="padding:6px">${G.SKU_RE.test(v.sku) ? `<a href="/admin/gooten?sku=${encodeURIComponent(v.sku)}">View</a>` : ''}</td></tr>`).join('')}</tbody></table></div></div>${firm}`, 'gooten'));
       }
       const shown = list.filter((p) => hit(`${p.name} ${p.groups.join(' ')}`));
       return res.send(adminPage('Gooten', `${head}${search}<div class="card"><p class="muted">${shown.length} products. Open one for its SKUs and exact costs.</p>
@@ -587,6 +597,142 @@ function registerGooten(app, d) {
       console.error('gooten page:', e.message);
       if (asJson) return res.status(500).json({ error: e instanceof G.GootenError ? e.message : 'Gooten could not be loaded.' });
       return res.status(500).send(adminPage('Gooten', `${head}<div class="warn">${e instanceof G.GootenError ? esc(e.message) : 'Gooten’s catalog could not be loaded.'} Try again in a minute.</div>`, 'gooten'));
+    }
+  });
+
+  /* ── Firm prices a customer pays (gooten-prices.js) ──────────────────
+     Owner, 2026-11-28: 2 x item + the dearest lower-48 standard shipping at
+     cost; faster shipping adds its own difference at cost. Working them out
+     asks Gooten 14 prices per size, so it runs after the page answers; the
+     owner approves each size, and nothing here puts a product on sale. */
+
+  const pricing = new Map();   // product id -> { at, done, total, priced, more, failed, notes }
+  const productOf = (v) => (/^\d{1,9}$/.test(String(v || '')) ? Number(v) : null);
+  const pricesBack = (res, pid, ok, msg) => back(res, `/admin/gooten?product=${pid}#prices`, ok ? 'prices_ok' : 'prices_err', msg);
+  const priceText = (v) => (/^\d{1,6}(\.\d{1,2})?$/.test(String(v)) ? String(v) : null);
+
+  async function workOutPrices(pid, state) {
+    const list = await productsWithin(4000);
+    const p = (list || []).find((x) => x.id === pid);
+    const g = api();
+    const { total, picked } = GD.pickSkus(G.variantRows(await g.variants(pid)), PRICE_MAX);
+    Object.assign(state, { total: picked.length, more: total > picked.length });
+    /* One price per size, so it is worked out from that size's dearest colour. */
+    const picks = picked.map((grp) => ({ grp, pick: P.dearestSku(grp) }));
+    for (const { grp, pick } of picks) {
+      try {
+        const q = await P.quoteSku(g, pick.sku);
+        const f = P.firmPrice(q);
+        if (!f) throw new G.GootenError('Gooten’s figures could not make a safe price.', 'refused');
+        await pool.query(
+          `INSERT INTO gooten_prices (sku, product_id, product_name, label, item_cost, ship_std, ship_fast, price, fast_adds, dearest, checked_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
+           ON CONFLICT (sku) DO UPDATE SET product_id = EXCLUDED.product_id, product_name = EXCLUDED.product_name, label = EXCLUDED.label,
+             item_cost = EXCLUDED.item_cost, ship_std = EXCLUDED.ship_std, ship_fast = EXCLUDED.ship_fast, price = EXCLUDED.price,
+             fast_adds = EXCLUDED.fast_adds, dearest = EXCLUDED.dearest, checked_at = NOW()`,
+          [pick.sku, pid, p ? p.name : `Gooten product ${pid}`, grp.label, q.item, q.std, q.fast, f.price, f.fastAdds, q.dearest]);
+        state.priced++;
+        if (q.itemVaries) state.notes.push(`${grp.label}: Gooten’s item cost was not the same for every address, so the highest was used.`);
+        if (pick.varies) state.notes.push(`${grp.label}: the colors cost Gooten different amounts, so the price is worked out from the dearest (${pick.sku}).`);
+        if (pick.unknown) state.notes.push(`${grp.label}: Gooten lists no cost for some colors, so this price may not cover them. Check them on the table above before approving.`);
+      } catch (e) {
+        if (!(e instanceof G.GootenError)) console.error(`gooten prices ${pid} ${pick.sku}:`, e.message);
+        state.failed.push(`${grp.label} (${pick.sku}): ${e instanceof G.GootenError ? e.message : 'could not be priced'}`);
+      }
+    }
+    /* A size now priced from another colour, or gone from Gooten, must not
+       leave its old row (and approval) behind as a second price for it. An
+       empty answer from Gooten removes nothing. */
+    if (picks.length) {
+      const { rowCount } = await pool.query('DELETE FROM gooten_prices WHERE product_id = $1 AND NOT (sku = ANY($2::text[]))',
+        [pid, picks.map((x) => x.pick.sku)]);
+      if (rowCount) state.notes.push(`${rowCount} older price${rowCount === 1 ? '' : 's'} for SKUs this product no longer uses ${rowCount === 1 ? 'was' : 'were'} removed.`);
+    }
+  }
+
+  async function pricesCard(pid, query = {}) {
+    if (!mayUse('POST', '/admin/gooten/prices')) return '';
+    const { rows } = await pool.query('SELECT * FROM gooten_prices WHERE product_id = $1 ORDER BY label, sku', [pid]);
+    const st = pricing.get(pid);
+    const busy = st && !st.done;
+    const said = query.prices_ok ? `<div class="ok">${esc(String(query.prices_ok).slice(0, 300))}</div>`
+      : query.prices_err ? `<div class="warn">${esc(String(query.prices_err).slice(0, 300))}</div>` : '';
+    const run = st && st.done ? `${st.failed.length ? `<div class="warn">Not priced:<ul>${st.failed.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+      ${st.notes.map((x) => `<div class="muted">${esc(x)}</div>`).join('')}
+      ${st.more ? `<div class="muted">Only the first ${st.total} sizes were priced.</div>` : ''}` : '';
+    const approve = (r, label) => `<form method="post" action="/admin/gooten/prices/approve" style="display:inline"
+        onsubmit="this.querySelector('button').disabled=true"><input type="hidden" name="product" value="${pid}">
+        <input type="hidden" name="sku" value="${esc(r.sku)}"><input type="hidden" name="price" value="${esc(String(r.price))}">
+        <input type="hidden" name="fast" value="${r.fast_adds == null ? '' : esc(String(r.fast_adds))}">
+        ${label === 'Withdraw' ? '<input type="hidden" name="withdraw" value="1">' : ''}
+        <button type="submit"${label === 'Withdraw' ? ' class="btn-ghost"' : ''}>${label}</button></form>`;
+    const m = (v) => money(Number(v));   // NUMERIC columns arrive as text
+    const line = (r) => {
+      const s = P.standing(r);
+      const status = s === 'ok'
+        ? `<b>Approved ${m(r.approved_price)}</b>${r.approved_fast != null ? ` <span class="muted">(faster +${m(r.approved_fast)})</span>` : ''} ${approve(r, 'Withdraw')}`
+        : s === 'risen'
+          ? `<div class="warn">Gooten now costs more. Approved ${m(r.approved_price)}${r.approved_fast != null ? ` (faster +${m(r.approved_fast)})` : ''}; it needs ${m(r.price)}.</div>${approve(r, 'Approve the new price')}`
+          : `<span class="muted">Not approved</span> ${approve(r, 'Approve')}`;
+      return `<tr><td style="padding:6px">${esc(r.label)}<div class="muted" style="font-size:12px"><code>${esc(r.sku)}</code></div></td>
+        <td style="padding:6px;white-space:nowrap">2 × ${m(r.item_cost)} + ${m(r.ship_std)} = <b>${m(r.price)}</b>
+          <div class="muted" style="font-size:12px">shipping to ${esc(r.dearest || 'the dearest address')}</div></td>
+        <td style="padding:6px;white-space:nowrap">${r.fast_adds == null ? '<span class="muted">none</span>' : `+${m(r.fast_adds)}<div class="muted" style="font-size:12px">${m(r.ship_fast)} − ${m(r.ship_std)}</div>`}</td>
+        <td style="padding:6px">${status}</td></tr>`;
+    };
+    const checked = rows.length ? rows.reduce((a, r) => (new Date(r.checked_at) < a ? new Date(r.checked_at) : a), new Date()) : null;
+    return `<div class="card" id="prices"><h2 class="card-title">Firm prices for customers</h2>${said}
+      <p class="muted">Price = 2 × Gooten’s item cost + Gooten’s standard shipping at cost, to the dearest of ${P.PROBES.length} addresses across the lower 48.
+        Faster shipping adds Gooten’s difference, at cost. Gooten products ship to the lower 48 only. Approving a price does not put anything on sale yet.</p>
+      ${busy ? `<div class="muted">Working out ${st.total ? `${st.priced} of ${st.total} sizes` : 'the sizes'}… reload in a minute.</div>`
+        : `<form method="post" action="/admin/gooten/prices" style="margin:8px 0" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Starting…'">
+            <input type="hidden" name="product" value="${pid}"><button type="submit">${rows.length ? 'Check the prices again' : 'Work out firm prices'}</button></form>`}
+      ${run}
+      ${rows.length ? `<p class="muted" style="font-size:13px">Gooten last asked ${esc(checked.toISOString().slice(0, 10))}.</p>
+      <div style="overflow-x:auto"><table style="width:100%"><thead><tr><th align="left">Size</th><th align="left">Price (all in)</th><th align="left">Faster shipping</th><th align="left">Approval</th></tr></thead>
+        <tbody>${rows.map(line).join('')}</tbody></table></div>` : (busy ? '' : '<p class="muted">No prices worked out yet.</p>')}</div>`;
+  }
+
+  app.post('/admin/gooten/prices', requireAdmin, async (req, res) => {
+    const pid = productOf((req.body || {}).product);
+    if (!pid) return res.redirect('/admin/gooten');
+    if (!G.configured(env)) return pricesBack(res, pid, false, 'Gooten is not set up on the server.');
+    const cur = pricing.get(pid);
+    if (cur && !cur.done) return pricesBack(res, pid, false, 'These prices are already being worked out.');
+    const state = { at: Date.now(), done: false, total: 0, priced: 0, more: false, failed: [], notes: [] };
+    pricing.set(pid, state);
+    workOutPrices(pid, state)
+      .catch((e) => {
+        if (!(e instanceof G.GootenError)) console.error(`gooten prices ${pid}:`, e.message);
+        state.failed.push(e instanceof G.GootenError ? e.message : 'Gooten’s sizes for this product could not be read.');
+      })
+      .finally(() => { state.done = true; });
+    return pricesBack(res, pid, true, 'Working out the prices. Reload in a minute to see them.');
+  });
+
+  app.post('/admin/gooten/prices/approve', requireAdmin, async (req, res) => {
+    const b = req.body || {};
+    const pid = productOf(b.product);
+    const sku = G.SKU_RE.test(String(b.sku || '')) ? String(b.sku) : null;
+    if (!pid || !sku) return res.redirect('/admin/gooten');
+    try {
+      if (b.withdraw === '1') {
+        await pool.query(`UPDATE gooten_prices SET approved_price = NULL, approved_fast = NULL, approved_at = NULL, approved_by = NULL
+          WHERE sku = $1 AND product_id = $2`, [sku, pid]);
+        return pricesBack(res, pid, true, 'Approval withdrawn.');
+      }
+      const price = priceText(b.price), fast = b.fast === '' ? null : priceText(b.fast);
+      if (!price || (b.fast !== '' && !fast)) return pricesBack(res, pid, false, 'That price could not be read. Nothing was approved.');
+      /* What the owner saw is what is approved: a price checked again since
+         the page loaded is refused, never approved unseen. */
+      const { rowCount } = await pool.query(
+        `UPDATE gooten_prices SET approved_price = price, approved_fast = fast_adds, approved_at = NOW(), approved_by = $5
+         WHERE sku = $1 AND product_id = $2 AND price = $3::numeric AND fast_adds IS NOT DISTINCT FROM $4::numeric`,
+        [sku, pid, price, fast, staffId()]);
+      return pricesBack(res, pid, !!rowCount, rowCount ? 'Approved.' : 'That price changed since the page loaded. Nothing was approved: read it again.');
+    } catch (e) {
+      console.error('gooten price approve:', e.message);
+      return pricesBack(res, pid, false, 'That did not save. Try again.');
     }
   });
 

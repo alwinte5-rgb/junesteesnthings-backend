@@ -1,0 +1,131 @@
+'use strict';
+
+/* Firm, all-in prices for Gooten products a customer orders on their own
+ * (owner, 2026-11-28). No route lives here: the /admin/gooten page and its
+ * buttons are in gooten-orders.js.
+ *
+ *   price       = 2 x Gooten's item cost + Gooten's standard shipping, at cost
+ *   faster adds = Gooten's faster shipping - its standard shipping, at cost
+ *
+ * Shipping is never inside the x2 (owner rule 2026-10-10, reconfirmed for
+ * Gooten 2026-11-28). It is built into the price, so it has to cover the
+ * dearest address the shop ships to: the most expensive of a spread of
+ * lower-48 addresses. Gooten products do not ship to Alaska, Hawaii or Puerto
+ * Rico (owner, 2026-11-28). A price sells nothing until the owner approves it. */
+
+const G = require('./gooten');
+
+/* State capitols and city halls at the corners of the lower 48 and between,
+   so the dearest shipping from any Gooten plant is among them. Only prices are
+   asked for; nothing is ever ordered to these addresses. */
+const PROBES = [
+  { name: 'Washington State Capitol', street1: '416 Sid Snyder Ave SW', city: 'Olympia', state: 'WA', zip: '98504' },
+  { name: 'California State Capitol', street1: '1315 10th St', city: 'Sacramento', state: 'CA', zip: '95814' },
+  { name: 'Montana State Capitol', street1: '1301 E 6th Ave', city: 'Helena', state: 'MT', zip: '59601' },
+  { name: 'Texas State Capitol', street1: '1100 Congress Ave', city: 'Austin', state: 'TX', zip: '78701' },
+  { name: 'Miami City Hall', street1: '3500 Pan American Dr', city: 'Miami', state: 'FL', zip: '33133' },
+  { name: 'Maine State House', street1: '210 State St', city: 'Augusta', state: 'ME', zip: '04330' },
+  { name: 'North Dakota State Capitol', street1: '600 E Boulevard Ave', city: 'Bismarck', state: 'ND', zip: '58505' },
+];
+
+/** The speeds a customer can choose, and Gooten's name for each. */
+const SPEEDS = { std: 'standard', fast: 'expedited' };
+
+/** Gooten products ship only here (no AK, HI, PR or the territories). */
+const LOWER_48 = new Set(('AL AZ AR CA CO CT DE DC FL GA ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND '
+  + 'OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY').split(' '));
+const shipsTo = (state) => LOWER_48.has(String(state || '').trim().toUpperCase());
+
+/** Up to the next cent, without float noise turning $117.23 into $117.24. */
+const upCent = (n) => Math.ceil(Math.round(n * 10000) / 100) / 100;
+
+/** { price, fastAdds } from Gooten's figures, or null when they cannot make a
+ *  safe price. fastAdds is null when Gooten has no faster shipping for it. */
+function firmPrice({ item, std, fast }) {
+  if (!(typeof item === 'number' && item > 0) || !(typeof std === 'number' && std >= 0)) return null;
+  return {
+    price: upCent(2 * item + std),
+    fastAdds: typeof fast === 'number' && fast >= 0 ? upCent(Math.max(0, fast - std)) : null,
+  };
+}
+
+/** The SKU a size is priced from (gooten-designer.js pickSkus group): the
+ *  colour with the highest catalog cost, so the one price covers every colour
+ *  of that size. Ties keep pickSkus's order (plain white first).
+ *  { sku, varies: colours cost different amounts, unknown: some have no cost }. */
+function dearestSku(grp) {
+  const costs = (grp && Array.isArray(grp.costs) ? grp.costs : []).filter((c) => c && c.sku);
+  const known = costs.filter((c) => typeof c.cost === 'number' && c.cost > 0);
+  let sku = grp.sku;
+  let top = (known.find((c) => c.sku === sku) || {}).cost;
+  for (const c of known) if (top == null || c.cost > top) { sku = c.sku; top = c.cost; }
+  return { sku, varies: new Set(known.map((c) => c.cost)).size > 1, unknown: known.length < costs.length };
+}
+
+/** One SKU's costs: { item, std, fast, dearest, itemVaries }. Every standard
+ *  answer is required: a probe left out could be the dearest address, so one
+ *  failure fails the SKU and nothing is priced from the rest. Faster shipping
+ *  is all or nothing too: if any probe has none, the SKU offers no faster speed. */
+async function quoteSku(api, sku, { probes = PROBES, concurrency = 4 } = {}) {
+  const jobs = [];
+  for (const to of probes) for (const [k, speed] of Object.entries(SPEEDS)) jobs.push({ to, k, speed });
+  const out = [];
+  for (let i = 0; i < jobs.length; i += concurrency) {
+    out.push(...await Promise.all(jobs.slice(i, i + concurrency).map(async (j) => {
+      try {
+        const est = G.estimate(await api.price([{ sku, qty: 1 }], j.to, j.speed));
+        if (!est) throw new G.GootenError(`Gooten gave no ${j.speed} price to ${j.to.city}, ${j.to.state}.`, 'refused');
+        return { ...j, est };
+      } catch (e) {
+        if (j.k === 'std') throw e;
+        return { ...j, est: null };
+      }
+    })));
+  }
+  const std = out.filter((o) => o.k === 'std');
+  const fast = out.filter((o) => o.k === 'fast');
+  const dearest = std.reduce((a, b) => (b.est.shipping > a.est.shipping ? b : a));
+  const items = [...new Set(out.filter((o) => o.est).map((o) => o.est.items))];
+  return {
+    item: Math.max(...items),
+    std: dearest.est.shipping,
+    fast: fast.every((o) => o.est) ? Math.max(...fast.map((o) => o.est.shipping)) : null,
+    dearest: `${dearest.to.city}, ${dearest.to.state}`,
+    itemVaries: items.length > 1,
+  };
+}
+
+async function ensureTable(pool) {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS gooten_prices (
+      sku             TEXT PRIMARY KEY,
+      product_id      INT NOT NULL,
+      product_name    TEXT NOT NULL,
+      label           TEXT NOT NULL,
+      item_cost       NUMERIC(10,2) NOT NULL,
+      ship_std        NUMERIC(10,2) NOT NULL,
+      ship_fast       NUMERIC(10,2),
+      price           NUMERIC(10,2) NOT NULL,
+      fast_adds       NUMERIC(10,2),
+      dearest         TEXT NOT NULL DEFAULT '',
+      checked_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      approved_price  NUMERIC(10,2),
+      approved_fast   NUMERIC(10,2),
+      approved_at     TIMESTAMPTZ,
+      approved_by     INT
+    )`);
+  await pool.query('CREATE INDEX IF NOT EXISTS gooten_prices_product ON gooten_prices (product_id)');
+}
+
+/** Where a row stands, for the page: 'new' (never approved), 'ok' (approved
+ *  and Gooten's cost has not risen past it), 'risen' (Gooten now costs more
+ *  than the approved price covers: it must be approved again). */
+function standing(row) {
+  if (row.approved_price == null) return 'new';
+  const n = (v) => (v == null ? null : Number(v));
+  if (n(row.price) > n(row.approved_price)) return 'risen';
+  if (n(row.fast_adds) != null && (n(row.approved_fast) == null || n(row.fast_adds) > n(row.approved_fast))) return 'risen';
+  return 'ok';
+}
+
+module.exports = { PROBES, SPEEDS, LOWER_48, shipsTo, upCent, firmPrice, dearestSku, quoteSku, ensureTable, standing };
