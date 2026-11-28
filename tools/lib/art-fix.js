@@ -94,6 +94,17 @@ function cleanChanges(raw) {
   return out.length ? out : null;
 }
 
+/** Why cleanChanges found nothing to save: 'too-many' (over 60 lines), 'none'
+ *  (a list of word pairs with no real change), else 'bad'. */
+function whyNoChanges(raw) {
+  let v;
+  try { v = JSON.parse(String(raw || '')); } catch { return 'bad'; }
+  if (!Array.isArray(v)) return 'bad';
+  if (v.length > CHANGES_MAX) return 'too-many';
+  const pairs = v.every((c) => c && typeof c === 'object' && typeof c.from === 'string' && typeof c.to === 'string');
+  return pairs ? 'none' : 'bad';
+}
+
 /** The History note: one changed line per row. */
 function changeNote(changes, max = 10000) {
   return changes.map((c) => `${c.from || '(blank)'} → ${c.to || '(removed)'}`).join('\n').slice(0, max);
@@ -115,7 +126,14 @@ function applyFix(files, { n, replace, svg, png }) {
 
 /* ── Fonts ──────────────────────────────────────────────────────────────── */
 
-const FONT_NAME_RE = /^[\p{L}\p{N} ._'-]{1,100}$/u;
+/* A font name: 1-100 characters, no control characters and none of | < > " \
+   (| separates the names in a request). Real names on the designer's Fonts
+   page carry apostrophes, brackets, + and symbols ("Wizards' Magic",
+   "IMPOS+30"); a name is only ever an encoded query value or a CSS string, so
+   a stricter pattern loses those fonts and protects nothing. The designer
+   applies the same rule (jt-fonts-lib.php jt_fonts_name_ok), and so does the
+   page (art-fix-page.js NAME_OK). */
+const FONT_NAME_RE = /^[^\p{Cc}|<>"\\]{1,100}$/u;
 const flat = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 const stripFace = (s) => s.replace(/[-_ ]?(Regular|Roman|Book|Normal|MT|PS|Std|Pro)$/i, '').trim();
 const stripWeight = (s) => s.replace(/[-_ ]?(Thin|Hairline|ExtraLight|UltraLight|Light|Medium|SemiBold|DemiBold|Bold|ExtraBold|UltraBold|Black|Heavy)?(Italic|Oblique)?$/i, '').trim();
@@ -287,18 +305,37 @@ function registerArtFix(app, d) {
     return { a, files, file: files[n] };
   }
 
-  /* ── Fonts, cached: the designer's list for 10 minutes, files for 6 hours ── */
+  /* ── Fonts, cached: the designer's list for 10 minutes, files for 6 hours ──
+     A font the list does not name re-reads a list over 5 seconds old, and a
+     miss is kept only 5 seconds, so a font she has just added on the Fonts
+     page is found when she opens the page again, as the page tells her to. */
   let custom = { at: 0, names: null };
+  let customLoading = null;
   const fontCache = new Map();
-  const FONT_TTL = 6 * 3600 * 1000, MISS_TTL = 10 * 60 * 1000, CACHE_BYTES = 40 * 1024 * 1024;
-  async function customNames() {
-    if (custom.names && now() - custom.at < 10 * 60 * 1000) return custom.names;
-    const r = await studioFetch(`${STUDIO_BASE}/jt-fonts.php`);
-    if (!r.ok) throw new Error(`designer fonts answered ${r.status}`);
-    const j = await r.json();
-    const names = (Array.isArray(j && j.fonts) ? j.fonts : []).map((f) => f && f.name).filter((s) => typeof s === 'string' && FONT_NAME_RE.test(s));
-    custom = { at: now(), names };
-    return names;
+  const FONT_TTL = 6 * 3600 * 1000, LIST_TTL = 10 * 60 * 1000, RECHECK = 5 * 1000, MISS_TTL = 5 * 1000, CACHE_BYTES = 40 * 1024 * 1024;
+  /** The designer's font names (the last good list when the site cannot be
+   *  asked now), or null when it has never answered. Never throws: Google
+   *  fonts still work while design.jtees.net is down. */
+  async function customNames(fresh) {
+    if (custom.names && now() - custom.at < (fresh ? RECHECK : LIST_TTL)) return custom.names;
+    if (!customLoading) {
+      customLoading = (async () => {
+        try {
+          const r = await studioFetch(`${STUDIO_BASE}/jt-fonts.php`);
+          if (!r.ok) throw new Error(`designer fonts answered ${r.status}`);
+          const j = await r.json();
+          const names = (Array.isArray(j && j.fonts) ? j.fonts : []).map((f) => f && f.name).filter((s) => typeof s === 'string' && FONT_NAME_RE.test(s));
+          custom = { at: now(), names };
+          return names;
+        } catch (err) {
+          console.error('art fix: the designer font list could not be read:', err.message);
+          return custom.names;
+        } finally {
+          customLoading = null;
+        }
+      })();
+    }
+    return customLoading;
   }
   function remember(key, v) {
     fontCache.set(key, { ...v, at: now() });
@@ -312,14 +349,25 @@ function registerArtFix(app, d) {
     }
   }
   /** { buf, mime, from } for a font, { missing: true }, or a throw when a
-   *  source could not be asked (so an outage never reads as "missing"). */
+   *  source that might have it could not be asked (so an outage never reads
+   *  as "missing"). */
   async function resolveFont(fq) {
     const key = `${fq.names.join('|')}|${fq.weight}|${fq.italic}`;
     const hit = fontCache.get(key);
     if (hit && now() - hit.at < (hit.missing ? MISS_TTL : FONT_TTL)) return hit;
-    const own = customMatch(fq.names, await customNames());
+    let list = await customNames(false);
+    let own = list ? customMatch(fq.names, list) : null;
+    if (!own && list) {
+      list = await customNames(true);
+      own = list ? customMatch(fq.names, list) : null;
+    }
+    /* Listed, but its file cannot be sent (gone from the volume): treated as
+       not on the Fonts page, so Google is still asked. */
+    let ownGone = false;
     const fromDesigner = async (approx) => {
+      if (ownGone) return null;
       const r = await studioFetch(`${STUDIO_BASE}/jt-fonts.php?name=${encodeURIComponent(own)}`);
+      if (r.status === 404) { ownGone = true; return null; }
       if (!r.ok) throw new Error(`designer font ${own} answered ${r.status}`);
       const buf = await readCapped(r, FONT_MAX);
       const mime = fontMime(buf);
@@ -334,7 +382,10 @@ function registerArtFix(app, d) {
        only matched the family tries Google for the real face first; failing
        that, the regular file is sent marked approximate, and the page says so. */
     const named = flat(fq.names[0]) === flat(own || '') && flat(stripWeight(stripFace(fq.names[0]))) !== flat(fq.names[0]);
-    if (own && ((fq.weight === 400 && !fq.italic) || named)) return fromDesigner(false);
+    if (own && ((fq.weight === 400 && !fq.italic) || named)) {
+      const v = await fromDesigner(false);
+      if (v) return v;
+    }
     for (const fam of googleFamilies(fq.names)) {
       const r = await fetchOut(googleCssUrl(fam, fq.weight, fq.italic), { headers: { 'User-Agent': 'jtees-server' } });
       if (r.status === 400 || r.status === 404) continue;
@@ -350,7 +401,13 @@ function registerArtFix(app, d) {
       remember(key, v);
       return v;
     }
-    if (own) return fromDesigner(true);
+    if (own) {
+      const v = await fromDesigner(true);
+      if (v) return v;
+    }
+    /* Not on Google, and the designer's list could not be read: it may be
+       one of hers, so this is an outage, not a missing font. */
+    if (!list) throw new Error('the designer font list could not be read, and Google Fonts has no such font');
     const miss = { missing: true };
     remember(key, miss);
     return miss;
@@ -419,6 +476,7 @@ function registerArtFix(app, d) {
       const cloud = cloudName();
       const pics = t.files.map((f, i) => ({ f, i })).filter(({ f }) => isPictureFile(f, cloud, ART));
       const pair = pairFor(t.files, n, cloud, ART);
+      const full = t.files.length >= ART.MAX_FILES;
       /* Each picture's print resolution, read from its first bytes, so her
          file can carry the same; unknown (null) when it cannot be read. */
       const dpis = await Promise.all(pics.map(({ f }, k) => (k >= 12 ? null
@@ -457,9 +515,10 @@ function registerArtFix(app, d) {
     <input type="hidden" name="svg_was" value="${esc(t.file.url)}">
     <input type="hidden" name="png_url"><input type="hidden" name="png_name">
     <input type="hidden" name="svg_url"><input type="hidden" name="svg_name">
-    <input type="hidden" name="replace_was"><input type="hidden" name="changes"><input type="hidden" name="approve">
+    <input type="hidden" name="replace"><input type="hidden" name="replace_was"><input type="hidden" name="changes"><input type="hidden" name="approve">
     <label style="display:block;margin:0 0 8px">Your print file replaces
-      <select name="replace" data-af="replace">${opts}<option value="-1"${pair < 0 ? ' selected' : ''}>Nothing (add it as a new file)</option></select></label>
+      <select data-af="replace">${opts}<option value="-1"${pair < 0 ? ' selected' : ''}${full ? ' disabled' : ''}>${
+        full ? `Nothing (not possible: the job has ${ART.MAX_FILES} files, the most it can hold)` : 'Nothing (add it as a new file)'}</option></select></label>
     <div class="muted" data-af="size" style="margin-bottom:8px"></div>
     <label data-af="fontok" class="af-check" style="display:none;margin:0 0 10px"><input type="checkbox" data-af="fontokbox">
       The words in the preview are in the right font</label>
@@ -509,15 +568,21 @@ function registerArtFix(app, d) {
         || !ART.artUrlOk(svgUrl, cloud) || extOf(svgUrl) !== 'svg') {
       return res.redirect(back(code, false, 'The fixed files did not upload, so nothing was saved. Fix the words again.'));
     }
-    if (!changes) return res.redirect(back(code, false, 'No words were changed, so nothing was saved.'));
+    if (!changes) {
+      const why = whyNoChanges(b.changes);
+      return res.redirect(back(code, false, why === 'none' ? 'No words were changed, so nothing was saved.'
+        : why === 'too-many' ? `More than ${CHANGES_MAX} lines were changed at once, so nothing was saved. Fix up to ${CHANGES_MAX}, save, then open it again for the rest.`
+          : 'That did not save. Try again.'));
+    }
     const approveToo = String(b.approve || '') === '1';
     const by = null;
     const at = new Date(now()).toISOString();
     const svgFile = { url: svgUrl, name: ART.cleanName(b.svg_name) || 'art (fixed).svg', by, at, fixed: true };
     const pngFile = { url: pngUrl, name: ART.cleanName(b.png_name) || 'art (fixed).png', by, at, fixed: true };
-    const client = await pool.connect();
+    let client = null;
     let done = null;
     try {
+      client = await pool.connect();
       await client.query('BEGIN');
       const { rows: [a] } = await client.query(
         `SELECT a.status, a.files, a.events, a.assigned_to FROM art_requests a JOIN quotes q ON q.code = a.quote_code
@@ -525,13 +590,18 @@ function registerArtFix(app, d) {
       const files = a && Array.isArray(a.files) ? a.files : [];
       /* The art must still be the one she fixed: waiting for her, the same
          SVG, and the same picture to replace. A resubmit or an approval in
-         another tab means her fix is of files no longer there. */
-      const same = a && a.status === 'submitted' && isSvgFile(files[n], cloud, ART) && files[n].url === String(b.svg_was || '')
-        && (replace < 0 ? files.length < ART.MAX_FILES
-          : (isPictureFile(files[replace], cloud, ART) && files[replace].url === String(b.replace_was || '')));
-      if (!same) {
+         another tab means her fix is of files no longer there. Each refusal
+         says its own reason. */
+      const refuse = !a ? 'This job is cancelled or has no final art now, so nothing was saved.'
+        : (a.status !== 'submitted' || !isSvgFile(files[n], cloud, ART) || files[n].url !== String(b.svg_was || '')
+          || (replace >= 0 && !(isPictureFile(files[replace], cloud, ART) && files[replace].url === String(b.replace_was || ''))))
+          ? 'The final art changed while you were fixing it, so nothing was saved. Open it again.'
+          : replace < 0 && files.length >= ART.MAX_FILES
+            ? `The job already has ${ART.MAX_FILES} final files, the most it can hold, so nothing was saved. Choose a picture for your print file to replace.`
+            : null;
+      if (refuse) {
         await client.query('ROLLBACK');
-        return res.redirect(back(code, false, 'The final art changed while you were fixing it, so nothing was saved. Open it again.'));
+        return res.redirect(back(code, false, refuse));
       }
       const out = applyFix(files, { n, replace, svg: svgFile, png: pngFile });
       const ev = [{ at, by, action: 'fix', note: changeNote(changes, ART.NOTE_MAX), set_aside: out.setAside }];
@@ -540,11 +610,11 @@ function registerArtFix(app, d) {
       await client.query('COMMIT');
       done = a;
     } catch (err) {
-      await client.query('ROLLBACK').catch(() => {});
+      if (client) await client.query('ROLLBACK').catch(() => {});
       console.error(`art fix save ${code}/${n} failed:`, err.message);
       return res.redirect(back(code, false, 'That did not save. Try again.'));
     } finally {
-      client.release();
+      if (client) client.release();
     }
     logActivity(actor(), 'art: fix', { type: 'quote', id: code }, { changes: changes.length });
     /* Saved. Approving is the job's own move, so it does all an approval
@@ -572,6 +642,6 @@ function registerArtFix(app, d) {
 }
 
 module.exports = {
-  registerArtFix, parseIndex, isSvgFile, isPictureFile, stemOf, pairFor, fixedName, cleanChanges, changeNote, applyFix,
+  registerArtFix, parseIndex, isSvgFile, isPictureFile, stemOf, pairFor, fixedName, cleanChanges, whyNoChanges, changeNote, applyFix,
   fontQuery, customMatch, googleFamilies, googleCssUrl, fontUrlFromCss, fontMime, extOf, dpiOf, readHead,
 };

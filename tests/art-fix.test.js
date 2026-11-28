@@ -70,6 +70,11 @@ test('font requests: real names only, generic ones dropped, weights in hundreds'
   assert.equal(FIX.customMatch(['JimmyScript-Regular', 'Jimmy Script'], ['Freshman', 'Jimmy Script']), 'Jimmy Script');
   assert.equal(FIX.customMatch(['PLBarnumBlock'], ['PL Barnum Block']), 'PL Barnum Block');
   assert.equal(FIX.customMatch(['Arial'], ['Freshman']), null);
+  /* Real names on the designer's Fonts page (named on core's admin, which checks nothing). */
+  for (const n of ["Wizards' Magic", 'IMPOS+30', 'HBM Razed Bold (personal use only)', 'Birds of Paradise ∏ PERSONAL USE ONLY']) {
+    assert.deepEqual(FIX.fontQuery({ n }), { names: [n], weight: 400, italic: 0 }, n);
+  }
+  for (const n of ['a"b', 'a\\b', 'a\u0001b']) assert.equal(FIX.fontQuery({ n }), null, JSON.stringify(n));
   assert.deepEqual(FIX.googleFamilies(['AlfaSlabOne-Regular']).slice(0, 3), ['AlfaSlabOne Regular', 'AlfaSlabOne', 'Alfa Slab One']);
   assert.ok(FIX.googleFamilies(['Montserrat-Bold']).includes('Montserrat'));
   assert.equal(FIX.googleCssUrl('Alfa Slab One', 400, 0), 'https://fonts.googleapis.com/css2?family=Alfa+Slab+One:ital,wght@0,400');
@@ -100,14 +105,14 @@ test('the Artwork card offers Fix the words only to the owner, on submitted art,
 });
 
 /* ── Routes, with a fake app and database ───────────────────────────────── */
-function setup({ owner = true, row = null, fetchImpl, studio, approve } = {}) {
+function setup({ owner = true, row = null, fetchImpl, studio, approve, clock, connect } = {}) {
   const routes = new Map();
   const app = { get(p, ...h) { routes.set('GET ' + p, h); }, post(p, ...h) { routes.set('POST ' + p, h); } };
   const sql = [], notes = [], logs = [], approvals = [];
   const state = { row: row && JSON.parse(JSON.stringify(row)) };
   const pool = {
     query: async (q, args) => { sql.push([q, args]); return { rows: state.row ? [state.row] : [] }; },
-    connect: async () => ({
+    connect: connect || (async () => ({
       query: async (q, args) => {
         sql.push([q, args]);
         if (/^SELECT/.test(q.trim())) return { rows: state.row ? [state.row] : [] };
@@ -115,7 +120,7 @@ function setup({ owner = true, row = null, fetchImpl, studio, approve } = {}) {
         return { rows: [] };
       },
       release() {},
-    }),
+    })),
   };
   const admin = () => {};
   FIX.registerArtFix(app, {
@@ -124,7 +129,7 @@ function setup({ owner = true, row = null, fetchImpl, studio, approve } = {}) {
     cloudName: () => CLOUD, jobPath: (c) => `/admin/production/${c}`, notifyAdd: async (l) => { notes.push(...l); },
     logActivity: (...a) => logs.push(a), actor: () => ({ kind: 'owner' }), QUOTE_CODE_RE: /^[A-Z0-9]{6,12}$/,
     uploadFn: 'function jtCldUpload(){}', uploadMax: 10 * 1024 * 1024, fetch: fetchImpl || (async () => { throw new Error('no net'); }),
-    pageJs: () => '/* page */', now: () => 1767225600000,
+    pageJs: () => '/* page */', now: clock || (() => 1767225600000),
     approve: async (code) => {
       approvals.push(code);
       if (approve) return approve(code, state);
@@ -252,6 +257,45 @@ test('fonts: the designer\'s own first, then Google; missing is 404, an outage i
   assert.equal((await call(notFont, 'GET /admin/art-fix/font', { query: { n: 'X' } })).code, 502, 'a page in place of a font is refused');
 });
 
+test('fonts: the designer\'s site down, or a listed font it cannot send, never stops a Google font', async () => {
+  const gfetch = async (u) => (u.includes('family=Montserrat:') ? new Response("src: url(https://fonts.gstatic.com/s/m/v1/a.ttf) format('truetype');")
+    : u.startsWith('https://fonts.gstatic.com/') ? new Response(TTF) : new Response('', { status: 400 }));
+  const down = setup({ studio: async () => new Response('', { status: 503 }), fetchImpl: gfetch });
+  assert.equal((await call(down, 'GET /admin/art-fix/font', { query: { n: 'Montserrat' } })).code, 200, 'Google fonts work while the designer is down');
+  assert.equal((await call(down, 'GET /admin/art-fix/font', { query: { n: 'Jimmy Script' } })).code, 502,
+    'a font Google lacks, with the designer down, is an outage: it may be one of hers');
+  const slow = setup({ studio: async () => { throw new Error('timeout'); }, fetchImpl: gfetch });
+  assert.equal((await call(slow, 'GET /admin/art-fix/font', { query: { n: 'Montserrat' } })).code, 200, 'a timeout too');
+  /* Listed, but the designer answers 404 for its file (gone from the volume). */
+  const gone = setup({
+    studio: async (u) => (u.endsWith('/jt-fonts.php') ? new Response(JSON.stringify({ fonts: [{ name: 'Montserrat' }, { name: 'Lost Script' }] }))
+      : new Response('{"error":"not found"}', { status: 404 })),
+    fetchImpl: gfetch,
+  });
+  const m = await call(gone, 'GET /admin/art-fix/font', { query: { n: 'Montserrat' } });
+  assert.equal(m.code, 200, 'Google is asked instead');
+  assert.equal(m.headers['X-Font-From'], 'Montserrat');
+  assert.equal((await call(gone, 'GET /admin/art-fix/font', { query: { n: 'Lost Script' } })).code, 404, 'and with no Google copy it is missing, not an outage');
+});
+
+test('fonts: a font she has just added on the Fonts page is found when she opens the page again', async () => {
+  let t = 1767225600000;
+  let list = [{ name: 'Jimmy Script' }];
+  const lists = [];
+  const s = setup({
+    clock: () => t,
+    studio: async (u) => { if (u.endsWith('/jt-fonts.php')) { lists.push(t); return new Response(JSON.stringify({ fonts: list })); } return new Response(TTF); },
+    fetchImpl: async () => new Response('', { status: 400 }),
+  });
+  assert.equal((await call(s, 'GET /admin/art-fix/font', { query: { n: 'Shorelines Script' } })).code, 404);
+  list = [{ name: 'Jimmy Script' }, { name: 'Shorelines Script' }];
+  t += 6000;
+  assert.equal((await call(s, 'GET /admin/art-fix/font', { query: { n: 'Shorelines Script' } })).code, 200, 'found seconds later, not after 10 minutes');
+  const n = lists.length;
+  await Promise.all([1, 2, 3].map(() => call(s, 'GET /admin/art-fix/font', { query: { n: 'Jimmy Script' } })));
+  assert.equal(lists.length, n, 'a font on the list does not re-read it');
+});
+
 const good = (over = {}) => ({
   svg_was: SVG.url, png_url: url('fixedpng', 'png', 'image'), png_name: 'Front (fixed).png', svg_url: url('fixedsvg', 'svg'),
   svg_name: 'Front (fixed).svg', replace: '2', replace_was: PNG.url, changes: JSON.stringify([{ from: 'GRAUDATE', to: 'GRADUATE' }]), ...over,
@@ -312,8 +356,42 @@ test('a save is refused, changing nothing, when the art moved on or the files ar
   const s = setup({ row: submitted() });
   assert.match(decodeURIComponent((await post(s, good(), '2')).to), /changed while you were fixing/, 'the file named must be the SVG');
   const full = setup({ row: { ...submitted(), files: [SVG, ...Array(ART.MAX_FILES - 1).fill(BACK)] } });
-  await post(full, good({ replace: '-1' }));
+  const fr = await post(full, good({ replace: '-1' }));
   assert.equal(full.state.row.files.length, ART.MAX_FILES, 'never past the file limit');
+  assert.match(decodeURIComponent(fr.to), new RegExp(`already has ${ART.MAX_FILES} final files.*Choose a picture`), 'and it says why, not that the art changed');
+});
+
+test('a refused save names its own reason, and an unknown one is a plain "try again"', async () => {
+  const cases = [
+    [good({ changes: JSON.stringify(Array(61).fill({ from: 'a', to: 'b' })) }), /More than 60 lines were changed/],
+    [good({ changes: 'nope' }), /That did not save\. Try again\./],
+    [good({ changes: JSON.stringify([{ from: 1, to: 'a' }]) }), /That did not save\. Try again\./],
+  ];
+  for (const [body, msg] of cases) {
+    const s = setup({ row: submitted() });
+    const r = await post(s, body);
+    assert.match(decodeURIComponent(r.to), msg, String(body.changes).slice(0, 40));
+    assert.doesNotMatch(decodeURIComponent(r.to), /No words were changed/);
+  }
+  const gone = setup({ row: null });
+  assert.match(decodeURIComponent((await post(gone, good())).to), /cancelled or has no final art/);
+  /* The database cannot hand out a connection: she is told, the request never hangs. */
+  const nodb = setup({ row: submitted(), connect: async () => { throw new Error('pool exhausted'); } });
+  const r = await post(nodb, good());
+  assert.equal(r.code, 302);
+  assert.match(decodeURIComponent(r.to), /That did not save\. Try again\./);
+  assert.equal(nodb.notes.length, 0);
+});
+
+test('the page posts the choice the save started with, and offers no new file when the job is full', async () => {
+  const s = setup({ row: submitted() });
+  const page = (await call(s, 'GET /admin/quote/:code/art/fix/:n', { params: { code: 'ABC123', n: '0' } })).body;
+  assert.match(page, /<input type="hidden" name="replace">/);
+  assert.match(page, /<select data-af="replace">/, 'the menu itself posts nothing');
+  assert.match(page, /<option value="-1">Nothing \(add it as a new file\)<\/option>/);
+  const full = setup({ row: { ...submitted(), files: [SVG, PNG, ...Array(ART.MAX_FILES - 2).fill(BACK)] } });
+  const fp = (await call(full, 'GET /admin/quote/:code/art/fix/:n', { params: { code: 'ABC123', n: '0' } })).body;
+  assert.match(fp, /<option value="-1" disabled>Nothing \(not possible: the job has 30 files/);
 });
 
 test('Save and approve: her version is saved first, then approved through the job\'s own Approve move', async () => {

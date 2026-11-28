@@ -139,21 +139,28 @@
   /* ── 2. Fonts ──────────────────────────────────────────────────────────── */
   const GENERIC = ['serif', 'sans-serif', 'cursive', 'fantasy', 'monospace', 'system-ui', 'emoji', 'math', 'fangsong',
     'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'inherit', 'initial', 'unset', 'default'];
-  const NAME_OK = /^[\p{L}\p{N} ._'-]{1,100}$/u;
+  /* The server's rule (art-fix.js FONT_NAME_RE): real names carry
+     apostrophes, brackets, + and symbols. */
+  const NAME_OK = /^[^\p{Cc}|<>"\\]{1,100}$/u;
+  /* Every non-generic name in a font-family list, usable or not. */
   function families(css) {
     const out = [];
     for (const part of String(css || '').match(/("[^"]*"|'[^']*'|[^,]+)/g) || []) {
       const s = part.trim().replace(/^["']|["']$/g, '').trim();
-      if (s && GENERIC.indexOf(s.toLowerCase()) < 0 && NAME_OK.test(s) && out.indexOf(s) < 0) out.push(s);
+      if (s && GENERIC.indexOf(s.toLowerCase()) < 0 && out.indexOf(s) < 0) out.push(s);
     }
-    return out.slice(0, 4);
+    return out;
   }
   const textNodes = () => Array.prototype.slice.call(st.live.querySelectorAll('tspan, textPath'));
   const hiddenPlace = (n) => !!n.closest('defs, clipPath, mask, pattern, symbol, marker');
+  /* The face a text is drawn in; { unusable } when it names only fonts that
+     cannot be asked for, so the page warns instead of drawing it in a
+     stand-in font with no word said; null for generic fonts only. */
   function faceOf(n) {
     const cs = st.win.getComputedStyle(n);
-    const names = families(cs.fontFamily);
-    if (!names.length) return null;
+    const all = families(cs.fontFamily);
+    const names = all.filter((s) => NAME_OK.test(s)).slice(0, 4);
+    if (!names.length) return all.length ? { unusable: all[0].slice(0, 100) } : null;
     const w = String(Math.min(900, Math.max(100, Math.round((parseFloat(cs.fontWeight) || 400) / 100) * 100)));
     const italic = /italic|oblique/.test(cs.fontStyle) ? 1 : 0;
     return { key: names[0] + '|' + w + '|' + italic, names, weight: w, italic };
@@ -173,7 +180,8 @@
        redrawn whole, so all of it must be in its own font. */
     for (const n of textNodes()) {
       const f = faceOf(n);
-      if (f) faces[f.key] = f;
+      if (f && f.unusable) { if (st.missing.indexOf(f.unusable) < 0) st.missing.push(f.unusable); }
+      else if (f) faces[f.key] = f;
     }
     const list = Object.keys(faces).map((k) => faces[k]);
     return Promise.all(list.map((f) => fetch(cfg.font + '?n=' + encodeURIComponent(f.names.join('|')) + '&w=' + f.weight + '&i=' + f.italic,
@@ -216,7 +224,13 @@
   }
   function findLines() {
     for (const t of Array.prototype.slice.call(st.live.getElementsByTagNameNS(SVGNS, 'text'))) {
-      if (hiddenPlace(t)) continue;
+      if (hiddenPlace(t)) {
+        /* Drawn where a <use> or a fill puts it, so it shows in the art; this
+           page cannot follow it there. Named, so she knows it was not offered.
+           Text that only shapes a clip or mask is no words to read. */
+        if (!t.closest('clipPath, mask') && /\S/.test(t.textContent)) st.skipped.push(textOf([{ node: t }]));
+        continue;
+      }
       const paths = t.getElementsByTagNameNS(SVGNS, 'textPath');
       if (paths.length) {
         const p = paths[0];
@@ -430,6 +444,7 @@
   function canSave() {
     ui.save.disabled = ui.saveonly.disabled = st.busy || !changes().length || !st.size
       || ((st.missing.length > 0 || st.approx.length > 0) && !ui.fontokbox.checked);
+    ui.replace.disabled = st.busy;
   }
 
   let drawTimer = null;
@@ -559,32 +574,41 @@
       });
   }
   const baseName = (s) => String(s || 'art').replace(/\.[A-Za-z0-9]{2,5}$/, '').replace(/\s*\((fixed|edited)\)$/i, '').trim().slice(0, 100) || 'art';
+  const CHANGES_MAX = 60;
   function save(approve) {
     const list = changes();
     if (st.busy || !list.length || !st.size) return;
+    if (list.length > CHANGES_MAX) {
+      fail('More than ' + CHANGES_MAX + ' lines are changed. Undo some, save, then open the page again for the rest.');
+      return;
+    }
+    /* Everything the save is made from is fixed here: the menu is locked
+       while it runs, and the choice it started with is the one posted. */
+    const pic = picture();
+    const replace = ui.replace.value;
+    const size = { w: st.size.w, h: st.size.h }, dpi = st.dpi;
     st.busy = true;
     canSave();
     ui.saving.textContent = 'Making the print file…';
-    const pic = picture();
     const pngName = baseName(pic ? pic.name : cfg.svgName) + ' (fixed).png';
     const svgName = baseName(cfg.svgName) + ' (fixed).svg';
     const f = ui.form;
-    printFile(st.size.w, st.size.h)
+    printFile(size.w, size.h)
       .catch((e) => {
         throw new Error(e && e.message === 'too-big'
           ? 'This browser could not make a picture that big. Open this page in Chrome and try again.'
           : 'The print file could not be made. Try again; if it keeps failing, send the art back to the designer.');
       })
-      .then((png) => withDpi(png, st.dpi))
+      .then((png) => withDpi(png, dpi))
       .then((png) => {
-        if (png.size > cfg.maxBytes) {
-          throw new Error('The print file is ' + (png.size / 1048576).toFixed(1) + ' MB, more than the 10 MB our file storage takes. Nothing was saved.');
-        }
+        /* Both files are checked before either goes up, so a refused upload
+           never leaves the other stored for nothing. */
+        const svg = new Blob([svgText(0, 0, false)], { type: 'image/svg+xml' });
+        const tooBig = (b, what) => 'The ' + what + ' is ' + (b.size / 1048576).toFixed(1) + ' MB, more than the 10 MB our file storage takes. Nothing was saved.';
+        if (png.size > cfg.maxBytes) throw new Error(tooBig(png, 'print file'));
+        if (svg.size > cfg.maxBytes) throw new Error(tooBig(svg, 'fixed SVG') + ' Ask the designer for a smaller export.');
         ui.saving.textContent = 'Uploading…';
-        return upload(png, pngName).then((pngUrl) => {
-          const svg = new Blob([svgText(0, 0, false)], { type: 'image/svg+xml' });
-          return upload(svg, svgName).then((svgUrl) => ({ pngUrl, svgUrl }));
-        });
+        return upload(png, pngName).then((pngUrl) => upload(svg, svgName).then((svgUrl) => ({ pngUrl, svgUrl })));
       })
       .then((r) => {
         ui.saving.textContent = 'Saving…';
@@ -592,6 +616,7 @@
         f.elements.png_name.value = pngName;
         f.elements.svg_url.value = r.svgUrl;
         f.elements.svg_name.value = svgName;
+        f.elements.replace.value = replace;
         f.elements.replace_was.value = pic ? pic.url : '';
         f.elements.changes.value = JSON.stringify(list);
         f.elements.approve.value = approve ? '1' : '';
