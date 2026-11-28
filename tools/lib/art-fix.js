@@ -1,0 +1,490 @@
+'use strict';
+
+/* "Fix the words": the owner retypes words in the designer's final art and
+   approves her version (owner, 2026-11-28: "I want to be able to change the
+   designs if I see something wrong and then approve that version"; the
+   fixes are words, retyped).
+
+   The designer's final art is a flat picture, so its words cannot be
+   retyped. Alongside it he uploads the Affinity SVG with "Text as curves"
+   off, where every word is still text. On a job whose art waits for the
+   owner, each such SVG gets a Fix the words button. The page
+   (art-fix-page.js, in her browser) lists the SVG's lines, redraws the SVG
+   with what she types in the font it was drawn in, and makes the print
+   file from that same drawing. Save puts the fixed SVG and picture on the
+   job in place of the designer's (kept in the History) and leaves the art
+   waiting for her; Approve final art then approves her version. Nothing
+   else in the pipeline moves.
+
+   Fonts: the designer's uploaded fonts come from design.jtees.net
+   (jt-fonts.php, shared key), anything else from Google Fonts. A font in
+   neither is reported missing, and the page says so before it lets her save.
+
+   Every route is owner-only (ROUTES in staff.js, and checked again here). */
+
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const PAGE_JS = path.join(__dirname, 'art-fix-page.js');
+const SOURCE_MAX = 10 * 1024 * 1024;     // the most our file storage takes
+const FONT_MAX = 10 * 1024 * 1024;
+const CHANGES_MAX = 60;
+const CHANGE_TEXT_MAX = 300;
+const FONT_NAMES_MAX = 4;
+const GENERIC = ['serif', 'sans-serif', 'cursive', 'fantasy', 'monospace', 'system-ui', 'ui-serif', 'ui-sans-serif',
+  'ui-monospace', 'ui-rounded', 'emoji', 'math', 'fangsong', 'inherit', 'initial', 'unset', 'default'];
+const PICTURE_EXTS = ['png', 'jpg', 'jpeg'];
+
+const extOf = (s) => (/\.([A-Za-z0-9]{2,5})$/.exec(String(s || '')) || [, ''])[1].toLowerCase();
+
+/** A file index from a route or form: 0-99, else null. */
+function parseIndex(raw) {
+  return /^\d{1,2}$/.test(String(raw == null ? '' : raw)) ? Number(raw) : null;
+}
+
+/** Is this final file an SVG on our cloud's art folder (one that may hold live text)? */
+function isSvgFile(f, cloud, ART) {
+  return !!f && ART.artUrlOk(f.url, cloud) && extOf(f.url) === 'svg';
+}
+function isPictureFile(f, cloud, ART) {
+  return !!f && ART.artUrlOk(f.url, cloud) && PICTURE_EXTS.includes(extOf(f.url));
+}
+
+/** A file's name without its extension, for matching front.svg to front.png. */
+function stemOf(f) {
+  const n = String((f && (f.name || String(f.url || '').split('/').pop())) || '').trim().toLowerCase();
+  return n.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/\s*\((fixed|edited)\)$/i, '').trim();
+}
+
+/** Which picture the fixed SVG's print file replaces: the one with the same
+ *  name, else the only picture, else none (-1: it is added beside them). */
+function pairFor(files, n, cloud, ART) {
+  const list = Array.isArray(files) ? files : [];
+  const pics = list.map((f, i) => (isPictureFile(f, cloud, ART) ? i : -1)).filter((i) => i >= 0);
+  const stem = stemOf(list[n]);
+  const same = pics.filter((i) => stem && stemOf(list[i]) === stem);
+  if (same.length === 1) return same[0];
+  return pics.length === 1 ? pics[0] : -1;
+}
+
+/** "front (fixed).png" from the file it replaces. */
+function fixedName(name, ext) {
+  const base = String(name || 'art').replace(/[\u0000-\u001f\u007f<>"\\/]/g, '').trim()
+    .replace(/\.[A-Za-z0-9]{2,5}$/, '').replace(/\s*\((fixed|edited)\)$/i, '').trim().slice(0, 100) || 'art';
+  return `${base} (fixed).${ext}`;
+}
+
+const cleanLine = (s) => String(s).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, CHANGE_TEXT_MAX);
+
+/** The words changed, from the page's JSON: [{from, to}], at most 60. Null
+ *  when it is not a list of word pairs or nothing actually changed. */
+function cleanChanges(raw) {
+  let v;
+  try { v = JSON.parse(String(raw || '')); } catch { return null; }
+  if (!Array.isArray(v) || !v.length || v.length > CHANGES_MAX) return null;
+  const out = [];
+  for (const c of v) {
+    if (!c || typeof c !== 'object' || typeof c.from !== 'string' || typeof c.to !== 'string') return null;
+    const from = cleanLine(c.from), to = cleanLine(c.to);
+    if (from !== to) out.push({ from, to });
+  }
+  return out.length ? out : null;
+}
+
+/** The History note: one changed line per row. */
+function changeNote(changes, max = 10000) {
+  return changes.map((c) => `${c.from || '(blank)'} → ${c.to || '(removed)'}`).join('\n').slice(0, max);
+}
+
+/**
+ * The files after a fix: the fixed SVG where the designer's was, the print
+ * file where the picture it replaces was (or added at the end), and what
+ * they replaced, for the History.
+ */
+function applyFix(files, { n, replace, svg, png }) {
+  const out = files.slice();
+  const setAside = [out[n]];
+  out[n] = svg;
+  if (replace >= 0) { setAside.push(out[replace]); out[replace] = png; }
+  else out.push(png);
+  return { files: out, setAside };
+}
+
+/* ── Fonts ──────────────────────────────────────────────────────────────── */
+
+const FONT_NAME_RE = /^[\p{L}\p{N} ._'-]{1,100}$/u;
+const flat = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+const stripFace = (s) => s.replace(/[-_ ]?(Regular|Roman|Book|Normal|MT|PS|Std|Pro)$/i, '').trim();
+const stripWeight = (s) => s.replace(/[-_ ]?(Thin|Hairline|ExtraLight|UltraLight|Light|Medium|SemiBold|DemiBold|Bold|ExtraBold|UltraBold|Black|Heavy)?(Italic|Oblique)?$/i, '').trim();
+const camelSplit = (s) => s.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2');
+
+/** A font request from the page: the SVG's font-family names (generic ones
+ *  dropped), its weight and italic. Null when it is not one. */
+function fontQuery(q) {
+  const raw = typeof (q && q.n) === 'string' ? q.n : '';
+  if (!raw || raw.length > 420) return null;
+  const names = [];
+  for (const part of raw.split('|')) {
+    const s = part.trim().replace(/^['"]|['"]$/g, '').trim();
+    if (!s || GENERIC.includes(s.toLowerCase())) continue;
+    if (!FONT_NAME_RE.test(s)) return null;
+    if (!names.includes(s)) names.push(s);
+  }
+  if (!names.length || names.length > FONT_NAMES_MAX) return null;
+  const w = q.w == null || q.w === '' ? 400 : /^\d{3}$/.test(String(q.w)) ? Number(q.w) : NaN;
+  if (!Number.isInteger(w)) return null;
+  if (w < 100 || w > 900 || w % 100) return null;
+  const i = String(q.i) === '1' ? 1 : 0;
+  return { names, weight: w, italic: i };
+}
+
+/** One of the designer's uploaded fonts, by any of the names, or null. The
+ *  first name is the exact face Affinity drew with. */
+function customMatch(names, list) {
+  const known = new Map((list || []).map((f) => [flat(f), f]));
+  for (const n of names) {
+    for (const v of [n, stripFace(n), camelSplit(stripFace(n))]) {
+      if (known.has(flat(v))) return known.get(flat(v));
+    }
+  }
+  return null;
+}
+
+/** The Google family names worth asking for: each name as written, without a
+ *  face suffix ('Montserrat-Bold' asks for Montserrat at the weight given),
+ *  and with its words split ('AlfaSlabOne' is Alfa Slab One). */
+function googleFamilies(names) {
+  const out = [];
+  for (const n of names) {
+    for (const v of [n, stripWeight(stripFace(n)), camelSplit(stripWeight(stripFace(n)))]) {
+      const s = v.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+      if (s && /^[\p{L}\p{N} ]+$/u.test(s) && !out.includes(s)) out.push(s);
+    }
+  }
+  return out.slice(0, 8);
+}
+
+function googleCssUrl(family, weight, italic) {
+  return `https://fonts.googleapis.com/css2?family=${encodeURIComponent(family).replace(/%20/g, '+')}:ital,wght@${italic},${weight}`;
+}
+
+/** The one font file a Google CSS answer names (a server is sent one whole
+ *  TTF, not the browser's slices), on Google's font host only. */
+function fontUrlFromCss(css) {
+  const m = /src:\s*url\((https:\/\/fonts\.gstatic\.com\/[A-Za-z0-9._\/-]+\.(?:ttf|otf|woff2?))\)/.exec(String(css || ''));
+  return m ? m[1] : null;
+}
+
+/** The font type from the file's first bytes; null if it is not a font. */
+function fontMime(buf) {
+  if (!buf || buf.length < 12) return null;
+  const h = buf.subarray(0, 4).toString('latin1');
+  if (h === 'wOF2') return 'font/woff2';
+  if (h === 'wOFF') return 'font/woff';
+  if (h === 'OTTO') return 'font/otf';
+  if (h === '\u0000\u0001\u0000\u0000' || h === 'true') return 'font/ttf';
+  return null;
+}
+
+/** A response body as a Buffer, refusing anything over `max` bytes. */
+async function readCapped(r, max) {
+  const len = Number(r.headers && r.headers.get && r.headers.get('content-length'));
+  if (len > max) throw Object.assign(new Error('too big'), { code: 'too-big' });
+  const buf = Buffer.from(await r.arrayBuffer());
+  if (buf.length > max) throw Object.assign(new Error('too big'), { code: 'too-big' });
+  return buf;
+}
+
+/* ── Routes ─────────────────────────────────────────────────────────────── */
+
+function registerArtFix(app, d) {
+  const { requireAdmin, isOwner, adminPage, pageHeader, esc, pool, studioFetch, STUDIO_BASE, ART, cloudName,
+    jobPath, notifyAdd, logActivity, actor, QUOTE_CODE_RE, uploadFn, uploadMax } = d;
+  const fetchOut = d.fetch || ((url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(8000) }));
+  const now = d.now || (() => Date.now());
+  const pageJs = d.pageJs || (() => fs.readFileSync(PAGE_JS, 'utf8'));
+  let pageJsCache = null;
+  const script = () => {
+    if (!pageJsCache) {
+      const body = pageJs();
+      pageJsCache = { body, v: crypto.createHash('sha256').update(body).digest('hex').slice(0, 10) };
+    }
+    return pageJsCache;
+  };
+
+  const ownerOnly = (req, res) => {
+    if (isOwner()) return true;
+    res.status(403).send('Only the owner can fix the final art.');
+    return false;
+  };
+  const codeOf = (req) => {
+    const c = String((req.params && req.params.code) || '').toUpperCase();
+    return QUOTE_CODE_RE.test(c) ? c : null;
+  };
+  const back = (code, ok, msg) => `${jobPath(code)}?${ok ? 'art_ok' : 'art_err'}=${encodeURIComponent(msg)}#art`;
+
+  /* The row and the SVG the route names, while the art waits for the owner. */
+  async function target(code, n) {
+    const { rows: [a] } = await pool.query(
+      `SELECT a.status, a.files, a.events, a.assigned_to FROM art_requests a JOIN quotes q ON q.code = a.quote_code
+        WHERE a.quote_code = $1 AND q.cancelled_at IS NULL`, [code]);
+    if (!a) return { err: 'That job has no final art.' };
+    if (a.status !== 'submitted') return { err: 'Words can be fixed only while the final art is waiting for you.' };
+    const files = Array.isArray(a.files) ? a.files : [];
+    if (n == null || !isSvgFile(files[n], cloudName(), ART)) return { err: 'That file is not an SVG from Affinity.' };
+    return { a, files, file: files[n] };
+  }
+
+  /* ── Fonts, cached: the designer's list for 10 minutes, files for 6 hours ── */
+  let custom = { at: 0, names: null };
+  const fontCache = new Map();
+  const FONT_TTL = 6 * 3600 * 1000, MISS_TTL = 10 * 60 * 1000, CACHE_BYTES = 40 * 1024 * 1024;
+  async function customNames() {
+    if (custom.names && now() - custom.at < 10 * 60 * 1000) return custom.names;
+    const r = await studioFetch(`${STUDIO_BASE}/jt-fonts.php`);
+    if (!r.ok) throw new Error(`designer fonts answered ${r.status}`);
+    const j = await r.json();
+    const names = (Array.isArray(j && j.fonts) ? j.fonts : []).map((f) => f && f.name).filter((s) => typeof s === 'string' && FONT_NAME_RE.test(s));
+    custom = { at: now(), names };
+    return names;
+  }
+  function remember(key, v) {
+    fontCache.set(key, { ...v, at: now() });
+    let total = 0;
+    for (const e of fontCache.values()) total += e.buf ? e.buf.length : 0;
+    for (const k of fontCache.keys()) {
+      if (total <= CACHE_BYTES && fontCache.size <= 200) break;
+      const e = fontCache.get(k);
+      total -= e.buf ? e.buf.length : 0;
+      fontCache.delete(k);
+    }
+  }
+  /** { buf, mime, from } for a font, { missing: true }, or a throw when a
+   *  source could not be asked (so an outage never reads as "missing"). */
+  async function resolveFont(fq) {
+    const key = `${fq.names.join('|')}|${fq.weight}|${fq.italic}`;
+    const hit = fontCache.get(key);
+    if (hit && now() - hit.at < (hit.missing ? MISS_TTL : FONT_TTL)) return hit;
+    const own = customMatch(fq.names, await customNames());
+    if (own) {
+      const r = await studioFetch(`${STUDIO_BASE}/jt-fonts.php?name=${encodeURIComponent(own)}`);
+      if (!r.ok) throw new Error(`designer font ${own} answered ${r.status}`);
+      const buf = await readCapped(r, FONT_MAX);
+      const mime = fontMime(buf);
+      if (!mime) throw new Error(`designer font ${own} is not a font file`);
+      const v = { buf, mime, from: own };
+      remember(key, v);
+      return v;
+    }
+    for (const fam of googleFamilies(fq.names)) {
+      const r = await fetchOut(googleCssUrl(fam, fq.weight, fq.italic), { headers: { 'User-Agent': 'jtees-server' } });
+      if (r.status === 400 || r.status === 404) continue;
+      if (!r.ok) throw new Error(`Google Fonts answered ${r.status}`);
+      const url = fontUrlFromCss(await r.text());
+      if (!url) continue;
+      const f = await fetchOut(url, {});
+      if (!f.ok) throw new Error(`Google font file answered ${f.status}`);
+      const buf = await readCapped(f, FONT_MAX);
+      const mime = fontMime(buf);
+      if (!mime) continue;
+      const v = { buf, mime, from: fam };
+      remember(key, v);
+      return v;
+    }
+    const miss = { missing: true };
+    remember(key, miss);
+    return miss;
+  }
+
+  /* The page's script: served from here, not public/, so the tool stays behind
+     the owner's sign-in. */
+  app.get('/admin/art-fix.js', requireAdmin, (req, res) => {
+    if (!ownerOnly(req, res)) return;
+    res.set('Content-Type', 'application/javascript; charset=utf-8');
+    res.set('Cache-Control', 'private, max-age=3600');
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.send(script().body);
+  });
+
+  app.get('/admin/art-fix/font', requireAdmin, async (req, res) => {
+    if (!ownerOnly(req, res)) return;
+    const fq = fontQuery(req.query || {});
+    if (!fq) return res.status(400).json({ error: 'bad font' });
+    try {
+      const f = await resolveFont(fq);
+      if (f.missing) return res.status(404).json({ missing: true });
+      res.set('Content-Type', f.mime);
+      res.set('Cache-Control', 'private, max-age=3600');
+      res.set('X-Content-Type-Options', 'nosniff');
+      res.set('X-Font-From', encodeURIComponent(f.from));
+      return res.send(f.buf);
+    } catch (err) {
+      console.error('art fix font failed:', err.message);
+      return res.status(502).json({ error: 'The fonts could not be fetched just now.' });
+    }
+  });
+
+  /* The SVG's text for the page. Sent as plain text, never as an SVG: on this
+     site's address a picture that is really a page could run its own code. */
+  app.get('/admin/quote/:code/art/fix/:n/source', requireAdmin, async (req, res) => {
+    if (!ownerOnly(req, res)) return;
+    const code = codeOf(req), n = parseIndex(req.params.n);
+    if (!code) return res.status(404).send('Not found.');
+    try {
+      const t = await target(code, n);
+      if (t.err) return res.status(409).send(t.err);
+      const r = await fetchOut(t.file.url, {});
+      if (!r.ok) throw new Error(`Cloudinary answered ${r.status}`);
+      const buf = await readCapped(r, SOURCE_MAX);
+      res.set('Content-Type', 'text/plain; charset=utf-8');
+      res.set('Content-Security-Policy', "sandbox; default-src 'none'");
+      res.set('X-Content-Type-Options', 'nosniff');
+      res.set('Cache-Control', 'private, no-store');
+      return res.send(buf.toString('utf8'));
+    } catch (err) {
+      console.error(`art fix source ${code}/${n} failed:`, err.message);
+      return res.status(err.code === 'too-big' ? 413 : 502).send(err.code === 'too-big'
+        ? 'That SVG is over 10 MB. Ask for a smaller export.' : 'The SVG could not be fetched just now. Try again in a minute.');
+    }
+  });
+
+  app.get('/admin/quote/:code/art/fix/:n', requireAdmin, async (req, res) => {
+    if (!ownerOnly(req, res)) return;
+    const code = codeOf(req), n = parseIndex(req.params.n);
+    if (!code) return res.redirect('/admin/production');
+    try {
+      const t = await target(code, n);
+      if (t.err) return res.redirect(back(code, false, t.err));
+      const cloud = cloudName();
+      const pics = t.files.map((f, i) => ({ f, i })).filter(({ f }) => isPictureFile(f, cloud, ART));
+      const pair = pairFor(t.files, n, cloud, ART);
+      const cfg = {
+        code, n, svgWas: t.file.url, svgName: t.file.name || 'art.svg',
+        source: `/admin/quote/${code}/art/fix/${n}/source`, font: '/admin/art-fix/font',
+        signature: '/admin/api/art-signature', maxBytes: uploadMax,
+        pictures: pics.map(({ f, i }) => ({ i, url: f.url, name: f.name || `file ${i + 1}` })),
+      };
+      const json = JSON.stringify(cfg).replace(/</g, '\\u003c').replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
+      const opts = pics.map(({ f, i }) => `<option value="${i}"${i === pair ? ' selected' : ''}>${esc(f.name || `File ${i + 1}`)}</option>`).join('');
+      const body = `${pageHeader('Fix the words', `Job ${esc(code)} &middot; ${esc(t.file.name || 'SVG')}`,
+        `<a class="btn btn-ghost" href="${esc(jobPath(code))}#art">Back to the job</a>`)}
+<div class="card" id="artfix">
+  <p class="muted" style="margin:0 0 10px">Type the right words in the boxes. The picture changes as you type, in the font the designer used.
+    <b>Save my fixed version</b> puts it on the job in place of the designer's (his stays in the History). Then press <b>Approve final art</b>.</p>
+  <div data-af="status" class="muted">Opening the SVG…</div>
+  <div data-af="fonts" class="warn" style="display:none"></div>
+  <div class="af-grid" style="display:none" data-af="grid">
+    <div class="af-pic">
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;flex-wrap:wrap">
+        <b>Preview</b>
+        <label style="margin:0;font-weight:400"><input type="checkbox" data-af="before"> Show the designer's version</label>
+      </div>
+      <div class="af-stage"><img data-af="after" alt="Your fixed version"><img data-af="orig" alt="The designer's version" style="display:none"></div>
+    </div>
+    <div class="af-words">
+      <b>Words in this design</b>
+      <div data-af="lines" class="rows" style="margin-top:6px"></div>
+    </div>
+  </div>
+  <form method="post" action="/admin/quote/${esc(code)}/art/fix/${n}" data-af="form" style="display:none;margin-top:14px">
+    <input type="hidden" name="svg_was" value="${esc(t.file.url)}">
+    <input type="hidden" name="png_url"><input type="hidden" name="png_name">
+    <input type="hidden" name="svg_url"><input type="hidden" name="svg_name">
+    <input type="hidden" name="replace_was"><input type="hidden" name="changes">
+    <label style="display:block;margin:0 0 8px">Your print file replaces
+      <select name="replace" data-af="replace">${opts}<option value="-1"${pair < 0 ? ' selected' : ''}>Nothing (add it as a new file)</option></select></label>
+    <div class="muted" data-af="size" style="margin-bottom:8px"></div>
+    <label data-af="fontok" style="display:none;margin:0 0 8px"><input type="checkbox" data-af="fontokbox">
+      The words in the preview are in the right font</label>
+    <button type="button" class="btn" data-af="save" disabled>Save my fixed version</button>
+    <span class="muted" data-af="saving" style="margin-left:8px"></span>
+  </form>
+</div>
+<style>
+  .af-grid{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:16px;margin-top:10px}
+  .af-stage{background:repeating-conic-gradient(#e5e7eb 0% 25%,#fff 0% 50%) 50%/20px 20px;border:1px solid #e5e7eb;border-radius:10px;padding:8px;text-align:center}
+  .af-stage img{max-width:100%;max-height:70vh;height:auto}
+  .af-line{display:block;padding:8px 0;border-bottom:1px solid #f1f5f9}
+  .af-line input[type=text]{width:100%;font-size:16px}
+  .af-line .af-was{font-size:12px;color:#6b7280}
+  @media (max-width:760px){.af-grid{grid-template-columns:1fr}}
+</style>
+<script type="application/json" id="artfix-cfg">${json}</script>
+<script>${uploadFn}</script>
+<script src="/admin/art-fix.js?v=${script().v}"></script>`;
+      res.set('Cache-Control', 'private, no-store');
+      return res.send(adminPage(`Fix the words · ${code}`, body, 'production'));
+    } catch (err) {
+      console.error(`art fix page ${code}/${n} failed:`, err.message);
+      return res.redirect(back(code, false, 'The fix page could not open. Try again.'));
+    }
+  });
+
+  app.post('/admin/quote/:code/art/fix/:n', requireAdmin, async (req, res) => {
+    if (!ownerOnly(req, res)) return;
+    const code = codeOf(req), n = parseIndex(req.params.n);
+    if (!code) return res.redirect('/admin/production');
+    const b = req.body || {};
+    const cloud = cloudName();
+    const pngUrl = String(b.png_url || ''), svgUrl = String(b.svg_url || '');
+    const replace = String(b.replace) === '-1' ? -1 : parseIndex(b.replace);
+    const changes = cleanChanges(b.changes);
+    if (n == null || replace == null || !ART.artUrlOk(pngUrl, cloud) || extOf(pngUrl) !== 'png'
+        || !ART.artUrlOk(svgUrl, cloud) || extOf(svgUrl) !== 'svg') {
+      return res.redirect(back(code, false, 'The fixed files did not upload, so nothing was saved. Fix the words again.'));
+    }
+    if (!changes) return res.redirect(back(code, false, 'No words were changed, so nothing was saved.'));
+    const by = null;
+    const at = new Date(now()).toISOString();
+    const svgFile = { url: svgUrl, name: ART.cleanName(b.svg_name) || 'art (fixed).svg', by, at, fixed: true };
+    const pngFile = { url: pngUrl, name: ART.cleanName(b.png_name) || 'art (fixed).png', by, at, fixed: true };
+    const client = await pool.connect();
+    let done = null;
+    try {
+      await client.query('BEGIN');
+      const { rows: [a] } = await client.query(
+        `SELECT a.status, a.files, a.events, a.assigned_to FROM art_requests a JOIN quotes q ON q.code = a.quote_code
+          WHERE a.quote_code = $1 AND q.cancelled_at IS NULL FOR UPDATE OF a`, [code]);
+      const files = a && Array.isArray(a.files) ? a.files : [];
+      /* The art must still be the one she fixed: waiting for her, the same
+         SVG, and the same picture to replace. A resubmit or an approval in
+         another tab means her fix is of files no longer there. */
+      const same = a && a.status === 'submitted' && isSvgFile(files[n], cloud, ART) && files[n].url === String(b.svg_was || '')
+        && (replace < 0 ? files.length < ART.MAX_FILES
+          : (isPictureFile(files[replace], cloud, ART) && files[replace].url === String(b.replace_was || '')));
+      if (!same) {
+        await client.query('ROLLBACK');
+        return res.redirect(back(code, false, 'The final art changed while you were fixing it, so nothing was saved. Open it again.'));
+      }
+      const out = applyFix(files, { n, replace, svg: svgFile, png: pngFile });
+      const ev = [{ at, by, action: 'fix', note: changeNote(changes, ART.NOTE_MAX), set_aside: out.setAside }];
+      await client.query(`UPDATE art_requests SET files = $2::jsonb, events = events || $3::jsonb, updated_at = NOW() WHERE quote_code = $1`,
+        [code, JSON.stringify(out.files), JSON.stringify(ev)]);
+      await client.query('COMMIT');
+      done = a;
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      console.error(`art fix save ${code}/${n} failed:`, err.message);
+      return res.redirect(back(code, false, 'That did not save. Try again.'));
+    } finally {
+      client.release();
+    }
+    /* The designer who submitted it hears what changed (the bell): it is his
+       art, and the next one should not need the same fix. */
+    const lastSubmit = [...(done.events || [])].reverse().find((e) => e && e.action === 'submit');
+    const designer = lastSubmit && Number.isInteger(lastSubmit.by) ? lastSubmit.by : done.assigned_to;
+    if (Number.isInteger(designer)) {
+      notifyAdd([{ recipient: `staff:${designer}`, kind: 'design', ref: `${code}:fix:${now()}`,
+        title: `June fixed the words on the final art: ${code}`, link: `/admin/design/${code}#art` }])
+        .catch((e) => console.error(`art fix alert ${code} failed:`, e.message));
+    }
+    logActivity(actor(), 'art: fix', { type: 'quote', id: code }, { changes: changes.length });
+    return res.redirect(back(code, true, 'Your fixed version is on the job. Check it, then press Approve final art.'));
+  });
+}
+
+module.exports = {
+  registerArtFix, parseIndex, isSvgFile, isPictureFile, stemOf, pairFor, fixedName, cleanChanges, changeNote, applyFix,
+  fontQuery, customMatch, googleFamilies, googleCssUrl, fontUrlFromCss, fontMime, extOf,
+};

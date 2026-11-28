@@ -1,0 +1,287 @@
+'use strict';
+/* "Fix the words" (tools/lib/art-fix.js): the owner retypes words in the final
+   art's Affinity SVG and approves her version. */
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const FIX = require('../tools/lib/art-fix');
+const ART = require('../tools/lib/art-pipeline');
+const STAFF = require('../tools/lib/staff');
+
+const CLOUD = 'jtees';
+const url = (id, ext, kind = 'raw') => `https://res.cloudinary.com/${CLOUD}/${kind}/upload/v1/job_art/${id}.${ext}`;
+const SVG = { url: url('frontsvg', 'svg'), name: 'Front.svg', by: 4 };
+const PNG = { url: url('frontpng', 'png', 'image'), name: 'Front.png', by: 4 };
+const BACK = { url: url('backpng', 'png', 'image'), name: 'Back.png', by: 4 };
+
+test('only an SVG on our art folder can be fixed; pictures are png or jpg there', () => {
+  assert.ok(FIX.isSvgFile(SVG, CLOUD, ART));
+  assert.ok(!FIX.isSvgFile(PNG, CLOUD, ART));
+  assert.ok(!FIX.isSvgFile({ url: 'https://evil.test/job_art/a.svg' }, CLOUD, ART));
+  assert.ok(!FIX.isSvgFile({ url: url('x', 'svg').replace('job_art', 'other') }, CLOUD, ART));
+  assert.ok(FIX.isPictureFile(PNG, CLOUD, ART) && !FIX.isPictureFile({ url: url('a', 'pdf') }, CLOUD, ART));
+  assert.equal(FIX.parseIndex('3'), 3);
+  for (const bad of ['', '-1', '1.5', '100', 'x', null, undefined]) assert.equal(FIX.parseIndex(bad), null, String(bad));
+});
+
+test('the print file replaces the picture of the same name, else the only picture, else nothing', () => {
+  assert.equal(FIX.pairFor([SVG, BACK, PNG], 0, CLOUD, ART), 2, 'Front.svg pairs with Front.png');
+  assert.equal(FIX.pairFor([SVG, PNG], 0, CLOUD, ART), 1);
+  assert.equal(FIX.pairFor([SVG, { ...BACK, name: 'other.png' }], 0, CLOUD, ART), 1, 'one picture is the one');
+  assert.equal(FIX.pairFor([SVG, BACK, { ...PNG, name: 'Sleeve.png' }], 0, CLOUD, ART), -1, 'two others: ask');
+  assert.equal(FIX.pairFor([SVG], 0, CLOUD, ART), -1);
+  assert.equal(FIX.pairFor([{ ...SVG, name: 'Front (fixed).svg' }, PNG], 0, CLOUD, ART), 1, 'a fixed file still pairs');
+  assert.equal(FIX.fixedName('Front.png', 'png'), 'Front (fixed).png');
+  assert.equal(FIX.fixedName('Front (fixed).svg', 'svg'), 'Front (fixed).svg', 'never "(fixed) (fixed)"');
+  assert.ok(!/[<>]/.test(FIX.fixedName('<b>x</b>.png', 'png')));
+});
+
+test('changes: word pairs only, cleaned, capped, and at least one real change', () => {
+  assert.deepEqual(FIX.cleanChanges(JSON.stringify([{ from: 'GRAUDATE', to: 'GRADUATE' }])), [{ from: 'GRAUDATE', to: 'GRADUATE' }]);
+  assert.deepEqual(FIX.cleanChanges(JSON.stringify([{ from: 'a\u0000b', to: 'a  b\n' }, { from: 'x', to: 'x' }])), null,
+    'control characters and spacing are cleaned first, so this is no change at all');
+  assert.deepEqual(FIX.cleanChanges(JSON.stringify([{ from: 'x', to: 'x' }, { from: 'A', to: '' }])), [{ from: 'A', to: '' }]);
+  for (const bad of ['', 'nope', '{}', '[]', '[1]', JSON.stringify([{ from: 1, to: 'a' }]), JSON.stringify(Array(61).fill({ from: 'a', to: 'b' }))]) {
+    assert.equal(FIX.cleanChanges(bad), null, bad.slice(0, 30));
+  }
+  assert.equal(FIX.cleanChanges(JSON.stringify([{ from: 'a', to: 'b'.repeat(500) }]))[0].to.length, 300);
+  assert.equal(FIX.changeNote([{ from: 'GRAUDATE', to: 'GRADUATE' }, { from: 'Bye', to: '' }]), 'GRAUDATE → GRADUATE\nBye → (removed)');
+});
+
+test('a fix replaces the SVG and its picture, or adds the picture, and keeps what it replaced', () => {
+  const svg = { url: url('newsvg', 'svg') }, png = { url: url('newpng', 'png', 'image') };
+  const a = FIX.applyFix([SVG, BACK, PNG], { n: 0, replace: 2, svg, png });
+  assert.deepEqual(a.files, [svg, BACK, png]);
+  assert.deepEqual(a.setAside, [SVG, PNG]);
+  const b = FIX.applyFix([SVG], { n: 0, replace: -1, svg, png });
+  assert.deepEqual(b.files, [svg, png]);
+  assert.deepEqual(b.setAside, [SVG]);
+});
+
+test('font requests: real names only, generic ones dropped, weights in hundreds', () => {
+  assert.deepEqual(FIX.fontQuery({ n: "'Montserrat-Bold'|Montserrat|sans-serif", w: '700', i: '0' }),
+    { names: ['Montserrat-Bold', 'Montserrat'], weight: 700, italic: 0 });
+  assert.deepEqual(FIX.fontQuery({ n: 'Jimmy Script' }), { names: ['Jimmy Script'], weight: 400, italic: 0 });
+  for (const q of [{}, { n: '' }, { n: 'serif' }, { n: 'a<b' }, { n: 'x', w: '750' }, { n: 'x', w: '1000' }, { n: 'a|b|c|d|e' },
+    { n: ['x'] }, { n: 'x'.repeat(500) }]) {
+    assert.equal(FIX.fontQuery(q), null, JSON.stringify(q).slice(0, 40));
+  }
+  assert.equal(FIX.customMatch(['JimmyScript-Regular', 'Jimmy Script'], ['Freshman', 'Jimmy Script']), 'Jimmy Script');
+  assert.equal(FIX.customMatch(['PLBarnumBlock'], ['PL Barnum Block']), 'PL Barnum Block');
+  assert.equal(FIX.customMatch(['Arial'], ['Freshman']), null);
+  assert.deepEqual(FIX.googleFamilies(['AlfaSlabOne-Regular']).slice(0, 3), ['AlfaSlabOne Regular', 'AlfaSlabOne', 'Alfa Slab One']);
+  assert.ok(FIX.googleFamilies(['Montserrat-Bold']).includes('Montserrat'));
+  assert.equal(FIX.googleCssUrl('Alfa Slab One', 400, 0), 'https://fonts.googleapis.com/css2?family=Alfa+Slab+One:ital,wght@0,400');
+  assert.equal(FIX.fontUrlFromCss("src: url(https://fonts.gstatic.com/s/montserrat/v31/abc.ttf) format('truetype');"),
+    'https://fonts.gstatic.com/s/montserrat/v31/abc.ttf');
+  assert.equal(FIX.fontUrlFromCss('src: url(https://evil.test/a.ttf)'), null, 'only Google\'s font host');
+  assert.equal(FIX.fontMime(Buffer.from('wOF2' + '\0'.repeat(20), 'latin1')), 'font/woff2');
+  assert.equal(FIX.fontMime(Buffer.from('\u0000\u0001\u0000\u0000' + '\0'.repeat(20), 'latin1')), 'font/ttf');
+  assert.equal(FIX.fontMime(Buffer.from('<html>' + ' '.repeat(20))), null);
+});
+
+test('every fix route is owner-only in the route table', () => {
+  for (const k of ['GET /admin/quote/:code/art/fix/:n', 'GET /admin/quote/:code/art/fix/:n/source', 'POST /admin/quote/:code/art/fix/:n',
+    'GET /admin/art-fix/font', 'GET /admin/art-fix.js']) {
+    assert.equal(STAFF.ROUTES[k], 'owner', k);
+    assert.equal(STAFF.mayUseRoute({ kind: 'staff', id: 4, perms: { 'art.work': 'on', 'art.request': 'on' } }, k.split(' ')[0], k.split(' ')[1]), false, k);
+  }
+});
+
+test('the Artwork card offers Fix the words only to the owner, on submitted art, for an SVG, by its stored place', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const card = src.slice(src.indexOf('async function jobArtCard('), src.indexOf('const artBack ='));
+  assert.match(card, /owner && st === 'submitted' && ART_FIX\.isSvgFile\(f, cloud, ART\)\s*\? `<a class="btn" href="\/admin\/quote\/\$\{escEmail\(q\.code\)\}\/art\/fix\/\$\{a\.files\.indexOf\(f\)\}">Fix the words<\/a>`/);
+  assert.match(card, /Text as curves<\/b> off\), so June can fix a word herself/, 'the designer is asked for the SVG');
+  assert.match(src, /require\('\.\/tools\/lib\/art-fix'\)\.registerArtFix\(app, \{/);
+  assert.ok(src.indexOf("registerArtFix(app") < src.indexOf('// ─── 404 catch-all'), 'registered before the catch-all');
+});
+
+/* ── Routes, with a fake app and database ───────────────────────────────── */
+function setup({ owner = true, row = null, fetchImpl, studio } = {}) {
+  const routes = new Map();
+  const app = { get(p, ...h) { routes.set('GET ' + p, h); }, post(p, ...h) { routes.set('POST ' + p, h); } };
+  const sql = [], notes = [], logs = [];
+  const state = { row: row && JSON.parse(JSON.stringify(row)) };
+  const pool = {
+    query: async (q, args) => { sql.push([q, args]); return { rows: state.row ? [state.row] : [] }; },
+    connect: async () => ({
+      query: async (q, args) => {
+        sql.push([q, args]);
+        if (/^SELECT/.test(q.trim())) return { rows: state.row ? [state.row] : [] };
+        if (/^UPDATE art_requests/.test(q.trim())) { state.row.files = JSON.parse(args[1]); state.row.events = state.row.events.concat(JSON.parse(args[2])); }
+        return { rows: [] };
+      },
+      release() {},
+    }),
+  };
+  const admin = () => {};
+  FIX.registerArtFix(app, {
+    requireAdmin: admin, isOwner: () => owner, adminPage: (_t, b) => b, pageHeader: (t) => `<h1>${t}</h1>`, esc: (s) => String(s).replace(/[<>&"']/g, ''),
+    pool, studioFetch: studio || (async () => { throw new Error('offline'); }), STUDIO_BASE: 'https://design.test', ART,
+    cloudName: () => CLOUD, jobPath: (c) => `/admin/production/${c}`, notifyAdd: async (l) => { notes.push(...l); },
+    logActivity: (...a) => logs.push(a), actor: () => ({ kind: 'owner' }), QUOTE_CODE_RE: /^[A-Z0-9]{6,12}$/,
+    uploadFn: 'function jtCldUpload(){}', uploadMax: 10 * 1024 * 1024, fetch: fetchImpl || (async () => { throw new Error('no net'); }),
+    pageJs: () => '/* page */', now: () => 1767225600000,
+  });
+  return { routes, admin, sql, notes, logs, state };
+}
+function res() {
+  return { code: 200, body: null, headers: {}, to: null,
+    status(c) { this.code = c; return this; }, send(b) { this.body = b; return this; }, json(b) { this.body = b; return this; },
+    set(k, v) { this.headers[k] = v; return this; }, redirect(u) { this.code = 302; this.to = u; return this; } };
+}
+const submitted = () => ({ status: 'submitted', files: [SVG, BACK, PNG], assigned_to: null,
+  events: [{ action: 'request', by: null }, { action: 'submit', by: 4 }] });
+const call = async (s, key, req) => { const h = s.routes.get(key); assert.equal(h[0], s.admin, `${key} signs in first`); const r = res(); await h[h.length - 1](req, r); return r; };
+
+test('a helper is refused every fix route before anything is read', async () => {
+  const s = setup({ owner: false, row: submitted() });
+  for (const [key, req] of [
+    ['GET /admin/art-fix.js', {}], ['GET /admin/art-fix/font', { query: { n: 'Arial' } }],
+    ['GET /admin/quote/:code/art/fix/:n/source', { params: { code: 'ABC123', n: '0' } }],
+    ['GET /admin/quote/:code/art/fix/:n', { params: { code: 'ABC123', n: '0' } }],
+    ['POST /admin/quote/:code/art/fix/:n', { params: { code: 'ABC123', n: '0' }, body: {} }]]) {
+    const r = await call(s, key, req);
+    assert.equal(r.code, 403, key);
+  }
+  assert.equal(s.sql.length, 0, 'no query ran');
+});
+
+test('the page opens only for submitted art and an SVG, and carries no raw HTML from the file names', async () => {
+  const s = setup({ row: submitted() });
+  const ok = await call(s, 'GET /admin/quote/:code/art/fix/:n', { params: { code: 'abc123', n: '0' } });
+  assert.equal(ok.code, 200);
+  assert.match(ok.body, /<option value="2" selected>Front\.png<\/option>/, 'Front.png is chosen to be replaced');
+  assert.match(ok.body, /"source":"\/admin\/quote\/ABC123\/art\/fix\/0\/source"/);
+  assert.match(ok.body, /<script src="\/admin\/art-fix\.js\?v=[0-9a-f]{10}"><\/script>/);
+  assert.equal(ok.headers['Cache-Control'], 'private, no-store');
+  const png = await call(s, 'GET /admin/quote/:code/art/fix/:n', { params: { code: 'ABC123', n: '2' } });
+  assert.match(png.to, /art_err=.*SVG/, 'a picture cannot be opened as text');
+  s.state.row.status = 'approved';
+  const late = await call(s, 'GET /admin/quote/:code/art/fix/:n', { params: { code: 'ABC123', n: '0' } });
+  assert.match(late.to, /art_err=.*waiting%20for%20you/);
+  const evil = setup({ row: { ...submitted(), files: [{ ...SVG, name: '</script><script>alert(1)</script>.svg' }, PNG] } });
+  const page = await call(evil, 'GET /admin/quote/:code/art/fix/:n', { params: { code: 'ABC123', n: '0' } });
+  const cfg = page.body.slice(page.body.indexOf('id="artfix-cfg">'), page.body.indexOf('</script>', page.body.indexOf('id="artfix-cfg">')));
+  assert.ok(!cfg.includes('</script'), 'a file name cannot close the config script');
+  assert.ok(cfg.includes('\\u003c/script>'));
+});
+
+test('the SVG goes to the page as plain text that cannot run on this site, and only within 10 MB', async () => {
+  const fetched = [];
+  const s = setup({ row: submitted(), fetchImpl: async (u) => { fetched.push(u); return new Response('<svg xmlns="http://www.w3.org/2000/svg"/>'); } });
+  const r = await call(s, 'GET /admin/quote/:code/art/fix/:n/source', { params: { code: 'ABC123', n: '0' } });
+  assert.equal(r.code, 200);
+  assert.deepEqual(fetched, [SVG.url], 'it reads the stored file, nothing the request names');
+  assert.equal(r.headers['Content-Type'], 'text/plain; charset=utf-8');
+  assert.match(r.headers['Content-Security-Policy'], /sandbox/);
+  assert.equal(r.headers['X-Content-Type-Options'], 'nosniff');
+  const big = setup({ row: submitted(), fetchImpl: async () => new Response('x', { headers: { 'content-length': String(11 * 1024 * 1024) } }) });
+  assert.equal((await call(big, 'GET /admin/quote/:code/art/fix/:n/source', { params: { code: 'ABC123', n: '0' } })).code, 413);
+  const down = setup({ row: submitted(), fetchImpl: async () => new Response('no', { status: 500 }) });
+  assert.equal((await call(down, 'GET /admin/quote/:code/art/fix/:n/source', { params: { code: 'ABC123', n: '0' } })).code, 502);
+  const none = setup({ row: { ...submitted(), status: 'changes' } });
+  assert.equal((await call(none, 'GET /admin/quote/:code/art/fix/:n/source', { params: { code: 'ABC123', n: '0' } })).code, 409);
+});
+
+const TTF = Buffer.concat([Buffer.from([0, 1, 0, 0]), Buffer.alloc(40)]);
+test('fonts: the designer\'s own first, then Google; missing is 404, an outage is 502', async () => {
+  const asked = [];
+  const studio = async (u) => {
+    asked.push(u);
+    if (u.endsWith('/jt-fonts.php')) return new Response(JSON.stringify({ fonts: [{ name: 'Jimmy Script' }, { name: 'bad<name' }] }));
+    return new Response(TTF);
+  };
+  const google = [];
+  const fetchImpl = async (u) => {
+    google.push(u);
+    if (u.includes('family=Montserrat:')) return new Response("src: url(https://fonts.gstatic.com/s/m/v1/a.ttf) format('truetype');");
+    if (u.startsWith('https://fonts.gstatic.com/')) return new Response(TTF);
+    return new Response('', { status: 400 });
+  };
+  const s = setup({ studio, fetchImpl });
+  const own = await call(s, 'GET /admin/art-fix/font', { query: { n: 'JimmyScript-Regular|Jimmy Script', w: '400' } });
+  assert.equal(own.code, 200);
+  assert.equal(own.headers['Content-Type'], 'font/ttf');
+  assert.equal(asked[1], 'https://design.test/jt-fonts.php?name=Jimmy%20Script');
+  assert.equal(google.length, 0, 'an uploaded font never goes to Google');
+  const g = await call(s, 'GET /admin/art-fix/font', { query: { n: 'Montserrat-Bold|Montserrat', w: '700' } });
+  assert.equal(g.code, 200);
+  assert.ok(google.some((u) => u.endsWith('family=Montserrat:ital,wght@0,700')));
+  const miss = await call(s, 'GET /admin/art-fix/font', { query: { n: 'Arial' } });
+  assert.equal(miss.code, 404);
+  assert.equal((await call(s, 'GET /admin/art-fix/font', { query: { n: 'a<b' } })).code, 400);
+  const down = setup({ studio: async () => new Response('', { status: 503 }) });
+  assert.equal((await call(down, 'GET /admin/art-fix/font', { query: { n: 'Jimmy Script' } })).code, 502,
+    'the designer being down never reads as a missing font');
+  const gdown = setup({ studio, fetchImpl: async () => new Response('', { status: 500 }) });
+  assert.equal((await call(gdown, 'GET /admin/art-fix/font', { query: { n: 'Arial' } })).code, 502);
+  const notFont = setup({ studio: async (u) => (u.endsWith('.php') ? new Response(JSON.stringify({ fonts: [{ name: 'X' }] })) : new Response('<html>not a font</html>')) });
+  assert.equal((await call(notFont, 'GET /admin/art-fix/font', { query: { n: 'X' } })).code, 502, 'a page in place of a font is refused');
+});
+
+const good = (over = {}) => ({
+  svg_was: SVG.url, png_url: url('fixedpng', 'png', 'image'), png_name: 'Front (fixed).png', svg_url: url('fixedsvg', 'svg'),
+  svg_name: 'Front (fixed).svg', replace: '2', replace_was: PNG.url, changes: JSON.stringify([{ from: 'GRAUDATE', to: 'GRADUATE' }]), ...over,
+});
+const post = (s, body, n = '0') => call(s, 'POST /admin/quote/:code/art/fix/:n', { params: { code: 'ABC123', n }, body });
+
+test('saving puts her files in place of his, keeps his in the History, and leaves the art waiting for her approval', async () => {
+  const s = setup({ row: submitted() });
+  const r = await post(s, good());
+  assert.match(r.to, /^\/admin\/production\/ABC123\?art_ok=.*Approve%20final%20art\.#art$/);
+  const f = s.state.row.files;
+  assert.equal(f.length, 3);
+  assert.equal(f[0].url, url('fixedsvg', 'svg'));
+  assert.equal(f[1], s.state.row.files[1]);
+  assert.equal(f[1].url, BACK.url, 'the other file is untouched');
+  assert.equal(f[2].url, url('fixedpng', 'png', 'image'));
+  assert.equal(f[0].by, null, 'the owner made it');
+  assert.equal(s.state.row.status, 'submitted', 'not approved by saving');
+  const ev = s.state.row.events.at(-1);
+  assert.equal(ev.action, 'fix');
+  assert.equal(ev.note, 'GRAUDATE → GRADUATE');
+  assert.deepEqual(ev.set_aside.map((x) => x.url), [SVG.url, PNG.url]);
+  assert.ok(s.sql.some(([q]) => /FOR UPDATE OF a/.test(q)), 'the row is locked while it is checked and changed');
+  assert.equal(s.notes.length, 1);
+  assert.equal(s.notes[0].recipient, 'staff:4', 'the designer who submitted it hears');
+  assert.match(s.notes[0].title, /June fixed the words on the final art: ABC123/);
+  assert.equal(s.logs[0][1], 'art: fix');
+});
+
+test('saving with nothing to replace adds the print file', async () => {
+  const s = setup({ row: { ...submitted(), files: [SVG] } });
+  await post(s, good({ replace: '-1', replace_was: '' }));
+  assert.deepEqual(s.state.row.files.map((x) => x.url), [url('fixedsvg', 'svg'), url('fixedpng', 'png', 'image')]);
+});
+
+test('a save is refused, changing nothing, when the art moved on or the files are not ours', async () => {
+  const cases = [
+    [{ status: 'approved' }, good(), /changed while you were fixing/],
+    [{ status: 'changes' }, good(), /changed while you were fixing/],
+    [{}, good({ svg_was: url('older', 'svg') }), /changed while you were fixing/],
+    [{}, good({ replace_was: BACK.url }), /changed while you were fixing/],
+    [{}, good({ replace: '1', replace_was: BACK.url, png_url: url('p', 'pdf') }), /did not upload/],
+    [{}, good({ png_url: 'https://evil.test/job_art/a.png' }), /did not upload/],
+    [{}, good({ svg_url: url('fixedsvg', 'png', 'image') }), /did not upload/],
+    [{}, good({ replace: 'x' }), /did not upload/],
+    [{}, good({ changes: '[]' }), /No words were changed/],
+    [{}, good({ changes: JSON.stringify([{ from: 'A', to: 'A' }]) }), /No words were changed/],
+  ];
+  for (const [over, body, msg] of cases) {
+    const s = setup({ row: { ...submitted(), ...over } });
+    const before = JSON.stringify(s.state.row);
+    const r = await post(s, body);
+    assert.match(decodeURIComponent(r.to), msg, JSON.stringify(body).slice(0, 80));
+    assert.equal(JSON.stringify(s.state.row), before, 'nothing changed');
+    assert.ok(!s.sql.some(([q]) => /^UPDATE/.test(q.trim())), 'no write');
+    assert.equal(s.notes.length, 0);
+  }
+  const s = setup({ row: submitted() });
+  assert.match(decodeURIComponent((await post(s, good(), '2')).to), /changed while you were fixing/, 'the file named must be the SVG');
+  const full = setup({ row: { ...submitted(), files: [SVG, ...Array(ART.MAX_FILES - 1).fill(BACK)] } });
+  await post(full, good({ replace: '-1' }));
+  assert.equal(full.state.row.files.length, ART.MAX_FILES, 'never past the file limit');
+});
