@@ -27901,6 +27901,11 @@ app.get('/admin/design/:code', requireAdmin, async (req, res) => {
     ]);
     const teamNotes = await teamJobNotesCard(q, `/admin/design/${code}#team-notes`)
       .catch((e) => { console.error('team notes card failed:', e.message); return ''; });
+    /* The mailbox conversations about this order that this designer is in,
+       as on the full job page: a designer who reaches the job only here
+       still sees what was said about it. */
+    const mail = await mailOrderCard(code, currentActor() || OWNER_ACTOR)
+      .catch((e) => { console.error('mailbox card failed:', e.message); return ''; });
     const back = actorLevel('jobs.design') === 'on'
       ? '<a href="/admin/design" style="color:#1848B8">your design jobs</a>' : '';
     const toSchedule = actorLevel('quotes.view') === 'on'
@@ -27917,6 +27922,7 @@ app.get('/admin/design/:code', requireAdmin, async (req, res) => {
       ${jobPhotosCard(q, `/admin/design/${code}`)}
       ${art}
       ${teamNotes}
+      ${mail}
       ${proofs}
       ${messages}
       ${notes}`, 'design'));
@@ -42405,7 +42411,8 @@ app.get('/admin/api/team-chat', requireAdmin, async (req, res) => {
    Team chat (owner, 2026-10-18: "we need the mailbox for jobs and tasks").
    Every conversation is loaded through mailThreadFor(), which lets the owner
    read them all and a helper only the ones they are in. Nothing is deleted:
-   Done is a status, and any new message reopens it. */
+   Done is a status, and any new message reopens it. Archive is the Done ones
+   marked Done more than MB.ARCHIVE_AFTER_DAYS ago: a list, not a move. */
 
 /** A reader key's name on screen: June for the owner, else the helper's. */
 function mailNameOf(roster, key) {
@@ -42430,6 +42437,22 @@ async function mailThreadFor(id, actor) {
    conversation may not have read it yet (code review, 2026-10-18). */
 const MAIL_MINE_SQL = `($1 = 'owner' OR EXISTS (SELECT 1 FROM mail_participants p WHERE p.thread_id = t.id AND p.reader = $1))`;
 const MAIL_UNSEEN_SQL = `m.author <> $1 AND NOT EXISTS (SELECT 1 FROM mail_seen s WHERE s.message_id = m.id AND s.reader = $1)`;
+/* Which folder lists a conversation (MB.folderFor is the JavaScript twin).
+   Archive is worked out from when it was marked Done, so nothing has to run
+   to move it there and a reply or Reopen brings it straight back. The day
+   count is a whole-number constant, never anything sent in. */
+const MAIL_ARCHIVED_SQL = `COALESCE(t.done_at, t.last_message_at) < NOW() - interval '${Number(MB.ARCHIVE_AFTER_DAYS)} days'`;
+const MAIL_FOLDER_SQL = {
+  open: `t.status = 'open'`,
+  done: `t.status = 'done' AND NOT (${MAIL_ARCHIVED_SQL})`,
+  archive: `t.status = 'done' AND ${MAIL_ARCHIVED_SQL}`,
+};
+const MAIL_FOLDER_LABEL = { open: 'Open', done: 'Done', archive: 'Archive' };
+/** The list's address for a folder and a search. */
+function mailListHref(folder, q) {
+  const qs = [folder !== 'open' ? `folder=${encodeURIComponent(folder)}` : '', q ? `q=${encodeURIComponent(q)}` : ''].filter(Boolean).join('&');
+  return `/admin/mailbox${qs ? `?${qs}` : ''}`;
+}
 
 /** The people in each of a set of conversations: Map id → [reader]. */
 async function mailParts(ids) {
@@ -42509,7 +42532,14 @@ const MAIL_UPLOAD_JS = `<script>(function(){
 const MAIL_CSS = `<style>
 .mb-row{align-items:flex-start}
 .mb-row.is-unread .row-main b{color:#0B1F4B}
-.mb-row.is-unread::before{content:'';width:8px;height:8px;border-radius:50%;background:#1848B8;flex:0 0 8px;margin-top:7px}
+.mb-row.is-unread .mb-link::before{content:'';width:8px;height:8px;border-radius:50%;background:#1848B8;flex:0 0 8px;margin-top:7px}
+.mb-row:hover{background:#f7f9ff}
+.mb-tick{width:20px;height:20px;flex:0 0 20px;margin:2px 0 0;cursor:pointer;accent-color:#1848B8}
+.mb-link{display:flex;align-items:flex-start;gap:12px;flex:1 1 auto;min-width:0;color:inherit;text-decoration:none}
+.mb-bulk{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:2px 4px 10px;border-bottom:1px solid #eef1f8;margin-bottom:2px}
+.mb-all{display:flex;align-items:center;gap:8px;margin:0;text-transform:none;letter-spacing:0;font-weight:600;cursor:pointer}
+.mb-all input{width:20px;height:20px;margin:0;accent-color:#1848B8}
+.mb-bulk [data-mbcount]{flex:1 1 auto}
 .mb-states{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
 .mb-msg{border-top:1px solid #eef1f8;padding:12px 2px}
 .mb-msg:first-child{border-top:0}
@@ -42517,8 +42547,35 @@ const MAIL_CSS = `<style>
 .mb-who{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
 .mb-body{white-space:pre-wrap;line-height:1.5;margin:6px 0 0;overflow-wrap:anywhere}
 .mb-seen{font-size:12px;margin-top:6px}
-@media (max-width:640px){.mb-row{flex-wrap:wrap}.mb-row .row-end{flex:1 0 100%;padding-left:20px}.mb-states{justify-content:flex-start}}
+.mb-quote{border-left:3px solid #dbe4f8;padding:4px 0 4px 10px;margin:6px 0 0}
+.mb-quote .mb-body{margin:2px 0 0;font-size:13.5px}
+@media (max-width:640px){.mb-link{flex-wrap:wrap}.mb-link .row-end{flex:1 0 100%;padding-left:20px}.mb-states{justify-content:flex-start}
+  .mb-bulk [data-mbgo]{flex:1 0 100%}}
 </style>`;
+
+/* The list's tick boxes: Select all, a count, and the button only once
+   something is ticked. Without the script the boxes and button still work,
+   and the server refuses an empty pick. */
+const MAIL_BULK_JS = `<script>(function(){
+  document.querySelectorAll('form[data-mbbulk]').forEach(function(f){
+    var all = f.querySelector('[data-mball]'), count = f.querySelector('[data-mbcount]'), go = f.querySelector('[data-mbgo]'),
+        ticks = [].slice.call(f.querySelectorAll('input.mb-tick')), busy = false, label = go.textContent;
+    function sync(){
+      var n = ticks.filter(function(t){ return t.checked; }).length;
+      all.checked = n > 0 && n === ticks.length; all.indeterminate = n > 0 && n < ticks.length;
+      count.textContent = n ? n + ' selected' : 'Tick the ones you want';
+      if (!busy) go.disabled = !n;
+    }
+    all.addEventListener('change', function(){ ticks.forEach(function(t){ t.checked = all.checked; }); sync(); });
+    ticks.forEach(function(t){ t.addEventListener('change', sync); });
+    f.addEventListener('submit', function(e){
+      if (busy || !ticks.some(function(t){ return t.checked; })) { e.preventDefault(); return; }
+      busy = true; setTimeout(function(){ go.disabled = true; go.textContent = 'Saving…'; }, 0);
+    });
+    window.addEventListener('pageshow', function(e){ if (e.persisted) { busy = false; go.textContent = label; sync(); } });
+    sync();
+  });
+})();</script>`;
 
 /** The reply/read pills for a conversation, from `reader`'s side. */
 function mailStatePills(roster, reader, parts, msgs, seen) {
@@ -42553,26 +42610,80 @@ async function mailAboutHtml(t, actor, tasksById) {
   return '';
 }
 
-/** The conversations about one order, for its job page: every one, Open and Done. */
+/** The conversations about one order, for its job page: every one this
+ *  person is in, Open, Done and archived. A conversation is about the order
+ *  when its Order code is the order, or when its subject or any of its
+ *  messages mentions the code (owner, 2026-11-28: "when I reference an order
+ *  those messages should show in the order communication"). Open ones first. */
 async function mailForOrder(code, actor) {
   const reader = CHAN.readerKey(actor);
+  const mention = MB.orderMentionSql(code);
   const { rows } = await pool.query(
-    `SELECT t.* FROM mail_threads t WHERE t.quote_code = $2 AND ${MAIL_MINE_SQL}
-      ORDER BY t.status, t.last_message_at DESC LIMIT 50`, [reader, code]);
+    `SELECT t.* FROM mail_threads t WHERE ${MAIL_MINE_SQL}
+        AND (t.quote_code = $2 OR t.subject ~ $3
+             OR EXISTS (SELECT 1 FROM mail_messages m WHERE m.thread_id = t.id AND m.body ~ $3))
+      ORDER BY (t.status = 'open') DESC, t.last_message_at DESC LIMIT 50`, [reader, code, mention]);
   return rows;
 }
 
-/** The job page's mailbox card: its conversations and a button to start one. */
+/* Messages a job page shows per conversation, of each kind. */
+const MAIL_ORDER_SHOWN = 3;
+
+/** The messages a job page shows for these conversations: the latest few that
+ *  mention the order and the latest few of the rest (for one linked by its
+ *  Order code that never names it), so a long conversation loads no more than
+ *  2 × MAIL_ORDER_SHOWN. Map id → { mention: [], latest: [], total }, oldest
+ *  first. */
+async function mailOrderMessages(ids, code) {
+  const out = new Map(ids.map((id) => [id, { mention: [], latest: [], total: 0 }]));
+  if (!ids.length) return out;
+  const { rows } = await pool.query(
+    `SELECT * FROM (
+       SELECT m.id, m.thread_id, m.author, m.body, m.file_name, m.file_url, m.edited_at, m.created_at,
+              (m.body ~ $2) AS mentions,
+              ROW_NUMBER() OVER (PARTITION BY m.thread_id, (m.body ~ $2) ORDER BY m.id DESC) AS rn,
+              COUNT(*) OVER (PARTITION BY m.thread_id) AS total
+         FROM mail_messages m WHERE m.thread_id = ANY($1)) x
+      WHERE rn <= ${MAIL_ORDER_SHOWN} ORDER BY id`, [ids, MB.orderMentionSql(code)]);
+  for (const r of rows) {
+    const o = out.get(r.thread_id);
+    o.total = Number(r.total) || 0;
+    (r.mentions ? o.mention : o.latest).push(r);
+  }
+  return out;
+}
+
+/** The job page's mailbox card: each conversation about the order, with the
+ *  messages in it that mention the order (or, for one linked only by its
+ *  Order code, its latest messages), and a button to start one. Showing a
+ *  message here does not mark it seen: opening the conversation does. */
 async function mailOrderCard(code, actor) {
   const [threads, roster] = await Promise.all([mailForOrder(code, actor), staffRoster()]);
-  const parts = await mailParts(threads.map((t) => t.id));
+  const ids = threads.map((t) => t.id);
+  const [parts, shown] = await Promise.all([mailParts(ids), mailOrderMessages(ids, code)]);
   const reader = CHAN.readerKey(actor);
-  return `<div class="card" id="mailbox"><div class="card-title">Mailbox <span class="muted">conversations about this order</span>
+  const now = Date.now();
+  const clip = (v) => (v.length > 600 ? `${v.slice(0, 600)}…` : v);
+  const msgHtml = (t, x) => `<div class="mb-quote">
+      <span class="muted" style="font-size:12.5px"><b>${escEmail(x.author === reader ? 'You' : mailNameOf(roster, x.author))}</b> &middot;
+        <a href="/admin/mailbox/${Number(t.id)}#m-${x.id}">${escEmail(whenShort(x.created_at))}</a>${x.edited_at ? ' &middot; edited' : ''}</span>
+      ${x.body ? `<div class="mb-body">${escEmail(clip(String(x.body)))}</div>` : ''}
+      ${x.file_url ? `<div><a href="/admin/mailbox/file/${x.id}">${escEmail(x.file_name || 'File')}</a></div>` : ''}</div>`;
+  const convo = (t) => {
+    const s = shown.get(t.id);
+    const list = s.mention.length ? s.mention : s.latest;
+    const more = s.total - list.length;
+    const state = t.status === 'open' ? pill('Open', 'blue') : MB.inArchive(t, now) ? pill('Archived', 'neutral') : pill('Done', 'neutral');
+    return `<div class="mb-msg">
+      <div class="mb-who"><a href="/admin/mailbox/${Number(t.id)}"><b>${escEmail(t.subject)}</b></a> ${state}
+        <span class="muted" style="font-size:12.5px">with ${escEmail(MB.others(reader, parts.get(t.id)).map((k) => mailNameOf(roster, k)).join(', ') || 'nobody else')} &middot; ${escEmail(whenShort(t.last_message_at))}</span></div>
+      ${list.map((x) => msgHtml(t, x)).join('')}
+      <div class="row-sub" style="margin-top:6px"><a href="/admin/mailbox/${Number(t.id)}#reply">${more > 0 ? `${more} more message${more === 1 ? '' : 's'} in it: open the conversation` : 'Open the conversation'} &rarr;</a></div></div>`;
+  };
+  return `${MAIL_CSS}<div class="card" id="mailbox"><div class="card-title">Mailbox <span class="muted">team conversations about this order</span>
       <a href="/admin/mailbox/new?code=${encodeURIComponent(code)}">${actor.kind === 'staff' ? 'Message June about this order' : 'Message a helper about this order'} →</a></div>
-    ${threads.length ? `<div class="rows">${threads.map((t) => `<a class="row-i" href="/admin/mailbox/${t.id}"><span class="row-main"><b>${escEmail(t.subject)}</b>
-      <div class="row-sub">with ${escEmail(MB.others(reader, parts.get(t.id)).map((k) => mailNameOf(roster, k)).join(', ') || 'nobody else')} &middot; ${escEmail(whenShort(t.last_message_at))}</div></span>
-      <span class="row-end">${t.status === 'done' ? pill('Done', 'neutral') : pill('Open', 'blue')}</span></a>`).join('')}</div>`
-      : '<p class="muted" style="margin:0">No conversations about this order yet.</p>'}</div>`;
+    <div class="muted" style="font-size:12.5px">For the team only; customers never see these. A conversation shows here when its order code is ${escEmail(code)}, or when its subject or a message mentions ${escEmail(code)}.</div>
+    ${threads.length ? threads.map(convo).join('') : '<p class="muted" style="margin:8px 0 0">No conversations about this order yet.</p>'}</div>`;
 }
 
 /** The dashboards' mailbox: open conversations, and Done ones with something
@@ -42614,16 +42725,26 @@ app.get('/admin/mailbox', requireAdmin, async (req, res) => {
   const folder = MB.folderOf(req.query.folder);
   const q = text(req.query.q, 80);
   const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
+  /* A search for an order code also finds the conversations that mention it
+     in a message, as its job page does. */
+  const qCode = q.trim().toUpperCase().replace(/^#/, '');
+  const mention = QUOTE_CODE_RE.test(qCode) ? MB.orderMentionSql(qCode) : '';
   try {
-    const [{ rows: threads }, { rows: counts }, roster] = await Promise.all([
+    const [{ rows: threads }, { rows: counts }, roster, { rows: [clock] }] = await Promise.all([
       pool.query(
-        `SELECT t.* FROM mail_threads t WHERE t.status = $2 AND ${MAIL_MINE_SQL}
-            AND ($3 = '' OR t.subject ILIKE $4 OR t.quote_code = UPPER($3))
-          ORDER BY t.last_message_at DESC LIMIT 200`, [reader, folder, q, like]),
-      pool.query(`SELECT t.status, COUNT(*)::int AS n FROM mail_threads t WHERE ${MAIL_MINE_SQL} GROUP BY t.status`, [reader]),
+        `SELECT t.* FROM mail_threads t WHERE ${MAIL_FOLDER_SQL[folder]} AND ${MAIL_MINE_SQL}
+            AND ($2 = '' OR t.subject ILIKE $3 OR t.quote_code = UPPER($2)
+                 OR ($4 <> '' AND EXISTS (SELECT 1 FROM mail_messages m WHERE m.thread_id = t.id AND m.body ~ $4)))
+          ORDER BY t.last_message_at DESC LIMIT ${MB.BULK_MAX}`, [reader, q, like, mention]),
+      pool.query(
+        `SELECT CASE WHEN t.status = 'open' THEN 'open' WHEN ${MAIL_ARCHIVED_SQL} THEN 'archive' ELSE 'done' END AS folder,
+                COUNT(*)::int AS n FROM mail_threads t WHERE ${MAIL_MINE_SQL} GROUP BY 1`, [reader]),
       staffRoster(),
+      /* When this list was read, by the database's clock: a bulk Mark Done
+         leaves open any conversation with a message newer than this. */
+      pool.query('SELECT NOW() AS asof'),
     ]);
-    const n = Object.fromEntries(counts.map((c) => [c.status, c.n]));
+    const n = Object.fromEntries(counts.map((c) => [c.folder, c.n]));
     const { parts, msgs, seen } = await mailDetails(threads.map((t) => t.id));
     const taskIds = threads.map((t) => t.task_id).filter(Boolean);
     const tasksById = new Map(taskIds.length
@@ -42633,32 +42754,96 @@ app.get('/admin/mailbox', requireAdmin, async (req, res) => {
       const last = m[m.length - 1];
       const unread = MB.unreadFor(reader, m, seen);
       const about = mailAboutText(t, tasksById);
-      return `<a class="row-i mb-row${unread ? ' is-unread' : ''}" href="/admin/mailbox/${t.id}"><span class="row-main"><b>${escEmail(t.subject)}</b>
+      /* The tick box sits beside the link, never inside it: a click on the
+         box ticks it, a click anywhere else opens the conversation. */
+      return `<div class="row-i mb-row${unread ? ' is-unread' : ''}">
+        <input type="checkbox" class="mb-tick" name="ids" value="${Number(t.id)}" aria-label="Select ${escEmail(t.subject)}">
+        <a class="mb-link" href="/admin/mailbox/${Number(t.id)}"><span class="row-main"><b>${escEmail(t.subject)}</b>
         <div class="row-sub">with ${escEmail(MB.others(reader, parts.get(t.id)).map((k) => mailNameOf(roster, k)).join(', ') || 'nobody else')}${
           about ? ` &middot; ${escEmail(about)}` : ''} &middot; ${escEmail(whenShort(t.last_message_at))}</div>
         ${last ? `<div class="row-sub">${escEmail(mailNameOf(roster, last.author))}: ${escEmail((last.body || (last.file_name ? `sent ${last.file_name}` : '')).slice(0, 140))}</div>` : ''}</span>
-        <span class="row-end"><span class="mb-states">${unread ? pill(`${unread} new`, 'red') : ''}${mailStatePills(roster, reader, parts.get(t.id), m, seen)}</span></span></a>`;
+        <span class="row-end"><span class="mb-states">${unread ? pill(`${unread} new`, 'red') : ''}${mailStatePills(roster, reader, parts.get(t.id), m, seen)}</span></span></a></div>`;
     });
+    /* One action per folder: Open ones can be marked Done, Done and archived
+       ones reopened. Nothing is ever deleted. */
+    const bulk = folder === 'open'
+      ? '<button type="submit" name="action" value="done" class="btn" data-mbgo>Mark Done</button>'
+      : '<button type="submit" name="action" value="open" class="btn btn-ghost" data-mbgo>Reopen</button>';
+    const where = MAIL_FOLDER_LABEL[folder];
     res.set('Cache-Control', 'no-store');
     res.send(adminPage('Mailbox', `${MAIL_CSS}
-      ${pageHeader('Mailbox', 'One conversation per order or task. Mark one Done when it is finished: it leaves this list and your dashboard, and a reply brings it back. Nothing is ever deleted. Quick check-ins go in Team chat.',
+      ${pageHeader('Mailbox', `One conversation per order or task. Mark one Done when it is finished: it leaves this list and your dashboard, and a reply brings it back. Tick several to mark them Done together. Done ones move to Archive ${MB.ARCHIVE_AFTER_DAYS} days later. Nothing is ever deleted. Quick check-ins go in Team chat.`,
         '<a class="btn" href="/admin/mailbox/new">New conversation</a>')}
       ${flash(req.query)}
       ${filterChips([
         { label: 'Open', href: '/admin/mailbox', on: folder === 'open', count: n.open || 0 },
         { label: 'Done', href: '/admin/mailbox?folder=done', on: folder === 'done', count: n.done || 0 },
+        { label: 'Archive', href: '/admin/mailbox?folder=archive', on: folder === 'archive', count: n.archive || 0 },
       ])}
       <form class="search" method="get" action="/admin/mailbox" role="search">
-        ${folder === 'done' ? '<input type="hidden" name="folder" value="done">' : ''}
+        ${folder !== 'open' ? `<input type="hidden" name="folder" value="${escEmail(folder)}">` : ''}
         <input type="search" name="q" value="${escEmail(q)}" maxlength="80" placeholder="Search subjects or an order code" aria-label="Search the mailbox">
         <button type="submit" class="btn btn-ghost">Search</button></form>
-      <div class="card">${rows.length ? `<div class="rows">${rows.join('')}</div>`
-        : emptyState(q ? `Nothing in ${folder === 'done' ? 'Done' : 'Open'} matches "${escEmail(q)}".`
-          : folder === 'done' ? 'Nothing is Done yet.' : 'No open conversations.',
+      ${folder === 'archive' ? `<p class="muted" style="margin:0 0 10px">Conversations marked Done more than ${MB.ARCHIVE_AFTER_DAYS} days ago. They are kept, with their messages and files, and still show on their order's or task's page. A reply or Reopen brings one back.</p>` : ''}
+      <div class="card">${rows.length ? `<form method="post" action="/admin/mailbox/bulk" data-mbbulk>
+          <input type="hidden" name="folder" value="${escEmail(folder)}"><input type="hidden" name="q" value="${escEmail(q)}">
+          <input type="hidden" name="asof" value="${escEmail(clock && clock.asof ? new Date(clock.asof).toISOString() : '')}">
+          <div class="mb-bulk"><label class="mb-all"><input type="checkbox" data-mball aria-label="Select all ${rows.length} on this page"> Select all</label>
+            <span class="muted" data-mbcount aria-live="polite">Tick the ones you want</span>${bulk}</div>
+          <div class="rows">${rows.join('')}</div></form>${MAIL_BULK_JS}`
+        : emptyState(q ? `Nothing in ${where} matches "${escEmail(q)}".`
+          : folder === 'done' ? 'Nothing is Done yet.' : folder === 'archive' ? `Nothing here yet. Conversations marked Done more than ${MB.ARCHIVE_AFTER_DAYS} days ago are listed here.` : 'No open conversations.',
           folder === 'open' && !q ? '<a class="btn" href="/admin/mailbox/new">Start one</a>' : '')}</div>`, 'mailbox'));
   } catch (err) {
     console.error('mailbox failed:', err.message);
     res.status(500).send(adminPage('Mailbox', '<div class="card"><div class="warn">Could not load the mailbox. Refresh to try again.</div></div>', 'mailbox'));
+  }
+});
+
+/* Tick several conversations and mark them Done (or, in Done and Archive,
+   reopen them) in one go (owner, 2026-11-28: "without clicking each one
+   individually"). Only conversations this person is in are touched, the same
+   rule as opening one. Mark Done leaves open any conversation with a message
+   newer than the list it was ticked on, so a reply that came in meanwhile is
+   not put away unread; Done with something unseen still shows on the
+   dashboards either way. */
+app.post('/admin/mailbox/bulk', requireAdmin, async (req, res) => {
+  const b = req.body || {};
+  const actor = currentActor() || OWNER_ACTOR;
+  const reader = CHAN.readerKey(actor);
+  const folder = MB.folderOf(b.folder);
+  const to = mailListHref(folder, text(b.q, 80));
+  const action = MB.bulkAction(b.action);
+  const ids = MB.pickThreadIds(b.ids);
+  const asofMs = Date.parse(String(b.asof || '').slice(0, 40));
+  const asof = Number.isFinite(asofMs) ? new Date(asofMs).toISOString() : null;
+  if (!action) return back(res, to, 'err', 'Pick Mark Done or Reopen.');
+  if (ids === null) return back(res, to, 'err', `Tick at most ${MB.BULK_MAX} at a time.`);
+  if (!ids.length) return back(res, to, 'err', 'Tick at least one conversation first.');
+  try {
+    if (action === 'done') {
+      const { rows: changed } = await pool.query(
+        `UPDATE mail_threads t SET status = 'done', done_at = NOW(), done_by = $1
+          WHERE t.id = ANY($2::int[]) AND t.status = 'open' AND ${MAIL_MINE_SQL}
+            AND ($3::timestamptz IS NULL OR t.last_message_at <= $3::timestamptz)
+          RETURNING t.id`, [reader, ids, asof]);
+      const { rows: [{ n: newer }] } = asof ? await pool.query(
+        `SELECT COUNT(*)::int AS n FROM mail_threads t
+          WHERE t.id = ANY($2::int[]) AND t.status = 'open' AND ${MAIL_MINE_SQL} AND t.last_message_at > $3::timestamptz`,
+        [reader, ids, asof]) : { rows: [{ n: 0 }] };
+      const done = changed.length;
+      const said = done ? `${done === 1 ? '1 conversation is' : `${done} conversations are`} Done and in the Done folder. A reply brings one back.` : 'Nothing was marked Done.';
+      const kept = newer ? ` ${newer === 1 ? '1 stayed open: it has' : `${newer} stayed open: they have`} a new message since you loaded the page.` : '';
+      return back(res, to, done ? 'ok' : 'err', `${said}${kept}`);
+    }
+    const { rows: changed } = await pool.query(
+      `UPDATE mail_threads t SET status = 'open', done_at = NULL, done_by = NULL
+        WHERE t.id = ANY($2::int[]) AND t.status = 'done' AND ${MAIL_MINE_SQL} RETURNING t.id`, [reader, ids]);
+    const n = changed.length;
+    return back(res, to, n ? 'ok' : 'err', n ? `${n === 1 ? '1 conversation is' : `${n} conversations are`} open again, in the Open folder.` : 'Nothing was reopened.');
+  } catch (err) {
+    console.error('mailbox bulk failed:', err.message);
+    return back(res, to, 'err', 'That did not save. Try again.');
   }
 });
 
@@ -42840,7 +43025,7 @@ app.get('/admin/mailbox/:id', requireAdmin, async (req, res) => {
         `<form method="post" action="/admin/mailbox/${t.id}/status" data-once style="margin:0">
           <input type="hidden" name="status" value="${t.status === 'done' ? 'open' : 'done'}">
           <button type="submit" class="btn${t.status === 'done' ? ' btn-ghost' : ''}">${t.status === 'done' ? 'Reopen' : 'Mark Done'}</button></form>
-         <a class="btn btn-ghost" href="/admin/mailbox${t.status === 'done' ? '?folder=done' : ''}">Mailbox</a>`)}
+         <a class="btn btn-ghost" href="${mailListHref(MB.folderFor(t), '')}">Mailbox</a>`)}
       ${flash(req.query)}
       ${t.status === 'done' ? `<div class="ok">Done ${escEmail(whenShort(t.done_at))}${t.done_by ? ` by ${escEmail(t.done_by === reader ? 'you' : mailNameOf(roster, t.done_by))}` : ''}. A reply reopens it.</div>` : ''}
       <div class="card">${msgHtml || emptyState('No messages yet.')}</div>

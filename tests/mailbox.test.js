@@ -23,10 +23,12 @@ function route(signature) {
   return src.slice(at, src.indexOf('\n});', at));
 }
 
-test('folders: open or done, nothing else', () => {
+test('folders: open, done or archive, nothing else', () => {
   assert.strictEqual(MB.folderOf('done'), 'done');
   assert.strictEqual(MB.folderOf('open'), 'open');
+  assert.strictEqual(MB.folderOf('archive'), 'archive');
   assert.strictEqual(MB.folderOf('archived'), 'open');
+  assert.strictEqual(MB.folderOf("done' OR 1=1"), 'open');
   assert.strictEqual(MB.folderOf(undefined), 'open');
 });
 
@@ -90,10 +92,11 @@ test('every mailbox route is open to signed-in helpers and checks the conversati
   assert.match(loader, /MB\.mayRead\(reader, parts\)/);
 });
 
-test('nothing is ever deleted or archived', () => {
+test('nothing is ever deleted; Archive is a list, not a move', () => {
   const block = src.slice(src.indexOf('/* ── Mailbox ──'), src.indexOf('/* ── end Mailbox ──'));
   assert.ok(block.length > 2000, 'the mailbox block');
   assert.doesNotMatch(block, /DELETE FROM mail_|UPDATE mail_\w+ SET archived/);
+  assert.doesNotMatch(src, /ALTER TABLE mail_threads/, 'no new column: Archive is worked out from done_at');
   assert.doesNotMatch(src, /DELETE FROM mail_/, 'anywhere');
   assert.match(src, /CREATE TABLE IF NOT EXISTS mail_threads/);
 });
@@ -231,4 +234,117 @@ test('Team chat and the mailbox share one file picker and one download', () => {
   assert.strictEqual((src.match(/\$\{CHAT_FILE_PICKER_FN\}/g) || []).length, 2);
   assert.match(route("app.get('/admin/mailbox/file/:id', requireAdmin"), /await sendChatFile\(res, src, m\.file_name, 'mailbox'\)/);
   assert.strictEqual((src.match(/Readable\.fromWeb\(r\.body\), res, \(e\) => \{ if \(e\) console\.error\(`\$\{label\} file/g) || []).length, 1);
+});
+
+/* ── Bulk Done, Archive, order mentions (owner, 2026-11-28) ──────────────── */
+
+test('Archive: Done ones marked Done more than ARCHIVE_AFTER_DAYS ago; open ones never', () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.parse('2026-11-28T12:00:00Z');
+  const old = new Date(now - (MB.ARCHIVE_AFTER_DAYS + 1) * day);
+  const fresh = new Date(now - (MB.ARCHIVE_AFTER_DAYS - 1) * day);
+  assert.ok(MB.inArchive({ status: 'done', done_at: old }, now));
+  assert.ok(!MB.inArchive({ status: 'done', done_at: fresh }, now));
+  assert.ok(!MB.inArchive({ status: 'open', done_at: null, last_message_at: old }, now), 'an old open one stays Open');
+  assert.ok(MB.inArchive({ status: 'done', done_at: null, last_message_at: old }, now), 'no Done time: the last message');
+  assert.strictEqual(MB.folderFor({ status: 'done', done_at: old }, now), 'archive');
+  assert.strictEqual(MB.folderFor({ status: 'done', done_at: fresh }, now), 'done');
+  assert.strictEqual(MB.folderFor({ status: 'open' }, now), 'open');
+});
+
+test('the folder SQL matches the JavaScript: done_at, the same day count, nothing sent in', () => {
+  const sql = src.match(/const MAIL_ARCHIVED_SQL = `([^`]+)`/);
+  assert.ok(sql, 'MAIL_ARCHIVED_SQL');
+  assert.match(sql[1], /COALESCE\(t\.done_at, t\.last_message_at\) < NOW\(\) - interval '\$\{Number\(MB\.ARCHIVE_AFTER_DAYS\)\} days'/);
+  const list = route("app.get('/admin/mailbox', requireAdmin");
+  assert.match(list, /WHERE \$\{MAIL_FOLDER_SQL\[folder\]\} AND \$\{MAIL_MINE_SQL\}/, 'folder comes from folderOf, so only a known key');
+  assert.match(list, /const folder = MB\.folderOf\(req\.query\.folder\)/);
+  assert.match(list, /label: 'Archive', href: '\/admin\/mailbox\?folder=archive'/);
+});
+
+test('bulk picks: Mark Done or Reopen only; whole ids each once; too many refused, not cut', () => {
+  assert.strictEqual(MB.bulkAction('done'), 'done');
+  assert.strictEqual(MB.bulkAction('open'), 'open');
+  assert.strictEqual(MB.bulkAction('delete'), null);
+  assert.strictEqual(MB.bulkAction(undefined), null);
+  assert.deepStrictEqual(MB.pickThreadIds(['4', '4', '9', 'x', '0', '-2', '1.5']), [4, 9]);
+  assert.deepStrictEqual(MB.pickThreadIds('7'), [7]);
+  assert.deepStrictEqual(MB.pickThreadIds(undefined), []);
+  assert.deepStrictEqual(MB.pickThreadIds(''), []);
+  assert.strictEqual(MB.pickThreadIds(Array.from({ length: MB.BULK_MAX + 1 }, (_, i) => String(i + 1))), null);
+  assert.strictEqual(MB.pickThreadIds(Array.from({ length: MB.BULK_MAX }, (_, i) => String(i + 1))).length, MB.BULK_MAX);
+});
+
+test('bulk route: signed-in helpers too, only their own conversations, no delete', () => {
+  assert.strictEqual(STAFF.permForRoute('POST', '/admin/mailbox/bulk'), 'any');
+  const bulk = route("app.post('/admin/mailbox/bulk', requireAdmin");
+  assert.match(bulk, /MB\.bulkAction\(b\.action\)/);
+  assert.match(bulk, /MB\.pickThreadIds\(b\.ids\)/);
+  assert.match(bulk, /if \(ids === null\)/, 'too many is refused');
+  assert.match(bulk, /if \(!ids\.length\)/, 'nothing ticked is refused');
+  const updates = bulk.match(/UPDATE mail_threads t SET[^`]+/g) || [];
+  assert.strictEqual(updates.length, 2, 'one for Done, one for Reopen');
+  for (const u of updates) assert.match(u, /t\.id = ANY\(\$2::int\[\]\) AND t\.status = '(open|done)' AND \$\{MAIL_MINE_SQL\}/);
+  assert.doesNotMatch(bulk, /DELETE/);
+});
+
+test('bulk Mark Done leaves open a conversation with a message newer than the list', () => {
+  const bulk = route("app.post('/admin/mailbox/bulk', requireAdmin");
+  assert.match(bulk, /\(\$3::timestamptz IS NULL OR t\.last_message_at <= \$3::timestamptz\)/);
+  assert.match(bulk, /t\.last_message_at > \$3::timestamptz/, 'and says how many stayed open');
+  const list = route("app.get('/admin/mailbox', requireAdmin");
+  assert.match(list, /pool\.query\('SELECT NOW\(\) AS asof'\)/, 'the list time is the database clock');
+  assert.match(list, /name="asof"/);
+});
+
+test('the list: a tick box beside each link, never inside it; the button works without the script', () => {
+  const list = route("app.get('/admin/mailbox', requireAdmin");
+  assert.match(list, /<input type="checkbox" class="mb-tick" name="ids" value="\$\{Number\(t\.id\)\}"[^>]*>\s*<a class="mb-link"/);
+  assert.doesNotMatch(list, /<a class="row-i mb-row/, 'the row is no longer one big link');
+  assert.match(list, /action="\/admin\/mailbox\/bulk"/);
+  assert.doesNotMatch(list, /data-mbgo disabled/, 'disabled only by the script, so it still submits without it');
+  assert.match(list, /\$\{MAIL_BULK_JS\}/);
+  assert.match(src, /const MAIL_BULK_JS = `<script>/);
+  assert.match(list, /LIMIT \$\{MB\.BULK_MAX\}/, 'a page never lists more than one bulk action takes');
+});
+
+test('an order mention is the code as its own word; codes with a digit in any case', () => {
+  assert.ok(MB.mentionsOrder('Sizes for AB12CD are in', 'AB12CD'));
+  assert.ok(MB.mentionsOrder('re #ab12cd.', 'AB12CD'), 'typed in lower case');
+  assert.ok(MB.mentionsOrder('AB12CD', 'ab12cd'));
+  assert.ok(MB.mentionsOrder('(order KQ7M2XH4PZ)', 'KQ7M2XH4PZ'));
+  assert.ok(!MB.mentionsOrder('XAB12CD', 'AB12CD'), 'inside a longer word');
+  assert.ok(!MB.mentionsOrder('AB12CDE', 'AB12CD'));
+  assert.ok(MB.mentionsOrder('Order SHIRTS is late', 'SHIRTS'), 'an all-letter code in capitals');
+  assert.ok(!MB.mentionsOrder('more shirts please', 'SHIRTS'), 'but not an ordinary word');
+  assert.ok(!MB.mentionsOrder('anything', 'bad code'));
+  assert.ok(!MB.mentionsOrder(null, 'AB12CD'));
+  assert.strictEqual(MB.orderMentionSql('AB12CD'), '(?i)(^|[^A-Za-z0-9])AB12CD($|[^A-Za-z0-9])');
+  assert.strictEqual(MB.orderMentionSql('SHIRTS'), '(^|[^A-Za-z0-9])SHIRTS($|[^A-Za-z0-9])');
+  assert.strictEqual(MB.orderMentionSql("x') OR 1=1"), '$^.', 'not a code: a pattern that matches nothing');
+});
+
+test('the job page lists conversations that mention the order, with those messages', () => {
+  const forOrder = fn('async function mailForOrder(');
+  assert.match(forOrder, /\$\{MAIL_MINE_SQL\}/, 'only conversations this person is in');
+  assert.match(forOrder, /t\.quote_code = \$2 OR t\.subject ~ \$3/);
+  assert.match(forOrder, /m\.body ~ \$3/);
+  assert.match(forOrder, /MB\.orderMentionSql\(code\)/);
+  assert.match(forOrder, /ORDER BY \(t\.status = 'open'\) DESC/, 'open ones first');
+  const msgs = fn('async function mailOrderMessages(');
+  assert.match(msgs, /ROW_NUMBER\(\) OVER \(PARTITION BY m\.thread_id, \(m\.body ~ \$2\) ORDER BY m\.id DESC\)/);
+  assert.match(msgs, /WHERE rn <= \$\{MAIL_ORDER_SHOWN\}/, 'a bounded number per conversation');
+  const card = fn('async function mailOrderCard(');
+  assert.match(card, /mailOrderMessages\(ids, code\)/);
+  assert.match(card, /escEmail\(clip\(String\(x\.body\)\)\)/, 'message text is escaped');
+  assert.doesNotMatch(card, /INSERT INTO mail_seen/, 'showing it there is not reading it');
+});
+
+test('the design page shows the order\'s conversations too', () => {
+  assert.match(route("app.get('/admin/design/:code', requireAdmin"), /mailOrderCard\(code, currentActor\(\) \|\| OWNER_ACTOR\)/);
+});
+
+test('the job-sharing rule is unchanged: only the Order code the owner set shares a job', () => {
+  const tagged = fn('async function ownerTaggedCodes(');
+  assert.doesNotMatch(tagged, /orderMentionSql|mail_messages/, 'a mention in a message never opens a job for a helper');
 });
