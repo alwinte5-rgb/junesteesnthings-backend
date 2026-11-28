@@ -99,10 +99,10 @@ test('the Artwork card offers Fix the words only to the owner, on submitted art,
 });
 
 /* ── Routes, with a fake app and database ───────────────────────────────── */
-function setup({ owner = true, row = null, fetchImpl, studio } = {}) {
+function setup({ owner = true, row = null, fetchImpl, studio, approve } = {}) {
   const routes = new Map();
   const app = { get(p, ...h) { routes.set('GET ' + p, h); }, post(p, ...h) { routes.set('POST ' + p, h); } };
-  const sql = [], notes = [], logs = [];
+  const sql = [], notes = [], logs = [], approvals = [];
   const state = { row: row && JSON.parse(JSON.stringify(row)) };
   const pool = {
     query: async (q, args) => { sql.push([q, args]); return { rows: state.row ? [state.row] : [] }; },
@@ -124,8 +124,14 @@ function setup({ owner = true, row = null, fetchImpl, studio } = {}) {
     logActivity: (...a) => logs.push(a), actor: () => ({ kind: 'owner' }), QUOTE_CODE_RE: /^[A-Z0-9]{6,12}$/,
     uploadFn: 'function jtCldUpload(){}', uploadMax: 10 * 1024 * 1024, fetch: fetchImpl || (async () => { throw new Error('no net'); }),
     pageJs: () => '/* page */', now: () => 1767225600000,
+    approve: async (code) => {
+      approvals.push(code);
+      if (approve) return approve(code, state);
+      state.row.status = 'approved';
+      return { ok: true, msg: 'Final art approved.' };
+    },
   });
-  return { routes, admin, sql, notes, logs, state };
+  return { routes, admin, sql, notes, logs, state, approvals };
 }
 function res() {
   return { code: 200, body: null, headers: {}, to: null,
@@ -284,4 +290,36 @@ test('a save is refused, changing nothing, when the art moved on or the files ar
   const full = setup({ row: { ...submitted(), files: [SVG, ...Array(ART.MAX_FILES - 1).fill(BACK)] } });
   await post(full, good({ replace: '-1' }));
   assert.equal(full.state.row.files.length, ART.MAX_FILES, 'never past the file limit');
+});
+
+test('Save and approve: her version is saved first, then approved through the job\'s own Approve move', async () => {
+  const s = setup({ row: submitted() });
+  const r = await post(s, good({ approve: '1' }));
+  assert.match(decodeURIComponent(r.to), /^\/admin\/production\/ABC123\?art_ok=Saved and approved\. Your fixed version is the approved final art\.#art$/);
+  assert.deepEqual(s.approvals, ['ABC123']);
+  assert.equal(s.state.row.status, 'approved');
+  assert.equal(s.state.row.files[0].url, url('fixedsvg', 'svg'), 'what was approved is her fixed SVG');
+  assert.equal(s.state.row.files[2].url, url('fixedpng', 'png', 'image'), 'and her print file');
+  assert.equal(s.state.row.events.at(-1).action, 'fix');
+  assert.match(s.notes[0].title, /June fixed the words and approved the final art: ABC123/);
+  const later = setup({ row: submitted() });
+  await post(later, good({ approve: '' }));
+  assert.deepEqual(later.approvals, [], 'Save, approve later does not approve');
+  assert.equal(later.state.row.status, 'submitted');
+});
+
+test('Save and approve: a refused or failed approval keeps the fix and says to press Approve final art', async () => {
+  for (const approve of [async () => ({ ok: false, msg: 'That step is not open right now. Reload the page.' }), async () => { throw new Error('db down'); }]) {
+    const s = setup({ row: submitted(), approve });
+    const r = await post(s, good({ approve: '1' }));
+    const to = decodeURIComponent(r.to);
+    assert.match(to, /art_err=Your fixed version is on the job, but it was not approved: .+ Press Approve final art\.#art$/);
+    assert.ok(to.slice(to.indexOf('art_err=') + 8, to.indexOf('#art')).length <= 160, 'the job card shows the whole message (it cuts at 160)');
+    assert.equal(s.state.row.files[0].url, url('fixedsvg', 'svg'), 'the fix stays saved');
+    assert.equal(s.state.row.status, 'submitted');
+    assert.match(s.notes[0].title, /June fixed the words on the final art/, 'the designer is not told it was approved');
+  }
+  const stale = setup({ row: { ...submitted(), status: 'approved' } });
+  await post(stale, good({ approve: '1' }));
+  assert.deepEqual(stale.approvals, [], 'nothing is approved when the save was refused');
 });

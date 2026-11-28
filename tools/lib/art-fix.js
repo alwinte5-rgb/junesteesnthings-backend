@@ -12,9 +12,11 @@
    (art-fix-page.js, in her browser) lists the SVG's lines, redraws the SVG
    with what she types in the font it was drawn in, and makes the print
    file from that same drawing. Save puts the fixed SVG and picture on the
-   job in place of the designer's (kept in the History) and leaves the art
-   waiting for her; Approve final art then approves her version. Nothing
-   else in the pipeline moves.
+   job in place of the designer's (kept in the History). "Save and approve"
+   then approves her version in the same step, through the job's own Approve
+   move (owner, 2026-11-28: "be able to resave as the approved design");
+   "Save, approve later" leaves it waiting for her Approve final art.
+   Nothing else in the pipeline moves.
 
    Fonts: the designer's uploaded fonts come from design.jtees.net
    (jt-fonts.php, shared key), anything else from Google Fonts. A font in
@@ -200,7 +202,7 @@ async function readCapped(r, max) {
 
 function registerArtFix(app, d) {
   const { requireAdmin, isOwner, adminPage, pageHeader, esc, pool, studioFetch, STUDIO_BASE, ART, cloudName,
-    jobPath, notifyAdd, logActivity, actor, QUOTE_CODE_RE, uploadFn, uploadMax } = d;
+    jobPath, notifyAdd, logActivity, actor, QUOTE_CODE_RE, uploadFn, uploadMax, approve } = d;
   const fetchOut = d.fetch || ((url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(8000) }));
   const now = d.now || (() => Date.now());
   const pageJs = d.pageJs || (() => fs.readFileSync(PAGE_JS, 'utf8'));
@@ -371,14 +373,15 @@ function registerArtFix(app, d) {
         `<a class="btn btn-ghost" href="${esc(jobPath(code))}#art">Back to the job</a>`)}
 <div class="card" id="artfix">
   <p class="muted" style="margin:0 0 10px">Type the right words in the boxes. The picture changes as you type, in the font the designer used.
-    <b>Save my fixed version</b> puts it on the job in place of the designer's (his stays in the History). Then press <b>Approve final art</b>.</p>
+    <b>Save and approve</b> puts it on the job in place of the designer's (his stays in the History) and approves your version.
+    <b>Save, approve later</b> saves it and leaves the art waiting for you to press <b>Approve final art</b> on the job.</p>
   <div data-af="status" class="muted">Opening the SVG…</div>
   <div data-af="fonts" class="warn" style="display:none"></div>
   <div class="af-grid" style="display:none" data-af="grid">
     <div class="af-pic">
       <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;flex-wrap:wrap">
         <b>Preview</b>
-        <label style="margin:0;font-weight:400"><input type="checkbox" data-af="before"> Show the designer's version</label>
+        <label class="af-check"><input type="checkbox" data-af="before"> Show the designer's version</label>
       </div>
       <div class="af-stage"><img data-af="after" alt="Your fixed version"><img data-af="orig" alt="The designer's version" style="display:none"></div>
     </div>
@@ -391,13 +394,14 @@ function registerArtFix(app, d) {
     <input type="hidden" name="svg_was" value="${esc(t.file.url)}">
     <input type="hidden" name="png_url"><input type="hidden" name="png_name">
     <input type="hidden" name="svg_url"><input type="hidden" name="svg_name">
-    <input type="hidden" name="replace_was"><input type="hidden" name="changes">
+    <input type="hidden" name="replace_was"><input type="hidden" name="changes"><input type="hidden" name="approve">
     <label style="display:block;margin:0 0 8px">Your print file replaces
       <select name="replace" data-af="replace">${opts}<option value="-1"${pair < 0 ? ' selected' : ''}>Nothing (add it as a new file)</option></select></label>
     <div class="muted" data-af="size" style="margin-bottom:8px"></div>
-    <label data-af="fontok" style="display:none;margin:0 0 8px"><input type="checkbox" data-af="fontokbox">
+    <label data-af="fontok" class="af-check" style="display:none;margin:0 0 10px"><input type="checkbox" data-af="fontokbox">
       The words in the preview are in the right font</label>
-    <button type="button" class="btn" data-af="save" disabled>Save my fixed version</button>
+    <button type="button" class="btn" data-af="save" disabled>Save and approve</button>
+    <button type="button" class="btn btn-ghost" data-af="saveonly" disabled>Save, approve later</button>
     <span class="muted" data-af="saving" style="margin-left:8px"></span>
   </form>
 </div>
@@ -408,6 +412,14 @@ function registerArtFix(app, d) {
   .af-line{display:block;padding:8px 0;border-bottom:1px solid #f1f5f9}
   .af-line input[type=text]{width:100%;font-size:16px}
   .af-line .af-was{font-size:12px;color:#6b7280}
+  #artfix .af-check{display:inline-flex;align-items:center;gap:8px;margin:0;text-transform:none;letter-spacing:0;font-size:14px;font-weight:400;color:#33415c}
+  #artfix .af-check input{width:auto;margin:0;padding:0}
+  #artfix label[data-af=fontok]{display:flex}
+  .af-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:6px}
+  #artfix .af-tools label{display:inline-flex;align-items:center;gap:6px;margin:0;text-transform:none;letter-spacing:0;font-size:13px;font-weight:400;color:#33415c}
+  #artfix .af-tools select{width:auto;padding:4px 8px;font-size:14px}
+  #artfix .af-tools .btn{padding:6px 14px;font-size:13px}
+  #artfix [data-af=save],#artfix [data-af=saveonly]{margin:4px 8px 0 0}
   @media (max-width:760px){.af-grid{grid-template-columns:1fr}}
 </style>
 <script type="application/json" id="artfix-cfg">${json}</script>
@@ -435,6 +447,7 @@ function registerArtFix(app, d) {
       return res.redirect(back(code, false, 'The fixed files did not upload, so nothing was saved. Fix the words again.'));
     }
     if (!changes) return res.redirect(back(code, false, 'No words were changed, so nothing was saved.'));
+    const approveToo = String(b.approve || '') === '1';
     const by = null;
     const at = new Date(now()).toISOString();
     const svgFile = { url: svgUrl, name: ART.cleanName(b.svg_name) || 'art (fixed).svg', by, at, fixed: true };
@@ -470,17 +483,28 @@ function registerArtFix(app, d) {
     } finally {
       client.release();
     }
+    logActivity(actor(), 'art: fix', { type: 'quote', id: code }, { changes: changes.length });
+    /* Saved. Approving is the job's own move, so it does all an approval
+       does; if it cannot, the fix stays saved and she is told so. */
+    let approved = null;
+    if (approveToo) {
+      approved = await approve(code).catch((e) => {
+        console.error(`art fix approve ${code} failed:`, e.message);
+        return { ok: false, msg: 'That did not save. Try again.' };
+      });
+    }
     /* The designer who submitted it hears what changed (the bell): it is his
        art, and the next one should not need the same fix. */
     const lastSubmit = [...(done.events || [])].reverse().find((e) => e && e.action === 'submit');
     const designer = lastSubmit && Number.isInteger(lastSubmit.by) ? lastSubmit.by : done.assigned_to;
     if (Number.isInteger(designer)) {
       notifyAdd([{ recipient: `staff:${designer}`, kind: 'design', ref: `${code}:fix:${now()}`,
-        title: `June fixed the words on the final art: ${code}`, link: `/admin/design/${code}#art` }])
+        title: `June fixed the words${approved && approved.ok ? ' and approved' : ' on'} the final art: ${code}`, link: `/admin/design/${code}#art` }])
         .catch((e) => console.error(`art fix alert ${code} failed:`, e.message));
     }
-    logActivity(actor(), 'art: fix', { type: 'quote', id: code }, { changes: changes.length });
-    return res.redirect(back(code, true, 'Your fixed version is on the job. Check it, then press Approve final art.'));
+    if (!approveToo) return res.redirect(back(code, true, 'Your fixed version is on the job. Check it, then press Approve final art.'));
+    if (approved.ok) return res.redirect(back(code, true, 'Saved and approved. Your fixed version is the approved final art.'));
+    return res.redirect(back(code, false, `Your fixed version is on the job, but it was not approved: ${String(approved.msg || '').slice(0, 70)} Press Approve final art.`));
   });
 }
 

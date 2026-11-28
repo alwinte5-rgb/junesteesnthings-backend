@@ -14,7 +14,8 @@
       picture), so what she sees is what is saved.
    5. Save uploads the print file and the fixed SVG to the art folder and
       posts their addresses; the server checks the art is still the one she
-      opened before it changes the job.
+      opened before it changes the job. "Save and approve" also approves it;
+      "Save, approve later" leaves it waiting for her.
 
    No innerHTML anywhere: every word from the file reaches the page as text. */
 (function () {
@@ -31,7 +32,7 @@
   const ui = {
     status: el('status'), fonts: el('fonts'), grid: el('grid'), after: el('after'), orig: el('orig'), before: el('before'),
     lines: el('lines'), form: el('form'), replace: el('replace'), size: el('size'), fontok: el('fontok'),
-    fontokbox: el('fontokbox'), save: el('save'), saving: el('saving'),
+    fontokbox: el('fontokbox'), save: el('save'), saveonly: el('saveonly'), saving: el('saving'),
   };
   const st = { live: null, win: null, lines: [], skipped: [], missing: [], vb: null, origAttrs: {}, size: null, busy: false };
 
@@ -349,12 +350,12 @@
       const input = make('input', { type: 'text', maxlength: String(TEXT_MAX), 'aria-label': 'Line ' + (i + 1) });
       input.value = L.text;
       row.appendChild(input);
-      const tools = make('div', { style: 'display:none;margin-top:4px;font-size:13px' });
+      const tools = make('div', { class: 'af-tools', style: 'display:none' });
       const was = make('span', { class: 'af-was' }, 'Was: ' + L.text + ' ');
       tools.appendChild(was);
       let select = null;
       if (!L.path) {
-        const lab = make('label', { style: 'margin:0 8px 0 0;font-weight:400;display:inline' }, 'Line up ');
+        const lab = make('label', {}, 'Line up ');
         select = make('select');
         for (const [v, t] of [['center', 'Centered'], ['left', 'Left'], ['right', 'Right']]) select.appendChild(make('option', { value: v }, t));
         select.value = L.anchor;
@@ -389,7 +390,8 @@
     });
     ui.replace.addEventListener('change', sizeUp);
     ui.fontokbox.addEventListener('change', canSave);
-    ui.save.addEventListener('click', save);
+    ui.save.addEventListener('click', () => save(true));
+    ui.saveonly.addEventListener('click', () => save(false));
     sizeUp();
     draw();
   }
@@ -397,7 +399,7 @@
   const changes = () => st.lines.filter((L) => L.edited).map((L) => ({ from: L.text, to: L.path ? L.path.textContent : L.node.textContent }))
     .filter((c) => c.from !== c.to);
   function canSave() {
-    ui.save.disabled = st.busy || !changes().length || !st.size || (st.missing.length > 0 && !ui.fontokbox.checked);
+    ui.save.disabled = ui.saveonly.disabled = st.busy || !changes().length || !st.size || (st.missing.length > 0 && !ui.fontokbox.checked);
   }
 
   let drawTimer = null;
@@ -498,7 +500,7 @@
       });
   }
   const baseName = (s) => String(s || 'art').replace(/\.[A-Za-z0-9]{2,5}$/, '').replace(/\s*\((fixed|edited)\)$/i, '').trim().slice(0, 100) || 'art';
-  function save() {
+  function save(approve) {
     const list = changes();
     if (st.busy || !list.length || !st.size) return;
     st.busy = true;
@@ -528,6 +530,7 @@
         f.elements.svg_name.value = svgName;
         f.elements.replace_was.value = pic ? pic.url : '';
         f.elements.changes.value = JSON.stringify(list);
+        f.elements.approve.value = approve ? '1' : '';
         f.submit();
       })
       .catch((e) => {

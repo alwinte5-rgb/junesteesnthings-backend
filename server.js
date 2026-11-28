@@ -26896,6 +26896,7 @@ require('./tools/lib/art-fix').registerArtFix(app, {
   requireAdmin, isOwner, adminPage, pageHeader, esc: escEmail, pool, studioFetch, STUDIO_BASE, ART,
   cloudName: () => QPHOTOS.cloudName(), jobPath, notifyAdd, logActivity, actor: () => currentActor() || OWNER_ACTOR,
   QUOTE_CODE_RE, uploadFn: CLD_UPLOAD_FN, uploadMax: CLOUDINARY_UPLOAD_MAX,
+  approve: (code) => artMove(code, 'approve', currentActor() || OWNER_ACTOR),
 });
 
 /* Add or remove a final file while the art is with the designer. */
