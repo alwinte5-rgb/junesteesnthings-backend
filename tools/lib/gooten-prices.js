@@ -19,7 +19,10 @@ const G = require('./gooten');
    plus three towns carriers charge extra to reach (extended delivery areas:
    the Keys, rural Nevada, far northern Maine), so a remote ZIP's surcharge is
    in the dearest figure. Still a sample, not every ZIP. Only prices are asked
-   for; nothing is ever ordered to these addresses.
+   for; nothing is ever ordered to these addresses. Every core address must
+   answer; a remote town Gooten firmly will not ship to is left out of the
+   price and said so on the row (quoteSku `skipped`), since one vendor's gap
+   there must not make the whole product unpriceable.
 
    For the customer checkout (plan step 2), still to do there:
    - faster shipping may be offered only once Gooten's delivery days show it
@@ -36,9 +39,9 @@ const PROBES = [
   { name: 'Miami City Hall', street1: '3500 Pan American Dr', city: 'Miami', state: 'FL', zip: '33133' },
   { name: 'Maine State House', street1: '210 State St', city: 'Augusta', state: 'ME', zip: '04330' },
   { name: 'North Dakota State Capitol', street1: '600 E Boulevard Ave', city: 'Bismarck', state: 'ND', zip: '58505' },
-  { name: 'Key West City Hall', street1: '1300 White St', city: 'Key West', state: 'FL', zip: '33040' },
-  { name: 'White Pine County Courthouse', street1: '801 Clark St', city: 'Ely', state: 'NV', zip: '89301' },
-  { name: 'Fort Kent Town Office', street1: '416 W Main St', city: 'Fort Kent', state: 'ME', zip: '04743' },
+  { name: 'Key West City Hall', street1: '1300 White St', city: 'Key West', state: 'FL', zip: '33040', remote: true },
+  { name: 'White Pine County Courthouse', street1: '801 Clark St', city: 'Ely', state: 'NV', zip: '89301', remote: true },
+  { name: 'Fort Kent Town Office', street1: '416 W Main St', city: 'Fort Kent', state: 'ME', zip: '04743', remote: true },
 ];
 
 /** The speeds a customer can choose, and Gooten's name for each. */
@@ -112,9 +115,11 @@ const saidNo = (e) => e instanceof G.GootenError && e.kind === 'refused' && e.sa
 const SPEED_NO = /ship\s*type|ship(?:ping)?\s*(?:method|option|speed)|expedited/i;
 
 /** One SKU's costs: { item, std, fast, dearest, itemVaries, fastMixed,
- *  fastUnsure }. Every standard answer is required: a probe left out could be
- *  the dearest address, so one failure fails the SKU and nothing is priced from
- *  the rest. Faster shipping is all or nothing too: if Gooten says any probe
+ *  fastUnsure, skipped }. Every standard answer is required: a probe left out
+ *  could be the dearest address, so one failure fails the SKU and nothing is
+ *  priced from the rest. The one exception is a remote town Gooten firmly says
+ *  no to (saidNo): it is left out of both speeds and named in `skipped`
+ *  ("Key West, FL: <Gooten's words>") for the row to say. Faster shipping is all or nothing too: if Gooten says any probe
  *  has none, fast is null; if Gooten did not answer for one, the SKU fails.
  *  fastUnsure: fast is null but Gooten's no was not a firm one (it priced some
  *  addresses, or its words did not name the speed), so a faster price already
@@ -138,6 +143,7 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 
         if (!est) throw new G.GootenError(`Gooten gave no ${j.speed} price to ${at}.`, 'refused', null, true);
         return { ...j, est };
       } catch (e) {
+        if (j.k === 'std' && j.to.remote && saidNo(e)) return { ...j, est: null, skip: `${at}: ${e.message}` };
         if (j.k === 'fast' && saidNo(e)) return { ...j, est: null, firm: SPEED_NO.test(e.message) };
         if (e instanceof G.GootenError && !e.message.includes(at)) throw new G.GootenError(`${j.speed} to ${at}: ${e.message}`, e.kind, e.status, e.said);
         throw e;
@@ -147,10 +153,14 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 
     if (bad) throw bad.reason;
     out.push(...settled.map((s) => s.value));
   }
-  const std = out.filter((o) => o.k === 'std');
-  const fast = out.filter((o) => o.k === 'fast');
+  /* A remote town Gooten will not ship to is left out of both speeds. */
+  const skipped = out.filter((o) => o.skip);
+  const gone = new Set(skipped.map((o) => o.to));
+  const std = out.filter((o) => o.k === 'std' && !gone.has(o.to));
+  const fast = out.filter((o) => o.k === 'fast' && !gone.has(o.to));
+  if (!std.length) throw new G.GootenError('Gooten would not price shipping to any of the addresses.', 'refused');
   const dearest = std.reduce((a, b) => (b.est.shipping > a.est.shipping ? b : a));
-  const items = [...new Set(out.filter((o) => o.est).map((o) => o.est.items))];
+  const items = [...new Set([...std, ...fast].filter((o) => o.est).map((o) => o.est.items))];
   const all = fast.every((o) => o.est);
   /* Gooten priced faster shipping to some addresses and said no for others. */
   const fastMixed = fast.some((o) => o.est) && !all;
@@ -162,6 +172,7 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 
     fastUnsure: !all && (fastMixed || fast.some((o) => !o.est && !o.firm)),
     dearest: `${dearest.to.city}, ${dearest.to.state}`,
     itemVaries: items.length > 1,
+    skipped: skipped.map((o) => o.skip),
   };
 }
 

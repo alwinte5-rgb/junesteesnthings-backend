@@ -39,7 +39,7 @@ test('a SKU is priced from the dearest address, and every standard answer is req
   } };
   assert.deepStrictEqual(P.PROBES.map((p) => p.city).sort(), Object.keys(ship).sort(), 'every probe is priced, the remote towns too');
   const q = await P.quoteSku(api, 'MUG-11', NOW);
-  assert.deepStrictEqual(q, { item: 7.9, std: 13.1, fast: 19.1, dearest: "Key West, FL", itemVaries: false, fastMixed: false, fastUnsure: false });
+  assert.deepStrictEqual(q, { item: 7.9, std: 13.1, fast: 19.1, dearest: "Key West, FL", itemVaries: false, fastMixed: false, fastUnsure: false, skipped: [] });
   await assert.rejects(P.quoteSku(api, "MUG-11", { ...NOW, probes: [] }), /no addresses/, "an empty address list is a clear refusal, not a crash");
   assert.strictEqual(asked.length, P.PROBES.length * 2);
 
@@ -183,9 +183,9 @@ const MUG = [{ Sku: 'MUG-11', PriceInfo: { Price: 7.9 }, Options: [{ Name: 'Size
 /* superseded: rows a size's own clean-up removes (other colours of it);
    deleted: the rows the end-of-run clean-up removes (SKUs Gooten no longer lists);
    lookup: the row an approve or withdraw that changed nothing finds;
-   stored: the rows already stored for the product ({ sku, checked_at, ship_fast, fast_adds });
+   stored: the rows already stored for the product ({ sku, checked_at, ship_fast, fast_adds, approved_price, notes });
    cleanupFails: the size's own clean-up hits a database error. */
-function harness({ rows = [], may = true, updateCount = 1, deleted = [], superseded = [], older = 0, lookup = null, stored = [],
+function harness({ rows = [], may = true, updateCount = 1, deleted = [], superseded = [], lookup = null, stored = [],
   cleanupFails = false, fetcher = fakeGooten(MUG) } = {}) {
   const routes = {}, sql = [];
   const app = { get: (p, ...h) => { routes['GET ' + p] = h[h.length - 1]; }, post: (p, ...h) => { routes['POST ' + p] = h[h.length - 1]; } };
@@ -193,8 +193,7 @@ function harness({ rows = [], may = true, updateCount = 1, deleted = [], superse
     sql.push({ q, params });
     if (/^\s*SELECT \* FROM gooten_prices/.test(q)) return { rows };
     if (/^\s*SELECT price, fast_adds, approved_price FROM gooten_prices/.test(q)) return { rows: lookup ? [lookup] : [] };
-    if (/^\s*SELECT sku, checked_at, ship_fast, fast_adds FROM gooten_prices/.test(q)) return { rows: stored };
-    if (/^\s*SELECT COUNT\(\*\)::int AS n FROM gooten_prices/.test(q)) return { rows: [{ n: older }] };
+    if (/^\s*SELECT sku, checked_at, ship_fast, fast_adds, approved_price, notes FROM gooten_prices/.test(q)) return { rows: stored };
     if (/^\s*UPDATE gooten_prices/.test(q)) return { rowCount: updateCount };
     if (/^\s*DELETE FROM gooten_prices WHERE product_id = \$1 AND sku <> \$2/.test(q)) {
       if (cleanupFails) throw new Error('connection reset');
@@ -357,7 +356,7 @@ test('a run stops starting sizes after 20 minutes; a hung one stops locking afte
   const html = await h.settled();
   assert.match(html, /Stopped after 20 minutes: 1 size was not checked\. Press again to finish\./);
   assert.strictEqual(ran(h, /INSERT INTO gooten_prices/).length, 1);
-  assert.strictEqual(listCleanup(h).length, 0, 'a stopped run is not a clean run');
+  assert.strictEqual(listCleanup(h).length, 1, 'a stopped run still clears SKUs Gooten’s full options list no longer has');
 
   let unstick;
   const stuck = new Promise((r) => { unstick = r; });
@@ -419,15 +418,14 @@ test('a full run prices each size from its dearest colour and clears rows for SK
 });
 
 test('a size never keeps two prices, even while another size fails', async () => {
-  const h = harness({ older: 1, superseded: [{ sku: 'MUG-11-W', approved_price: '21.29' }],
+  const h = harness({ superseded: [{ sku: 'MUG-11-W', approved_price: '21.29' }],
     fetcher: fakeGooten(TWO, (sku) => (sku === 'MUG-15-W' ? answer({}, 429) : answer(est(8.4, 5.49)))) });
   await h.post('/admin/gooten/prices', { product: '186' });
   const html = await h.settled();
   assert.deepStrictEqual(sizeCleanup(h).map((s) => s.params.slice(0, 3)), [[186, 'MUG-11-K', ['MUG-11-W']]], '11oz drops its old colour although 15oz failed');
   assert.doesNotMatch(sizeCleanup(h)[0].q, /label|NOT/, 'a colour missing from this one answer is never removed mid-run: it could cost an approval');
-  assert.strictEqual(listCleanup(h).length, 0, 'SKUs Gooten stopped listing wait for a clean run');
+  assert.deepStrictEqual(listCleanup(h)[0].params, [186, LISTED], 'a failed size does not shorten Gooten’s options list, so dropped SKUs are still cleared');
   assert.match(html, /Not priced:.*15oz \(MUG-15-W\): standard to Olympia, WA: Gooten answered 429/s);
-  assert.match(html, /1 price is for a SKU Gooten no longer lists, kept until every size prices cleanly/);
 });
 
 test('a size whose new SKU failed keeps its old row and approval', async () => {
@@ -435,7 +433,7 @@ test('a size whose new SKU failed keeps its old row and approval', async () => {
   await h.post('/admin/gooten/prices', { product: '186' });
   const html = await h.settled();
   assert.strictEqual(sizeCleanup(h).length, 0, 'no clean-up for 11oz: its new SKU did not price, so its old colour’s row stays (15oz has no other colour)');
-  assert.strictEqual(listCleanup(h).length, 0);
+  assert.ok(listCleanup(h)[0].params[1].includes('MUG-11-W'), 'the old colour is still listed, so its row stays');
   assert.match(html, /Not priced:.*11oz \(MUG-11-K\)/s);
   assert.strictEqual(ran(h, /INSERT INTO gooten_prices/).length, 1, 'the sizes that did price are still stored');
 });
@@ -495,7 +493,7 @@ test('a database error after a size is stored is not reported as "could not be p
   const html = await h.settled();
   assert.match(html, /11oz \(MUG-11-K\): priced, but its older color price could not be removed\. Press again to tidy it\./);
   assert.doesNotMatch(html, /11oz \(MUG-11-K\): could not be priced/);
-  assert.strictEqual(listCleanup(h).length, 0, 'not a clean run');
+  assert.strictEqual(listCleanup(h).length, 1);
 
   /* While 15oz waits on Gooten, 11oz (stored, then its tidy-up failed) is one size done, not two. */
   let release;
@@ -690,4 +688,100 @@ test('a size whose decoration techniques cost different amounts says so as a war
   await h.post('/admin/gooten/prices', { product: '186' });
   await h.settled();
   assert.strictEqual(notesOf(h, 'CAP-EMB'), 'Check: this size’s Decoration Technique options cost Gooten different amounts, and one price covers the dearest (Color: Black, Decoration Technique: Embroidery): a cheaper Decoration Technique pays the same.');
+});
+
+const notesAdded = (h) => ran(h, /^\s*UPDATE gooten_prices SET notes = CONCAT_WS/);
+
+test('a stored colour with no catalog cost that Gooten firmly will not price never fails its size on every press', async () => {
+  const TEES = [
+    { Sku: 'TEE-M-K', PriceInfo: { Price: 10 }, Options: [{ Name: 'Size', Value: 'M' }, { Name: 'Color', Value: 'Black' }] },
+    { Sku: 'TEE-M-H', Options: [{ Name: 'Size', Value: 'M' }, { Name: 'Color', Value: 'Heather' }] },
+  ];
+  const stored = [{ sku: 'TEE-M-H', checked_at: new Date(Date.now() - 864e5), ship_fast: null, fast_adds: null, approved_price: '27.99', notes: '' }];
+  let h = harness({ stored, superseded: [{ sku: 'TEE-M-H', approved_price: '27.99' }],
+    fetcher: fakeGooten(TEES, (sku) => (sku === 'TEE-M-H' ? answer({ HadError: true, Errors: [{ ErrorMessage: 'Out of stock' }] }) : answer(est(10, 5.49)))) });
+  await h.post('/admin/gooten/prices', { product: '186' });
+  let html = await h.settled();
+  assert.doesNotMatch(html, /Not priced/);
+  assert.deepStrictEqual(ran(h, /INSERT INTO gooten_prices/).map((x) => x.params[1]), ['TEE-M-K'], 'priced from the colour that answered');
+  assert.match(notesOf(h, 'TEE-M-K'), /^Check: Gooten would not price TEE-M-H \(standard to Olympia, WA: Out of stock\), a color its catalog gives no cost, so this price is from the other colors\.$/m);
+  assert.deepStrictEqual(sizeCleanup(h)[0].params, [186, 'TEE-M-K', ['TEE-M-H']], 'the colour that cannot be priced loses its row');
+  assert.deepStrictEqual(notesAdded(h).map((x) => x.params), [[186, 'TEE-M-K', 'Check: an approval was removed: $27.99 for TEE-M-H, when this size moved to TEE-M-K. Approve this price if it is right.']],
+    'the lost approval is written on the new row, so a restart keeps it');
+
+  /* No answer at all about it (a throttle) still fails the size, and removes nothing. */
+  h = harness({ stored, fetcher: fakeGooten(TEES, (sku) => (sku === 'TEE-M-H' ? answer({}, 429) : answer(est(10, 5.49)))) });
+  await h.post('/admin/gooten/prices', { product: '186' });
+  html = await h.settled();
+  assert.match(html, /Not priced:.*\(TEE-M-H\): standard to Olympia, WA: Gooten answered 429/s);
+  assert.strictEqual(ran(h, /INSERT INTO gooten_prices/).length, 0);
+  assert.strictEqual(sizeCleanup(h).length, 0);
+});
+
+test('an approval a run removed stays said on the size until it is approved again', async () => {
+  const line = 'Check: an approval was removed: $27.99 for TEE-M-H, when this size moved to TEE-M-K. Approve this price if it is right.';
+  const run = async (approved) => {
+    const h = harness({ stored: [{ sku: 'MUG-11', checked_at: new Date(Date.now() - 864e5), ship_fast: null, fast_adds: null, approved_price: approved, notes: `Older note\n${line}` }],
+      fetcher: fakeGooten(MUG, () => answer(est(7.9, 5))) });
+    await h.post('/admin/gooten/prices', { product: '186' });
+    await h.settled();
+    return notesOf(h, 'MUG-11');
+  };
+  assert.strictEqual(await run(null), line, 'carried while the size is not approved; other old notes are worked out afresh');
+  assert.strictEqual(await run('21.29'), '', 'dropped once it is approved again');
+
+  /* A SKU Gooten dropped: said on the size’s remaining row, found by its label. */
+  const h = harness({ deleted: [{ sku: 'MUG-11-OLD', label: '11oz', approved_price: '19.99' }], fetcher: fakeGooten(MUG, () => answer(est(7.9, 5))) });
+  await h.post('/admin/gooten/prices', { product: '186' });
+  await h.settled();
+  const add = notesAdded(h);
+  assert.strictEqual(add.length, 1);
+  assert.match(add[0].q, /AND label = \$2::text/);
+  assert.deepStrictEqual(add[0].params, [186, '11oz', 'Check: an approval was removed: $19.99 for MUG-11-OLD, which Gooten no longer lists. Approve this price if it is right.']);
+});
+
+test('a size that moves colour keeps the faster figures its old colour held when the faster answer is unclear', async () => {
+  const TEES = [
+    { Sku: 'TEE-M-W', PriceInfo: { Price: 9.5 }, Options: [{ Name: 'Size', Value: 'M' }, { Name: 'Color', Value: 'White' }] },
+    { Sku: 'TEE-M-K', PriceInfo: { Price: 11 }, Options: [{ Name: 'Size', Value: 'M' }, { Name: 'Color', Value: 'Black' }] },
+  ];
+  const stored = [{ sku: 'TEE-M-W', checked_at: new Date('2026-11-20T18:00:00Z'), ship_fast: '10.00', fast_adds: '5.00', approved_price: null, notes: '' }];
+  const h = harness({ stored, fetcher: fakeGooten(TEES, (sku, to, speed) => (speed === 'Expedited' && to.State === 'FL'
+    ? answer({ HadError: true, Errors: [{ ErrorMessage: 'Not available' }] }) : answer(est(11, speed === 'Standard' ? 5 : 10)))) });
+  await h.post('/admin/gooten/prices', { product: '186' });
+  await h.settled();
+  const [ins] = ran(h, /INSERT INTO gooten_prices/);
+  assert.strictEqual(ins.params[1], 'TEE-M-K');
+  assert.deepStrictEqual([ins.params[6], ins.params[8]], ['10.00', '5.00'], 'not wiped by the move');
+  assert.match(ins.params[10], /so its figures are from the check on Nov 20, 2026 of TEE-M-W\. Press again later\./);
+});
+
+test('a remote town Gooten firmly will not ship to is left out and said; a core address never is', async () => {
+  const refuseAt = (city, words = 'Cannot ship to this postal code') => ({ price: async (items, to, speed) => {
+    if (to.city === city) throw new G.GootenError(words, 'refused', 200, true);
+    return est(7.9, speed === 'standard' ? (to.city === 'Augusta' ? 12 : 8) : 15);
+  } });
+  const q = await P.quoteSku(refuseAt('Key West'), 'MUG-11', NOW);
+  assert.deepStrictEqual(q.skipped, ['Key West, FL: Cannot ship to this postal code']);
+  assert.strictEqual(q.std, 12);
+  assert.strictEqual(q.fast, 15, 'the town is left out of faster shipping too');
+  await assert.rejects(P.quoteSku(refuseAt('Augusta'), 'MUG-11', NOW), /standard to Augusta, ME: Cannot ship/, 'a core address must answer');
+  await assert.rejects(P.quoteSku({ price: async (items, to) => { if (to.city === 'Ely') throw new G.GootenError('Gooten answered 429.', 'refused', 429); return est(7.9, 8); } }, 'MUG-11', NOW),
+    /Ely, NV: Gooten answered 429/, 'a throttle at a remote town is no answer, not a no');
+  assert.ok(P.PROBES.filter((p) => p.remote).every((p) => ['Key West', 'Ely', 'Fort Kent'].includes(p.city)));
+
+  const h = harness({ fetcher: fakeGooten(MUG, (sku, to) => (to.City === 'Fort Kent' ? answer({ HadError: true, Errors: [{ ErrorMessage: 'No carrier serves this ZIP' }] }) : answer(est(7.9, 5)))) });
+  await h.post('/admin/gooten/prices', { product: '186' });
+  await h.settled();
+  assert.match(notesOf(h, 'MUG-11'), /^Check: Gooten would not price shipping to Fort Kent, ME: No carrier serves this ZIP, so this price leaves that town out\. A customer there may not be shippable\.$/m);
+});
+
+test('past 40 sizes, older rows are expected and are not blamed on a failure', async () => {
+  const at = (h) => new Date(Date.now() - h * 3600 * 1000);
+  const row = (sku, checked) => ({ sku, label: sku, item_cost: '7.90', ship_std: '5.49', ship_fast: null, price: '21.29', fast_adds: null,
+    dearest: 'Augusta, ME', checked_at: checked, approved_price: null, approved_fast: null, notes: '' });
+  const rows = Array.from({ length: 45 }, (_, i) => row(`S-${i}`, at(i < 40 ? 0 : 30)));
+  const html = await harness({ rows }).page({ product: '186' });
+  assert.match(html, /5 sizes were last checked well before the others: this product has more sizes than one press checks \(40\)/);
+  assert.doesNotMatch(html, /a check stopped part-way/);
 });
