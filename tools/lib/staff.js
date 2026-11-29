@@ -579,6 +579,7 @@ const ROUTES = {
   'POST /admin/mailbox/:id/status': 'any',
   'POST /admin/mailbox/bulk': 'any',
   'POST /admin/mailbox/:id/edit': 'any',
+  'POST /admin/mailbox/:id/project': 'any',
   'GET /admin/mailbox/file/:id': 'any',
   /* Notifications: each route reads and writes only the caller's own rows. */
   'GET /admin/notifications': 'any',

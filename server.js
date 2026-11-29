@@ -1760,6 +1760,12 @@ async function initStaffTables() {
   await pool.query('CREATE INDEX IF NOT EXISTS mail_threads_status_idx ON mail_threads (status, last_message_at DESC)');
   await pool.query('CREATE INDEX IF NOT EXISTS mail_threads_quote_idx ON mail_threads (quote_code) WHERE quote_code IS NOT NULL');
   await pool.query('CREATE INDEX IF NOT EXISTS mail_threads_task_idx ON mail_threads (task_id) WHERE task_id IS NOT NULL');
+  /* The project a conversation is about (owner, 2026-11-28: "all
+     communication about a selected project should follow that project"):
+     picked when it is started, or later on the conversation; set on its own
+     when it is started from one of the project's steps. */
+  await pool.query('ALTER TABLE mail_threads ADD COLUMN IF NOT EXISTS project_id INTEGER');
+  await pool.query('CREATE INDEX IF NOT EXISTS mail_threads_project_idx ON mail_threads (project_id) WHERE project_id IS NOT NULL');
   await pool.query(`
     CREATE TABLE IF NOT EXISTS mail_participants (
       thread_id  INTEGER NOT NULL,
@@ -40172,6 +40178,7 @@ app.get('/admin/projects/:id', requireAdmin, async (req, res) => {
         : `<p class="muted">${owner ? 'Nothing here yet. Add the photos, logos and references the steps need.' : 'June adds the photos, logos and references here.'}</p>`}
       ${owner && !p.archived_at ? `<form method="post" action="/admin/projects/${Number(p.id)}/files" style="margin-top:8px">${taskUploadBox('Add files')}
         <button type="submit" class="btn" style="margin-top:6px">Save the files</button></form>` : ''}</div>`;
+    const mailCard = await mailProjectCard(p, actor).catch((e) => { console.error('project mailbox failed:', e.message); return ''; });
     const addStep = owner && !p.archived_at ? `<details class="card" id="add-step"><summary><b>Add a step</b> <span class="muted">about two hours of work, at the end</span></summary>
       <form method="post" action="/admin/projects/${Number(p.id)}/steps" class="pj-form">
         <label style="flex:1 1 260px">Title <input name="title" required maxlength="${PROJECTS.TITLE_MAX}"></label>
@@ -40198,7 +40205,7 @@ app.get('/admin/projects/:id', requireAdmin, async (req, res) => {
         ${owner && !p.archived_at ? `<form method="post" action="/admin/projects/${Number(p.id)}/guide" class="pj-form">
           <label style="flex:1 1 320px">Guide link (a shared doc, https) <input name="guide_url" type="url" maxlength="500" value="${escEmail(p.guide_url || '')}" placeholder="https://..."></label>
           <button type="submit" class="btn btn-ghost">Save</button></form>` : ''}</div>` : ''}
-      ${guideCard}${filesCard}${rules}
+      ${guideCard}${filesCard}${mailCard}${rules}
       ${states.map(stepCard).join('')}
       ${addStep}${archive}${TASK_UPLOAD_JS}`, owner ? 'tasks' : 'myday'));
   } catch (err) {
@@ -42590,18 +42597,44 @@ function mailStatePills(roster, reader, parts, msgs, seen) {
       : pill(`${mailNameOf(roster, s.reader)}: not read yet`, 'amber')).join('');
 }
 
+/** The project a conversation is about: its own, or its step's. */
+function mailProjectIdOf(t, tasksById) {
+  const task = t.task_id ? tasksById.get(t.task_id) : null;
+  return Number(t.project_id) || (task && Number(task.project_id)) || null;
+}
+
+/** The projects of these conversations: Map id → { id, title, assigned_to, archived_at }. */
+async function mailProjectsOf(threads, tasksById) {
+  const ids = [...new Set(threads.map((t) => mailProjectIdOf(t, tasksById)).filter(Boolean))];
+  if (!ids.length) return new Map();
+  const { rows } = await pool.query('SELECT id, title, assigned_to, archived_at FROM task_projects WHERE id = ANY($1)', [ids]);
+  return new Map(rows.map((r) => [r.id, r]));
+}
+
 /** What a conversation is about, as plain words: the list's rows. */
-function mailAboutText(t, tasksById) {
-  if (t.quote_code) return `order ${t.quote_code}`;
-  if (t.task_id) { const task = tasksById.get(t.task_id); return `task ${task ? task.title : `#${t.task_id}`}`; }
-  return '';
+function mailAboutText(t, tasksById, projectsById = new Map()) {
+  let base = '';
+  if (t.quote_code) base = `order ${t.quote_code}`;
+  else if (t.task_id) { const task = tasksById.get(t.task_id); base = `task ${task ? task.title : `#${t.task_id}`}`; }
+  const proj = projectsById.get(mailProjectIdOf(t, tasksById));
+  return [base, proj ? `project ${proj.title}` : ''].filter(Boolean).join(' · ');
 }
 
 /** What a conversation is about, as a link the reader can open. An order is
  *  linked only while they can open it: a share ends when the job is delivered
  *  or cancelled, and a teammate added to a helper's conversation about their
  *  own design job cannot open that job at all (code review, 2026-10-18). */
-async function mailAboutHtml(t, actor, tasksById) {
+async function mailAboutHtml(t, actor, tasksById, projectsById = new Map()) {
+  const base = await mailAboutBaseHtml(t, actor, tasksById);
+  /* The project is linked only for someone who may open it: the owner, and
+     the helper it is for. */
+  const proj = projectsById.get(mailProjectIdOf(t, tasksById));
+  const project = !proj ? '' : projectVisibleTo(proj, actor)
+    ? `project <a href="/admin/projects/${Number(proj.id)}">${escEmail(proj.title)}</a>` : `project ${escEmail(proj.title)}`;
+  return [base, project].filter(Boolean).join(' &middot; ');
+}
+
+async function mailAboutBaseHtml(t, actor, tasksById) {
   if (t.quote_code) {
     if (!await canOpenJob(t.quote_code, actor).catch(() => false)) return `order ${escEmail(t.quote_code)}`;
     const tagged = actor.kind === 'staff' ? await ownerTaggedFor(t.quote_code, actor).catch(() => false) : false;
@@ -42613,6 +42646,79 @@ async function mailAboutHtml(t, actor, tasksById) {
     return `task <a href="${actor.kind === 'staff' ? '/admin/my-day' : `/admin/tasks${task && task.done_at ? '?view=done' : ''}#task-${Number(t.task_id)}`}">${escEmail(task ? task.title : `#${t.task_id}`)}</a>`;
   }
   return '';
+}
+
+/** Projects a person may put a conversation under: open ones they can see
+ *  (the owner every one, a helper the ones for them). */
+async function mailProjectChoices(actor) {
+  const { rows } = await pool.query(
+    `SELECT id, title, assigned_to FROM task_projects WHERE archived_at IS NULL AND ($1::int IS NULL OR assigned_to = $1)
+      ORDER BY key_date NULLS LAST, id DESC LIMIT 100`, [actor.kind === 'staff' ? actor.id : null]);
+  return rows;
+}
+
+/** The project `id` if this person may put a conversation under it (open,
+ *  and theirs to see), else null. */
+async function mailProjectFor(id, actor) {
+  const n = intIn(id);
+  if (!n) return null;
+  const { rows: [p] } = await pool.query('SELECT id, title, assigned_to, archived_at FROM task_projects WHERE id = $1', [n]);
+  return p && !p.archived_at && projectVisibleTo(p, actor) ? p : null;
+}
+
+/** The project picker on the new-conversation form and a conversation's page. */
+function mailProjectSelect(choices, pickedId, id = 'mb-project') {
+  return `<select id="${id}" name="project_id" style="max-width:420px">
+    <option value="">No project</option>${choices.map((p) => `<option value="${Number(p.id)}"${Number(p.id) === Number(pickedId) ? ' selected' : ''}>${escEmail(p.title)}</option>`).join('')}</select>`;
+}
+
+/** The latest `n` messages of each of these conversations, oldest first:
+ *  Map id → { list: [], total }. */
+async function mailLatestMessages(ids, n) {
+  const out = new Map(ids.map((id) => [id, { list: [], total: 0 }]));
+  if (!ids.length) return out;
+  const { rows } = await pool.query(
+    `SELECT * FROM (
+       SELECT m.id, m.thread_id, m.author, m.body, m.file_name, m.file_url, m.edited_at, m.created_at,
+              ROW_NUMBER() OVER (PARTITION BY m.thread_id ORDER BY m.id DESC) AS rn,
+              COUNT(*) OVER (PARTITION BY m.thread_id) AS total
+         FROM mail_messages m WHERE m.thread_id = ANY($1)) x
+      WHERE rn <= $2 ORDER BY id`, [ids, n]);
+  for (const r of rows) { const o = out.get(r.thread_id); o.total = Number(r.total) || 0; o.list.push(r); }
+  return out;
+}
+
+/** The project page's mailbox card: the conversations about the project or
+ *  one of its steps that this person is in, each with its latest messages,
+ *  and a button to start one (owner, 2026-11-28). */
+async function mailProjectCard(p, actor) {
+  const reader = CHAN.readerKey(actor);
+  const { rows: threads } = await pool.query(
+    `SELECT t.* FROM mail_threads t WHERE ${MAIL_MINE_SQL}
+        AND (t.project_id = $2 OR t.task_id IN (SELECT s.id FROM staff_tasks s WHERE s.project_id = $2))
+      ORDER BY (t.status = 'open') DESC, t.last_message_at DESC LIMIT 50`, [reader, p.id]);
+  const ids = threads.map((t) => t.id);
+  const [parts, roster, latest] = await Promise.all([mailParts(ids), staffRoster(), mailLatestMessages(ids, 2)]);
+  const now = Date.now();
+  const clip = (v) => (v.length > 600 ? `${v.slice(0, 600)}…` : v);
+  const convo = (t) => {
+    const l = latest.get(t.id);
+    const more = l.total - l.list.length;
+    const state = t.status === 'open' ? pill('Open', 'blue') : MB.inArchive(t, now) ? pill('Archived', 'neutral') : pill('Done', 'neutral');
+    return `<div class="mb-msg">
+      <div class="mb-who"><a href="/admin/mailbox/${Number(t.id)}"><b>${escEmail(t.subject)}</b></a> ${state}
+        <span class="muted" style="font-size:12.5px">with ${escEmail(MB.others(reader, parts.get(t.id)).map((k) => mailNameOf(roster, k)).join(', ') || 'nobody else')} &middot; ${escEmail(whenShort(t.last_message_at))}</span></div>
+      ${l.list.map((x) => `<div class="mb-quote">
+        <span class="muted" style="font-size:12.5px"><b>${escEmail(x.author === reader ? 'You' : mailNameOf(roster, x.author))}</b> &middot;
+          <a href="/admin/mailbox/${Number(t.id)}#m-${x.id}">${escEmail(whenShort(x.created_at))}</a>${x.edited_at ? ' &middot; edited' : ''}</span>
+        ${x.body ? `<div class="mb-body">${escEmail(clip(String(x.body)))}</div>` : ''}
+        ${x.file_url ? `<div><a href="/admin/mailbox/file/${x.id}">${escEmail(x.file_name || 'File')}</a></div>` : ''}</div>`).join('')}
+      <div class="row-sub" style="margin-top:6px"><a href="/admin/mailbox/${Number(t.id)}#reply">${more > 0 ? `${more} earlier message${more === 1 ? '' : 's'}: open the conversation` : 'Open the conversation'} &rarr;</a></div></div>`;
+  };
+  const start = p.archived_at ? '' : `<a href="/admin/mailbox/new?project=${Number(p.id)}">${actor.kind === 'staff' ? 'Message June about this project' : 'Message about this project'} →</a>`;
+  return `${MAIL_CSS}<div class="card" id="mailbox"><div class="card-title">Mailbox <span class="muted">conversations about this project</span>${start}</div>
+    <div class="muted" style="font-size:12.5px">Every conversation put under this project, or started from one of its steps.</div>
+    ${threads.length ? threads.map(convo).join('') : '<p class="muted" style="margin:8px 0 0">No conversations about this project yet.</p>'}</div>`;
 }
 
 /** The conversations about one order, for its job page: every one this
@@ -42763,12 +42869,13 @@ app.get('/admin/mailbox', requireAdmin, async (req, res) => {
     const { parts, msgs, seen } = await mailDetails(threads.map((t) => t.id));
     const taskIds = threads.map((t) => t.task_id).filter(Boolean);
     const tasksById = new Map(taskIds.length
-      ? (await pool.query('SELECT id, title, done_at FROM staff_tasks WHERE id = ANY($1)', [taskIds])).rows.map((r) => [r.id, r]) : []);
+      ? (await pool.query('SELECT id, title, done_at, project_id FROM staff_tasks WHERE id = ANY($1)', [taskIds])).rows.map((r) => [r.id, r]) : []);
+    const projectsById = await mailProjectsOf(threads, tasksById);
     const rows = threads.map((t) => {
       const m = msgs.get(t.id);
       const last = m[m.length - 1];
       const unread = MB.unreadFor(reader, m, seen);
-      const about = mailAboutText(t, tasksById);
+      const about = mailAboutText(t, tasksById, projectsById);
       /* The tick box sits beside the link, never inside it: a click on the
          box ticks it, a click anywhere else opens the conversation. */
       return `<div class="row-i mb-row${unread ? ' is-unread' : ''}">
@@ -42889,10 +42996,16 @@ async function mailNewPage(res, actor, v, status = 200) {
   const { rows: [q] } = code ? await pool.query('SELECT name FROM quotes WHERE code = $1', [code]) : { rows: [] };
   const taskId = intIn(v.task);
   const { rows: [task] } = taskId ? await pool.query(
-    'SELECT id, title, assigned_to FROM staff_tasks WHERE id = $1 AND ($2::int IS NULL OR assigned_to = $2 OR assigned_to IS NULL)',
+    'SELECT id, title, assigned_to, project_id FROM staff_tasks WHERE id = $1 AND ($2::int IS NULL OR assigned_to = $2 OR assigned_to IS NULL)',
     [taskId, staff ? actor.id : null]) : { rows: [] };
-  const subject = v.subject != null ? v.subject : code ? `Order ${code}${q && q.name ? ` — ${q.name}` : ''}` : task ? `Task: ${task.title}` : '';
-  const picked = new Set(v.to && v.to.length ? v.to : task && task.assigned_to ? [task.assigned_to] : []);
+  const projects = await mailProjectChoices(actor);
+  const wantProject = intIn(v.project) || (task && task.project_id) || null;
+  const project = projects.find((p) => Number(p.id) === Number(wantProject)) || null;
+  const subject = v.subject != null ? v.subject : code ? `Order ${code}${q && q.name ? ` — ${q.name}` : ''}` : task ? `Task: ${task.title}`
+    : project ? `Project: ${project.title}` : '';
+  /* Who it is for, ticked already: the task's helper, else the project's. */
+  const picked = new Set(v.to && v.to.length ? v.to : task && task.assigned_to ? [task.assigned_to]
+    : project && project.assigned_to ? [project.assigned_to] : []);
   const fileUrl = v.fileUrl && CHATFILES.fileUrlOk(v.fileUrl, QPHOTOS.cloudName()) ? v.fileUrl : '';
   res.status(status).set('Cache-Control', 'no-store');
   res.send(adminPage('New conversation', `${MAIL_CSS}
@@ -42910,6 +43023,8 @@ async function mailNewPage(res, actor, v, status = 200) {
       <input id="mb-subject" name="subject" required maxlength="${MB.SUBJECT_MAX}" value="${escEmail(subject)}">
       <label for="mb-code">Order code <span class="muted">(optional)</span></label>
       <input id="mb-code" name="quote_code" maxlength="20" value="${escEmail(code || (v.err ? codeRaw : ''))}" placeholder="e.g. AB12CD" style="max-width:220px">
+      ${projects.length ? `<label for="mb-project">Project <span class="muted">(optional: it shows on the project's page)</span></label>
+      ${mailProjectSelect(projects, project ? project.id : null)}` : ''}
       ${task ? `<input type="hidden" name="task_id" value="${task.id}"><p class="muted" style="margin:8px 0 0">About the task <b>${escEmail(task.title)}</b></p>` : ''}
       <label for="mb-body">Message</label>
       <textarea id="mb-body" name="body" rows="6" maxlength="${TEAM_CHAT_MAX}" placeholder="What do you need?">${escEmail(v.body || '')}</textarea>
@@ -42926,7 +43041,7 @@ app.get('/admin/mailbox/new', requireAdmin, async (req, res) => {
   const actor = currentActor() || OWNER_ACTOR;
   try {
     const to = intIn(req.query.to);
-    await mailNewPage(res, actor, { code: req.query.code, task: req.query.task, to: to ? [to] : [], err: text(req.query.err, 200) });
+    await mailNewPage(res, actor, { code: req.query.code, task: req.query.task, project: req.query.project, to: to ? [to] : [], err: text(req.query.err, 200) });
   } catch (err) {
     console.error('mailbox new failed:', err.message);
     res.status(500).send(adminPage('New conversation', '<div class="card"><div class="warn">Could not open the form. Refresh to try again.</div></div>', 'mailbox'));
@@ -42945,8 +43060,9 @@ app.post('/admin/mailbox', requireAdmin, async (req, res) => {
   const ids = MB.pickRecipients(b.to);
   const code = String(b.quote_code || '').trim().toUpperCase().replace(/^#/, '').slice(0, 20);
   const taskId = intIn(b.task_id);
+  const projectAsked = intIn(b.project_id);
   /* A refused send shows the form again with everything as it was. */
-  const again = (err) => mailNewPage(res, actor, { code, task: taskId, to: ids || [], subject: String(b.subject || '').slice(0, MB.SUBJECT_MAX), body, fileUrl, fileName, err }, 400)
+  const again = (err) => mailNewPage(res, actor, { code, task: taskId, project: projectAsked, to: ids || [], subject: String(b.subject || '').slice(0, MB.SUBJECT_MAX), body, fileUrl, fileName, err }, 400)
     .catch((e) => { console.error('mailbox form failed:', e.message); return back(res, '/admin/mailbox/new', 'err', err); });
   try {
     if (!subject) return await again('Give it a subject.');
@@ -42958,10 +43074,21 @@ app.post('/admin/mailbox', requireAdmin, async (req, res) => {
     if (code && !(QUOTE_CODE_RE.test(code) && await canOpenJob(code, actor))) {
       return await again(`There is no order ${code} you can open. Codes are 6 or 10 letters and numbers.`);
     }
+    let projectId = null;
+    if (projectAsked) {
+      const proj = await mailProjectFor(projectAsked, actor);
+      if (!proj) return await again('That project is not one of yours, or it is archived. Pick another or No project.');
+      projectId = proj.id;
+    }
     if (taskId) {
       const { rows } = await pool.query(
-        'SELECT 1 FROM staff_tasks WHERE id = $1 AND ($2::int IS NULL OR assigned_to = $2 OR assigned_to IS NULL)', [taskId, staff ? actor.id : null]);
+        'SELECT project_id FROM staff_tasks WHERE id = $1 AND ($2::int IS NULL OR assigned_to = $2 OR assigned_to IS NULL)', [taskId, staff ? actor.id : null]);
       if (!rows.length) return await again('That task is not one of yours.');
+      /* A conversation started from a project's step follows the project. */
+      if (!projectId && rows[0].project_id) {
+        const proj = await mailProjectFor(rows[0].project_id, actor);
+        if (proj) projectId = proj.id;
+      }
     }
     const readers = [...new Set(['owner', author, ...to.map((id) => `staff:${id}`)])];
     const client = await pool.connect();
@@ -42986,8 +43113,8 @@ app.post('/admin/mailbox', requireAdmin, async (req, res) => {
       } else {
         /* Every start is its own conversation, even about the same order. */
         const { rows: [t] } = await client.query(
-          `INSERT INTO mail_threads (subject, quote_code, task_id, created_by) VALUES ($1, $2, $3, $4) RETURNING id`,
-          [subject, code || null, taskId, author]);
+          `INSERT INTO mail_threads (subject, quote_code, task_id, created_by, project_id) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+          [subject, code || null, taskId, author, projectId]);
         threadId = t.id;
         for (const r of readers) {
           await client.query('INSERT INTO mail_participants (thread_id, reader) VALUES ($1, $2) ON CONFLICT DO NOTHING', [threadId, r]);
@@ -43000,7 +43127,7 @@ app.post('/admin/mailbox', requireAdmin, async (req, res) => {
       throw e;
     } finally { client.release(); }
     if (refused) return await again(refused);
-    if (!repeat) logActivity(actor, 'mailbox started', { type: 'mail', id: threadId }, { subject, quote_code: code || null, task_id: taskId });
+    if (!repeat) logActivity(actor, 'mailbox started', { type: 'mail', id: threadId }, { subject, quote_code: code || null, task_id: taskId, project_id: projectId });
     return res.redirect(303, `/admin/mailbox/${threadId}`);
   } catch (err) {
     console.error('mailbox start failed:', err.message);
@@ -43024,8 +43151,20 @@ app.get('/admin/mailbox/:id', requireAdmin, async (req, res) => {
     await notifyConvoRead(reader, `mb:${t.id}`);
     const [roster, { msgs, seen }] = await Promise.all([staffRoster(), mailDetails([t.id])]);
     const m = msgs.get(t.id);
-    const tasksById = new Map(t.task_id ? (await pool.query('SELECT id, title, done_at FROM staff_tasks WHERE id = $1', [t.task_id])).rows.map((r) => [r.id, r]) : []);
-    const about = await mailAboutHtml(t, actor, tasksById);
+    const tasksById = new Map(t.task_id ? (await pool.query('SELECT id, title, done_at, project_id FROM staff_tasks WHERE id = $1', [t.task_id])).rows.map((r) => [r.id, r]) : []);
+    const projectsById = await mailProjectsOf([t], tasksById);
+    const about = await mailAboutHtml(t, actor, tasksById, projectsById);
+    /* The owner, or whoever started it, can put it under a project later. */
+    const mayFile = reader === 'owner' || t.created_by === reader;
+    const projects = mayFile ? await mailProjectChoices(actor) : [];
+    /* Its current project stays in the list even once archived, so saving
+       without changing it never takes it off. */
+    const current = t.project_id ? projectsById.get(Number(t.project_id)) : null;
+    if (current && !projects.some((p) => Number(p.id) === Number(current.id))) projects.push({ id: current.id, title: `${current.title}${current.archived_at ? ' (archived)' : ''}` });
+    const fileForm = mayFile && (projects.length || t.project_id) ? `<details class="card" id="project"><summary><b>Project</b> <span class="muted">${
+      t.project_id && projectsById.get(Number(t.project_id)) ? escEmail(projectsById.get(Number(t.project_id)).title) : 'none: put it under one so it shows on that project'}</span></summary>
+      <form method="post" action="/admin/mailbox/${Number(t.id)}/project" data-once class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">
+        ${mailProjectSelect(projects, t.project_id, 'mb-file-project')}<button type="submit" class="btn btn-ghost">Save</button></form></details>` : '';
     const owner = reader === 'owner';
     const msgHtml = m.map((x) => {
       const mine = x.author === reader;
@@ -43059,6 +43198,7 @@ app.get('/admin/mailbox/:id', requireAdmin, async (req, res) => {
       ${flash(req.query)}
       ${t.status === 'done' ? `<div class="ok">Done ${escEmail(whenShort(t.done_at))}${t.done_by ? ` by ${escEmail(t.done_by === reader ? 'you' : mailNameOf(roster, t.done_by))}` : ''}. A reply reopens it.</div>` : ''}
       <div class="card">${msgHtml || emptyState('No messages yet.')}</div>
+      ${fileForm}
       <form method="post" action="/admin/mailbox/${t.id}/reply" class="card" data-mailform id="reply">
         <label for="mb-reply">Reply</label>
         <textarea id="mb-reply" name="body" rows="4" maxlength="${TEAM_CHAT_MAX}"></textarea>
@@ -43124,6 +43264,28 @@ app.post('/admin/mailbox/:id/status', requireAdmin, async (req, res) => {
     return back(res, `/admin/mailbox/${t.id}`, 'ok', 'Reopened.');
   } catch (err) {
     console.error('mailbox status failed:', err.message);
+    return back(res, `/admin/mailbox/${intIn(req.params.id) || ''}`, 'err', 'That did not save. Try again.');
+  }
+});
+
+/* Put a conversation under a project, or under none: the owner, or whoever
+   started it, and only a project they can see that is not archived. */
+app.post('/admin/mailbox/:id/project', requireAdmin, async (req, res) => {
+  const actor = currentActor() || OWNER_ACTOR;
+  try {
+    const found = await mailThreadFor(req.params.id, actor);
+    if (!found) return back(res, '/admin/mailbox', 'err', 'That conversation is not one of yours.');
+    const { t, reader } = found;
+    if (reader !== 'owner' && t.created_by !== reader) return back(res, `/admin/mailbox/${t.id}`, 'err', 'Only June or whoever started it can change its project.');
+    const asked = intIn((req.body || {}).project_id);
+    if ((asked || null) === (Number(t.project_id) || null)) return back(res, `/admin/mailbox/${t.id}`, 'ok', 'No change.');
+    const proj = asked ? await mailProjectFor(asked, actor) : null;
+    if (asked && !proj) return back(res, `/admin/mailbox/${t.id}#project`, 'err', 'That project is not one of yours, or it is archived.');
+    await pool.query('UPDATE mail_threads SET project_id = $2 WHERE id = $1', [t.id, proj ? proj.id : null]);
+    logActivity(actor, 'mailbox project', { type: 'mail', id: t.id }, { project_id: proj ? proj.id : null });
+    return back(res, `/admin/mailbox/${t.id}`, 'ok', proj ? `Put under the project "${proj.title}". It shows on that project's page.` : 'Taken off its project.');
+  } catch (err) {
+    console.error('mailbox project failed:', err.message);
     return back(res, `/admin/mailbox/${intIn(req.params.id) || ''}`, 'err', 'That did not save. Try again.');
   }
 });

@@ -96,7 +96,8 @@ test('nothing is ever deleted; Archive is a list, not a move', () => {
   const block = src.slice(src.indexOf('/* ── Mailbox ──'), src.indexOf('/* ── end Mailbox ──'));
   assert.ok(block.length > 2000, 'the mailbox block');
   assert.doesNotMatch(block, /DELETE FROM mail_|UPDATE mail_\w+ SET archived/);
-  assert.doesNotMatch(src, /ALTER TABLE mail_threads/, 'no new column: Archive is worked out from done_at');
+  /* Archive is worked out from done_at; the one column added is the project. */
+  assert.deepStrictEqual(src.match(/ALTER TABLE mail_threads[^']*/g), ['ALTER TABLE mail_threads ADD COLUMN IF NOT EXISTS project_id INTEGER']);
   assert.doesNotMatch(src, /DELETE FROM mail_/, 'anywhere');
   assert.match(src, /CREATE TABLE IF NOT EXISTS mail_threads/);
 });
@@ -190,11 +191,11 @@ test('the job page card loads only who is in each conversation', () => {
 test('the mailbox list runs no job check per row', () => {
   const list = route("app.get('/admin/mailbox', requireAdmin");
   assert.doesNotMatch(list, /mailAboutHtml|canOpenJob|ownerTaggedFor/);
-  assert.match(list, /mailAboutText\(t, tasksById\)/);
+  assert.match(list, /mailAboutText\(t, tasksById, projectsById\)/);
 });
 
 test('an order is linked on a conversation only while the reader can open it', () => {
-  const about = fn('async function mailAboutHtml(');
+  const about = fn('async function mailAboutBaseHtml(');
   assert.match(about, /if \(!await canOpenJob\(t\.quote_code, actor\)/);
   assert.ok(about.indexOf('canOpenJob') < about.indexOf('<a href'), 'checked before the link is drawn');
 });
@@ -210,7 +211,7 @@ test('starting a conversation twice makes one: a per-person lock and a 10-second
 test('a refused start shows the form again with everything typed and attached', () => {
   const start = route("app.post('/admin/mailbox', requireAdmin");
   assert.doesNotMatch(start, /return back\(res, again/, 'no redirect to an empty form');
-  assert.match(start, /mailNewPage\(res, actor, \{ code, task: taskId, to: ids \|\| \[\], subject: [^}]*body, fileUrl, fileName, err \}, 400\)/);
+  assert.match(start, /mailNewPage\(res, actor, \{ code, task: taskId, project: projectAsked, to: ids \|\| \[\], subject: [^}]*body, fileUrl, fileName, err \}, 400\)/);
   const page = fn('async function mailNewPage(');
   assert.match(page, /\$\{escEmail\(v\.body \|\| ''\)\}<\/textarea>/);
   assert.match(page, /picked\.has\(r\.id\) \? ' checked'/);
@@ -387,4 +388,47 @@ test('the design page shows the order\'s conversations too', () => {
 test('the job-sharing rule is unchanged: only the Order code the owner set shares a job', () => {
   const tagged = fn('async function ownerTaggedCodes(');
   assert.doesNotMatch(tagged, /orderMentionSql|mail_messages/, 'a mention in a message never opens a job for a helper');
+});
+
+/* ── Conversations follow their project (owner, 2026-11-28) ──────────────── */
+
+test('a project is picked only from open ones the person can see', () => {
+  const pick = fn('async function mailProjectFor(');
+  assert.match(pick, /intIn\(id\)/);
+  assert.match(pick, /!p\.archived_at && projectVisibleTo\(p, actor\)/);
+  const choices = fn('async function mailProjectChoices(');
+  assert.match(choices, /archived_at IS NULL AND \(\$1::int IS NULL OR assigned_to = \$1\)/);
+  assert.match(choices, /actor\.kind === 'staff' \? actor\.id : null/, 'a helper sees only the projects for them');
+});
+
+test('starting one: the project is checked; a step\'s project is the default', () => {
+  const create = route("app.post('/admin/mailbox', requireAdmin");
+  assert.match(create, /const proj = await mailProjectFor\(projectAsked, actor\);\s*if \(!proj\) return await again\(/);
+  assert.match(create, /SELECT project_id FROM staff_tasks WHERE id = \$1 AND/);
+  assert.match(create, /INSERT INTO mail_threads \(subject, quote_code, task_id, created_by, project_id\) VALUES \(\$1, \$2, \$3, \$4, \$5\)/);
+});
+
+test('moving one under a project: in it, the owner or whoever started it, a project they can see', () => {
+  assert.strictEqual(STAFF.permForRoute('POST', '/admin/mailbox/:id/project'), 'any');
+  const move = route("app.post('/admin/mailbox/:id/project', requireAdmin");
+  assert.match(move, /mailThreadFor\(req\.params\.id, actor\)/);
+  assert.match(move, /if \(reader !== 'owner' && t\.created_by !== reader\)/);
+  assert.match(move, /mailProjectFor\(asked, actor\)/);
+  assert.match(move, /UPDATE mail_threads SET project_id = \$2 WHERE id = \$1/);
+});
+
+test('the project page lists its conversations and its steps\', only ones you are in', () => {
+  const card = fn('async function mailProjectCard(');
+  assert.match(card, /WHERE \$\{MAIL_MINE_SQL\}/);
+  assert.match(card, /t\.project_id = \$2 OR t\.task_id IN \(SELECT s\.id FROM staff_tasks s WHERE s\.project_id = \$2\)/);
+  assert.match(card, /mailLatestMessages\(ids, 2\)/, 'a bounded number of messages per conversation');
+  assert.match(card, /escEmail\(clip\(String\(x\.body\)\)\)/);
+  assert.match(route("app.get('/admin/projects/:id', requireAdmin"), /mailProjectCard\(p, actor\)/);
+  assert.match(fn('async function mailLatestMessages('), /WHERE rn <= \$2/);
+});
+
+test('a project is linked on a conversation only for someone who may open it', () => {
+  const about = fn('async function mailAboutHtml(');
+  assert.match(about, /projectVisibleTo\(proj, actor\)/);
+  assert.match(about, /escEmail\(proj\.title\)/);
 });
