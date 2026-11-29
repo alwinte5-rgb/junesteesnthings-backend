@@ -5,15 +5,21 @@
    and tasks"; chat stays for check-ins and quick meetings.
 
    A conversation is open until someone marks it Done, which takes it off the
-   Open folder and the dashboards. It is never deleted: it stays in Done, on
-   its order's or task's page, and any new message reopens it. Thirty days
-   after it was marked Done it moves on to Archive (owner, 2026-11-28: "archive
-   old messages"), which is only where it is listed: nothing is moved or
-   removed, so a reply or Reopen brings it straight back. Which folder lists a
-   conversation is worked out in one place only, MAIL_FOLDER_CASE_SQL in
-   server.js. Several can be ticked and marked Done (or reopened) at once.
-   Each message shows who has seen it
-   and when, and the list shows whether the other side has replied.
+   Open folder and the dashboards. It stays in Done, on its order's or task's
+   page, and any new message reopens it. Thirty days after it was marked Done
+   it moves on to Archive (owner, 2026-11-28: "archive old messages"), which
+   is only where it is listed: nothing is moved or removed, so a reply or
+   Reopen brings it straight back. Which folder lists a conversation is worked
+   out in one place only, MAIL_FOLDER_CASE_SQL in server.js. Several can be
+   ticked and marked Done (or reopened) at once.
+
+   Only the owner can delete (owner, 2026-11-29: "hidden but kept ... they
+   delete permanently after 45 days"). A deleted conversation leaves every
+   list, page, badge and alert for everyone, and waits in the owner's Deleted
+   folder, where Restore brings it back. PURGE_AFTER_DAYS after it was deleted
+   it is erased for good with its messages and files
+   (tools/lib/mailbox-purge.js). Each message shows who has seen it and when,
+   and the list shows whether the other side has replied.
 
    A conversation is about an order when its Order code is that order, or when
    its subject or any of its messages mentions the code (owner, 2026-11-28:
@@ -25,21 +31,47 @@
 
 const SUBJECT_MAX = 120;
 const MAX_RECIPIENTS = 20;
-const FOLDERS = ['open', 'done', 'archive'];
+const FOLDERS = ['open', 'done', 'archive', 'deleted'];
 /* Days after Done that a conversation is listed under Archive. */
 const ARCHIVE_AFTER_DAYS = 30;
+/* Days a deleted conversation is kept, so a Delete can be undone, before it
+   is erased for good. */
+const PURGE_AFTER_DAYS = 45;
+/* What each bulk button does, and the ones only the owner has. */
+const BULK_ACTIONS = ['done', 'open', 'delete', 'restore'];
+const OWNER_ACTIONS = ['delete', 'restore'];
 /* Conversations one bulk action may touch: the most one page lists. */
 const BULK_MAX = 200;
 
-/** 'open', 'done' or 'archive'; anything else is 'open'. */
+/** 'open', 'done', 'archive' or 'deleted'; anything else is 'open'. Only the
+ *  owner is ever shown 'deleted' (the list route checks). */
 function folderOf(v) {
   return FOLDERS.includes(String(v || '')) ? String(v) : 'open';
 }
 
-/** What a bulk form asks: 'done' (Mark Done) or 'open' (Reopen); else null. */
+/** What a bulk form asks: 'done' (Mark Done), 'open' (Reopen), 'delete' or
+ *  'restore' (the owner's two); else null. */
 function bulkAction(v) {
   const a = String(v || '');
-  return a === 'done' || a === 'open' ? a : null;
+  return BULK_ACTIONS.includes(a) ? a : null;
+}
+
+/** May this reader use this bulk action? Delete and Restore are the owner's. */
+function mayBulk(reader, action) {
+  return !!action && (!OWNER_ACTIONS.includes(action) || reader === 'owner');
+}
+
+/** When a conversation deleted at `deletedAt` is erased for good, or null. */
+function purgeDate(deletedAt) {
+  const t = deletedAt ? new Date(deletedAt).getTime() : NaN;
+  return Number.isFinite(t) ? new Date(t + PURGE_AFTER_DAYS * 86400000) : null;
+}
+
+/** Text cut to `max` characters for a preview, never inside an emoji or
+ *  other character made of two UTF-16 units (code review, 2026-11-29). */
+function clip(v, max = 600) {
+  const chars = Array.from(String(v == null ? '' : v));
+  return chars.length > max ? `${chars.slice(0, max).join('')}…` : chars.join('');
 }
 
 /** The conversations ticked on the list. Each tick box carries
@@ -153,7 +185,7 @@ function unreadFor(reader, messages, seen) {
 }
 
 module.exports = {
-  SUBJECT_MAX, MAX_RECIPIENTS, FOLDERS, ARCHIVE_AFTER_DAYS, BULK_MAX,
-  folderOf, bulkAction, pickTicks, orderMentionSql, mentionLike, mentionsOrder,
+  SUBJECT_MAX, MAX_RECIPIENTS, FOLDERS, ARCHIVE_AFTER_DAYS, PURGE_AFTER_DAYS, BULK_MAX,
+  folderOf, bulkAction, mayBulk, purgeDate, clip, pickTicks, orderMentionSql, mentionLike, mentionsOrder,
   cleanSubject, pickRecipients, mayRead, others, replyState, unreadFor,
 };

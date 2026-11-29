@@ -2,8 +2,9 @@
 
 /* The Mailbox (tools/lib/mailbox.js and its routes in server.js): one
  * conversation per order or task, Done takes it off the dashboards, a new
- * message reopens it, nothing is ever deleted, and each side can see whether
- * the other has read or replied. Team chat is left exactly as it was.
+ * message reopens it, only the owner deletes (hidden for 45 days, then
+ * erased), and each side can see whether the other has read or replied.
+ * Team chat is left exactly as it was.
  *
  * Run: node --test tests/*.test.js
  */
@@ -23,10 +24,12 @@ function route(signature) {
   return src.slice(at, src.indexOf('\n});', at));
 }
 
-test('folders: open, done or archive, nothing else', () => {
+test('folders: open, done, archive or deleted, nothing else', () => {
   assert.strictEqual(MB.folderOf('done'), 'done');
   assert.strictEqual(MB.folderOf('open'), 'open');
   assert.strictEqual(MB.folderOf('archive'), 'archive');
+  assert.strictEqual(MB.folderOf('deleted'), 'deleted');
+  assert.strictEqual(MB.folderOf('toString'), 'open');
   assert.strictEqual(MB.folderOf('archived'), 'open');
   assert.strictEqual(MB.folderOf("done' OR 1=1"), 'open');
   assert.strictEqual(MB.folderOf(undefined), 'open');
@@ -92,14 +95,47 @@ test('every mailbox route is open to signed-in helpers and checks the conversati
   assert.match(loader, /MB\.mayRead\(reader, parts\)/);
 });
 
-test('nothing is ever deleted; Archive is a list, not a move', () => {
+test('a Delete only hides; rows are erased only by the purge; Archive is a list, not a move', () => {
   const block = src.slice(src.indexOf('/* ── Mailbox ──'), src.indexOf('/* ── end Mailbox ──'));
   assert.ok(block.length > 2000, 'the mailbox block');
   assert.doesNotMatch(block, /DELETE FROM mail_|UPDATE mail_\w+ SET archived/);
-  /* Archive is worked out from done_at; the one column added is the project. */
-  assert.deepStrictEqual(src.match(/ALTER TABLE mail_threads[^']*/g), ['ALTER TABLE mail_threads ADD COLUMN IF NOT EXISTS project_id INTEGER']);
-  assert.doesNotMatch(src, /DELETE FROM mail_/, 'anywhere');
+  /* Archive is worked out from done_at; the columns added are the project
+     and when it was deleted (both OK'd by the owner, 2026-11-29). */
+  assert.deepStrictEqual(src.match(/ALTER TABLE mail_threads[^']*/g), [
+    'ALTER TABLE mail_threads ADD COLUMN IF NOT EXISTS project_id INTEGER',
+    'ALTER TABLE mail_threads ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ']);
+  assert.doesNotMatch(src, /DELETE FROM mail_/, 'not anywhere in server.js: only tools/lib/mailbox-purge.js erases');
   assert.match(src, /CREATE TABLE IF NOT EXISTS mail_threads/);
+  const purge = fs.readFileSync(path.join(__dirname, '..', 'tools', 'lib', 'mailbox-purge.js'), 'utf8');
+  assert.match(purge, /WHERE deleted_at IS NOT NULL AND deleted_at < NOW\(\) - interval '\$\{n\} days'/, 'only deleted ones, only once their days are up');
+  assert.match(purge, /if \(!Number\.isInteger\(n\) \|\| n < 1\) throw/, 'the day count is a checked whole number');
+  assert.match(src, /MAILPURGE\.purgeDeleted\(\{\s*db: pool, days: MB\.PURGE_AFTER_DAYS,/);
+  assert.strictEqual(MB.PURGE_AFTER_DAYS, 45, 'owner, 2026-11-29: "they delete permanently after 45 days"');
+});
+
+test('deleted: in no list, card, badge or alert, because every one is built on MAIL_MINE_SQL', () => {
+  const mine = src.match(/const MAIL_MINE_SQL = `([^`]+)`/);
+  assert.ok(mine);
+  assert.match(mine[1], /^\(t\.deleted_at IS NULL AND \(\$1 = 'owner' OR EXISTS/);
+  for (const f of ['async function mailUnreadCount(', 'async function mailDashboard(', 'async function mailForOrder(',
+                   'async function mailProjectCard(', 'async function unreadConversations(']) {
+    assert.match(fn(f), /\$\{MAIL_MINE_SQL\}/, f);
+  }
+  const listed = src.match(/const MAIL_LISTED_SQL = `([^`]+)`/);
+  assert.match(listed[1], /\$\{MAIL_MINE_SQL\} OR \(\$1 = 'owner' AND t\.deleted_at IS NOT NULL\)/, 'the Deleted folder is the owner\'s alone');
+  assert.match(fn('async function ownerTaggedCodes('), /t\.deleted_at IS NULL/, 'a deleted conversation never shares a job');
+  const loader = fn('async function mailThreadFor(');
+  assert.match(loader, /if \(t\.deleted_at && !\(withDeleted && reader === 'owner'\)\) return null;/);
+  /* Only reading routes ask for deleted ones; every write route loads it without. */
+  assert.match(route("app.get('/admin/mailbox/:id', requireAdmin"), /mailThreadFor\(req\.params\.id, actor, \{ withDeleted: true \}\)/);
+  assert.match(route("app.get('/admin/mailbox/file/:id', requireAdmin"), /mailThreadFor\(m\.thread_id, actor, \{ withDeleted: true \}\)/);
+  for (const sig of ["app.post('/admin/mailbox/:id/reply', requireAdmin", "app.post('/admin/mailbox/:id/status', requireAdmin",
+                     "app.post('/admin/mailbox/:id/edit', requireAdmin", "app.post('/admin/mailbox/:id/project', requireAdmin"]) {
+    assert.doesNotMatch(route(sig), /withDeleted/, sig);
+  }
+  const page = route("app.get('/admin/mailbox/:id', requireAdmin");
+  assert.match(page, /\$\{gone \? '' : `<form method="post" action="\/admin\/mailbox\/\$\{t\.id\}\/reply"/, 'no reply box on a deleted one');
+  assert.match(page, /\$\{mine && !gone \? `<details/, 'no edits on a deleted one');
 });
 
 test('a new message reopens a Done conversation', () => {
@@ -211,7 +247,7 @@ test('starting a conversation twice makes one: a per-person lock and a 10-second
 test('a refused start shows the form again with everything typed and attached', () => {
   const start = route("app.post('/admin/mailbox', requireAdmin");
   assert.doesNotMatch(start, /return back\(res, again/, 'no redirect to an empty form');
-  assert.match(start, /mailNewPage\(res, actor, \{ code, task: taskId, project: projectAsked, to: ids \|\| \[\], subject: [^}]*body, fileUrl, fileName, err \}, 400\)/);
+  assert.match(start, /mailNewPage\(res, actor, \{ code, task: taskId, project: projectSent \? \(projectAsked \|\| ''\) : undefined, to: ids \|\| \[\], subject: [^}]*body, fileUrl, fileName, err \}, 400\)/);
   const page = fn('async function mailNewPage(');
   assert.match(page, /\$\{escEmail\(v\.body \|\| ''\)\}<\/textarea>/);
   assert.match(page, /picked\.has\(r\.id\) \? ' checked'/);
@@ -228,6 +264,9 @@ test('a reply and its reopen are one transaction, behind the conversation\'s row
   assert.ok(reply.indexOf('addMailMessage(client') > reply.indexOf('FOR UPDATE'));
   assert.ok(reply.indexOf("status = 'open'") < reply.indexOf("'COMMIT'"), 'reopened before the commit');
   assert.doesNotMatch(reply, /addMailMessage\(pool/);
+  /* A Delete that got in first is seen under the lock. */
+  assert.match(reply, /SELECT deleted_at FROM mail_threads WHERE id = \$1 FOR UPDATE/);
+  assert.ok(reply.indexOf('lock.deleted_at') < reply.indexOf('addMailMessage(client'), 'refused before anything is written');
 });
 
 test('Team chat and the mailbox share one file picker and one download', () => {
@@ -242,28 +281,42 @@ test('Team chat and the mailbox share one file picker and one download', () => {
 test('Archive: one folder definition, in SQL, on done_at; the day count is a constant', () => {
   const sql = src.match(/const MAIL_FOLDER_CASE_SQL = `([^`]+)`/);
   assert.ok(sql, 'MAIL_FOLDER_CASE_SQL');
-  assert.match(sql[1], /WHEN t\.status = 'open' THEN 'open'/, 'an open one is never archived');
+  assert.match(sql[1], /^\(CASE WHEN t\.deleted_at IS NOT NULL THEN 'deleted' WHEN t\.status = 'open' THEN 'open'/, 'deleted first; an open one is never archived');
   assert.match(sql[1], /WHEN COALESCE\(t\.done_at, t\.last_message_at\) < NOW\(\) - interval '\$\{Number\(MB\.ARCHIVE_AFTER_DAYS\)\} days' THEN 'archive'/);
   assert.match(sql[1], /ELSE 'done' END/);
   assert.doesNotMatch(src, /MAIL_ARCHIVED_SQL|MAIL_FOLDER_SQL\b|MB\.folderFor|MB\.inArchive/, 'no second definition (code review, 2026-11-28)');
   assert.strictEqual(MB.folderFor, undefined);
   assert.strictEqual(MB.inArchive, undefined);
   const list = route("app.get('/admin/mailbox', requireAdmin");
-  assert.match(list, /WHERE \$\{MAIL_FOLDER_CASE_SQL\} = \$6 AND \$\{MAIL_MINE_SQL\}/, 'the folder is a bound value');
-  assert.match(list, /SELECT \$\{MAIL_FOLDER_CASE_SQL\} AS folder, COUNT\(\*\)::int AS n/, 'the counts use the same definition');
-  assert.match(list, /const folder = MB\.folderOf\(req\.query\.folder\)/);
+  assert.match(list, /WHERE \$\{MAIL_FOLDER_CASE_SQL\} = \$6 AND \$\{MAIL_LISTED_SQL\}/, 'the folder is a bound value');
+  assert.match(list, /AND \(\$6 = 'deleted' OR t\.status = \(CASE WHEN \$6 = 'open' THEN 'open' ELSE 'done' END\)\)/, 'the status index can narrow it');
+  assert.match(list, /SELECT \$\{MAIL_FOLDER_CASE_SQL\} AS folder, COUNT\(\*\)::int AS n FROM mail_threads t WHERE \$\{MAIL_LISTED_SQL\}/, 'the counts use the same definition');
+  assert.match(list, /const asked = MB\.folderOf\(req\.query\.folder\);\s*const folder = asked === 'deleted' && !owner \? 'open' : asked;/, 'a helper never gets the Deleted folder');
+  assert.match(list, /\.\.\.\(owner \? \[\{ label: 'Deleted'/);
   assert.match(list, /label: 'Archive', href: '\/admin\/mailbox\?folder=archive'/);
   assert.match(fn('async function mailThreadFor('), /SELECT t\.\*, \$\{MAIL_FOLDER_CASE_SQL\} AS folder FROM mail_threads t WHERE t\.id = \$1/);
   assert.match(fn('async function mailForOrder('), /SELECT t\.\*, \$\{MAIL_FOLDER_CASE_SQL\} AS folder/);
   assert.match(fn('async function mailOrderCard('), /t\.folder === 'archive' \? pill\('Archived'/);
+  assert.match(fn('async function mailDashboard('), /\$\{MAIL_FOLDER_CASE_SQL\} AS folder/, 'the dashboards too (code review, 2026-11-29)');
+  assert.match(fn('async function mailDashboard('), /t\.folder === 'archive' \? pill\('Archived', 'neutral'\)/);
+  assert.match(route("app.get('/admin/mailbox', requireAdmin"), /const emptyDone = n\.archive/, 'an empty Done says where the older ones went');
   assert.match(route("app.get('/admin/mailbox/:id', requireAdmin"), /mailListHref\(MB\.folderOf\(t\.folder\), ''\)/, 'the back link opens its folder');
 });
 
-test('bulk picks: Mark Done or Reopen only; each tick is id:last message; too many refused, not cut', () => {
+test('bulk picks: Mark Done, Reopen, and the owner\'s Delete and Restore; each tick is id:last message; too many refused, not cut', () => {
   assert.strictEqual(MB.bulkAction('done'), 'done');
   assert.strictEqual(MB.bulkAction('open'), 'open');
-  assert.strictEqual(MB.bulkAction('delete'), null);
+  assert.strictEqual(MB.bulkAction('delete'), 'delete');
+  assert.strictEqual(MB.bulkAction('restore'), 'restore');
+  assert.strictEqual(MB.bulkAction('erase'), null);
+  assert.strictEqual(MB.bulkAction('toString'), null);
   assert.strictEqual(MB.bulkAction(undefined), null);
+  assert.ok(MB.mayBulk('owner', 'delete') && MB.mayBulk('owner', 'restore') && MB.mayBulk('owner', 'done'));
+  assert.ok(!MB.mayBulk('staff:2', 'delete') && !MB.mayBulk('staff:2', 'restore'), 'helpers never delete or restore');
+  assert.ok(MB.mayBulk('staff:2', 'done') && MB.mayBulk('staff:2', 'open'));
+  assert.ok(!MB.mayBulk('owner', null));
+  assert.strictEqual(MB.purgeDate('2026-11-29T12:00:00Z').toISOString(), '2027-01-13T12:00:00.000Z');
+  assert.strictEqual(MB.purgeDate(null), null);
   assert.deepStrictEqual(MB.pickTicks(['4:10', '4:12', '9:0', 'x', '0:3', '-2:1', '1.5:2', '7', '8:', ':5', '6:007']),
     [{ id: 4, last: '10' }, { id: 9, last: '0' }, { id: 6, last: '7' }], 'malformed ticks dropped, each conversation once');
   assert.deepStrictEqual(MB.pickTicks('7:3'), [{ id: 7, last: '3' }]);
@@ -274,20 +327,37 @@ test('bulk picks: Mark Done or Reopen only; each tick is id:last message; too ma
   assert.strictEqual(MB.pickTicks(Array.from({ length: MB.BULK_MAX }, (_, i) => `${i + 1}:1`)).length, MB.BULK_MAX);
 });
 
-test('bulk route: signed-in helpers too, only their own conversations, no delete, logged', () => {
+test('bulk route: signed-in helpers too, only their own conversations; Delete and Restore the owner\'s; logged', () => {
   assert.strictEqual(STAFF.permForRoute('POST', '/admin/mailbox/bulk'), 'any');
   const bulk = route("app.post('/admin/mailbox/bulk', requireAdmin");
   assert.match(bulk, /MB\.bulkAction\(b\.action\)/);
+  assert.match(bulk, /if \(!MB\.mayBulk\(reader, action\)\) return back\(res, to, 'err', 'Only June can delete or restore conversations\.'\)/);
+  assert.ok(bulk.indexOf('MB.mayBulk(') < bulk.indexOf("'BEGIN'"), 'refused before anything is touched');
   assert.match(bulk, /MB\.pickTicks\(b\.ids\)/);
   assert.match(bulk, /if \(ticks === null\)/, 'too many is refused');
   assert.match(bulk, /if \(!ticks\.length\)/, 'nothing ticked is refused');
   const updates = bulk.match(/UPDATE mail_threads t SET[^`]+/g) || [];
-  assert.strictEqual(updates.length, 2, 'one for Done, one for Reopen');
-  assert.match(updates[0], /WHERE t\.id = x\.id AND t\.status = 'open' AND \$\{MAIL_MINE_SQL\}/);
-  assert.match(updates[1], /WHERE t\.id = ANY\(\$2::int\[\]\) AND t\.status = 'done' AND \$\{MAIL_MINE_SQL\}/);
-  assert.doesNotMatch(bulk, /DELETE/);
-  assert.match(bulk, /logActivity\(actor, action === 'done' \? 'mailbox bulk done' : 'mailbox bulk reopened'/, 'a wrong Select all can be traced');
+  assert.strictEqual(updates.length, 4, 'Delete, Restore, Done, Reopen');
+  assert.match(updates[0], /SET deleted_at = NOW\(\)\s+WHERE t\.id = ANY\(\$2::int\[\]\) AND \$1 = 'owner' AND t\.deleted_at IS NULL/);
+  assert.match(updates[1], /SET deleted_at = NULL\s+WHERE t\.id = ANY\(\$2::int\[\]\) AND \$1 = 'owner' AND t\.deleted_at IS NOT NULL/);
+  assert.match(updates[2], /WHERE t\.id = x\.id AND t\.status = 'open' AND \$\{MAIL_MINE_SQL\}/);
+  assert.match(updates[3], /WHERE t\.id = ANY\(\$2::int\[\]\) AND t\.status = 'done' AND \$\{MAIL_MINE_SQL\}/);
+  assert.doesNotMatch(bulk, /DELETE FROM/, 'a Delete only hides it');
+  assert.match(bulk, /logActivity\(actor, MAIL_BULK_LOG\[action\], \{ type: 'mail' \}/, 'a wrong Select all can be traced');
+  assert.match(src, /const MAIL_BULK_LOG = \{ done: 'mailbox bulk done', open: 'mailbox bulk reopened', delete: 'mailbox bulk deleted', restore: 'mailbox bulk restored' \}/);
   assert.match(bulk, /ids: changed\.map\(\(r\) => r\.id\)/);
+  const list = route("app.get('/admin/mailbox', requireAdmin");
+  assert.match(list, /owner \? '<button type="submit" name="action" value="delete"/, 'only the owner is shown Delete');
+  assert.match(list, /value="restore" class="btn" data-mbgo>Restore</);
+});
+
+test('single Mark Done leaves open a conversation with a message after the page loaded (code review, 2026-11-29)', () => {
+  const status = route("app.post('/admin/mailbox/:id/status', requireAdmin");
+  assert.match(status, /SELECT 1 FROM mail_threads WHERE id = \$1 FOR UPDATE/, 'locked first, as the reply route locks');
+  assert.ok(status.indexOf('FOR UPDATE') < status.indexOf("SET status = 'done'"), 'then checked in its own statement');
+  assert.match(status, /\$3::bigint IS NULL OR NOT EXISTS \(SELECT 1 FROM mail_messages m WHERE m\.thread_id = \$1 AND m\.id > \$3::bigint\)/);
+  assert.match(status, /Not marked Done: a new message came in since you opened it/);
+  assert.match(route("app.get('/admin/mailbox/:id', requireAdmin"), /<input type="hidden" name="last" value="\$\{lastShown\}">/);
 });
 
 test('bulk Mark Done leaves open a conversation with a message after the one its row showed', () => {
@@ -297,7 +367,7 @@ test('bulk Mark Done leaves open a conversation with a message after the one its
   assert.match(bulk, /NOT EXISTS \(SELECT 1 FROM mail_messages m WHERE m\.thread_id = t\.id AND m\.id > x\.last\)/);
   assert.match(bulk, /EXISTS \(SELECT 1 FROM mail_messages m WHERE m\.thread_id = t\.id AND m\.id > x\.last\)/, 'and says how many stayed open');
   assert.doesNotMatch(bulk, /asof|timestamptz/, 'no clock comparison (code review, 2026-11-28)');
-  assert.match(route("app.post('/admin/mailbox/:id/reply', requireAdmin"), /SELECT 1 FROM mail_threads WHERE id = \$1 FOR UPDATE/);
+  assert.match(route("app.post('/admin/mailbox/:id/reply', requireAdmin"), /SELECT deleted_at FROM mail_threads WHERE id = \$1 FOR UPDATE/);
   const list = route("app.get('/admin/mailbox', requireAdmin");
   assert.match(list, /value="\$\{Number\(t\.id\)\}:\$\{last \? Number\(last\.id\) : 0\}"/);
   assert.doesNotMatch(list, /asof/);
@@ -340,10 +410,13 @@ test('the job page lists conversations that mention the order, with those messag
   assert.ok(ids, 'one mention query for the job page and the search');
   assert.match(ids[1], /WHERE m\.body ILIKE \$4 AND m\.body ~ \$3/, 'the cheap check first, in one pass');
   assert.doesNotMatch(ids[1], /m\.thread_id = t\.id/, 'not one pass per conversation');
-  assert.match(ids[1], /NOT \(n\.subject ~ \$5 AND NOT EXISTS \(SELECT 1 FROM mail_messages e WHERE e\.thread_id = m\.thread_id AND e\.id < m\.id\)\)/,
+  assert.match(ids[1], /NOT \(\$\{mailNoteThreadSql\('\$5'\)\} AND NOT EXISTS \(SELECT 1 FROM mail_messages e WHERE e\.thread_id = m\.thread_id AND e\.id < m\.id\)\)/,
     'a clock-in note\'s own task list is not a mention');
+  /* A note is its subject AND the shape the clock-in makes, so one started by
+     hand with a subject like it still counts (code review, 2026-11-29). */
+  assert.match(src, /const mailNoteThreadSql = \(param\) => `\(n\.subject ~ \$\{param\} AND n\.created_by LIKE 'staff:%' AND n\.quote_code IS NULL AND n\.task_id IS NULL\)`;/);
   const msgs = fn('async function mailOrderMessages(');
-  assert.match(msgs, /\(m\.body ~ \$2 AND NOT \(n\.subject ~ \$3 AND m\.id = MIN\(m\.id\) OVER \(PARTITION BY m\.thread_id\)\)\) AS mentions/);
+  assert.match(msgs, /\(m\.body ~ \$2 AND NOT \(\$\{mailNoteThreadSql\('\$3'\)\} AND m\.id = MIN\(m\.id\) OVER \(PARTITION BY m\.thread_id\)\)\) AS mentions/);
   assert.match(msgs, /ROW_NUMBER\(\) OVER \(PARTITION BY y\.thread_id, y\.mentions ORDER BY y\.id DESC\)/);
   assert.match(msgs, /WHERE rn <= \$\{MAIL_ORDER_SHOWN\}/, 'a bounded number per conversation');
   const card = fn('async function mailOrderCard(');
@@ -379,6 +452,20 @@ test('searching an order code: with or without #, its Order code; message text o
   assert.match(list, /SELECT 1 FROM quotes WHERE code = \$1/);
   assert.match(list, /\(\$9 AND t\.id IN \(\$\{MAIL_MENTION_IDS_SQL\}\)\)/);
   assert.doesNotMatch(list, /UPPER\(\$2\)/);
+  /* "#AB12CD" finds a subject that says AB12CD (code review, 2026-11-29). */
+  assert.match(list, /const like = `%\$\{\(qCode \|\| q\)\.replace/);
+});
+
+test('a mailbox card that fails to load says so instead of vanishing (code review, 2026-11-29)', () => {
+  assert.match(route("app.get('/admin/design/:code', requireAdmin"), /mailOrderCard\(code, currentActor\(\) \|\| OWNER_ACTOR\)\s*\.catch\(\(e\) => mailCardFailed\(e, 'design page'\)\)/);
+  assert.match(route("app.get('/admin/projects/:id', requireAdmin"), /mailProjectCard\(p, actor, roster\)\.catch\(\(e\) => mailCardFailed\(e, 'project'\)\)/);
+  assert.match(fn('function mailCardFailed('), /Could not load the team conversations here/);
+});
+
+test('previews are cut on whole characters', () => {
+  assert.strictEqual(MB.clip('ab😀cd', 3), 'ab😀…');
+  assert.strictEqual(MB.clip('abc', 3), 'abc');
+  assert.strictEqual(MB.clip(null, 3), '');
 });
 
 test('the design page shows the order\'s conversations too', () => {
@@ -401,10 +488,13 @@ test('a project is picked only from open ones the person can see', () => {
   assert.match(choices, /actor\.kind === 'staff' \? actor\.id : null/, 'a helper sees only the projects for them');
 });
 
-test('starting one: the project is checked; a step\'s project is the default', () => {
+test('starting one: the project is checked; a step\'s project is the default, and No project stays No project', () => {
   const create = route("app.post('/admin/mailbox', requireAdmin");
   assert.match(create, /const proj = await mailProjectFor\(projectAsked, actor\);\s*if \(!proj\) return await again\(/);
   assert.match(create, /SELECT project_id FROM staff_tasks WHERE id = \$1 AND/);
+  assert.match(create, /const projectSent = Object\.prototype\.hasOwnProperty\.call\(b, 'project_id'\);/);
+  assert.match(create, /if \(!projectSent && rows\[0\]\.project_id\)/, 'the step\'s project only when the form did not say');
+  assert.match(fn('async function mailNewPage('), /const wantProject = v\.project != null \? intIn\(v\.project\) \|\| null : \(task && task\.project_id\) \|\| null;/);
   assert.match(create, /INSERT INTO mail_threads \(subject, quote_code, task_id, created_by, project_id\) VALUES \(\$1, \$2, \$3, \$4, \$5\)/);
 });
 
@@ -417,15 +507,20 @@ test('moving one under a project: in it, the owner or whoever started it, a proj
   assert.match(move, /UPDATE mail_threads SET project_id = \$2 WHERE id = \$1/);
 });
 
-test('the project page lists its conversations and its steps\', only ones you are in', () => {
+test('the project page lists the conversations under it, only ones you are in; project_id is the one record', () => {
   const card = fn('async function mailProjectCard(');
-  assert.match(card, /WHERE \$\{MAIL_MINE_SQL\}/);
-  assert.match(card, /t\.project_id = \$2 OR t\.task_id IN \(SELECT s\.id FROM staff_tasks s WHERE s\.project_id = \$2\)/);
+  assert.match(card, /WHERE \$\{MAIL_MINE_SQL\} AND t\.project_id = \$2\n/);
+  assert.doesNotMatch(card, /staff_tasks/, 'a step never keeps one on a project it was taken off (code review, 2026-11-29)');
+  assert.match(fn('function mailProjectIdOf('), /return Number\(t\.project_id\) \|\| null;/);
+  /* Conversations started from a step before the column: put under it once, when the column is new. */
+  assert.match(src, /if \(!hadProjectCol\.length\) \{\s*await pool\.query\(`UPDATE mail_threads t SET project_id = s\.project_id FROM staff_tasks s/);
+  assert.match(fn('async function mailProjectChoices('), /ORDER BY created_at DESC, id DESC LIMIT \$\{MAIL_PROJECT_CHOICES\}/, 'newest first, as on the projects list');
   assert.match(card, /mailLatestMessages\(ids, 2\)/, 'a bounded number of messages per conversation');
   assert.match(card, /SELECT t\.\*, \$\{MAIL_FOLDER_CASE_SQL\} AS folder/, 'its Archived pill from the one folder definition');
   assert.match(card, /t\.folder === 'archive' \? pill\('Archived'/);
   assert.match(card, /escEmail\(clip\(String\(x\.body\)\)\)/);
-  assert.match(route("app.get('/admin/projects/:id', requireAdmin"), /mailProjectCard\(p, actor\)/);
+  assert.doesNotMatch(card, /staffRoster\(\)/, 'the page\'s roster, not a second one');
+  assert.match(route("app.get('/admin/projects/:id', requireAdmin"), /mailProjectCard\(p, actor, roster\)/);
   assert.match(fn('async function mailLatestMessages('), /WHERE rn <= \$2/);
 });
 
