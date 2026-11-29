@@ -16,8 +16,18 @@
 const G = require('./gooten');
 
 /* State capitols and city halls at the corners of the lower 48 and between,
-   so the dearest shipping from any Gooten plant is among them. Only prices are
-   asked for; nothing is ever ordered to these addresses. */
+   plus three towns carriers charge extra to reach (extended delivery areas:
+   the Keys, rural Nevada, far northern Maine), so a remote ZIP's surcharge is
+   in the dearest figure. Still a sample, not every ZIP. Only prices are asked
+   for; nothing is ever ordered to these addresses.
+
+   For the customer checkout (plan step 2), still to do there:
+   - faster shipping may be offered only once Gooten's delivery days show it
+     arrives sooner (AGENTS.md: a paid upgrade must be verified to be one).
+     Gooten's price answer read here carries amounts only, so nothing on this
+     page proves it; an approved faster price is not yet an offer.
+   - a customer's own shipping figure above the one built into the price is
+     refused rather than absorbed. */
 const PROBES = [
   { name: 'Washington State Capitol', street1: '416 Sid Snyder Ave SW', city: 'Olympia', state: 'WA', zip: '98504' },
   { name: 'California State Capitol', street1: '1315 10th St', city: 'Sacramento', state: 'CA', zip: '95814' },
@@ -26,6 +36,9 @@ const PROBES = [
   { name: 'Miami City Hall', street1: '3500 Pan American Dr', city: 'Miami', state: 'FL', zip: '33133' },
   { name: 'Maine State House', street1: '210 State St', city: 'Augusta', state: 'ME', zip: '04330' },
   { name: 'North Dakota State Capitol', street1: '600 E Boulevard Ave', city: 'Bismarck', state: 'ND', zip: '58505' },
+  { name: 'Key West City Hall', street1: '1300 White St', city: 'Key West', state: 'FL', zip: '33040' },
+  { name: 'White Pine County Courthouse', street1: '801 Clark St', city: 'Ely', state: 'NV', zip: '89301' },
+  { name: 'Fort Kent Town Office', street1: '416 W Main St', city: 'Fort Kent', state: 'ME', zip: '04743' },
 ];
 
 /** The speeds a customer can choose, and Gooten's name for each. */
