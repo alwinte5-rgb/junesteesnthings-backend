@@ -5251,21 +5251,28 @@ async function textToLead(from, text, sid) {
 
 /* "Text us GRAD" (Grad Era 2027, tools/lib/grad-keyword.js): the grad
    questions go back once a season to whoever texted the keyword in the last
-   day, unless the shop has texted them since. The webhook calls it for one
-   phone in texting hours; the hourly sweep sends the rest from 9am. Sent under
-   the owner's lead rule, as the lead follow-ups are: a phone given is consent,
-   only a STOP stops it. The reply lands where textToLead put their text: on
-   the job they have on the go, or as a note on their lead ("You texted:", so
-   their answer comes back onto it; auto, so the lead still waits for a person). */
-async function sendGradKeywordReplies({ phone = null } = {}) {
+   day, unless a person has answered them since (GRADKW.ANSWERED_BY: an
+   automatic reminder does not count). The webhook calls it for one phone in
+   texting hours, with the lead textToLead gave it; the hourly sweep sends the
+   rest from 9am. Sent under the owner's lead rule, as the lead follow-ups are:
+   a phone given is consent, only a STOP stops it. The reply lands where
+   textToLead put their text: on the job they have on the go, or as a note on
+   their lead ("You texted:", so their answer comes back onto it; auto, so the
+   lead still waits for a person). A number Twilio refuses is tried
+   GRADKW.MAX_TRIES times, each one reported. */
+async function sendGradKeywordReplies({ phone = null, leadId = null } = {}) {
   const { rows } = await pool.query(
     `SELECT DISTINCT ON (m.phone) m.phone FROM sms_messages m
-      WHERE m.kind = 'inbound' AND m.created_at > NOW() - INTERVAL '1 day'
+      WHERE m.kind = 'inbound' AND m.template = 'reply' AND m.created_at > NOW() - INTERVAL '1 day'
         AND upper(regexp_replace(m.body, '[^A-Za-z]', '', 'g')) = ANY($1::text[])
         AND ($2::text IS NULL OR m.phone = $2::text)
         AND NOT EXISTS (SELECT 1 FROM sms_messages o
-                         WHERE o.phone = m.phone AND o.kind <> 'inbound' AND o.status <> 'failed' AND o.created_at > m.created_at)
-      ORDER BY m.phone, m.created_at DESC`, [GRADKW.WORDS, phone]);
+                         WHERE o.phone = m.phone AND o.template = ANY($3::text[]) AND o.status <> 'failed'
+                           AND o.created_at > m.created_at)
+        AND (SELECT COUNT(*) FROM sms_messages f
+              WHERE f.phone = m.phone AND f.template = 'grad-keyword' AND f.status = 'failed'
+                AND f.created_at > m.created_at) < $4::int
+      ORDER BY m.phone, m.created_at DESC`, [GRADKW.WORDS, phone, GRADKW.ANSWERED_BY, GRADKW.MAX_TRIES]);
   let sent = 0;
   for (const { phone: to } of rows) {
     const digits = String(to).replace(/\D/g, '').slice(-10);
@@ -5274,14 +5281,29 @@ async function sendGradKeywordReplies({ phone = null } = {}) {
         ORDER BY created_at DESC LIMIT 1`, [digits]);
     const status = await sendCustomerSms({ phone: to, kind: 'transactional', staffSent: true, quote: job ? job.code : null,
       ref: GRADKW.ref(), msg: { template: 'grad-keyword', body: GRADKW.REPLY } });
-    if (status !== 'sent') continue;
+    if (status !== 'sent') {
+      /* 'no-consent' (a STOP) and 'duplicate' (already sent) are the rule working. */
+      if (status === 'failed' || status === 'unconfigured') {
+        reportError('grad-keyword', new Error(status === 'failed' ? 'the grad reply was not accepted by Twilio'
+          : 'the grad reply was not sent: texting is not set up'), to).catch(() => {});
+      }
+      continue;
+    }
     sent++;
     if (job) continue;
-    await pool.query(
-      `INSERT INTO lead_notes (submission_id, kind, body, auto)
-       SELECT id, 'text', $2::text, TRUE FROM submissions WHERE ${SAME_PHONE_SQL} AND dismissed_at IS NULL
-        ORDER BY created_at DESC LIMIT 1`, [digits, `You texted: ${GRADKW.REPLY}`])
-      .catch((e) => reportError('grad-keyword', e, `note for ${to}`).catch(() => {}));
+    const body = `You texted: ${GRADKW.REPLY}`;
+    const noted = await (leadId && phone
+      ? pool.query(`INSERT INTO lead_notes (submission_id, kind, body, auto) VALUES ($1, 'text', $2::text, TRUE)`, [leadId, body])
+      : pool.query(
+        `INSERT INTO lead_notes (submission_id, kind, body, auto)
+         SELECT id, 'text', $2::text, TRUE FROM submissions WHERE ${SAME_PHONE_SQL} AND dismissed_at IS NULL
+          ORDER BY created_at DESC LIMIT 1`, [digits, body]))
+      .catch((e) => { reportError('grad-keyword', e, `note for ${to}`).catch(() => {}); return null; });
+    /* Sent with no open lead to hold it (their text was not kept as one):
+       said, so nobody asks them the questions again. */
+    if (noted && !noted.rowCount) {
+      reportError('grad-keyword', new Error('the grad reply went, but no open lead holds it'), to).catch(() => {});
+    }
   }
   return sent ? `${sent} sent` : '';
 }
@@ -5582,7 +5604,7 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
       /* Texted GRAD from the grad campaign: the grad questions go back at once
          in texting hours (else the hourly sweep sends them from 9am). */
       const gradSent = GRADKW.isKeyword(text) && inTextingHours()
-        ? await sendGradKeywordReplies({ phone: from })
+        ? await sendGradKeywordReplies({ phone: from, leadId: lead.lead || null })
           .catch((e) => { reportError('grad-keyword', e, from).catch(() => {}); return ''; })
         : '';
       /* And to the owner's phone as a text (owner, 2026-10-06), with who it is
@@ -5598,7 +5620,9 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
         const tag = lead.quote ? lead.quote : lead.reopened ? 'lead L' + Number(lead.lead) + ', let go automatically, back on Leads'
           : lead.lead ? 'new enquiry L' + Number(lead.lead) : 'new enquiry';
         const sent = await sendOwnerSms(`Text from ${smsPlain(who, 40) || from}${who ? ' ' + from : ''} (${tag}): ` +
-          `"${smsPlain(said, 400)}"${gradSent ? ' We texted them the grad questions.' : ''} Reply here to answer them.${link ? ' ' + link : ''}`, pictures)
+          `"${smsPlain(said, 400)}"${gradSent ? ' We texted them the grad questions.'
+            : GRADKW.isKeyword(text) && !inTextingHours() ? ' The grad questions go to them after 9am unless you text them first.' : ''
+          } Reply here to answer them.${link ? ' ' + link : ''}`, pictures)
           .catch((e) => { console.error('text forward to owner failed:', e.message); reportError('twilio:forward', e).catch(() => {}); return false; });
         if (sent && (lead.quote || lead.lead)) {
           await pool.query(`INSERT INTO owner_text_forwards (phone, quote_code, lead_id, name) VALUES ($1, $2, $3, $4)`,

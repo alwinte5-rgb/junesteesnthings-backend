@@ -58,7 +58,7 @@ test('the reply asks the grad questions in two plain segments, with the shop\'s 
   assert.doesNotMatch(G.REPLY, /\$|\d+ ?%|free|guarantee|same[- ]day|business days|849-1854/i, 'no prices, dates or promises');
 });
 
-function run({ inbound = [{ phone: '+13125550199' }], job = null, status = 'sent', noteFails = false } = {}) {
+function run({ inbound = [{ phone: '+13125550199' }], job = null, status = 'sent', noteFails = false, noteRows = 1 } = {}) {
   const sql = [];
   const sends = [];
   const errors = [];
@@ -68,7 +68,7 @@ function run({ inbound = [{ phone: '+13125550199' }], job = null, status = 'sent
       sql.push([q, args]);
       if (/FROM sms_messages m/.test(q)) return { rows: inbound };
       if (/FROM quotes/.test(q)) return { rows: job ? [{ code: job }] : [] };
-      if (/INSERT INTO lead_notes/.test(q) && noteFails) throw new Error('db down');
+      if (/INSERT INTO lead_notes/.test(q)) { if (noteFails) throw new Error('db down'); return { rows: [], rowCount: noteRows }; }
       return { rows: [], rowCount: 1 };
     } },
     sendCustomerSms: async (o) => { sends.push(o); return status; },
@@ -93,11 +93,12 @@ test('the reply goes once a season under the lead rule, and is noted on the lead
   assert.strictEqual(o.msg.template, 'grad-keyword');
   assert.strictEqual(o.msg.body, G.REPLY);
   const [pick, args] = r.sql[0];
-  assert.match(pick, /m\.kind = 'inbound' AND m\.created_at > NOW\(\) - INTERVAL '1 day'/);
+  assert.match(pick, /m\.kind = 'inbound' AND m\.template = 'reply' AND m\.created_at > NOW\(\) - INTERVAL '1 day'/, 'texts only, never a voicemail transcript');
   assert.match(pick, /= ANY\(\$1::text\[\]\)/);
   assert.match(pick, /\(\$2::text IS NULL OR m\.phone = \$2::text\)/);
-  assert.match(pick, /o\.kind <> 'inbound' AND o\.status <> 'failed' AND o\.created_at > m\.created_at/, 'skipped once the shop has texted them since');
-  assert.strictEqual(JSON.stringify(args), JSON.stringify([G.WORDS, '+13125550199']));
+  assert.match(pick, /o\.template = ANY\(\$3::text\[\]\) AND o\.status <> 'failed'\s+AND o\.created_at > m\.created_at/, 'skipped once a person has answered them');
+  assert.match(pick, /f\.template = 'grad-keyword' AND f\.status = 'failed'\s+AND f\.created_at > m\.created_at\) < \$4::int/, 'a refused number is tried a few times, not all day');
+  assert.strictEqual(JSON.stringify(args), JSON.stringify([G.WORDS, '+13125550199', G.ANSWERED_BY, G.MAX_TRIES]));
   const note = r.sql.find(([q]) => /INSERT INTO lead_notes/.test(q));
   assert.ok(note, 'noted on the lead');
   assert.match(note[0], /SELECT id, 'text', \$2::text, TRUE FROM submissions WHERE .* AND dismissed_at IS NULL/);
@@ -113,13 +114,27 @@ test('the sweep sends to everyone waiting; a job on the go gets it on the job, n
   assert.ok(!r.sql.some(([q]) => /INSERT INTO lead_notes/.test(q)));
 });
 
-test('nothing sent (STOP, already sent this season, texting off) is neither counted nor noted', async () => {
-  for (const status of ['no-consent', 'duplicate', 'unconfigured', 'failed']) {
+test('nothing sent is neither counted nor noted; only a refusal or texting being off is reported', async () => {
+  for (const [status, reported] of [['no-consent', 0], ['duplicate', 0], ['unconfigured', 1], ['failed', 1]]) {
     const r = run({ status });
     assert.strictEqual(await r.f(), '', status);
     assert.ok(!r.sql.some(([q]) => /INSERT INTO lead_notes/.test(q)), status);
+    assert.strictEqual(r.errors.length, reported, status);
+    if (reported) assert.strictEqual(r.errors[0][2], '+13125550199', 'the phone is the context, so one fault is one entry');
   }
   assert.strictEqual(await run({ inbound: [] }).f(), '');
+});
+
+test('the webhook\'s own lead gets the note; a reply no open lead holds is reported', async () => {
+  const r = run();
+  assert.strictEqual(await r.f({ phone: '+13125550199', leadId: 42 }), '1 sent');
+  const note = r.sql.find(([q]) => /INSERT INTO lead_notes/.test(q));
+  assert.match(note[0], /VALUES \(\$1, 'text', \$2::text, TRUE\)/);
+  assert.strictEqual(note[1][0], 42);
+  const lost = run({ noteRows: 0 });
+  assert.strictEqual(await lost.f(), '1 sent');
+  assert.strictEqual(lost.errors.length, 1);
+  assert.match(lost.errors[0][1].message, /no open lead holds it/);
 });
 
 test('a note that cannot be written is reported, and the reply still counts', async () => {
@@ -132,6 +147,6 @@ test('a note that cannot be written is reported, and the reply still counts', as
 test('the hourly sweep sends the rest only in texting hours', () => {
   const sweep = src.slice(src.indexOf('const runSweep = async () => {'), src.indexOf('setTimeout(runSweep, 60 * 60 * 1000);'));
   const hours = sweep.indexOf('if (inTextingHours()) {');
-  const at = sweep.indexOf("await step('grad keyword replies', sendGradKeywordReplies);");
+  const at = sweep.indexOf('grad keyword replies');
   assert.ok(hours > 0 && at > hours && at < sweep.indexOf('}', at), 'inside the texting-hours block');
 });

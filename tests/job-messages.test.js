@@ -478,12 +478,12 @@ test('a customer\'s text comes to the owner\'s phone with who it is and a link t
 
 test('texting GRAD gets the grad questions at once in texting hours, and the owner is told they went', async () => {
   const r = await inboundText({ body: 'Grad 2027!', quote: null });
-  assert.strictEqual(JSON.stringify(r.grad), '[{"phone":"+13125550199"}]', 'sent for this phone only');
+  assert.strictEqual(JSON.stringify(r.grad), '[{"phone":"+13125550199","leadId":7}]', 'sent for this phone, noted on the lead its text made');
   assert.match(r.ownerTexts[0], /: "Grad 2027!" We texted them the grad questions\. Reply here to answer them\./);
   assert.strictEqual(r.emails.length, 1, 'the email still goes');
   const night = await inboundText({ body: 'GRAD', hours: false });
   assert.strictEqual(night.grad.length, 0, 'out of hours the sweep sends it from 9am');
-  assert.doesNotMatch(night.ownerTexts[0], /grad questions/);
+  assert.match(night.ownerTexts[0], /: "GRAD" The grad questions go to them after 9am unless you text them first\. Reply here/);
   const none = await inboundText({ body: 'GRAD', gradReply: '' });
   assert.doesNotMatch(none.ownerTexts[0], /grad questions/, 'not claimed when nothing went (STOP, already sent, the shop answered)');
   const words = await inboundText({ body: 'grad shirts for 12 people?' });
