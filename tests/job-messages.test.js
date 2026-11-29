@@ -418,7 +418,7 @@ test('uploads go to Cloudinary as raw files for design files, with the 10 MB lim
 /* ── A customer's text, forwarded to the owner's phone (2026-10-06) ─────────── */
 
 async function inboundText({ from = '+13125550199', body = 'Can I add 2 XL?', owner = '+17738491854', quote = 'AB12CD', name = 'Kim Lee',
-                             forwards = [], twilioFails = null, media = {}, hours = true, gradReply = '1 sent' } = {}) {
+                             forwards = [], twilioFails = null, media = {}, hours = true, gradReply = '1 sent', hadGrad = false } = {}) {
   const ownerTexts = [];
   const grad = [];
   const emails = [];
@@ -437,6 +437,7 @@ async function inboundText({ from = '+13125550199', body = 'Can I add 2 XL?', ow
       sql.push([q, args]);
       if (/SELECT name FROM quotes/.test(q)) return { rows: [{ name }] };
       if (/FROM owner_text_forwards/.test(q)) return { rows: forwards };
+      if (/template = 'grad-keyword'/.test(q)) return { rows: hadGrad ? [{ '?column?': 1 }] : [] };
       if (/INSERT INTO sms_messages[\s\S]*RETURNING id/.test(q)) return { rows: [{ id: 1, quote_code: quote }] };
       return { rows: [] };
     } },
@@ -484,6 +485,8 @@ test('texting GRAD gets the grad questions at once in texting hours, and the own
   const night = await inboundText({ body: 'GRAD', hours: false });
   assert.strictEqual(night.grad.length, 0, 'out of hours the sweep sends it from 9am');
   assert.match(night.ownerTexts[0], /: "GRAD" The grad questions go to them after 9am unless you text them first\. Reply here/);
+  const had = await inboundText({ body: 'GRAD', hours: false, hadGrad: true });
+  assert.doesNotMatch(had.ownerTexts[0], /grad questions/, 'already had them this season: nothing is promised');
   const none = await inboundText({ body: 'GRAD', gradReply: '' });
   assert.doesNotMatch(none.ownerTexts[0], /grad questions/, 'not claimed when nothing went (STOP, already sent, the shop answered)');
   const words = await inboundText({ body: 'grad shirts for 12 people?' });

@@ -5283,9 +5283,12 @@ async function sendGradKeywordReplies({ phone = null, leadId = null } = {}) {
       ref: GRADKW.ref(), msg: { template: 'grad-keyword', body: GRADKW.REPLY } });
     if (status !== 'sent') {
       /* 'no-consent' (a STOP) and 'duplicate' (already sent) are the rule working. */
-      if (status === 'failed' || status === 'unconfigured') {
-        reportError('grad-keyword', new Error(status === 'failed' ? 'the grad reply was not accepted by Twilio'
-          : 'the grad reply was not sent: texting is not set up'), to).catch(() => {});
+      if (status === 'failed') reportError('grad-keyword', new Error('the grad reply was not accepted by Twilio'), to).catch(() => {});
+      /* Texting is off: nobody else can be sent either, and nothing is kept
+         to count tries by, so one report a sweep (one fault in the digest). */
+      if (status === 'unconfigured') {
+        reportError('grad-keyword', new Error('the grad reply was not sent: texting is not set up'), to).catch(() => {});
+        break;
       }
       continue;
     }
@@ -5607,6 +5610,10 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
         ? await sendGradKeywordReplies({ phone: from, leadId: lead.lead || null })
           .catch((e) => { reportError('grad-keyword', e, from).catch(() => {}); return ''; })
         : '';
+      /* At night: the sweep will send them, unless they already had them this season. */
+      const gradLater = !gradSent && GRADKW.isKeyword(text) && !inTextingHours()
+        && await pool.query(`SELECT 1 FROM sms_messages WHERE phone = $1 AND ref = $2 AND template = 'grad-keyword' AND status <> 'failed' LIMIT 1`,
+          [from, GRADKW.ref()]).then((r) => !r.rows.length, () => false);
       /* And to the owner's phone as a text (owner, 2026-10-06), with who it is
          and a link to their job or lead. Not when the owner's own phone wrote,
          or every test would loop back. A failed forward is reported; the
@@ -5621,7 +5628,7 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
           : lead.lead ? 'new enquiry L' + Number(lead.lead) : 'new enquiry';
         const sent = await sendOwnerSms(`Text from ${smsPlain(who, 40) || from}${who ? ' ' + from : ''} (${tag}): ` +
           `"${smsPlain(said, 400)}"${gradSent ? ' We texted them the grad questions.'
-            : GRADKW.isKeyword(text) && !inTextingHours() ? ' The grad questions go to them after 9am unless you text them first.' : ''
+            : gradLater ? ' The grad questions go to them after 9am unless you text them first.' : ''
           } Reply here to answer them.${link ? ' ' + link : ''}`, pictures)
           .catch((e) => { console.error('text forward to owner failed:', e.message); reportError('twilio:forward', e).catch(() => {}); return false; });
         if (sent && (lead.quote || lead.lead)) {

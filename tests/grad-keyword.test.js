@@ -125,6 +125,21 @@ test('nothing sent is neither counted nor noted; only a refusal or texting being
   assert.strictEqual(await run({ inbound: [] }).f(), '');
 });
 
+test('texting being off stops the sweep at the first phone, with one report', async () => {
+  const r = run({ inbound: [{ phone: '+13125550199' }, { phone: '+17735550100' }], status: 'unconfigured' });
+  assert.strictEqual(await r.f(), '');
+  assert.strictEqual(r.sends.length, 1);
+  assert.strictEqual(r.errors.length, 1);
+  assert.match(r.errors[0][1].message, /texting is not set up/);
+});
+
+test('the sweep reads the template the webhook writes for a customer\'s text', () => {
+  const hook = src.slice(src.indexOf("app.post('/webhooks/twilio/sms'"));
+  assert.match(hook.slice(0, hook.indexOf('RETURNING id, quote_code')), /VALUES \(\$1, 'inbound', \$2, 'reply', \$3, 'received'/,
+    'if the webhook stops writing template reply, no GRAD text is ever answered');
+  assert.match(lift('sendGradKeywordReplies'), /m\.kind = 'inbound' AND m\.template = 'reply'/);
+});
+
 test('the webhook\'s own lead gets the note; a reply no open lead holds is reported', async () => {
   const r = run();
   assert.strictEqual(await r.f({ phone: '+13125550199', leadId: 42 }), '1 sent');
