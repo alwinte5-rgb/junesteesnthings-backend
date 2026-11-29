@@ -48,8 +48,9 @@ function optionPairs(options) {
  *  made of only the options that differ between groups. `skus` is that group's
  *  SKUs to try in turn (plain white first, then up to FALLBACKS more): one colour
  *  whose template cannot be read must not lose the whole size. `costs` is every
- *  SKU in the group with Gooten's catalog cost, so a price can cover the dearest
- *  colour (gooten-prices.js dearestSku). */
+ *  SKU in the group with Gooten's catalog cost and its cosmetic options (colour,
+ *  decoration technique...: [[name, value]]), so a price can cover the dearest
+ *  of them and say which option made it dearest (gooten-prices.js dearestSku). */
 function pickSkus(rows, max = MAX_TEMPLATES) {
   const groups = new Map();
   for (const r of rows || []) {
@@ -61,7 +62,7 @@ function pickSkus(rows, max = MAX_TEMPLATES) {
     let g = groups.get(key);
     if (!g) groups.set(key, (g = { key, shape, white: [], other: [], costs: [] }));
     (white ? g.white : g.other).push(r.sku);
-    g.costs.push({ sku: r.sku, cost: r.cost == null ? null : r.cost });
+    g.costs.push({ sku: r.sku, cost: r.cost == null ? null : r.cost, looks: optionPairs(r.options).filter(([n]) => COSMETIC.test(n)) });
   }
   const list = [...groups.values()];
   const names = new Set(list.flatMap((g) => g.shape.map(([n]) => n)));

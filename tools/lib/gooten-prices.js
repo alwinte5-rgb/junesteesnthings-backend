@@ -68,20 +68,32 @@ function firmPrice({ item, std, fast }) {
 }
 
 /** The SKU a size is priced from (gooten-designer.js pickSkus group): the
- *  colour with the highest catalog cost, so the one price covers every colour
- *  of that size. Ties keep pickSkus's order (plain white first). A colour whose
- *  SKU the shop cannot take (G.SKU_RE) is left out: it cannot be ordered here
+ *  colour (or other cosmetic option: decoration technique, accent) with the
+ *  highest catalog cost, so the one price covers every one of them. A tie goes
+ *  to `prefer` (SKUs the size is already stored under, so a re-check never
+ *  moves its approval for nothing), then to pickSkus's own pick (plain white),
+ *  then to the lowest SKU: never to the order Gooten happened to list them in.
+ *  A SKU the shop cannot take (G.SKU_RE) is left out: it cannot be ordered here
  *  (gooten.js parseLines refuses it) and must not stop its size being priced.
- *  { sku, varies: colours cost different amounts, unknown: some have no cost,
- *    left: SKUs left out }. */
-function dearestSku(grp) {
+ *  { sku, varies: they cost different amounts, unknown: some have no cost,
+ *    noCost: those SKUs, differs: names of the options that vary within the
+ *    size, left: SKUs left out }. */
+function dearestSku(grp, prefer = []) {
   const all = (grp && Array.isArray(grp.costs) ? grp.costs : []).filter((c) => c && c.sku);
   const ok = all.filter((c) => G.SKU_RE.test(c.sku));
   const known = ok.filter((c) => typeof c.cost === 'number' && c.cost > 0);
-  let sku = G.SKU_RE.test(String(grp.sku || '')) || !ok.length ? grp.sku : ok[0].sku;
-  let top = (known.find((c) => c.sku === sku) || {}).cost;
-  for (const c of known) if (top == null || c.cost > top) { sku = c.sku; top = c.cost; }
+  const pref = new Set(prefer);
+  const rank = (c) => (pref.has(c.sku) ? 0 : 2) + (c.sku === grp.sku ? 0 : 1);
+  const first = (a, b) => rank(a) - rank(b) || (a.sku < b.sku ? -1 : a.sku > b.sku ? 1 : 0);
+  let best = null;
+  for (const c of known) if (!best || c.cost > best.cost || (c.cost === best.cost && first(c, best) < 0)) best = c;
+  const stored = ok.find((c) => pref.has(c.sku));
+  const sku = best ? best.sku : stored ? stored.sku : G.SKU_RE.test(String(grp.sku || '')) || !ok.length ? grp.sku : ok[0].sku;
+  const looksOf = (c) => (c && Array.isArray(c.looks) ? c.looks : []);
+  const names = [...new Set(ok.flatMap((c) => looksOf(c).map(([n]) => n)))];
+  const differs = names.filter((n) => new Set(ok.map((c) => (looksOf(c).find(([m]) => m === n) || [])[1] || '')).size > 1);
   return { sku, varies: new Set(known.map((c) => c.cost)).size > 1, unknown: known.length < ok.length,
+    noCost: ok.filter((c) => !known.includes(c)).map((c) => c.sku), differs,
     left: all.filter((c) => !G.SKU_RE.test(c.sku)).map((c) => c.sku) };
 }
 
@@ -92,12 +104,21 @@ function dearestSku(grp) {
 const saidNo = (e) => e instanceof G.GootenError && e.kind === 'refused' && e.said === true
   && !(e.status >= 500 || [401, 403, 408, 425, 429].includes(e.status));
 
-/** One SKU's costs: { item, std, fast, dearest, itemVaries }. Every standard
- *  answer is required: a probe left out could be the dearest address, so one
- *  failure fails the SKU and nothing is priced from the rest. Faster shipping
- *  is all or nothing too: if Gooten says any probe has none, the SKU offers no
- *  faster speed; if Gooten did not answer for one, the SKU fails, so a stored
- *  faster figure is never wiped by a throttle. */
+/* Gooten's own words naming the speed itself ("ShipType not available"):
+   only then is its no a firm one. Any other refusal (a vague HadError, an
+   answer without the figure) may be a passing fault, so it never wipes a
+   faster price already stored (gooten-orders.js keeps it). Gooten documents
+   no error list, so this reads its words, never our own message. */
+const SPEED_NO = /ship\s*type|ship(?:ping)?\s*(?:method|option|speed)|expedited/i;
+
+/** One SKU's costs: { item, std, fast, dearest, itemVaries, fastMixed,
+ *  fastUnsure }. Every standard answer is required: a probe left out could be
+ *  the dearest address, so one failure fails the SKU and nothing is priced from
+ *  the rest. Faster shipping is all or nothing too: if Gooten says any probe
+ *  has none, fast is null; if Gooten did not answer for one, the SKU fails.
+ *  fastUnsure: fast is null but Gooten's no was not a firm one (it priced some
+ *  addresses, or its words did not name the speed), so a faster price already
+ *  stored is kept rather than wiped. */
 async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 200 } = {}) {
   if (!probes.length) throw new G.GootenError('There are no addresses to price shipping to.', 'refused');
   const jobs = [];
@@ -112,10 +133,12 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 
       const at = `${j.to.city}, ${j.to.state}`;
       try {
         const est = G.estimate(await api.price([{ sku, qty: 1 }], j.to, j.speed));
+        /* A well-formed answer without the figure: a no, but not a firm one. */
+        if (!est && j.k === 'fast') return { ...j, est: null, firm: false };
         if (!est) throw new G.GootenError(`Gooten gave no ${j.speed} price to ${at}.`, 'refused', null, true);
         return { ...j, est };
       } catch (e) {
-        if (j.k === 'fast' && saidNo(e)) return { ...j, est: null };
+        if (j.k === 'fast' && saidNo(e)) return { ...j, est: null, firm: SPEED_NO.test(e.message) };
         if (e instanceof G.GootenError && !e.message.includes(at)) throw new G.GootenError(`${j.speed} to ${at}: ${e.message}`, e.kind, e.status, e.said);
         throw e;
       }
@@ -128,13 +151,15 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 
   const fast = out.filter((o) => o.k === 'fast');
   const dearest = std.reduce((a, b) => (b.est.shipping > a.est.shipping ? b : a));
   const items = [...new Set(out.filter((o) => o.est).map((o) => o.est.items))];
+  const all = fast.every((o) => o.est);
+  /* Gooten priced faster shipping to some addresses and said no for others. */
+  const fastMixed = fast.some((o) => o.est) && !all;
   return {
     item: Math.max(...items),
     std: dearest.est.shipping,
-    fast: fast.every((o) => o.est) ? Math.max(...fast.map((o) => o.est.shipping)) : null,
-    /* Gooten priced faster shipping to some addresses and said no for others:
-       the caller keeps a stored faster price rather than wipe it on this. */
-    fastMixed: fast.some((o) => o.est) && !fast.every((o) => o.est),
+    fast: all ? Math.max(...fast.map((o) => o.est.shipping)) : null,
+    fastMixed,
+    fastUnsure: !all && (fastMixed || fast.some((o) => !o.est && !o.firm)),
     dearest: `${dearest.to.city}, ${dearest.to.state}`,
     itemVaries: items.length > 1,
   };
@@ -193,4 +218,4 @@ function standing(row) {
   return c.price || c.fast ? 'changed' : 'ok';
 }
 
-module.exports = { PROBES, SPEEDS, LOWER_48, shipsTo, upCent, firmPrice, dearestSku, saidNo, quoteSku, ensureTable, changes, standing };
+module.exports = { PROBES, SPEEDS, LOWER_48, shipsTo, upCent, firmPrice, dearestSku, saidNo, SPEED_NO, quoteSku, ensureTable, changes, standing };
