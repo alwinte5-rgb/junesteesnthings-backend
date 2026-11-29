@@ -188,7 +188,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
         }),
       e('2027-01-27', 'The graduation page: photos and a phone check',
         'Check the graduation page on your phone and send June the photos and fixes that would make it sell better.',
-        '1. Open the page on your phone and on a computer.\n2. Is the first photo the best grad photo we have? Send a better one if you have it (1200 px wide, no faces without permission).\n3. List up to 6 gallery photos from June\'s new shots to swap in.\n4. Note anything that looks broken or hard to read.\n5. Attach the photos and the list; June asks Claude to update the page.',
+        '1. Open the page on your phone and on a computer.\n2. Check the class years in the questions at the bottom ("Class of 2027", "Class of 2039") are this season\'s.\n3. Is the first photo the best grad photo we have? Send a better one if you have it (1200 px wide, no faces without permission).\n4. List up to 6 gallery photos from June\'s new shots to swap in.\n5. Note anything that looks broken or hard to read.\n6. Attach the photos and the list; June asks Claude to update the page.',
         {
           why: 'Every ad, post, email and the Instagram bio link point to this page. It is the shop window for the whole season.',
           gives: ['Nothing'],
