@@ -422,6 +422,8 @@ test('the project page lists its conversations and its steps\', only ones you ar
   assert.match(card, /WHERE \$\{MAIL_MINE_SQL\}/);
   assert.match(card, /t\.project_id = \$2 OR t\.task_id IN \(SELECT s\.id FROM staff_tasks s WHERE s\.project_id = \$2\)/);
   assert.match(card, /mailLatestMessages\(ids, 2\)/, 'a bounded number of messages per conversation');
+  assert.match(card, /SELECT t\.\*, \$\{MAIL_FOLDER_CASE_SQL\} AS folder/, 'its Archived pill from the one folder definition');
+  assert.match(card, /t\.folder === 'archive' \? pill\('Archived'/);
   assert.match(card, /escEmail\(clip\(String\(x\.body\)\)\)/);
   assert.match(route("app.get('/admin/projects/:id', requireAdmin"), /mailProjectCard\(p, actor\)/);
   assert.match(fn('async function mailLatestMessages('), /WHERE rn <= \$2/);

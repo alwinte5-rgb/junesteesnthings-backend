@@ -42694,17 +42694,16 @@ async function mailLatestMessages(ids, n) {
 async function mailProjectCard(p, actor) {
   const reader = CHAN.readerKey(actor);
   const { rows: threads } = await pool.query(
-    `SELECT t.* FROM mail_threads t WHERE ${MAIL_MINE_SQL}
+    `SELECT t.*, ${MAIL_FOLDER_CASE_SQL} AS folder FROM mail_threads t WHERE ${MAIL_MINE_SQL}
         AND (t.project_id = $2 OR t.task_id IN (SELECT s.id FROM staff_tasks s WHERE s.project_id = $2))
       ORDER BY (t.status = 'open') DESC, t.last_message_at DESC LIMIT 50`, [reader, p.id]);
   const ids = threads.map((t) => t.id);
   const [parts, roster, latest] = await Promise.all([mailParts(ids), staffRoster(), mailLatestMessages(ids, 2)]);
-  const now = Date.now();
   const clip = (v) => (v.length > 600 ? `${v.slice(0, 600)}…` : v);
   const convo = (t) => {
     const l = latest.get(t.id);
     const more = l.total - l.list.length;
-    const state = t.status === 'open' ? pill('Open', 'blue') : MB.inArchive(t, now) ? pill('Archived', 'neutral') : pill('Done', 'neutral');
+    const state = t.folder === 'open' ? pill('Open', 'blue') : t.folder === 'archive' ? pill('Archived', 'neutral') : pill('Done', 'neutral');
     return `<div class="mb-msg">
       <div class="mb-who"><a href="/admin/mailbox/${Number(t.id)}"><b>${escEmail(t.subject)}</b></a> ${state}
         <span class="muted" style="font-size:12.5px">with ${escEmail(MB.others(reader, parts.get(t.id)).map((k) => mailNameOf(roster, k)).join(', ') || 'nobody else')} &middot; ${escEmail(whenShort(t.last_message_at))}</span></div>
