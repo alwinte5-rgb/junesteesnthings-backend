@@ -42,12 +42,15 @@ const shipsTo = (state) => LOWER_48.has(String(state || '').trim().toUpperCase()
 const upCent = (n) => Math.ceil(Math.round(n * 10000) / 100) / 100;
 
 /** { price, fastAdds } from Gooten's figures, or null when they cannot make a
- *  safe price. fastAdds is null when Gooten has no faster shipping for it. */
+ *  safe price. fastAdds is null when Gooten has no faster shipping for it, or
+ *  sells it for no more than standard: a paid upgrade must be one (AGENTS.md),
+ *  and Gooten charging more for it is the only sign of that read here (its
+ *  delivery days are not read yet). */
 function firmPrice({ item, std, fast }) {
   if (!(typeof item === 'number' && item > 0) || !(typeof std === 'number' && std >= 0)) return null;
   return {
     price: upCent(2 * item + std),
-    fastAdds: typeof fast === 'number' && fast >= 0 ? upCent(Math.max(0, fast - std)) : null,
+    fastAdds: typeof fast === 'number' && fast > std ? upCent(fast - std) : null,
   };
 }
 
@@ -83,6 +86,7 @@ const saidNo = (e) => e instanceof G.GootenError && e.kind === 'refused' && e.sa
  *  faster speed; if Gooten did not answer for one, the SKU fails, so a stored
  *  faster figure is never wiped by a throttle. */
 async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 200 } = {}) {
+  if (!probes.length) throw new G.GootenError('There are no addresses to price shipping to.', 'refused');
   const jobs = [];
   for (const to of probes) for (const [k, speed] of Object.entries(SPEEDS)) jobs.push({ to, k, speed });
   const out = [];
@@ -115,6 +119,9 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 
     item: Math.max(...items),
     std: dearest.est.shipping,
     fast: fast.every((o) => o.est) ? Math.max(...fast.map((o) => o.est.shipping)) : null,
+    /* Gooten priced faster shipping to some addresses and said no for others:
+       the caller keeps a stored faster price rather than wipe it on this. */
+    fastMixed: fast.some((o) => o.est) && !fast.every((o) => o.est),
     dearest: `${dearest.to.city}, ${dearest.to.state}`,
     itemVaries: items.length > 1,
   };
@@ -137,10 +144,16 @@ async function ensureTable(pool) {
       approved_price  NUMERIC(10,2),
       approved_fast   NUMERIC(10,2),
       approved_at     TIMESTAMPTZ,
+      /* What the owner must know about this price before approving it, one
+         line each (lines starting "Check:" are warnings). Stored, so a
+         restart never hides them. */
+      notes           TEXT NOT NULL DEFAULT '',
       /* One product's price per SKU: a SKU Gooten lists under two products
          is priced, and approved, for each on its own. */
       PRIMARY KEY (product_id, sku)
     )`);
+  /* notes came after the first version of this table. */
+  await pool.query("ALTER TABLE gooten_prices ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT ''");
 }
 
 /** What has changed since the owner approved a row:
