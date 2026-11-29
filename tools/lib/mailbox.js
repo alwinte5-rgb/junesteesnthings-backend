@@ -9,8 +9,10 @@
    its order's or task's page, and any new message reopens it. Thirty days
    after it was marked Done it moves on to Archive (owner, 2026-11-28: "archive
    old messages"), which is only where it is listed: nothing is moved or
-   removed, so a reply or Reopen brings it straight back. Several can be ticked
-   and marked Done (or reopened) at once. Each message shows who has seen it
+   removed, so a reply or Reopen brings it straight back. Which folder lists a
+   conversation is worked out in one place only, MAIL_FOLDER_CASE_SQL in
+   server.js. Several can be ticked and marked Done (or reopened) at once.
+   Each message shows who has seen it
    and when, and the list shows whether the other side has replied.
 
    A conversation is about an order when its Order code is that order, or when
@@ -28,25 +30,10 @@ const FOLDERS = ['open', 'done', 'archive'];
 const ARCHIVE_AFTER_DAYS = 30;
 /* Conversations one bulk action may touch: the most one page lists. */
 const BULK_MAX = 200;
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** 'open', 'done' or 'archive'; anything else is 'open'. */
 function folderOf(v) {
   return FOLDERS.includes(String(v || '')) ? String(v) : 'open';
-}
-
-/** Is this Done conversation old enough to be listed under Archive? `now` is
- *  a Date or ms. The SQL twin is MAIL_FOLDER_SQL in server.js. */
-function inArchive(t, now = Date.now()) {
-  if (!t || t.status !== 'done') return false;
-  const at = new Date(t.done_at || t.last_message_at || 0).getTime();
-  return Number.isFinite(at) && at < Number(now) - ARCHIVE_AFTER_DAYS * DAY_MS;
-}
-
-/** The folder a conversation is listed in. */
-function folderFor(t, now = Date.now()) {
-  if (!t || t.status !== 'done') return 'open';
-  return inArchive(t, now) ? 'archive' : 'done';
 }
 
 /** What a bulk form asks: 'done' (Mark Done) or 'open' (Reopen); else null. */
@@ -55,18 +42,23 @@ function bulkAction(v) {
   return a === 'done' || a === 'open' ? a : null;
 }
 
-/** The conversations ticked on the list: whole ids, each once. `null` when
- *  more than BULK_MAX are sent, so the request is refused rather than cut. */
-function pickThreadIds(raw) {
+/** The conversations ticked on the list. Each tick box carries
+ *  "<conversation id>:<id of the newest message the row showed>", so Mark Done
+ *  can leave alone one that has had a message since, whatever the clocks say.
+ *  Returns [{ id, last }] (last as a string: message ids are bigint), each
+ *  conversation once; anything not in that shape is dropped. `null` when more
+ *  than BULK_MAX are sent, so the request is refused rather than cut. */
+function pickTicks(raw) {
   const list = (Array.isArray(raw) ? raw : raw == null || raw === '' ? [] : [raw]).map(String);
   if (list.length > BULK_MAX) return null;
-  const ids = [];
+  const out = [];
   for (const v of list) {
-    if (!/^\d{1,9}$/.test(v)) continue;
-    const n = Number(v);
-    if (n > 0 && !ids.includes(n)) ids.push(n);
+    const m = /^(\d{1,9}):(\d{1,15})$/.exec(v);
+    if (!m) continue;
+    const id = Number(m[1]);
+    if (id > 0 && !out.some((x) => x.id === id)) out.push({ id, last: String(Number(m[2])) });
   }
-  return ids;
+  return out;
 }
 
 /* An order code as a word of its own: not inside a longer run of letters and
@@ -87,6 +79,16 @@ function orderMentionSql(code) {
   const m = mentionParts(code);
   if (!m) return '$^.';
   return `${m.anyCase ? '(?i)' : ''}${m.body}`;
+}
+
+/** The cheap pre-check for orderMentionSql, for ILIKE: any text the word
+ *  match finds also contains the code in some case, so this can rule most
+ *  messages out before the regular expression runs. Letters and digits only,
+ *  so nothing in it needs escaping. One that matches nothing when the code is
+ *  not a code. */
+function mentionLike(code) {
+  const m = mentionParts(code);
+  return m ? `%${String(code).toUpperCase()}%` : '';
 }
 
 /** Does this text mention the order? The JavaScript twin of orderMentionSql. */
@@ -152,6 +154,6 @@ function unreadFor(reader, messages, seen) {
 
 module.exports = {
   SUBJECT_MAX, MAX_RECIPIENTS, FOLDERS, ARCHIVE_AFTER_DAYS, BULK_MAX,
-  folderOf, inArchive, folderFor, bulkAction, pickThreadIds, orderMentionSql, mentionsOrder,
+  folderOf, bulkAction, pickTicks, orderMentionSql, mentionLike, mentionsOrder,
   cleanSubject, pickRecipients, mayRead, others, replyState, unreadFor,
 };
