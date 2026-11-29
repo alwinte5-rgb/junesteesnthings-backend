@@ -40,7 +40,7 @@ Only products we sell. More grad products are coming; June adds them and sets th
 
 - **Get your grad quote**: jtees.net/graduation (it opens the graduation page) or the quote form at jtees.net/contact
 - **Design it online**: the graduation designs, the stole and big heads in the online designer
-- **DM or text us "GRAD"**: Instagram @jtees228, or text (773) 900-4592
+- **DM or text us "GRAD"**: Instagram @jtees228, or text (773) 900-4592. A GRAD text gets the grad questions back by itself, once a season: at once from 9am to 6pm, and at 9am for a text sent later in the evening or overnight. Instagram DMs are answered by hand.
 
 ## Links
 
@@ -64,6 +64,7 @@ Only products we sell. More grad products are coming; June adds them and sets th
 Every shift, the first 20 minutes:
 
 - [ ] Leads page: clear **Answer these** first. Reply to every grad lead with your scripts.
+- [ ] A lead that says "You texted: June's Tees: Congrats to your grad!" already has the grad questions. Answer what they send back; do not ask again.
 - [ ] Ask only for what is missing of the 8 questions (below). Start the quote as soon as you have them.
 - [ ] Grad quotes not accepted after 3 days: one personal note. The system sends its own reminders too.
 - [ ] Log every message you send.

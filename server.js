@@ -63,6 +63,7 @@ function pickupHowHtml() {
     <ol style="padding-left:20px;margin:6px 0 12px">${PICKUP_STEPS.map((st) => `<li>${escEmail(st)}.</li>`).join('')}</ol>`;
 }
 const { verifyTwilioSignature, classifyInbound } = require('./tools/lib/twilio-webhook');
+const GRADKW = require('./tools/lib/grad-keyword');
 const VOICE = require('./tools/lib/voice');
 const TAXCERT = require('./tools/lib/tax-certificates');
 const QPRINT = require('./tools/lib/quote-print');
@@ -5248,6 +5249,43 @@ async function textToLead(from, text, sid) {
   return rows.length ? { lead: rows[0].id } : {};
 }
 
+/* "Text us GRAD" (Grad Era 2027, tools/lib/grad-keyword.js): the grad
+   questions go back once a season to whoever texted the keyword in the last
+   day, unless the shop has texted them since. The webhook calls it for one
+   phone in texting hours; the hourly sweep sends the rest from 9am. Sent under
+   the owner's lead rule, as the lead follow-ups are: a phone given is consent,
+   only a STOP stops it. The reply lands where textToLead put their text: on
+   the job they have on the go, or as a note on their lead ("You texted:", so
+   their answer comes back onto it; auto, so the lead still waits for a person). */
+async function sendGradKeywordReplies({ phone = null } = {}) {
+  const { rows } = await pool.query(
+    `SELECT DISTINCT ON (m.phone) m.phone FROM sms_messages m
+      WHERE m.kind = 'inbound' AND m.created_at > NOW() - INTERVAL '1 day'
+        AND upper(regexp_replace(m.body, '[^A-Za-z]', '', 'g')) = ANY($1::text[])
+        AND ($2::text IS NULL OR m.phone = $2::text)
+        AND NOT EXISTS (SELECT 1 FROM sms_messages o
+                         WHERE o.phone = m.phone AND o.kind <> 'inbound' AND o.status <> 'failed' AND o.created_at > m.created_at)
+      ORDER BY m.phone, m.created_at DESC`, [GRADKW.WORDS, phone]);
+  let sent = 0;
+  for (const { phone: to } of rows) {
+    const digits = String(to).replace(/\D/g, '').slice(-10);
+    const { rows: [job] } = await pool.query(
+      `SELECT code FROM quotes WHERE ${SAME_PHONE_SQL} AND created_at > NOW() - INTERVAL '120 days'
+        ORDER BY created_at DESC LIMIT 1`, [digits]);
+    const status = await sendCustomerSms({ phone: to, kind: 'transactional', staffSent: true, quote: job ? job.code : null,
+      ref: GRADKW.ref(), msg: { template: 'grad-keyword', body: GRADKW.REPLY } });
+    if (status !== 'sent') continue;
+    sent++;
+    if (job) continue;
+    await pool.query(
+      `INSERT INTO lead_notes (submission_id, kind, body, auto)
+       SELECT id, 'text', $2::text, TRUE FROM submissions WHERE ${SAME_PHONE_SQL} AND dismissed_at IS NULL
+        ORDER BY created_at DESC LIMIT 1`, [digits, `You texted: ${GRADKW.REPLY}`])
+      .catch((e) => reportError('grad-keyword', e, `note for ${to}`).catch(() => {}));
+  }
+  return sent ? `${sent} sent` : '';
+}
+
 /** Copy the pictures and files a text carried from Twilio to Cloudinary.
  *  Into the job's customer artwork when it belongs to a job, so it is with
  *  her other files; else into the message folder. Returns [{url, name, type}];
@@ -5541,6 +5579,12 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
          lead (2026-10-05), so the shop can quote it from Leads like any other. */
       const lead = await textToLead(from, text, sid)
         .catch((e) => { console.error('text lead not saved:', e.message); return {}; });
+      /* Texted GRAD from the grad campaign: the grad questions go back at once
+         in texting hours (else the hourly sweep sends them from 9am). */
+      const gradSent = GRADKW.isKeyword(text) && inTextingHours()
+        ? await sendGradKeywordReplies({ phone: from })
+          .catch((e) => { reportError('grad-keyword', e, from).catch(() => {}); return ''; })
+        : '';
       /* And to the owner's phone as a text (owner, 2026-10-06), with who it is
          and a link to their job or lead. Not when the owner's own phone wrote,
          or every test would loop back. A failed forward is reported; the
@@ -5554,7 +5598,7 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
         const tag = lead.quote ? lead.quote : lead.reopened ? 'lead L' + Number(lead.lead) + ', let go automatically, back on Leads'
           : lead.lead ? 'new enquiry L' + Number(lead.lead) : 'new enquiry';
         const sent = await sendOwnerSms(`Text from ${smsPlain(who, 40) || from}${who ? ' ' + from : ''} (${tag}): ` +
-          `"${smsPlain(said, 400)}" Reply here to answer them.${link ? ' ' + link : ''}`, pictures)
+          `"${smsPlain(said, 400)}"${gradSent ? ' We texted them the grad questions.' : ''} Reply here to answer them.${link ? ' ' + link : ''}`, pictures)
           .catch((e) => { console.error('text forward to owner failed:', e.message); reportError('twilio:forward', e).catch(() => {}); return false; });
         if (sent && (lead.quote || lead.lead)) {
           await pool.query(`INSERT INTO owner_text_forwards (phone, quote_code, lead_id, name) VALUES ($1, $2, $3, $4)`,
@@ -34849,6 +34893,7 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT || p
       await step('pickup reminders', sendPickupReminders);
       await step('reintro emails', sendCampaignEmails);
       await step('lead follow-ups', sendLeadFollowUps);
+      await step('grad keyword replies', sendGradKeywordReplies);
     }
     await step('reorder nudges', sendReorderNudges);
     await step('partner code uses', recordQuotePromos);
