@@ -197,7 +197,7 @@
   </url>
   <url>
     <loc>https://www.jtees.net/blog/graduation-shirts-chicago.html</loc>
-    <lastmod>2026-07-29</lastmod>
+    <lastmod>2026-11-29</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.7</priority>
   </url>
@@ -266,6 +266,12 @@
     <priority>0.7</priority>
   </url>
   <url>
+    <loc>https://www.jtees.net/occasions/graduation-prom-chicago.html</loc>
+    <lastmod>2026-11-28</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.7</priority>
+  </url>
+  <url>
     <loc>https://www.jtees.net/occasions/juneteenth-shirts-chicago.html</loc>
     <lastmod>2026-10-17</lastmod>
     <changefreq>monthly</changefreq>
@@ -291,4 +297,5 @@
   </url>
 <url><loc>https://www.jtees.net/clipart</loc></url>
 <url><loc>https://www.jtees.net/seasonal-designs</loc></url>
+<url><loc>https://www.jtees.net/shop-designs</loc></url>
 </urlset>

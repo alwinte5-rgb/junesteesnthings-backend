@@ -63,6 +63,7 @@ function pickupHowHtml() {
     <ol style="padding-left:20px;margin:6px 0 12px">${PICKUP_STEPS.map((st) => `<li>${escEmail(st)}.</li>`).join('')}</ol>`;
 }
 const { verifyTwilioSignature, classifyInbound } = require('./tools/lib/twilio-webhook');
+const GRADKW = require('./tools/lib/grad-keyword');
 const VOICE = require('./tools/lib/voice');
 const TAXCERT = require('./tools/lib/tax-certificates');
 const QPRINT = require('./tools/lib/quote-print');
@@ -298,8 +299,12 @@ app.use((req, res, next) => {
   return res.redirect(301, 'https://www.jtees.net' + req.originalUrl);
 });
 
-// Grad season pages are retired — redirect old links home.
-app.get(['/grad', '/grad/', '/grad/*'], (_req, res) => res.redirect(302, '/'));
+/* The graduation and prom page, on short addresses for the Instagram bio,
+   flyers and texts (owner, 2026-11-28: "build the graduation landing page").
+   The old /grad season pages land there too. Fixed destination, never taken
+   from the request. */
+app.get(['/grad', '/grad/', '/grad/*', '/graduation', '/graduation/', '/prom', '/prom/'],
+  (_req, res) => res.redirect(301, '/occasions/graduation-prom-chicago.html'));
 // One customer gallery for current links and old Design Ideas bookmarks.
 app.get(['/design-ideas.html','/design-ideas'], (_req,res)=>res.redirect(301,'/shop-designs'));
 /* A garment's page in the designer, on a jtees.net address: lead replies link
@@ -5244,6 +5249,68 @@ async function textToLead(from, text, sid) {
   return rows.length ? { lead: rows[0].id } : {};
 }
 
+/* "Text us GRAD" (Grad Era 2027, tools/lib/grad-keyword.js): the grad
+   questions go back once a season to whoever texted the keyword in the last
+   day, unless a person has answered them since (GRADKW.ANSWERED_BY: an
+   automatic reminder does not count). The webhook calls it for one phone in
+   texting hours, with the lead textToLead gave it; the hourly sweep sends the
+   rest from 9am. Sent under the owner's lead rule, as the lead follow-ups are:
+   a phone given is consent, only a STOP stops it. The reply lands where
+   textToLead put their text: on the job they have on the go, or as a note on
+   their lead ("You texted:", so their answer comes back onto it; auto, so the
+   lead still waits for a person). A number Twilio refuses is tried
+   GRADKW.MAX_TRIES times, each one reported. */
+async function sendGradKeywordReplies({ phone = null, leadId = null } = {}) {
+  const { rows } = await pool.query(
+    `SELECT DISTINCT ON (m.phone) m.phone FROM sms_messages m
+      WHERE m.kind = 'inbound' AND m.template = 'reply' AND m.created_at > NOW() - INTERVAL '1 day'
+        AND upper(regexp_replace(m.body, '[^A-Za-z]', '', 'g')) = ANY($1::text[])
+        AND ($2::text IS NULL OR m.phone = $2::text)
+        AND NOT EXISTS (SELECT 1 FROM sms_messages o
+                         WHERE o.phone = m.phone AND o.template = ANY($3::text[]) AND o.status <> 'failed'
+                           AND o.created_at > m.created_at)
+        AND (SELECT COUNT(*) FROM sms_messages f
+              WHERE f.phone = m.phone AND f.template = 'grad-keyword' AND f.status = 'failed'
+                AND f.created_at > m.created_at) < $4::int
+      ORDER BY m.phone, m.created_at DESC`, [GRADKW.WORDS, phone, GRADKW.ANSWERED_BY, GRADKW.MAX_TRIES]);
+  let sent = 0;
+  for (const { phone: to } of rows) {
+    const digits = String(to).replace(/\D/g, '').slice(-10);
+    const { rows: [job] } = await pool.query(
+      `SELECT code FROM quotes WHERE ${SAME_PHONE_SQL} AND created_at > NOW() - INTERVAL '120 days'
+        ORDER BY created_at DESC LIMIT 1`, [digits]);
+    const status = await sendCustomerSms({ phone: to, kind: 'transactional', staffSent: true, quote: job ? job.code : null,
+      ref: GRADKW.ref(), msg: { template: 'grad-keyword', body: GRADKW.REPLY } });
+    if (status !== 'sent') {
+      /* 'no-consent' (a STOP) and 'duplicate' (already sent) are the rule working. */
+      if (status === 'failed') reportError('grad-keyword', new Error('the grad reply was not accepted by Twilio'), to).catch(() => {});
+      /* Texting is off: nobody else can be sent either, and nothing is kept
+         to count tries by, so one report a sweep (one fault in the digest). */
+      if (status === 'unconfigured') {
+        reportError('grad-keyword', new Error('the grad reply was not sent: texting is not set up'), to).catch(() => {});
+        break;
+      }
+      continue;
+    }
+    sent++;
+    if (job) continue;
+    const body = `You texted: ${GRADKW.REPLY}`;
+    const noted = await (leadId && phone
+      ? pool.query(`INSERT INTO lead_notes (submission_id, kind, body, auto) VALUES ($1, 'text', $2::text, TRUE)`, [leadId, body])
+      : pool.query(
+        `INSERT INTO lead_notes (submission_id, kind, body, auto)
+         SELECT id, 'text', $2::text, TRUE FROM submissions WHERE ${SAME_PHONE_SQL} AND dismissed_at IS NULL
+          ORDER BY created_at DESC LIMIT 1`, [digits, body]))
+      .catch((e) => { reportError('grad-keyword', e, `note for ${to}`).catch(() => {}); return null; });
+    /* Sent with no open lead to hold it (their text was not kept as one):
+       said, so nobody asks them the questions again. */
+    if (noted && !noted.rowCount) {
+      reportError('grad-keyword', new Error('the grad reply went, but no open lead holds it'), to).catch(() => {});
+    }
+  }
+  return sent ? `${sent} sent` : '';
+}
+
 /** Copy the pictures and files a text carried from Twilio to Cloudinary.
  *  Into the job's customer artwork when it belongs to a job, so it is with
  *  her other files; else into the message folder. Returns [{url, name, type}];
@@ -5537,6 +5604,16 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
          lead (2026-10-05), so the shop can quote it from Leads like any other. */
       const lead = await textToLead(from, text, sid)
         .catch((e) => { console.error('text lead not saved:', e.message); return {}; });
+      /* Texted GRAD from the grad campaign: the grad questions go back at once
+         in texting hours (else the hourly sweep sends them from 9am). */
+      const gradSent = GRADKW.isKeyword(text) && inTextingHours()
+        ? await sendGradKeywordReplies({ phone: from, leadId: lead.lead || null })
+          .catch((e) => { reportError('grad-keyword', e, from).catch(() => {}); return ''; })
+        : '';
+      /* At night: the sweep will send them, unless they already had them this season. */
+      const gradLater = !gradSent && GRADKW.isKeyword(text) && !inTextingHours()
+        && await pool.query(`SELECT 1 FROM sms_messages WHERE phone = $1 AND ref = $2 AND template = 'grad-keyword' AND status <> 'failed' LIMIT 1`,
+          [from, GRADKW.ref()]).then((r) => !r.rows.length, () => false);
       /* And to the owner's phone as a text (owner, 2026-10-06), with who it is
          and a link to their job or lead. Not when the owner's own phone wrote,
          or every test would loop back. A failed forward is reported; the
@@ -5550,7 +5627,9 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
         const tag = lead.quote ? lead.quote : lead.reopened ? 'lead L' + Number(lead.lead) + ', let go automatically, back on Leads'
           : lead.lead ? 'new enquiry L' + Number(lead.lead) : 'new enquiry';
         const sent = await sendOwnerSms(`Text from ${smsPlain(who, 40) || from}${who ? ' ' + from : ''} (${tag}): ` +
-          `"${smsPlain(said, 400)}" Reply here to answer them.${link ? ' ' + link : ''}`, pictures)
+          `"${smsPlain(said, 400)}"${gradSent ? ' We texted them the grad questions.'
+            : gradLater ? ' The grad questions go to them after 9am unless you text them first.' : ''
+          } Reply here to answer them.${link ? ' ' + link : ''}`, pictures)
           .catch((e) => { console.error('text forward to owner failed:', e.message); reportError('twilio:forward', e).catch(() => {}); return false; });
         if (sent && (lead.quote || lead.lead)) {
           await pool.query(`INSERT INTO owner_text_forwards (phone, quote_code, lead_id, name) VALUES ($1, $2, $3, $4)`,
@@ -34845,6 +34924,7 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT || p
       await step('pickup reminders', sendPickupReminders);
       await step('reintro emails', sendCampaignEmails);
       await step('lead follow-ups', sendLeadFollowUps);
+      await step('grad keyword replies', sendGradKeywordReplies);
     }
     await step('reorder nudges', sendReorderNudges);
     await step('partner code uses', recordQuotePromos);
@@ -39814,7 +39894,11 @@ async function makeAutoTasks(roster, now = new Date()) {
   ]);
   const had = new Set(made0.map((r) => r.auto_ref));
   const finished = new Set(kitsDone.map((r) => r.auto_ref));
-  for (const e of MKT_CAL.dueNow(now).sort((a, b) => a.ads - b.ads)) {
+  /* A season with hand-written steps goes first (Grad Era 2027: its first
+     step is a kickoff shared with the sales helper's project), then the
+     soonest ads date. */
+  const written = (e) => (Object.hasOwn(PROJECTS.SEASON_PRESETS, `${e.id}:${e.year}`) ? 0 : 1);
+  for (const e of MKT_CAL.dueNow(now).sort((a, b) => written(a) - written(b) || a.ads - b.ads)) {
     const ref = `mcal:${e.id}:${e.year}`;
     if (had.has(ref) || (finished.has(ref) && !PROJECTS.SEASON_PRESETS[`${e.id}:${e.year}`])) continue;
     const p = PROJECTS.seasonProject(e, { now, today: shopToday(now), longDate: MKT_CAL.longDate });
@@ -39993,7 +40077,10 @@ app.post('/admin/projects', requireAdmin, async (req, res) => {
     } else if (season) {
       const e = projectSeasonOptions().find((x) => `${x.id}:${x.year}` === season);
       if (!e) return back(res, backTo, 'err', 'That season is not open any more. Pick another.');
-      p = PROJECTS.seasonProject(e, { today: shopToday(), longDate: MKT_CAL.longDate });
+      /* A helper off the design track gets the season's sales project where
+         one is written (Grad Era 2027); otherwise the same steps as before. */
+      const lane = require('./tools/lib/tracks').audiencesFor(helper.training_track).includes('design') ? 'design' : 'sales';
+      p = PROJECTS.seasonProject(e, { today: shopToday(), longDate: MKT_CAL.longDate, lane });
       if (!p) return back(res, backTo, 'err', 'That season\'s last day to order has passed.');
     }
     const title = text(b.title, PROJECTS.TITLE_MAX).replace(/\s+/g, ' ') || p.title;

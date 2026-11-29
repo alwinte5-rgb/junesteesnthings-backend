@@ -418,8 +418,9 @@ test('uploads go to Cloudinary as raw files for design files, with the 10 MB lim
 /* ── A customer's text, forwarded to the owner's phone (2026-10-06) ─────────── */
 
 async function inboundText({ from = '+13125550199', body = 'Can I add 2 XL?', owner = '+17738491854', quote = 'AB12CD', name = 'Kim Lee',
-                             forwards = [], twilioFails = null, media = {} } = {}) {
+                             forwards = [], twilioFails = null, media = {}, hours = true, gradReply = '1 sent', hadGrad = false } = {}) {
   const ownerTexts = [];
+  const grad = [];
   const emails = [];
   const sent = [];
   const sql = [];
@@ -436,6 +437,7 @@ async function inboundText({ from = '+13125550199', body = 'Can I add 2 XL?', ow
       sql.push([q, args]);
       if (/SELECT name FROM quotes/.test(q)) return { rows: [{ name }] };
       if (/FROM owner_text_forwards/.test(q)) return { rows: forwards };
+      if (/template = 'grad-keyword'/.test(q)) return { rows: hadGrad ? [{ '?column?': 1 }] : [] };
       if (/INSERT INTO sms_messages[\s\S]*RETURNING id/.test(q)) return { rows: [{ id: 1, quote_code: quote }] };
       return { rows: [] };
     } },
@@ -452,6 +454,9 @@ async function inboundText({ from = '+13125550199', body = 'Can I add 2 XL?', ow
     smsPlain: require('../tools/lib/sms-templates').plain,
     PUBLIC_BASE_URL: 'https://www.jtees.net', NOTIFY_EMAIL: 'shop@x', escEmail: (s) => String(s),
     reportError: async () => {}, recordSmsConsent: async () => {}, joinByText: async () => {},
+    /* "Text us GRAD" (Grad Era 2027). */
+    GRADKW: require('../tools/lib/grad-keyword'), inTextingHours: () => hours,
+    sendGradKeywordReplies: async (o) => { grad.push(o); return gradReply; },
     console: { error() {}, warn() {}, log() {} }, String, Number, encodeURIComponent,
   };
   sandbox.MESSAGE_MAX = 10000;
@@ -460,7 +465,7 @@ async function inboundText({ from = '+13125550199', body = 'Can I add 2 XL?', ow
   vm.runInContext(lift('relayOwnerReply') + '\n' + src.slice(start, src.indexOf('\n});', start) + 4), sandbox);
   const res = { type() { return this; }, send() {}, sendStatus() {} };
   await handler({ body: { From: from, Body: body, MessageSid: 'SM1', ...media }, get: () => 'sig' }, res);
-  return { ownerTexts, emails, sent, sql, ownerPics, callbacks };
+  return { ownerTexts, emails, sent, sql, ownerPics, callbacks, grad };
 }
 
 test('a customer\'s text comes to the owner\'s phone with who it is and a link to their job', async () => {
@@ -470,6 +475,22 @@ test('a customer\'s text comes to the owner\'s phone with who it is and a link t
   assert.strictEqual(emails.length, 1, 'the email still goes too');
   const lead = await inboundText({ quote: null });
   assert.match(lead.ownerTexts[0], /\(new enquiry L7\).*\/admin\/leads#lead-7/);
+});
+
+test('texting GRAD gets the grad questions at once in texting hours, and the owner is told they went', async () => {
+  const r = await inboundText({ body: 'Grad 2027!', quote: null });
+  assert.strictEqual(JSON.stringify(r.grad), '[{"phone":"+13125550199","leadId":7}]', 'sent for this phone, noted on the lead its text made');
+  assert.match(r.ownerTexts[0], /: "Grad 2027!" We texted them the grad questions\. Reply here to answer them\./);
+  assert.strictEqual(r.emails.length, 1, 'the email still goes');
+  const night = await inboundText({ body: 'GRAD', hours: false });
+  assert.strictEqual(night.grad.length, 0, 'out of hours the sweep sends it from 9am');
+  assert.match(night.ownerTexts[0], /: "GRAD" The grad questions go to them after 9am unless you text them first\. Reply here/);
+  const had = await inboundText({ body: 'GRAD', hours: false, hadGrad: true });
+  assert.doesNotMatch(had.ownerTexts[0], /grad questions/, 'already had them this season: nothing is promised');
+  const none = await inboundText({ body: 'GRAD', gradReply: '' });
+  assert.doesNotMatch(none.ownerTexts[0], /grad questions/, 'not claimed when nothing went (STOP, already sent, the shop answered)');
+  const words = await inboundText({ body: 'grad shirts for 12 people?' });
+  assert.strictEqual(words.grad.length, 0, 'a sentence is an enquiry a person answers');
 });
 
 test('the owner\'s own phone texting the shop is not forwarded back to it', async () => {

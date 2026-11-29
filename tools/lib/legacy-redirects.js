@@ -28,7 +28,10 @@ const PRODUCT_RULES = [
   [/business-?cards?|\bcards?\b|flyer|postcard/, '/services/graphic-design.html'],
   [/banner|yard-?sign|\bsigns?\b/, '/services/banners-signs.html'],
   [/big-?head|cut-?out/, '/services/big-head-cutouts.html'],
-  [/graduat|\bgrad\b|class-of|senior/, collection('graduation')],
+  /* The graduation and prom page (owner, 2026-11-28): it links on to the
+     designer's graduation collection, and old grad links rank it, not the
+     designer. */
+  [/graduat|\bgrad\b|class-of|senior|\bprom\b/, '/occasions/graduation-prom-chicago.html'],
   [/reunion/, collection('family-reunion')],
   [/memorial|\brip\b|in-loving|forever-in/, collection('memorial')],
   [/birthday|bday/, collection('birthday')],
