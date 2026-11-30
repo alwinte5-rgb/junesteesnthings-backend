@@ -26824,8 +26824,9 @@ async function jobArtCard(q, query) {
       <button type="submit" name="move" value="submit"${files.length ? '' : ' disabled title="Upload the final files first"'}>Submit final art to the owner</button>`);
   }
   if (owner && ART.canMove('approve', st) && !files.some((f) => ART_FIX.isSvgFile(f, cloud, ART))) {
+    /* Only a choice: most art has no word to fix, and stitch files never do. */
     actions += `<p class="muted" style="margin:10px 0 0">To fix a word yourself, the files need the Affinity SVG with <b>Text as curves</b> off.
-      Send it back and ask for it.</p>`;
+      Only if a word is wrong: send it back and ask for the SVG.</p>`;
   }
   if (owner && ART.canMove('approve', st)) {
     actions += form('decide', `${noteBox('Note to the designer (needed when sending back)')}

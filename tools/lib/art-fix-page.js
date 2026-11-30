@@ -31,10 +31,13 @@
   const el = (k) => box.querySelector('[data-af="' + k + '"]');
   const ui = {
     status: el('status'), fonts: el('fonts'), grid: el('grid'), after: el('after'), orig: el('orig'), before: el('before'),
-    lines: el('lines'), form: el('form'), replace: el('replace'), size: el('size'), fontok: el('fontok'),
+    lines: el('lines'), form: el('form'), replace: el('replace'), size: el('size'), others: el('others'), fontok: el('fontok'),
     fontokbox: el('fontokbox'), save: el('save'), saveonly: el('saveonly'), saving: el('saving'),
   };
-  const st = { live: null, win: null, lines: [], skipped: [], missing: [], approx: [], vb: null, origAttrs: {}, size: null, dpi: null, busy: false };
+  /* measured: every piece of each <text> that was measured, offered or not,
+     so a retype can pin all of them where they were drawn. */
+  const st = { live: null, win: null, lines: [], skipped: [], missing: [], approx: [], vb: null, origAttrs: {}, size: null, dpi: null, busy: false,
+    measured: new Map() };
 
   function say(msg, bad) {
     ui.status.textContent = msg;
@@ -166,7 +169,8 @@
   function families(css) {
     const out = [];
     for (const part of String(css || '').match(/("[^"]*"|'[^']*'|[^,]+)/g) || []) {
-      const s = part.trim().replace(/^["']|["']$/g, '').trim();
+      /* Only a matching pair of quotes goes: "Wizards'" is a real name. */
+      const s = part.trim().replace(/^(["'])([^]*)\1$/, '$2').trim();
       if (s && GENERIC.indexOf(s.toLowerCase()) < 0 && out.indexOf(s) < 0) out.push(s);
     }
     return out;
@@ -276,8 +280,13 @@
       if (!ok) { if (/\S/.test(t.textContent)) st.skipped.push(textOf([{ node: t }])); continue; }
       let cur = null;
       const first = st.lines.length;
+      const measured = [];
+      st.measured.set(t, measured);
+      /* Every line or styled part with words, long ones left as they are too. */
+      let pieces = 0;
       const done = () => {
         if (!cur || !/\S/.test(textOf(cur.nodes))) return;
+        pieces++;
         cur.text = textOf(cur.nodes);
         /* Longer than a box takes: offered as it is, never cut short. */
         if (cur.text.length > TEXT_MAX) st.skipped.push(cur.text.slice(0, 60) + '…');
@@ -288,6 +297,7 @@
         if (!count) { if (cur) cur.pending.push(p); continue; }
         const a = p.node.getStartPositionOfChar(0), b = p.node.getEndPositionOfChar(count - 1);
         p.x = a.x; p.y = a.y;
+        measured.push(p);
         const size = parseFloat(st.win.getComputedStyle(p.node).fontSize) || 10;
         const look = lookOf(p.node);
         const sameLine = cur && Math.abs(a.y - cur.y) <= Math.max(0.5, size * 0.1);
@@ -307,10 +317,14 @@
         }
       }
       done();
-      /* Letter-by-letter positions on the <text> itself cover all its lines.
-         Retyping one line would have to rewrite them and move the others,
-         so a <text> like that with more than one line is left as it is. */
-      if (hasLists(t) && st.lines.length - first > 1) st.skipped.push(st.lines.splice(first).map((L) => L.text).join(' / '));
+      /* Letter-by-letter positions on the <text> itself cover all its lines
+         and parts. Retyping one would have to rewrite them and move the
+         others, so a <text> like that with more than one line or styled part
+         (a long one left as it is counts too) is left as it is. */
+      if (hasLists(t) && pieces > 1) {
+        const mine = st.lines.splice(first);
+        if (mine.length) st.skipped.push(mine.map((L) => L.text).join(' / '));
+      }
     }
     if (!st.lines.length) {
       throw new Error(st.skipped.length
@@ -346,13 +360,12 @@
   function looseText(t) {
     if (t.__jt) return;
     t.__jt = { edits: 0, attrs: null, saved: [] };
-    for (const L of st.lines) {
-      if (L.t !== t || L.path) continue;
-      for (const p of L.nodes) {
-        if (p.gap || p.x == null) continue;
-        if (!p.node.hasAttribute('x')) pin(p.node, 'x', p.x, t.__jt.saved);
-        if (!p.node.hasAttribute('y')) pin(p.node, 'y', p.y, t.__jt.saved);
-      }
+    /* Every measured piece, also those of a long line that is not offered:
+       it flows on from the line before it just the same. */
+    for (const p of st.measured.get(t) || []) {
+      if (p.gap || p.x == null) continue;
+      if (!p.node.hasAttribute('x')) pin(p.node, 'x', p.x, t.__jt.saved);
+      if (!p.node.hasAttribute('y')) pin(p.node, 'y', p.y, t.__jt.saved);
     }
     if (!hasLists(t)) return;
     t.__jt.attrs = {};
@@ -521,17 +534,38 @@
     ui.orig.onerror = () => { ui.orig.onerror = null; ui.orig.src = st.before; };
     ui.orig.src = pic ? pic.url : st.before;
   }
+  /* The file chosen to be replaced; null for "Nothing" and for no choice yet. */
   function picture() {
+    if (ui.replace.value === '') return null;
     const i = Number(ui.replace.value);
     return cfg.pictures.filter((p) => p.i === i)[0] || null;
   }
+  /* The job's other final files stay as they are; if one of them still has
+     the old words, that is what would be approved beside hers. */
+  function showOthers() {
+    const i = ui.replace.value === '' ? null : Number(ui.replace.value);
+    const stay = (cfg.files || []).filter((f) => f.i !== i).map((f) => f.name);
+    ui.others.style.display = stay.length ? '' : 'none';
+    ui.others.textContent = stay.length ? 'Staying on the job as they are: ' + stay.join(', ')
+      + '. If any of them has the words you fixed, choose it above, or send the art back instead.' : '';
+  }
 
   /* The print file's size: the picture it replaces, when that has the same
-     shape (Affinity's own export of the same page), else the SVG's own page. */
+     shape (Affinity's own export of the same page); else the SVG's page made
+     as long as that picture, or at least cfg.minLong pixels, so a page
+     written in small numbers never becomes a small print file. */
   function sizeUp() {
     showOriginal();
+    showOthers();
     const vw = st.vb[2], vh = st.vb[3];
+    if (ui.replace.value === '') {
+      st.size = null;
+      ui.size.textContent = 'Choose which file your print file replaces.';
+      canSave();
+      return;
+    }
     const pic = picture();
+    let opened = false;   // his picture was opened, so its missing dpi is known, not a failed read
     /* dpi: the replaced picture's own print resolution, when it says one,
        so the fixed file prints at the same size; scaled with the pixels. */
     const fit = (w, h, why, dpi) => {
@@ -542,21 +576,35 @@
       const inches = st.dpi ? ', ' + (st.size.w / st.dpi).toFixed(2) + ' x ' + (st.size.h / st.dpi).toFixed(2) + ' in at ' + Math.round(st.dpi) + ' dpi' : '';
       ui.size.textContent = 'Your print file: ' + st.size.w + ' x ' + st.size.h + ' pixels' + inches + (why ? ' (' + why + ')' : '')
         + (s < 1 ? '. Made smaller to fit, as the page is very large' : '') + '.'
-        + (pic && dpi == null && why && why.indexOf('the same as') === 0 ? ' ' + pic.name + ' carries no print size (dpi), so this file will not either.' : '');
+        + (pic && dpi == null && opened ? ' ' + pic.name + ' carries no print size (dpi), so this file will not either.' : '');
       canSave();
     };
-    if (!pic) return fit(vw, vh, 'the size of the SVG page');
+    /* The SVG page at `long` pixels on its long side (never smaller than it
+       is); `dpi` is the resolution at `long`, scaled to the side it gets. */
+    const page = (long, why, dpi) => {
+      const k = Math.max(1, long / Math.max(vw, vh)), got = Math.max(vw, vh) * k;
+      fit(vw * k, vh * k, why, dpi ? dpi * got / long : null);
+    };
+    const minLong = cfg.minLong > 0 ? cfg.minLong : 3600;
+    const big = 'the SVG page, made ' + minLong + ' pixels on its long side to print sharp';
+    if (!pic) return page(minLong, big);
+    if (!pic.picture) return page(minLong, pic.name + ' cannot be measured here, so ' + big);
     st.size = null;
     canSave();
     ui.size.textContent = 'Working out the size…';
     const img = new Image();
     img.onload = () => {
       if (picture() !== pic) return;
-      const same = Math.abs(img.naturalWidth / img.naturalHeight - vw / vh) / (vw / vh) < 0.01;
-      if (same) fit(img.naturalWidth, img.naturalHeight, 'the same as ' + pic.name, pic.dpi > 0 ? pic.dpi : null);
-      else fit(vw, vh, pic.name + ' is a different shape, so the size of the SVG page');
+      opened = true;
+      const nw = img.naturalWidth, nh = img.naturalHeight;
+      const same = Math.abs(nw / nh - vw / vh) / (vw / vh) < 0.01;
+      if (same) return fit(nw, nh, 'the same as ' + pic.name, pic.dpi > 0 ? pic.dpi : null);
+      /* Another shape (a bleed, a crop): the page as long as his picture, at
+         his dpi, so it prints the same length; never under minLong. */
+      const long = Math.max(nw, nh), to = Math.max(long, minLong);
+      page(to, pic.name + ' is a different shape, so the SVG page, as long as ' + pic.name, pic.dpi > 0 ? pic.dpi * to / long : null);
     };
-    img.onerror = () => { if (picture() === pic) fit(vw, vh, 'the size of the SVG page'); };
+    img.onerror = () => { if (picture() === pic) page(minLong, pic.name + ' could not be opened, so ' + big); };
     img.src = pic.url;
   }
 

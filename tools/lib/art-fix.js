@@ -37,6 +37,16 @@ const FONT_NAMES_MAX = 4;
 const GENERIC = ['serif', 'sans-serif', 'cursive', 'fantasy', 'monospace', 'system-ui', 'ui-serif', 'ui-sans-serif',
   'ui-monospace', 'ui-rounded', 'emoji', 'math', 'fangsong', 'inherit', 'initial', 'unset', 'default'];
 const PICTURE_EXTS = ['png', 'jpg', 'jpeg'];
+/* A print file her PNG can stand in for: a picture, or a print-ready PDF,
+   TIFF, PSD, AI or EPS of the same art (left on the job, it would be approved
+   with the old words). Never an SVG (another design's live text), stitches
+   (DST, PES, EMB, EXP) or a ZIP. */
+const PRINT_EXTS = PICTURE_EXTS.concat(['pdf', 'tif', 'tiff', 'psd', 'ai', 'eps']);
+/* A print file drawn at the SVG's own page size is as small as the page's
+   numbers: Affinity can write a 12-inch page as 864. With no picture of the
+   same page to copy, it is drawn at least this long on its long side (12
+   inches at 300 dpi). */
+const MIN_PRINT_LONG = 3600;
 
 const extOf = (s) => (/\.([A-Za-z0-9]{2,5})$/.exec(String(s || '')) || [, ''])[1].toLowerCase();
 
@@ -52,6 +62,9 @@ function isSvgFile(f, cloud, ART) {
 function isPictureFile(f, cloud, ART) {
   return !!f && ART.artUrlOk(f.url, cloud) && PICTURE_EXTS.includes(extOf(f.url));
 }
+function isPrintFile(f, cloud, ART) {
+  return !!f && ART.artUrlOk(f.url, cloud) && PRINT_EXTS.includes(extOf(f.url));
+}
 
 /** A file's name without its extension, for matching front.svg to front.png. */
 function stemOf(f) {
@@ -59,15 +72,18 @@ function stemOf(f) {
   return n.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/\s*\((fixed|edited)\)$/i, '').trim();
 }
 
-/** Which picture the fixed SVG's print file replaces: the one with the same
- *  name, else the only picture, else none (-1: it is added beside them). */
+/** Which print file the fixed SVG's print file replaces: the one with the
+ *  same name, else the only one; -1 when there is none (it is added beside
+ *  the others); null when there are several and none has the name, so she
+ *  must choose (a guess could leave the old words approved on the job). */
 function pairFor(files, n, cloud, ART) {
   const list = Array.isArray(files) ? files : [];
-  const pics = list.map((f, i) => (isPictureFile(f, cloud, ART) ? i : -1)).filter((i) => i >= 0);
+  const prints = list.map((f, i) => (isPrintFile(f, cloud, ART) ? i : -1)).filter((i) => i >= 0);
   const stem = stemOf(list[n]);
-  const same = pics.filter((i) => stem && stemOf(list[i]) === stem);
+  const same = prints.filter((i) => stem && stemOf(list[i]) === stem);
   if (same.length === 1) return same[0];
-  return pics.length === 1 ? pics[0] : -1;
+  if (prints.length === 1) return prints[0];
+  return prints.length ? null : -1;
 }
 
 /** "front (fixed).png" from the file it replaces. */
@@ -136,7 +152,10 @@ function applyFix(files, { n, replace, svg, png }) {
    database ignores trailing spaces when it compares names. */
 const FONT_NAME_RE = /^(?!\s)[^\p{Cc}|<>"\\]{1,100}(?<!\s)$/u;
 const flat = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-const stripFace = (s) => s.replace(/[-_ ]?(Regular|Roman|Book|Normal|MT|PS|Std|Pro)$/i, '').trim();
+/* MT and PS are only how PostScript names a face ('ArialMT' is Arial). Pro
+   and Std stay: 'Bebas Neue Pro' is its own font, and matching the upload
+   'Bebas Neue' would redraw every word in another font with no warning. */
+const stripFace = (s) => s.replace(/[-_ ]?(Regular|Roman|Book|Normal|MT|PS)$/i, '').trim();
 /* For Google only the regular-face words go: 'Bebas Neue Pro' is not the
    free 'Bebas Neue', and asking for the wrong one would draw it with no
    warning. (The designer's own uploads may still match without them.) */
@@ -151,7 +170,8 @@ function fontQuery(q) {
   if (!raw || raw.length > 420) return null;
   const names = [];
   for (const part of raw.split('|')) {
-    const s = part.trim().replace(/^['"]|['"]$/g, '').trim();
+    /* Only a matching pair of quotes goes: "Wizards'" is a real name. */
+    const s = part.trim().replace(/^(['"])([^]*)\1$/, '$2').trim();
     if (!s || GENERIC.includes(s.toLowerCase())) continue;
     if (!FONT_NAME_RE.test(s)) return null;
     if (!names.includes(s)) names.push(s);
@@ -345,6 +365,9 @@ function registerArtFix(app, d) {
     return customLoading;
   }
   function remember(key, v) {
+    /* Deleted first, so a refreshed font moves to the newest end and is not
+       the first one the size limit throws out. */
+    fontCache.delete(key);
     fontCache.set(key, { ...v, at: now() });
     let total = 0;
     for (const e of fontCache.values()) total += e.buf ? e.buf.length : 0;
@@ -360,13 +383,20 @@ function registerArtFix(app, d) {
    *  as "missing"). */
   async function resolveFont(fq) {
     const key = `${fq.names.join('|')}|${fq.weight}|${fq.italic}`;
-    const hit = fontCache.get(key);
-    if (hit && now() - hit.at < (hit.missing || hit.approx ? MISS_TTL : FONT_TTL)) return hit;
     const regular = fq.weight === 400 && !fq.italic;
     /* The upload is that exact face: the text is regular, or the upload is
        named after the face ('Montserrat Bold' for 'Montserrat-Bold'). */
     const exactFace = (o) => !!o && (regular
       || (flat(fq.names[0]) === flat(o) && flat(stripWeight(stripFace(fq.names[0]))) !== flat(fq.names[0])));
+    const hit = fontCache.get(key);
+    if (hit && now() - hit.at < (hit.missing || hit.approx ? MISS_TTL : FONT_TTL)) {
+      /* A Google font stands only while the designer has no upload of that
+         face: one she adds on the Fonts page is used from the next open, as
+         for a missing font (Google may have another font of that name). */
+      if (!hit.google) return hit;
+      const fresh = await customNames(true);
+      if (!fresh || !exactFace(customMatch(fq.names, fresh))) return hit;
+    }
     let list = await customNames(false);
     let own = list ? customMatch(fq.names, list) : null;
     if (list && !exactFace(own)) {
@@ -408,7 +438,7 @@ function registerArtFix(app, d) {
       const buf = await readCapped(f, FONT_MAX);
       const mime = fontMime(buf);
       if (!mime) continue;
-      const v = { buf, mime, from: fam };
+      const v = { buf, mime, from: fam, google: true };
       remember(key, v);
       return v;
     }
@@ -442,9 +472,10 @@ function registerArtFix(app, d) {
       const f = await resolveFont(fq);
       if (f.missing) return res.status(404).json({ missing: true });
       res.set('Content-Type', f.mime);
-      /* A stand-in is never kept by the browser: once the real face is on
-         the Fonts page, the next open must ask again. */
-      res.set('Cache-Control', f.approx ? 'private, no-store' : 'private, max-age=3600');
+      /* Only the designer's own exact face is kept by the browser. A stand-in
+         or a Google font is asked for again on the next open, so a face added
+         on the Fonts page since is the one used (the server keeps the file). */
+      res.set('Cache-Control', f.approx || f.google ? 'private, no-store' : 'private, max-age=3600');
       res.set('X-Content-Type-Options', 'nosniff');
       res.set('X-Font-From', encodeURIComponent(f.from));
       if (f.approx) res.set('X-Font-Approx', '1');
@@ -487,22 +518,29 @@ function registerArtFix(app, d) {
       const t = await target(code, n);
       if (t.err) return res.redirect(back(code, false, t.err));
       const cloud = cloudName();
-      const pics = t.files.map((f, i) => ({ f, i })).filter(({ f }) => isPictureFile(f, cloud, ART));
+      /* Every print file hers can replace: pictures, and PDF, TIFF, PSD, AI or
+         EPS exports of the same art, which would otherwise stay approved with
+         the old words. */
+      const pics = t.files.map((f, i) => ({ f, i })).filter(({ f }) => isPrintFile(f, cloud, ART));
       const pair = pairFor(t.files, n, cloud, ART);
       const full = t.files.length >= ART.MAX_FILES;
       /* Each picture's print resolution, read from its first bytes, so her
          file can carry the same; unknown (null) when it cannot be read. */
-      const dpis = await Promise.all(pics.map(({ f }, k) => (k >= 12 ? null
+      const dpis = await Promise.all(pics.map(({ f }, k) => (k >= 12 || !isPictureFile(f, cloud, ART) ? null
         : fetchOut(f.url, { headers: { Range: 'bytes=0-65535' }, timeoutMs: 4000 })
           .then((r) => (r.ok ? readHead(r, 65536) : null)).then(dpiOf).catch(() => null))));
       const cfg = {
         code, n, svgWas: t.file.url, svgName: t.file.name || 'art.svg',
         source: `/admin/quote/${code}/art/fix/${n}/source`, font: '/admin/art-fix/font',
-        signature: '/admin/api/art-signature', maxBytes: uploadMax,
-        pictures: pics.map(({ f, i }, k) => ({ i, url: f.url, name: f.name || `file ${i + 1}`, dpi: dpis[k] })),
+        signature: '/admin/api/art-signature', maxBytes: uploadMax, minLong: MIN_PRINT_LONG,
+        /* picture: the browser can open it to read its size. */
+        pictures: pics.map(({ f, i }, k) => ({ i, url: f.url, name: f.name || `file ${i + 1}`, dpi: dpis[k], picture: isPictureFile(f, cloud, ART) })),
+        /* The job's other final files, so the page can say which stay as they are. */
+        files: t.files.map((f, i) => ({ i, name: (f && f.name) || `File ${i + 1}` })).filter((x) => x.i !== n),
       };
       const json = JSON.stringify(cfg).replace(/</g, '\\u003c').replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
-      const opts = pics.map(({ f, i }) => `<option value="${i}"${i === pair ? ' selected' : ''}>${esc(f.name || `File ${i + 1}`)}</option>`).join('');
+      const opts = (pair === null ? '<option value="" selected disabled>Choose which file…</option>' : '')
+        + pics.map(({ f, i }) => `<option value="${i}"${i === pair ? ' selected' : ''}>${esc(f.name || `File ${i + 1}`)}</option>`).join('');
       const body = `${pageHeader('Fix the words', `Job ${esc(code)} &middot; ${esc(t.file.name || 'SVG')}`,
         `<a class="btn btn-ghost" href="${esc(jobPath(code))}#art">Back to the job</a>`)}
 <div class="card" id="artfix">
@@ -533,6 +571,7 @@ function registerArtFix(app, d) {
       <select data-af="replace">${opts}<option value="-1"${pair < 0 ? ' selected' : ''}${full ? ' disabled' : ''}>${
         full ? `Nothing (not possible: the job has ${ART.MAX_FILES} files, the most it can hold)` : 'Nothing (add it as a new file)'}</option></select></label>
     <div class="muted" data-af="size" style="margin-bottom:8px"></div>
+    <div class="muted" data-af="others" style="margin-bottom:8px;display:none"></div>
     <label data-af="fontok" class="af-check" style="display:none;margin:0 0 10px"><input type="checkbox" data-af="fontokbox">
       The words in the preview are in the right font</label>
     <button type="button" class="btn" data-af="save" disabled>Save and approve</button>
@@ -583,11 +622,11 @@ function registerArtFix(app, d) {
     const files = a && Array.isArray(a.files) ? a.files : [];
     if (!a) return 'This job is cancelled or has no final art now, so nothing was saved.';
     if (a.status !== 'submitted' || !isSvgFile(files[n], cloud, ART) || files[n].url !== svgWas
-        || (replace >= 0 && !(isPictureFile(files[replace], cloud, ART) && files[replace].url === replaceWas))) {
+        || (replace >= 0 && !(isPrintFile(files[replace], cloud, ART) && files[replace].url === replaceWas))) {
       return 'The final art changed while you were fixing it, so nothing was saved. Open it again.';
     }
     if (replace < 0 && files.length >= ART.MAX_FILES) {
-      return `The job already has ${ART.MAX_FILES} final files, the most it can hold, so nothing was saved. Choose a picture for your print file to replace.`;
+      return `The job already has ${ART.MAX_FILES} final files, the most it can hold, so nothing was saved. Choose a file for your print file to replace.`;
     }
     return null;
   }
@@ -684,6 +723,6 @@ function registerArtFix(app, d) {
 }
 
 module.exports = {
-  registerArtFix, parseIndex, isSvgFile, isPictureFile, stemOf, pairFor, fixedName, cleanChanges, whyNoChanges, changeNote, applyFix,
+  registerArtFix, parseIndex, isSvgFile, isPictureFile, isPrintFile, stemOf, pairFor, fixedName, cleanChanges, whyNoChanges, changeNote, applyFix,
   fontQuery, customMatch, googleFamilies, googleCssUrl, fontUrlFromCss, fontMime, extOf, dpiOf, readHead,
 };
