@@ -112,10 +112,12 @@ test('a Delete only hides; rows are erased only by the purge; Archive is a list,
   assert.match(src, /MAILPURGE\.purgeDeleted\(\{\s*db: pool, days: MB\.PURGE_AFTER_DAYS,/);
   /* Files first, rows after, so a file that fails is tried again; "still
      used" compares Cloudinary files, not address text (reviews, 2026-11-29). */
-  assert.ok(purge.indexOf('await destroy(src)') < purge.indexOf('DELETE FROM mail_messages'), 'files go before the rows');
+  assert.ok(purge.indexOf('await destroy(it.src)') < purge.indexOf('DELETE FROM mail_messages'), 'files go before the rows');
   assert.match(purge, /const erase = ids\.filter\(\(id\) => !failed\.has\(id\) \|\| giveUp\.has\(id\)\);/);
-  assert.match(purge, /return !!o && o\.publicId === src\.publicId && o\.resourceType === src\.resourceType;/);
-  assert.match(purge, /const like = `%\/\$\{stem\.replace\(\/\[\\\\%_\]\/g, '\\\\\$&'\)\}\.%`;/, 'LIKE wildcards in the name are escaped');
+  assert.match(purge, /if \(used\.has\(`\$\{it\.src\.resourceType\}\|\$\{it\.src\.publicId\}`\)\) continue;/, 'compared as Cloudinary files');
+  assert.match(purge, /stemOf\(x\)\.replace\(\/\[\\\\%_\]\/g, '\\\\\$&'\)/, 'LIKE wildcards in the name are escaped');
+  assert.match(purge, /file_url LIKE ANY\(\$1::text\[\]\)/, 'one lookup for the batch, not one per file');
+  assert.match(purge, /AND NOT \(id = ANY\(\$1::int\[\]\)\)\s+ORDER BY id LIMIT \$\{BATCH\}/, 'each round takes ones not tried yet, so failures never hold the rest back');
   assert.strictEqual(MB.PURGE_AFTER_DAYS, 45, 'owner, 2026-11-29: "they delete permanently after 45 days"');
 });
 
@@ -350,7 +352,8 @@ test('bulk route: signed-in helpers too, only their own conversations; Delete an
   assert.match(updates[1], /SET deleted_at = NULL\s+WHERE t\.id = ANY\(\$2::int\[\]\) AND \$1 = 'owner' AND t\.deleted_at IS NOT NULL\s+AND t\.deleted_at >= NOW\(\) - interval '\$\{Number\(MB\.PURGE_AFTER_DAYS\)\} days'/,
     'no Restore once the purge may be removing its files');
   assert.match(bulk, /if \(action === 'delete' \|\| action === 'restore'\) \{[\s\S]*?ORDER BY t\.id FOR UPDATE/, 'locked in id order, as everything else locks them');
-  assert.match(bulk, /DELETE FROM notifications WHERE kind = 'mail' AND recipient <> 'owner' AND ref LIKE ANY\(\$1::text\[\]\)/, 'off every helper\'s notifications');
+  assert.match(bulk, /DELETE FROM notifications WHERE kind = 'mail' AND ref LIKE ANY\(\$1::text\[\]\)/, 'off everyone\'s notifications; the sweep makes them again after a Restore');
+  assert.match(bulk, /const tooLate = late \?/, 'Restore names the 45 days only when that is why');
   assert.match(bulk, /if \(n\) notifyNow\(\);/);
   assert.match(bulk, /String\(b\.from \|\| ''\) === 'thread' \? `\/admin\/mailbox\/\$\{Number\(changed\[0\]\.id\)\}`/, 'Restore from its page goes back to it');
   assert.match(updates[2], /WHERE t\.id = x\.id AND t\.status = 'open' AND \$\{MAIL_MINE_SQL\}/);
@@ -373,6 +376,7 @@ test('single Mark Done leaves open a conversation with a message after the page 
   assert.match(status, /Not marked Done: a new message came in since you opened it/);
   assert.match(status, /if \(!doneNow && \(!now \|\| now\.deleted_at\)\) return back\(res, '\/admin\/mailbox', 'err'/, 'no success when nothing was saved');
   assert.match(status, /if \(!doneNow && now\.status !== 'done'\) return back\(/);
+  assert.match(status, /WHERE id = \$1 AND deleted_at IS NULL`, \[t\.id\]\);\s*if \(!reopened\) return back\(res, '\/admin\/mailbox', 'err'/, 'Reopen never touches a deleted one');
   assert.match(route("app.get('/admin/mailbox/:id', requireAdmin"), /<input type="hidden" name="last" value="\$\{lastShown\}">/);
 });
 
@@ -517,8 +521,12 @@ test('starting one: the project is checked; a step\'s project is the default, an
   const create = route("app.post('/admin/mailbox', requireAdmin");
   assert.match(create, /const proj = stepProject && Number\(stepProject\.id\) === projectAsked \? stepProject : await mailProjectFor\(projectAsked, actor\);\s*if \(!proj\) return await again\(/,
     'any project but the step\'s own must be one the person can see');
-  assert.match(create, /SELECT project_id FROM staff_tasks WHERE id = \$1 AND/);
-  assert.ok(create.indexOf('stepProject = await mailStepProject(') < create.indexOf('if (projectAsked)'), 'the step is checked first');
+  assert.match(create, /SELECT project_id, assigned_to FROM staff_tasks WHERE id = \$1 AND/);
+  assert.ok(create.indexOf('stepProject = await mailStepProjectFor(rows[0], actor)') < create.indexOf('if (projectAsked)'), 'the step is checked first');
+  const stepFor = fn('async function mailStepProjectFor(');
+  assert.match(stepFor, /const mine = actor\.kind !== 'staff' \|\| Number\(task\.assigned_to\) === Number\(actor\.id\);/);
+  assert.match(stepFor, /return mine \? mailStepProject\(task\.project_id\) : mailProjectFor\(task\.project_id, actor\);/,
+    'an unassigned step in a project hidden from this helper never shows its title');
   assert.match(create, /const projectSent = Object\.prototype\.hasOwnProperty\.call\(b, 'project_id'\);/);
   assert.match(create, /\} else if \(!projectSent && stepProject\) \{\s*projectId = stepProject\.id;/, 'the step\'s project only when the form did not say');
   assert.match(fn('async function mailStepProject('), /return p && !p\.archived_at \? p : null;/);

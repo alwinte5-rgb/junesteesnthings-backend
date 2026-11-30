@@ -25,22 +25,34 @@
    end-to-end test calls it against a real Postgres. */
 
 const BATCH = 100;
+/* Batches a run may take, so conversations whose files keep failing never
+   hold back the ones after them (code review, 2026-11-29): each round takes
+   the next due ones not tried yet this run. */
+const ROUNDS = 10;
 const GIVE_UP_DAYS = 7;
 
-/** Is the file `src` used by any message outside the conversations being
- *  erased? Candidates are found by the file's own name, then compared as
- *  Cloudinary files. */
-async function stillUsed(db, src, erasing, fileSource) {
-  const stem = String(src.publicId).split('/').pop().replace(/\.[A-Za-z0-9]+$/, '');
-  const like = `%/${stem.replace(/[\\%_]/g, '\\$&')}.%`;
+/** The name a Cloudinary file is found by in a message's address: its public
+ *  id's last part, without an extension. */
+function stemOf(src) {
+  return String(src.publicId).split('/').pop().replace(/\.[A-Za-z0-9]+$/, '');
+}
+
+/** Of these files, the ones a message outside the conversations being erased
+ *  still uses, as 'type|publicId' keys. One query for the whole batch:
+ *  candidates by the file's own name, then compared as Cloudinary files. */
+async function filesStillUsed(db, srcs, erasing, fileSource) {
+  const used = new Set();
+  if (!srcs.length) return used;
+  const likes = [...new Set(srcs.map((x) => `%/${stemOf(x).replace(/[\\%_]/g, '\\$&')}.%`))];
   const { rows } = await db.query(
-    `SELECT file_url FROM mail_messages WHERE file_url LIKE $1 AND NOT (thread_id = ANY($2::int[]))
-     UNION ALL SELECT file_url FROM team_messages WHERE file_url LIKE $1
-     UNION ALL SELECT file_url FROM team_channel_messages WHERE file_url LIKE $1`, [like, erasing]);
-  return rows.some((r) => {
+    `SELECT file_url FROM mail_messages WHERE file_url LIKE ANY($1::text[]) AND NOT (thread_id = ANY($2::int[]))
+     UNION ALL SELECT file_url FROM team_messages WHERE file_url LIKE ANY($1::text[])
+     UNION ALL SELECT file_url FROM team_channel_messages WHERE file_url LIKE ANY($1::text[])`, [likes, erasing]);
+  for (const r of rows) {
     const o = fileSource(r.file_url);
-    return !!o && o.publicId === src.publicId && o.resourceType === src.resourceType;
-  });
+    if (o) used.add(`${o.resourceType}|${o.publicId}`);
+  }
+  return used;
 }
 
 /**
@@ -58,33 +70,54 @@ async function purgeDeleted({ db, days, fileSource, destroy, onFileError }) {
   const n = Number(days);
   if (!Number.isInteger(n) || n < 1) throw new Error('purgeDeleted: days must be a whole number of at least 1');
   const out = { threads: 0, messages: 0, files: 0, fileErrors: 0, waiting: 0, gaveUp: 0 };
-  /* Nothing can bring these back now: Restore refuses past `days`. */
-  const { rows: due } = await db.query(
-    `SELECT id, deleted_at < NOW() - interval '${n + GIVE_UP_DAYS} days' AS give_up FROM mail_threads
-      WHERE deleted_at IS NOT NULL AND deleted_at < NOW() - interval '${n} days' ORDER BY id LIMIT ${BATCH}`);
-  if (!due.length) return out;
-  const ids = due.map((r) => r.id);
+  const tried = [];
+  for (let round = 0; round < ROUNDS; round++) {
+    /* Nothing can bring these back now: Restore refuses past `days`. */
+    const { rows: due } = await db.query(
+      `SELECT id, deleted_at < NOW() - interval '${n + GIVE_UP_DAYS} days' AS give_up FROM mail_threads
+        WHERE deleted_at IS NOT NULL AND deleted_at < NOW() - interval '${n} days' AND NOT (id = ANY($1::int[]))
+        ORDER BY id LIMIT ${BATCH}`, [tried]);
+    if (!due.length) break;
+    const r = await purgeBatch({ db, n, due, fileSource, destroy, onFileError });
+    for (const k of Object.keys(out)) out[k] += r[k];
+    tried.push(...due.map((x) => x.id));
+  }
+  return out;
+}
 
+async function purgeBatch({ db, n, due, fileSource, destroy, onFileError }) {
+  const out = { threads: 0, messages: 0, files: 0, fileErrors: 0, waiting: 0, gaveUp: 0 };
+  const ids = due.map((r) => r.id);
   const failed = new Set();
   if (typeof destroy === 'function') {
     const { rows: files } = await db.query(
       'SELECT thread_id, file_url FROM mail_messages WHERE thread_id = ANY($1::int[]) AND file_url IS NOT NULL', [ids]);
-    const byUrl = new Map();
+    /* Each Cloudinary file once, with every conversation that has it. */
+    const bySrc = new Map();
     for (const f of files) {
-      if (!byUrl.has(f.file_url)) byUrl.set(f.file_url, new Set());
-      byUrl.get(f.file_url).add(f.thread_id);
-    }
-    for (const [url, threads] of byUrl) {
-      const src = fileSource(url);
+      const src = fileSource(f.file_url);
       if (!src) continue;
+      const key = `${src.resourceType}|${src.publicId}`;
+      if (!bySrc.has(key)) bySrc.set(key, { src, url: f.file_url, threads: new Set() });
+      bySrc.get(key).threads.add(f.thread_id);
+    }
+    const items = [...bySrc.values()];
+    let used = null;
+    try { used = await filesStillUsed(db, items.map((x) => x.src), ids, fileSource); } catch (e) {
+      /* Could not tell: keep every file and every conversation with one. */
+      for (const it of items) { for (const t of it.threads) failed.add(t); }
+      out.fileErrors += items.length;
+      if (items.length && typeof onFileError === 'function') onFileError(e, items[0].url);
+    }
+    for (const it of used ? items : []) {
+      if (used.has(`${it.src.resourceType}|${it.src.publicId}`)) continue;
       try {
-        if (await stillUsed(db, src, ids, fileSource)) continue;
-        await destroy(src);
+        await destroy(it.src);
         out.files++;
       } catch (e) {
         out.fileErrors++;
-        for (const t of threads) failed.add(t);
-        if (typeof onFileError === 'function') onFileError(e, url);
+        for (const t of it.threads) failed.add(t);
+        if (typeof onFileError === 'function') onFileError(e, it.url);
       }
     }
   }
@@ -122,4 +155,4 @@ async function purgeDeleted({ db, days, fileSource, destroy, onFileError }) {
   return out;
 }
 
-module.exports = { purgeDeleted, BATCH, GIVE_UP_DAYS };
+module.exports = { purgeDeleted, BATCH, ROUNDS, GIVE_UP_DAYS };
