@@ -1816,6 +1816,8 @@ async function initStaffTables() {
       created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )`);
   await pool.query('CREATE INDEX IF NOT EXISTS mail_messages_thread_idx ON mail_messages (thread_id, id)');
+  /* mail_messages_body_trgm_idx is made after listening, not here
+     (ensureMailMentionIndex). */
   await pool.query(`
     CREATE TABLE IF NOT EXISTS mail_seen (
       message_id  BIGINT NOT NULL,
@@ -4347,7 +4349,9 @@ function logMutationOnFinish(req, res, actor) {
       : params.id ? { type: 'record', id: params.id } : {};
     const detail = { status: res.statusCode };
     const loc = res.get('Location');
-    if (loc) detail.location = String(loc).slice(0, 200);
+    /* An address into the Mailbox without the text that can name a
+       conversation (MB.logLocation). */
+    if (loc) detail.location = MB.logLocation(loc).slice(0, 200);
     for (const k of ['step', 'stage', 'channel', 'decision', 'outcome', 'kind']) {
       if (req.body && typeof req.body[k] === 'string') detail[k] = req.body[k].slice(0, 60);
     }
@@ -43034,7 +43038,28 @@ async function mailForOrder(code, actor) {
 /* The conversations with a message that mentions an order: $3 the word
    match (MB.orderMentionSql), $4 the plain-text pre-check that rules out
    most messages cheaply (MB.mentionLike), $5 MAIL_NOTE_SUBJECT_RE. One pass
-   over the messages, not one per conversation (code review, 2026-11-28). */
+   over the messages, not one per conversation (code review, 2026-11-28).
+   The ILIKE is what mail_messages_body_trgm_idx answers, so keep it: the
+   regular expression alone would read every message again. */
+
+/* The trigram index that answers MAIL_MENTION_IDS_SQL's ILIKE pre-check:
+   without it, finding the messages that mention an order reads every message
+   (owner OK'd the index, 2026-11-30). Made after listening and CONCURRENTLY
+   (code review, 2026-11-30): a plain CREATE INDEX blocks every new message
+   while it builds, and in initDB it held the deploy back from listening. A
+   build cut off part way (a deploy, a restart) leaves an invalid index that
+   IF NOT EXISTS would skip for ever, so that one is dropped and made again.
+   The search works without it, only slower, so a failure (no pg_trgm on the
+   database) is logged, never fatal. Returns what it did. */
+async function ensureMailMentionIndex() {
+  await pool.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');
+  const { rows: [ix] } = await pool.query(
+    `SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('mail_messages_body_trgm_idx')`);
+  if (ix && ix.indisvalid) return 'there';
+  if (ix) await pool.query('DROP INDEX CONCURRENTLY IF EXISTS mail_messages_body_trgm_idx');
+  await pool.query('CREATE INDEX CONCURRENTLY IF NOT EXISTS mail_messages_body_trgm_idx ON mail_messages USING gin (body gin_trgm_ops)');
+  return ix ? 'made again' : 'made';
+}
 const MAIL_MENTION_IDS_SQL = `SELECT m.thread_id FROM mail_messages m JOIN mail_threads n ON n.id = m.thread_id
    WHERE m.body ILIKE $4 AND m.body ~ $3
      AND NOT (${mailNoteThreadSql('$5')} AND NOT EXISTS (SELECT 1 FROM mail_messages e WHERE e.thread_id = m.thread_id AND e.id < m.id))`;
@@ -43797,7 +43822,8 @@ async function purgeDeletedMail() {
     reportError('mailbox-purge:gave-up', new Error(`${r.gaveUp} deleted conversation(s) erased after ${MAILPURGE.GIVE_UP_DAYS} days of failed file removals; their files may still be on Cloudinary`)).catch(() => {});
   }
   const parts = [r.threads ? `${r.threads} erased (${r.messages} messages, ${r.files} files)` : '',
-    r.waiting ? `${r.waiting} waiting on a file that did not go` : '', r.fileErrors ? `${r.fileErrors} files failed` : ''].filter(Boolean);
+    r.waiting ? `${r.waiting} waiting on a file that did not go` : '', r.fileErrors ? `${r.fileErrors} files failed` : '',
+    r.scrubbed ? `${r.scrubbed} activity line(s) lost a subject` : ''].filter(Boolean);
   return parts.join(', ');
 }
 
@@ -49392,6 +49418,9 @@ initDB()
     /* After listening, so it never holds up a deploy. */
     anchorUndatedPaidJobs().catch((e) => console.error('working dates from deposits:', e.message));
     archiveSettledHelpers().catch((e) => console.error('archiving settled helpers:', e.message));
+    ensureMailMentionIndex()
+      .then((did) => { if (did !== 'there') console.log(`mailbox mention index ${did}`); })
+      .catch((e) => console.error('mailbox mention index not made (order mentions read every message):', e.message));
   }))
   .catch(err => {
     console.error('DB init failed, exiting:', err.message);

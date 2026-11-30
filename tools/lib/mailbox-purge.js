@@ -8,8 +8,9 @@
    after that). Then this removes the conversation with everything that hangs
    off it: its messages, who was in it, who saw what, its bell notices and
    chat read marks. Its files go from Cloudinary too, unless another message
-   still uses the same file. The activity log keeps its lines: it is the
-   record of who did what, not the conversation.
+   still uses the same file. The activity log keeps its lines, as the record
+   of who did what, but not what the conversation was called (owner,
+   2026-11-30): its subject is taken out of them.
 
    Files first, rows after (code review, 2026-11-29): a file that fails to
    go keeps its conversation for the next run, so it is tried again every
@@ -23,6 +24,8 @@
    message holding the same file under another spelling must keep it
    (security review, 2026-11-29). Run from the hourly sweep in server.js; the
    end-to-end test calls it against a real Postgres. */
+
+const MB = require('./mailbox');
 
 const BATCH = 100;
 /* Batches a run may take, so conversations whose files keep failing never
@@ -64,7 +67,7 @@ async function filesStillUsed(db, srcs, erasing, fileSource) {
  * @param {function} [o.destroy]  ({ publicId, resourceType }) → Promise; no files
  *                              are removed when it is missing
  * @param {function} [o.onFileError]  (err, url) → void
- * @returns {Promise<{ threads, messages, files, fileErrors, waiting, gaveUp }>}
+ * @returns {Promise<{ threads, messages, files, fileErrors, waiting, gaveUp, scrubbed }>}
  */
 async function purgeDeleted({ db, days, fileSource, destroy, onFileError }) {
   const n = Number(days);
@@ -82,7 +85,30 @@ async function purgeDeleted({ db, days, fileSource, destroy, onFileError }) {
     for (const k of Object.keys(out)) out[k] += r[k];
     tried.push(...due.map((x) => x.id));
   }
+  out.scrubbed = await scrubActivity(db);
   return out;
+}
+
+/** Takes conversations' subjects out of the activity log (owner,
+ *  2026-11-30), once a run and outside the erase, so a run that stopped part
+ *  way is made up by the next (code review, 2026-11-30: not two passes over
+ *  the log per batch, inside the batch's locks). The log keeps the lines,
+ *  as the record of who did what.
+ *  - A "mailbox started" line whose conversation is gone loses its subject.
+ *  - An address into the Mailbox loses its search text and its message, as
+ *    MB.logLocation does when a line is written; this catches lines written
+ *    before that, or by the older copy still running during a deploy.
+ *  Returns how many lines changed. */
+async function scrubActivity(db) {
+  const { rowCount: started } = await db.query(
+    `UPDATE staff_activity a SET detail = a.detail - 'subject'
+      WHERE a.action = 'mailbox started' AND a.detail ? 'subject'
+        AND NOT EXISTS (SELECT 1 FROM mail_threads t WHERE t.id::text = a.subject_id)`);
+  const { rowCount: addresses } = await db.query(
+    `UPDATE staff_activity SET detail = jsonb_set(detail, '{location}', to_jsonb(regexp_replace(detail->>'location', $2, $4, 'g')))
+      WHERE detail->>'location' ~ $1 AND detail->>'location' ~ $3`,
+    [MB.LOG_PATH_SQL, MB.LOG_TEXT_SQL, MB.LOG_FILLED_SQL, '\\1\\2=']);
+  return (started || 0) + (addresses || 0);
 }
 
 async function purgeBatch({ db, n, due, fileSource, destroy, onFileError }) {

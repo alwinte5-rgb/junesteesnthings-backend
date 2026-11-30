@@ -121,6 +121,72 @@ test('a Delete only hides; rows are erased only by the purge; Archive is a list,
   assert.strictEqual(MB.PURGE_AFTER_DAYS, 45, 'owner, 2026-11-29: "they delete permanently after 45 days"');
 });
 
+test('the log keeps no subject: a Mailbox address loses its search and message, nothing else (owner, 2026-11-30)', () => {
+  /* What put a subject there: a single Mark Done's message, a bulk change
+     made from a subject search. */
+  assert.match(src, /back\(res, '\/admin\/mailbox', 'ok', `"\$\{t\.subject\}" is Done\./);
+  assert.match(src, /const to = mailListHref\(folder, text\(b\.q, 80\)\);/);
+  assert.strictEqual(MB.logLocation('/admin/mailbox?ok=%22Ana%20raise%22%20is%20Done.'), '/admin/mailbox?ok=');
+  assert.strictEqual(MB.logLocation('/admin/mailbox?folder=done&q=Ana%20raise&ok=1%20conversation%20is%20Done'),
+    '/admin/mailbox?folder=done&q=&ok=');
+  assert.strictEqual(MB.logLocation('/admin/mailbox?q=Ana&err=Tick%20at%20least%20one'), '/admin/mailbox?q=&err=Tick%20at%20least%20one',
+    'err= stays: the Activity page says "with an error" from it, and it is always the app\'s own wording');
+  assert.strictEqual(MB.logLocation('/admin/mailbox/12?ok=x#reply'), '/admin/mailbox/12?ok=#reply');
+  assert.strictEqual(MB.logLocation('/admin/mailbox'), '/admin/mailbox');
+  for (const other of ['/admin/production/AB12?ok=Saved', '/admin/mailboxes?q=x', '/admin/leads?q=Ana', 'https://x.test/admin/mailbox?q=a']) {
+    assert.strictEqual(MB.logLocation(other), other, `${other} is not the Mailbox's and is kept as it is`);
+  }
+  assert.strictEqual(MB.logLocation(null), '');
+  /* Every redirect goes through it before it is logged. */
+  const logger = src.slice(src.indexOf('function logMutationOnFinish('), src.indexOf('function wantsHtml('));
+  assert.match(logger, /if \(loc\) detail\.location = MB\.logLocation\(loc\)\.slice\(0, 200\);/);
+  assert.doesNotMatch(logger, /String\(loc\)/);
+});
+
+test('the log cleaner and the purge use the same patterns, so a line the log wrote clean is clean to the purge too', () => {
+  /* The purge's Postgres patterns, run here as JavaScript: they must find
+     exactly the lines logLocation would change. */
+  const pathRe = new RegExp(MB.LOG_PATH_SQL);
+  const filled = new RegExp(MB.LOG_FILLED_SQL);
+  const pgReplace = (s) => s.replace(new RegExp(MB.LOG_TEXT_SQL, 'g'), '$1$2=');
+  for (const loc of ['/admin/mailbox?ok=%22A%22%20is%20Done.', '/admin/mailbox?folder=deleted&q=raise&ok=x', '/admin/mailbox/9?ok=y',
+    '/admin/mailbox?q=&ok=', '/admin/mailbox?err=z', '/admin/production/AB12?ok=Saved']) {
+    const dirty = pathRe.test(loc) && filled.test(loc);
+    assert.strictEqual(dirty, MB.logLocation(loc) !== loc, loc);
+    if (dirty) assert.strictEqual(pgReplace(loc), MB.logLocation(loc), loc);
+    assert.ok(!(pathRe.test(MB.logLocation(loc)) && filled.test(MB.logLocation(loc))), `${loc}: once cleaned, the purge leaves it`);
+  }
+});
+
+test('the purge scrubs the activity log once a run, outside the erase, and keeps the lines (owner, 2026-11-30)', () => {
+  const purge = fs.readFileSync(path.join(__dirname, '..', 'tools', 'lib', 'mailbox-purge.js'), 'utf8');
+  const tx = purge.slice(purge.indexOf("await client.query('BEGIN')"), purge.indexOf("await client.query('COMMIT')"));
+  assert.doesNotMatch(tx, /staff_activity/, 'not inside the batch\'s locks (code review, 2026-11-30)');
+  const run = purge.slice(purge.indexOf('async function purgeDeleted('), purge.indexOf('async function scrubActivity('));
+  assert.match(run, /for \(let round = 0; round < ROUNDS; round\+\+\) \{[\s\S]*\}\n  out\.scrubbed = await scrubActivity\(db\);/, 'after every batch');
+  const scrub = purge.slice(purge.indexOf('async function scrubActivity('), purge.indexOf('async function purgeBatch('));
+  assert.doesNotMatch(scrub, /DELETE/, 'the lines stay, as the record of who did what');
+  /* A started line loses its subject only once its conversation is gone
+     (still there while it waits in Deleted, so Restore loses nothing). */
+  assert.match(scrub, /SET detail = a\.detail - 'subject'\s+WHERE a\.action = 'mailbox started' AND a\.detail \? 'subject'\s+AND NOT EXISTS \(SELECT 1 FROM mail_threads t WHERE t\.id::text = a\.subject_id\)/);
+  assert.match(scrub, /regexp_replace\(detail->>'location', \$2, \$4, 'g'\)/);
+  assert.match(scrub, /WHERE detail->>'location' ~ \$1 AND detail->>'location' ~ \$3`,\s+\[MB\.LOG_PATH_SQL, MB\.LOG_TEXT_SQL, MB\.LOG_FILLED_SQL, '\\\\1\\\\2='\]\)/);
+  /* That is where the subject is on a started line. */
+  assert.match(src, /logActivity\(actor, 'mailbox started', \{ type: 'mail', id: threadId \}, \{ subject,/);
+});
+
+test('order mentions: a trigram index, built after listening without blocking writes; a database without pg_trgm still runs', () => {
+  const init = src.slice(src.indexOf('async function initStaffTables('), src.indexOf('CREATE TABLE IF NOT EXISTS mail_seen'));
+  assert.doesNotMatch(init, /gin_trgm_ops|pg_trgm/, 'not in initDB: it held the deploy back (code review, 2026-11-30)');
+  const fn = src.slice(src.indexOf('async function ensureMailMentionIndex('), src.indexOf('\n}\n', src.indexOf('async function ensureMailMentionIndex(')));
+  assert.match(fn, /CREATE EXTENSION IF NOT EXISTS pg_trgm/);
+  assert.match(fn, /CREATE INDEX CONCURRENTLY IF NOT EXISTS mail_messages_body_trgm_idx ON mail_messages USING gin \(body gin_trgm_ops\)/);
+  assert.match(fn, /indisvalid[\s\S]*DROP INDEX CONCURRENTLY IF EXISTS mail_messages_body_trgm_idx/, 'a build cut off part way is made again');
+  const listen = src.slice(src.indexOf('.then(() => app.listen(PORT'), src.indexOf('.catch(err => {', src.indexOf('.then(() => app.listen(PORT')));
+  assert.match(listen, /ensureMailMentionIndex\(\)[\s\S]*\.catch\(\(e\) => console\.error\(/, 'after listening; logged, not fatal');
+  assert.match(src, /WHERE m\.body ILIKE \$4 AND m\.body ~ \$3/, 'the pre-check the index answers stays in the mention query');
+});
+
 test('deleted: in no list, card, badge or alert, because every one is built on MAIL_MINE_SQL', () => {
   const mine = src.match(/const MAIL_MINE_SQL = `([^`]+)`/);
   assert.ok(mine);

@@ -130,6 +130,25 @@ function mentionsOrder(textIn, code) {
   return new RegExp(m.body, m.anyCase ? 'i' : '').test(String(textIn));
 }
 
+/* An address into the Mailbox, and the parts of one that can hold a
+   conversation's subject: the search text (q) and the message shown after a
+   change (ok, e.g. '"<subject>" is Done.'). As Postgres regular expressions
+   too, for tools/lib/mailbox-purge.js, so the log and the clean-up agree. */
+const LOG_PATH_SQL = '^/admin/mailbox([/?#]|$)';
+const LOG_TEXT_SQL = '([?&])(q|ok)=[^&#]*';
+const LOG_FILLED_SQL = '[?&](q|ok)=[^&#]';
+
+/** A redirect address as the activity log keeps it. One into the Mailbox
+ *  keeps its search and its message as empty values, since either can name
+ *  a conversation, and the log must not keep a subject once its conversation
+ *  is erased (owner, 2026-11-30); err= stays, so the Activity page can still
+ *  say a change failed (it is always the app's own wording). Any other
+ *  address is kept as it is. */
+function logLocation(loc) {
+  const s = String(loc == null ? '' : loc);
+  return new RegExp(LOG_PATH_SQL).test(s) ? s.replace(new RegExp(LOG_TEXT_SQL, 'g'), '$1$2=') : s;
+}
+
 /** A Project box's value: empty (or none) is "No project", else a whole
  *  number. { id } (id null for No project), or null for anything else, so
  *  junk is refused rather than read as No project (code review, 2026-11-29). */
@@ -196,5 +215,5 @@ function unreadFor(reader, messages, seen) {
 module.exports = {
   SUBJECT_MAX, MAX_RECIPIENTS, FOLDERS, ARCHIVE_AFTER_DAYS, PURGE_AFTER_DAYS, BULK_MAX,
   folderOf, bulkAction, mayBulk, purgeDate, clip, pickTicks, orderMentionSql, mentionLike, mentionsOrder,
-  cleanSubject, pickRecipients, pickProject, mayRead, others, replyState, unreadFor,
+  logLocation, LOG_PATH_SQL, LOG_TEXT_SQL, LOG_FILLED_SQL, cleanSubject, pickRecipients, pickProject, mayRead, others, replyState, unreadFor,
 };
