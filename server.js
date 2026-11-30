@@ -1310,6 +1310,10 @@ async function initDB() {
 
   await initStaffTables();
   await backfillTaskBriefs().catch((e) => console.error('task briefs backfill failed:', e.message));
+  await syncGradSalesSteps().catch((e) => {
+    console.error('grad sales steps sync failed:', e.message);
+    reportError('grad-sales-sync', e).catch(() => {});
+  });
 
   console.log('Database ready.');
 }
@@ -39890,6 +39894,70 @@ async function saveProject(p, { assignedTo = null, createdBy = null } = {}) {
     }
     await client.query('COMMIT');
     return proj.id;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/* Myra's Grad Era project was made (2026-11-29) before its nine Challenge
+   steps were written (owner, 2026-11-30). This adds them to an open sales
+   project made without them, dated as the preset dates them, and slots each
+   in by its day among the steps already there (PROJECTS.placeSteps: nobody's
+   order changes, and nothing goes ahead of a step that is started or done;
+   the steps open one at a time, in step order). Nothing is removed or
+   rewritten. It runs once per project: each step it adds carries an
+   auto_ref, and a project that already has one of the Challenges (made from
+   the new preset, or synced before) is left alone, so a step the owner
+   renames is never added twice. A project with no room says so. */
+async function syncGradSalesSteps() {
+  const preset = PROJECTS.GRAD_2027_SALES;
+  const challenges = preset.steps.filter((st) => /^Challenge: /.test(st.title));
+  if (!challenges.length) return 0;
+  const titles = new Set(challenges.map((st) => st.title));
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [p] } = await client.query(
+      `SELECT id, assigned_to, created_by FROM task_projects
+        WHERE auto_ref = 'mcal:graduation:2027:sales' AND archived_at IS NULL FOR UPDATE`);
+    const { rows: have } = p ? await client.query(
+      `SELECT id, title, auto_ref, step_no, to_char(starts_on, 'YYYY-MM-DD') AS starts_on,
+              started_at IS NOT NULL AS started, done_at IS NOT NULL AS done
+         FROM staff_tasks WHERE project_id = $1`, [p.id]) : { rows: [] };
+    if (!p || have.some((r) => titles.has(r.title) || /^grad2027-challenge:/.test(r.auto_ref || ''))) {
+      await client.query('ROLLBACK');
+      return 0;
+    }
+    if (have.length + challenges.length > PROJECTS.STEP_MAX) {
+      await client.query('ROLLBACK');
+      reportError('grad-sales-sync', new Error(`Myra's grad project has ${have.length} steps: no room for the ${challenges.length} Challenge steps (${PROJECTS.STEP_MAX} at most)`))
+        .catch(() => {});
+      return 0;
+    }
+    const today = PROJECTS.workdayOnOrAfter(shopToday());
+    const dated = PROJECTS.dateSteps(challenges, preset.first > today ? preset.first : today);
+    const added = [];
+    for (const [i, st] of dated.entries()) {
+      const { rows: [row] } = await client.query(
+        `INSERT INTO staff_tasks (title, assigned_to, business, description, how_to, goal, brief, project_id, step_no, starts_on, due_on, created_by, auto_ref)
+         VALUES ($1, $2, 'jtees', $3, $4, 'sales', $5::jsonb, $6, $7, $8::date, $9::date, $10, $11)
+         ON CONFLICT (auto_ref) DO NOTHING RETURNING id`,
+        [st.title, p.assigned_to, st.description || null, st.how_to || null, st.brief ? JSON.stringify(FLOW.shapeBrief(st.brief)) : null,
+          p.id, 100 + i, st.starts_on, st.due_on, p.created_by, `grad2027-challenge:${p.id}:${challenges[i].on}`]);
+      if (row) added.push({ id: row.id, starts_on: st.starts_on });
+    }
+    const order = PROJECTS.placeSteps(have, added);
+    await client.query(
+      `UPDATE staff_tasks t SET step_no = v.n
+         FROM unnest($1::int[], $2::int[]) AS v(id, n)
+        WHERE t.id = v.id AND t.project_id = $3 AND t.step_no IS DISTINCT FROM v.n`,
+      [order, order.map((_, i) => i + 1), p.id]);
+    await client.query('COMMIT');
+    if (added.length) console.log(`grad sales project ${p.id}: ${added.length} Challenge steps added`);
+    return added.length;
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     throw err;
