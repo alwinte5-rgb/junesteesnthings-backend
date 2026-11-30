@@ -42608,7 +42608,7 @@ const MAIL_CSS = `<style>
 .mb-seen{font-size:12px;margin-top:6px}
 .mb-quote{border-left:3px solid #dbe4f8;padding:4px 0 4px 10px;margin:6px 0 0}
 .mb-quote .mb-body{margin:2px 0 0;font-size:13.5px}
-@media (max-width:640px){.mb-link{flex-wrap:wrap}.mb-link .row-end{flex:1 0 100%;padding-left:20px}.mb-states{justify-content:flex-start}
+@media (max-width:640px){.mb-link{flex-wrap:wrap}.mb-link .row-main{flex:1 1 0;min-width:0}.mb-link .row-end{flex:1 0 100%;padding-left:20px}.mb-states{justify-content:flex-start}
   .mb-bulk [data-mbgo]{flex:1 0 100%}}
 </style>`;
 
@@ -43173,14 +43173,16 @@ app.post('/admin/mailbox', requireAdmin, async (req, res) => {
   const ids = MB.pickRecipients(b.to);
   const code = String(b.quote_code || '').trim().toUpperCase().replace(/^#/, '').slice(0, 20);
   const taskId = intIn(b.task_id);
-  const projectAsked = intIn(b.project_id);
   /* Was the Project box on the form at all? Empty means "No project". */
   const projectSent = Object.prototype.hasOwnProperty.call(b, 'project_id');
+  const projectPicked = MB.pickProject(b.project_id);
+  const projectAsked = projectPicked ? projectPicked.id : null;
   /* A refused send shows the form again with everything as it was. */
   const again = (err) => mailNewPage(res, actor, { code, task: taskId, project: projectSent ? (projectAsked || '') : undefined, to: ids || [], subject: String(b.subject || '').slice(0, MB.SUBJECT_MAX), body, fileUrl, fileName, err }, 400)
     .catch((e) => { console.error('mailbox form failed:', e.message); return back(res, '/admin/mailbox/new', 'err', err); });
   try {
     if (!subject) return await again('Give it a subject.');
+    if (projectSent && !projectPicked) return await again('Pick a project from the list, or No project.');
     if (ids === null) return await again(`Pick at most ${MB.MAX_RECIPIENTS} people.`);
     const roster = await staffRoster();
     /* Only working helpers can be written to, and never yourself. */
@@ -43436,7 +43438,10 @@ app.post('/admin/mailbox/:id/project', requireAdmin, async (req, res) => {
     if (!found) return back(res, '/admin/mailbox', 'err', 'That conversation is not one of yours.');
     const { t, reader } = found;
     if (reader !== 'owner' && t.created_by !== reader) return back(res, `/admin/mailbox/${t.id}`, 'err', 'Only June or whoever started it can change its project.');
-    const asked = intIn((req.body || {}).project_id);
+    const body = req.body || {};
+    const pick = Object.prototype.hasOwnProperty.call(body, 'project_id') ? MB.pickProject(body.project_id) : null;
+    if (!pick) return back(res, `/admin/mailbox/${t.id}#project`, 'err', 'Pick a project from the list, or No project.');
+    const asked = pick.id;
     if ((asked || null) === (Number(t.project_id) || null)) return back(res, `/admin/mailbox/${t.id}`, 'ok', 'No change.');
     const proj = asked ? await mailProjectFor(asked, actor) : null;
     if (asked && !proj) return back(res, `/admin/mailbox/${t.id}#project`, 'err', 'That project is not one of yours, or it is archived.');

@@ -462,6 +462,15 @@ test('a mailbox card that fails to load says so instead of vanishing (code revie
   assert.match(fn('function mailCardFailed('), /Could not load the team conversations here/);
 });
 
+test('a Project box: empty is No project, whole numbers are a pick, anything else is refused', () => {
+  assert.deepStrictEqual(MB.pickProject(''), { id: null });
+  assert.deepStrictEqual(MB.pickProject(undefined), { id: null });
+  assert.deepStrictEqual(MB.pickProject(' 12 '), { id: 12 });
+  for (const junk of ['abc', '12abc', '-3', '0', '1.5', ['1', '2'], '9999999999']) assert.strictEqual(MB.pickProject(junk), null, String(junk));
+  assert.match(route("app.post('/admin/mailbox/:id/project', requireAdmin"), /if \(!pick\) return back\(res, `\/admin\/mailbox\/\$\{t\.id\}#project`, 'err'/);
+  assert.match(route("app.post('/admin/mailbox', requireAdmin"), /if \(projectSent && !projectPicked\) return await again\(/);
+});
+
 test('previews are cut on whole characters', () => {
   assert.strictEqual(MB.clip('ab😀cd', 3), 'ab😀…');
   assert.strictEqual(MB.clip('abc', 3), 'abc');

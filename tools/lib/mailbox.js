@@ -130,6 +130,15 @@ function mentionsOrder(textIn, code) {
   return new RegExp(m.body, m.anyCase ? 'i' : '').test(String(textIn));
 }
 
+/** A Project box's value: empty (or none) is "No project", else a whole
+ *  number. { id } (id null for No project), or null for anything else, so
+ *  junk is refused rather than read as No project (code review, 2026-11-29). */
+function pickProject(v) {
+  const s = v == null ? '' : String(v).trim();
+  if (s === '') return { id: null };
+  return /^\d{1,9}$/.test(s) && Number(s) > 0 ? { id: Number(s) } : null;
+}
+
 /** A subject as typed: one line, trimmed, capped. '' when empty. */
 function cleanSubject(v) {
   return String(v == null ? '' : v).replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, SUBJECT_MAX);
@@ -187,5 +196,5 @@ function unreadFor(reader, messages, seen) {
 module.exports = {
   SUBJECT_MAX, MAX_RECIPIENTS, FOLDERS, ARCHIVE_AFTER_DAYS, PURGE_AFTER_DAYS, BULK_MAX,
   folderOf, bulkAction, mayBulk, purgeDate, clip, pickTicks, orderMentionSql, mentionLike, mentionsOrder,
-  cleanSubject, pickRecipients, mayRead, others, replyState, unreadFor,
+  cleanSubject, pickRecipients, pickProject, mayRead, others, replyState, unreadFor,
 };
