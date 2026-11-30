@@ -27,6 +27,13 @@ function subjectTail(ymd) {
   return `: today's tasks (${dayLabel(ymd)})`;
 }
 
+/* Any day's note subject, as a regular expression that reads the same in
+   JavaScript and Postgres: so a page can tell the shop's own daily notes from
+   conversations people started (the job page leaves them out of its order
+   mentions: a task title with an order code in it would otherwise list every
+   day's note on that order). */
+const SUBJECT_PATTERN = ": today's tasks \\((Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{1,2}\\)$";
+
 /** The subject for one helper's note on one day. */
 function subjectFor(name, ymd) {
   /* The name is capped so the Mailbox's subject limit never cuts the date off. */
@@ -76,4 +83,4 @@ function buildBody({ name, tasks = [], projects = [] }) {
   ].join('\n');
 }
 
-module.exports = { MAX_TASKS, MAX_PROJECTS, dayLabel, subjectTail, subjectFor, buildBody };
+module.exports = { MAX_TASKS, MAX_PROJECTS, SUBJECT_PATTERN, dayLabel, subjectTail, subjectFor, buildBody };

@@ -26,7 +26,7 @@ const LINKS = {
   kids: `${DESIGN}/products.php?category_id=55`,
   baby: `${DESIGN}/products.php?category_id=56`,
   totes: `${DESIGN}/products.php?category_id=58`,
-  graduation: `${DESIGN}/collection.php?c=graduation`,
+  graduation: `${SITE}/occasions/graduation-prom-chicago.html`,
   reunion: `${DESIGN}/collection.php?c=family-reunion`,
   birthday: `${DESIGN}/collection.php?c=birthday`,
   sports: `${DESIGN}/collection.php?c=sports-teams`,

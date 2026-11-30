@@ -575,14 +575,17 @@ const ROUTES = {
   'GET /admin/team-chat/file/:kind/:id': 'any',
   'POST /admin/team-chat/alerts': 'any',
   'POST /admin/team-chat/channels': 'owner',
-  /* The Mailbox: every route checks the conversation itself (mailThreadFor). */
+  /* The Mailbox: every route checks the conversation itself (mailThreadFor;
+     the bulk Done/Reopen through MAIL_MINE_SQL, the same rule in SQL). */
   'GET /admin/mailbox': 'any',
   'GET /admin/mailbox/new': 'any',
   'POST /admin/mailbox': 'any',
   'GET /admin/mailbox/:id': 'any',
   'POST /admin/mailbox/:id/reply': 'any',
   'POST /admin/mailbox/:id/status': 'any',
+  'POST /admin/mailbox/bulk': 'any',
   'POST /admin/mailbox/:id/edit': 'any',
+  'POST /admin/mailbox/:id/project': 'any',
   'GET /admin/mailbox/file/:id': 'any',
   /* Notifications: each route reads and writes only the caller's own rows. */
   'GET /admin/notifications': 'any',

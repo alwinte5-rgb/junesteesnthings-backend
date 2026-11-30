@@ -63,6 +63,7 @@ function pickupHowHtml() {
     <ol style="padding-left:20px;margin:6px 0 12px">${PICKUP_STEPS.map((st) => `<li>${escEmail(st)}.</li>`).join('')}</ol>`;
 }
 const { verifyTwilioSignature, classifyInbound } = require('./tools/lib/twilio-webhook');
+const GRADKW = require('./tools/lib/grad-keyword');
 const VOICE = require('./tools/lib/voice');
 const TAXCERT = require('./tools/lib/tax-certificates');
 const QPRINT = require('./tools/lib/quote-print');
@@ -124,6 +125,7 @@ const RUSH = require('./tools/lib/rush');
 const CONTRACTS = require('./tools/lib/contracts');
 const CHAN = require('./tools/lib/team-channels');
 const MB = require('./tools/lib/mailbox');
+const MAILPURGE = require('./tools/lib/mailbox-purge');
 const CLOCKNOTE = require('./tools/lib/clockin-note');
 const NOTIFY = require('./tools/lib/notifications');
 const OWNER_ALERTS = require('./tools/lib/owner-alerts');
@@ -299,8 +301,12 @@ app.use((req, res, next) => {
   return res.redirect(301, 'https://www.jtees.net' + req.originalUrl);
 });
 
-// Grad season pages are retired — redirect old links home.
-app.get(['/grad', '/grad/', '/grad/*'], (_req, res) => res.redirect(302, '/'));
+/* The graduation and prom page, on short addresses for the Instagram bio,
+   flyers and texts (owner, 2026-11-28: "build the graduation landing page").
+   The old /grad season pages land there too. Fixed destination, never taken
+   from the request. */
+app.get(['/grad', '/grad/', '/grad/*', '/graduation', '/graduation/', '/prom', '/prom/'],
+  (_req, res) => res.redirect(301, '/occasions/graduation-prom-chicago.html'));
 // One customer gallery for current links and old Design Ideas bookmarks.
 app.get(['/design-ideas.html','/design-ideas'], (_req,res)=>res.redirect(301,'/shop-designs'));
 /* A garment's page in the designer, on a jtees.net address: lead replies link
@@ -1305,6 +1311,10 @@ async function initDB() {
 
   await initStaffTables();
   await backfillTaskBriefs().catch((e) => console.error('task briefs backfill failed:', e.message));
+  await syncGradSalesSteps().catch((e) => {
+    console.error('grad sales steps sync failed:', e.message);
+    reportError('grad-sales-sync', e).catch(() => {});
+  });
 
   console.log('Database ready.');
 }
@@ -1739,7 +1749,9 @@ async function initStaffTables() {
     )`);
   /* The Mailbox (tools/lib/mailbox.js): conversations about one order or one
      task, beside Team chat. Readers are 'owner' or 'staff:<id>', as in chat.
-     Nothing here is ever deleted; Done is a status, and a reply reopens it. */
+     Done is a status, and a reply reopens it. Only the owner deletes, and a
+     Delete only hides it (deleted_at) until tools/lib/mailbox-purge.js erases
+     it MB.PURGE_AFTER_DAYS later. */
   await pool.query(`
     CREATE TABLE IF NOT EXISTS mail_threads (
       id               SERIAL PRIMARY KEY,
@@ -1756,6 +1768,29 @@ async function initStaffTables() {
   await pool.query('CREATE INDEX IF NOT EXISTS mail_threads_status_idx ON mail_threads (status, last_message_at DESC)');
   await pool.query('CREATE INDEX IF NOT EXISTS mail_threads_quote_idx ON mail_threads (quote_code) WHERE quote_code IS NOT NULL');
   await pool.query('CREATE INDEX IF NOT EXISTS mail_threads_task_idx ON mail_threads (task_id) WHERE task_id IS NOT NULL');
+  /* The project a conversation is about (owner, 2026-11-28: "all
+     communication about a selected project should follow that project";
+     column OK'd by the owner 2026-11-29): picked when it is started, or later
+     on the conversation; set on its own when it is started from one of the
+     project's steps. project_id is the only record of it, so taking one off
+     its project takes it off (code review, 2026-11-29). When the column is
+     new, conversations already started from a project's step are put under
+     that project, once: never again on a later start, or one the owner took
+     off would come back. */
+  const { rows: hadProjectCol } = await pool.query(
+    `SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'mail_threads' AND column_name = 'project_id'`);
+  await pool.query('ALTER TABLE mail_threads ADD COLUMN IF NOT EXISTS project_id INTEGER');
+  if (!hadProjectCol.length) {
+    await pool.query(`UPDATE mail_threads t SET project_id = s.project_id FROM staff_tasks s
+                       WHERE s.id = t.task_id AND t.project_id IS NULL AND s.project_id IS NOT NULL`);
+  }
+  await pool.query('CREATE INDEX IF NOT EXISTS mail_threads_project_idx ON mail_threads (project_id) WHERE project_id IS NOT NULL');
+  /* When the owner deleted it (owner, 2026-11-29: "hidden but kept ... they
+     delete permanently after 45 days"; column OK'd by the owner). Set: it is
+     off every list for everyone but the owner's Deleted folder, until the
+     hourly sweep erases it. */
+  await pool.query('ALTER TABLE mail_threads ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ');
+  await pool.query('CREATE INDEX IF NOT EXISTS mail_threads_deleted_idx ON mail_threads (deleted_at) WHERE deleted_at IS NOT NULL');
   await pool.query(`
     CREATE TABLE IF NOT EXISTS mail_participants (
       thread_id  INTEGER NOT NULL,
@@ -5245,6 +5280,68 @@ async function textToLead(from, text, sid) {
   return rows.length ? { lead: rows[0].id } : {};
 }
 
+/* "Text us GRAD" (Grad Era 2027, tools/lib/grad-keyword.js): the grad
+   questions go back once a season to whoever texted the keyword in the last
+   day, unless a person has answered them since (GRADKW.ANSWERED_BY: an
+   automatic reminder does not count). The webhook calls it for one phone in
+   texting hours, with the lead textToLead gave it; the hourly sweep sends the
+   rest from 9am. Sent under the owner's lead rule, as the lead follow-ups are:
+   a phone given is consent, only a STOP stops it. The reply lands where
+   textToLead put their text: on the job they have on the go, or as a note on
+   their lead ("You texted:", so their answer comes back onto it; auto, so the
+   lead still waits for a person). A number Twilio refuses is tried
+   GRADKW.MAX_TRIES times, each one reported. */
+async function sendGradKeywordReplies({ phone = null, leadId = null } = {}) {
+  const { rows } = await pool.query(
+    `SELECT DISTINCT ON (m.phone) m.phone FROM sms_messages m
+      WHERE m.kind = 'inbound' AND m.template = 'reply' AND m.created_at > NOW() - INTERVAL '1 day'
+        AND upper(regexp_replace(m.body, '[^A-Za-z]', '', 'g')) = ANY($1::text[])
+        AND ($2::text IS NULL OR m.phone = $2::text)
+        AND NOT EXISTS (SELECT 1 FROM sms_messages o
+                         WHERE o.phone = m.phone AND o.template = ANY($3::text[]) AND o.status <> 'failed'
+                           AND o.created_at > m.created_at)
+        AND (SELECT COUNT(*) FROM sms_messages f
+              WHERE f.phone = m.phone AND f.template = 'grad-keyword' AND f.status = 'failed'
+                AND f.created_at > m.created_at) < $4::int
+      ORDER BY m.phone, m.created_at DESC`, [GRADKW.WORDS, phone, GRADKW.ANSWERED_BY, GRADKW.MAX_TRIES]);
+  let sent = 0;
+  for (const { phone: to } of rows) {
+    const digits = String(to).replace(/\D/g, '').slice(-10);
+    const { rows: [job] } = await pool.query(
+      `SELECT code FROM quotes WHERE ${SAME_PHONE_SQL} AND created_at > NOW() - INTERVAL '120 days'
+        ORDER BY created_at DESC LIMIT 1`, [digits]);
+    const status = await sendCustomerSms({ phone: to, kind: 'transactional', staffSent: true, quote: job ? job.code : null,
+      ref: GRADKW.ref(), msg: { template: 'grad-keyword', body: GRADKW.REPLY } });
+    if (status !== 'sent') {
+      /* 'no-consent' (a STOP) and 'duplicate' (already sent) are the rule working. */
+      if (status === 'failed') reportError('grad-keyword', new Error('the grad reply was not accepted by Twilio'), to).catch(() => {});
+      /* Texting is off: nobody else can be sent either, and nothing is kept
+         to count tries by, so one report a sweep (one fault in the digest). */
+      if (status === 'unconfigured') {
+        reportError('grad-keyword', new Error('the grad reply was not sent: texting is not set up'), to).catch(() => {});
+        break;
+      }
+      continue;
+    }
+    sent++;
+    if (job) continue;
+    const body = `You texted: ${GRADKW.REPLY}`;
+    const noted = await (leadId && phone
+      ? pool.query(`INSERT INTO lead_notes (submission_id, kind, body, auto) VALUES ($1, 'text', $2::text, TRUE)`, [leadId, body])
+      : pool.query(
+        `INSERT INTO lead_notes (submission_id, kind, body, auto)
+         SELECT id, 'text', $2::text, TRUE FROM submissions WHERE ${SAME_PHONE_SQL} AND dismissed_at IS NULL
+          ORDER BY created_at DESC LIMIT 1`, [digits, body]))
+      .catch((e) => { reportError('grad-keyword', e, `note for ${to}`).catch(() => {}); return null; });
+    /* Sent with no open lead to hold it (their text was not kept as one):
+       said, so nobody asks them the questions again. */
+    if (noted && !noted.rowCount) {
+      reportError('grad-keyword', new Error('the grad reply went, but no open lead holds it'), to).catch(() => {});
+    }
+  }
+  return sent ? `${sent} sent` : '';
+}
+
 /** Copy the pictures and files a text carried from Twilio to Cloudinary.
  *  Into the job's customer artwork when it belongs to a job, so it is with
  *  her other files; else into the message folder. Returns [{url, name, type}];
@@ -5538,6 +5635,16 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
          lead (2026-10-05), so the shop can quote it from Leads like any other. */
       const lead = await textToLead(from, text, sid)
         .catch((e) => { console.error('text lead not saved:', e.message); return {}; });
+      /* Texted GRAD from the grad campaign: the grad questions go back at once
+         in texting hours (else the hourly sweep sends them from 9am). */
+      const gradSent = GRADKW.isKeyword(text) && inTextingHours()
+        ? await sendGradKeywordReplies({ phone: from, leadId: lead.lead || null })
+          .catch((e) => { reportError('grad-keyword', e, from).catch(() => {}); return ''; })
+        : '';
+      /* At night: the sweep will send them, unless they already had them this season. */
+      const gradLater = !gradSent && GRADKW.isKeyword(text) && !inTextingHours()
+        && await pool.query(`SELECT 1 FROM sms_messages WHERE phone = $1 AND ref = $2 AND template = 'grad-keyword' AND status <> 'failed' LIMIT 1`,
+          [from, GRADKW.ref()]).then((r) => !r.rows.length, () => false);
       /* And to the owner's phone as a text (owner, 2026-10-06), with who it is
          and a link to their job or lead. Not when the owner's own phone wrote,
          or every test would loop back. A failed forward is reported; the
@@ -5551,7 +5658,9 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
         const tag = lead.quote ? lead.quote : lead.reopened ? 'lead L' + Number(lead.lead) + ', let go automatically, back on Leads'
           : lead.lead ? 'new enquiry L' + Number(lead.lead) : 'new enquiry';
         const sent = await sendOwnerSms(`Text from ${smsPlain(who, 40) || from}${who ? ' ' + from : ''} (${tag}): ` +
-          `"${smsPlain(said, 400)}" Reply here to answer them.${link ? ' ' + link : ''}`, pictures)
+          `"${smsPlain(said, 400)}"${gradSent ? ' We texted them the grad questions.'
+            : gradLater ? ' The grad questions go to them after 9am unless you text them first.' : ''
+          } Reply here to answer them.${link ? ' ' + link : ''}`, pictures)
           .catch((e) => { console.error('text forward to owner failed:', e.message); reportError('twilio:forward', e).catch(() => {}); return false; });
         if (sent && (lead.quote || lead.lead)) {
           await pool.query(`INSERT INTO owner_text_forwards (phone, quote_code, lead_id, name) VALUES ($1, $2, $3, $4)`,
@@ -26129,7 +26238,7 @@ app.get('/admin/production/:code', requireAdmin, async (req, res) => {
     const teamNotesCard = await teamJobNotesCard(q, `/admin/production/${q.code}#team-notes`)
       .catch((e) => { console.error('team notes card failed:', e.message); return ''; });
     const mailCard = await mailOrderCard(q.code, currentActor() || OWNER_ACTOR)
-      .catch((e) => { console.error('mailbox card failed:', e.message); return ''; });
+      .catch((e) => mailCardFailed(e, 'job page'));
     const certificateCard = boards ? await jobCertificateCard(q, req.query) : '';
     const photosCard = jobPhotosCard(q);
     const brandCard = await jobBrandFilesCard(q).catch((e) => { console.error('brand files card failed:', e.message); return ''; });
@@ -27138,7 +27247,7 @@ async function ownerTaggedCodes(codes, actor) {
   /* A mailbox conversation the owner started about the order, with this helper in it. */
   const { rows: mails } = await pool.query(
     `SELECT DISTINCT t.quote_code FROM mail_threads t JOIN mail_participants p ON p.thread_id = t.id
-      WHERE p.reader = $1 AND t.created_by = 'owner' AND t.quote_code = ANY($2)`, [`staff:${actor.id}`, live]);
+      WHERE p.reader = $1 AND t.created_by = 'owner' AND t.quote_code = ANY($2) AND t.deleted_at IS NULL`, [`staff:${actor.id}`, live]);
   for (const r of mails) out.add(r.quote_code);
   const rest = live.filter((c) => !out.has(c));
   if (!rest.length) return out;
@@ -27846,6 +27955,11 @@ app.get('/admin/design/:code', requireAdmin, async (req, res) => {
     ]);
     const teamNotes = await teamJobNotesCard(q, `/admin/design/${code}#team-notes`)
       .catch((e) => { console.error('team notes card failed:', e.message); return ''; });
+    /* The mailbox conversations about this order that this designer is in,
+       as on the full job page: a designer who reaches the job only here
+       still sees what was said about it. */
+    const mail = await mailOrderCard(code, currentActor() || OWNER_ACTOR)
+      .catch((e) => mailCardFailed(e, 'design page'));
     const back = actorLevel('jobs.design') === 'on'
       ? '<a href="/admin/design" style="color:#1848B8">your design jobs</a>' : '';
     const toSchedule = actorLevel('quotes.view') === 'on'
@@ -27862,6 +27976,7 @@ app.get('/admin/design/:code', requireAdmin, async (req, res) => {
       ${jobPhotosCard(q, `/admin/design/${code}`)}
       ${art}
       ${teamNotes}
+      ${mail}
       ${proofs}
       ${messages}
       ${notes}`, 'design'));
@@ -34869,11 +34984,13 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT || p
       await step('pickup reminders', sendPickupReminders);
       await step('reintro emails', sendCampaignEmails);
       await step('lead follow-ups', sendLeadFollowUps);
+      await step('grad keyword replies', sendGradKeywordReplies);
     }
     await step('reorder nudges', sendReorderNudges);
     await step('partner code uses', recordQuotePromos);
     await step('gooten', GOOTEN.sweep);
     await step('expire quotes', expireOldQuotes);
+    await step('mailbox purge', purgeDeletedMail);
     await step('monthly costs', rollRecurringExpenses);
     await step('job costs', async () => {
       const r = await estimateMissingJobCosts();
@@ -34921,6 +35038,8 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT || p
   /* Designer-lead follow-ups: every 30 minutes, daytime only. */
   setTimeout(() => step('design follow-ups', sendDesignFollowups), 60 * 1000);
   setInterval(() => step('design follow-ups', sendDesignFollowups), 30 * 60 * 1000);
+  /* Deleted mailbox conversations past their 45 days: once after boot too. */
+  setTimeout(() => step('mailbox purge', purgeDeletedMail), 50 * 1000);
   /* The notifications bell: 20 seconds after boot, then every 2 minutes. */
   setTimeout(() => step('notifications', notifySweep), 20 * 1000);
   setInterval(() => step('notifications', notifySweep), 2 * 60 * 1000);
@@ -39807,6 +39926,70 @@ async function saveProject(p, { assignedTo = null, createdBy = null } = {}) {
   }
 }
 
+/* Myra's Grad Era project was made (2026-11-29) before its nine Challenge
+   steps were written (owner, 2026-11-30). This adds them to an open sales
+   project made without them, dated as the preset dates them, and slots each
+   in by its day among the steps already there (PROJECTS.placeSteps: nobody's
+   order changes, and nothing goes ahead of a step that is started or done;
+   the steps open one at a time, in step order). Nothing is removed or
+   rewritten. It runs once per project: each step it adds carries an
+   auto_ref, and a project that already has one of the Challenges (made from
+   the new preset, or synced before) is left alone, so a step the owner
+   renames is never added twice. A project with no room says so. */
+async function syncGradSalesSteps() {
+  const preset = PROJECTS.GRAD_2027_SALES;
+  const challenges = preset.steps.filter((st) => /^Challenge: /.test(st.title));
+  if (!challenges.length) return 0;
+  const titles = new Set(challenges.map((st) => st.title));
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [p] } = await client.query(
+      `SELECT id, assigned_to, created_by FROM task_projects
+        WHERE auto_ref = 'mcal:graduation:2027:sales' AND archived_at IS NULL FOR UPDATE`);
+    const { rows: have } = p ? await client.query(
+      `SELECT id, title, auto_ref, step_no, to_char(starts_on, 'YYYY-MM-DD') AS starts_on,
+              started_at IS NOT NULL AS started, done_at IS NOT NULL AS done
+         FROM staff_tasks WHERE project_id = $1`, [p.id]) : { rows: [] };
+    if (!p || have.some((r) => titles.has(r.title) || /^grad2027-challenge:/.test(r.auto_ref || ''))) {
+      await client.query('ROLLBACK');
+      return 0;
+    }
+    if (have.length + challenges.length > PROJECTS.STEP_MAX) {
+      await client.query('ROLLBACK');
+      reportError('grad-sales-sync', new Error(`Myra's grad project has ${have.length} steps: no room for the ${challenges.length} Challenge steps (${PROJECTS.STEP_MAX} at most)`))
+        .catch(() => {});
+      return 0;
+    }
+    const today = PROJECTS.workdayOnOrAfter(shopToday());
+    const dated = PROJECTS.dateSteps(challenges, preset.first > today ? preset.first : today);
+    const added = [];
+    for (const [i, st] of dated.entries()) {
+      const { rows: [row] } = await client.query(
+        `INSERT INTO staff_tasks (title, assigned_to, business, description, how_to, goal, brief, project_id, step_no, starts_on, due_on, created_by, auto_ref)
+         VALUES ($1, $2, 'jtees', $3, $4, 'sales', $5::jsonb, $6, $7, $8::date, $9::date, $10, $11)
+         ON CONFLICT (auto_ref) DO NOTHING RETURNING id`,
+        [st.title, p.assigned_to, st.description || null, st.how_to || null, st.brief ? JSON.stringify(FLOW.shapeBrief(st.brief)) : null,
+          p.id, 100 + i, st.starts_on, st.due_on, p.created_by, `grad2027-challenge:${p.id}:${challenges[i].on}`]);
+      if (row) added.push({ id: row.id, starts_on: st.starts_on });
+    }
+    const order = PROJECTS.placeSteps(have, added);
+    await client.query(
+      `UPDATE staff_tasks t SET step_no = v.n
+         FROM unnest($1::int[], $2::int[]) AS v(id, n)
+        WHERE t.id = v.id AND t.project_id = $3 AND t.step_no IS DISTINCT FROM v.n`,
+      [order, order.map((_, i) => i + 1), p.id]);
+    await client.query('COMMIT');
+    if (added.length) console.log(`grad sales project ${p.id}: ${added.length} Challenge steps added`);
+    return added.length;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 /** Work the shop makes by itself: the marketing calendar's coming seasons go
  *  to the designer (the first active one on the design role) as a project of
  *  about seven two-hour steps, replacing the old single "Asset kit" task
@@ -39838,7 +40021,11 @@ async function makeAutoTasks(roster, now = new Date()) {
   ]);
   const had = new Set(made0.map((r) => r.auto_ref));
   const finished = new Set(kitsDone.map((r) => r.auto_ref));
-  for (const e of MKT_CAL.dueNow(now).sort((a, b) => a.ads - b.ads)) {
+  /* A season with hand-written steps goes first (Grad Era 2027: its first
+     step is a kickoff shared with the sales helper's project), then the
+     soonest ads date. */
+  const written = (e) => (Object.hasOwn(PROJECTS.SEASON_PRESETS, `${e.id}:${e.year}`) ? 0 : 1);
+  for (const e of MKT_CAL.dueNow(now).sort((a, b) => written(a) - written(b) || a.ads - b.ads)) {
     const ref = `mcal:${e.id}:${e.year}`;
     if (had.has(ref) || (finished.has(ref) && !PROJECTS.SEASON_PRESETS[`${e.id}:${e.year}`])) continue;
     const p = PROJECTS.seasonProject(e, { now, today: shopToday(now), longDate: MKT_CAL.longDate });
@@ -40017,7 +40204,10 @@ app.post('/admin/projects', requireAdmin, async (req, res) => {
     } else if (season) {
       const e = projectSeasonOptions().find((x) => `${x.id}:${x.year}` === season);
       if (!e) return back(res, backTo, 'err', 'That season is not open any more. Pick another.');
-      p = PROJECTS.seasonProject(e, { today: shopToday(), longDate: MKT_CAL.longDate });
+      /* A helper off the design track gets the season's sales project where
+         one is written (Grad Era 2027); otherwise the same steps as before. */
+      const lane = require('./tools/lib/tracks').audiencesFor(helper.training_track).includes('design') ? 'design' : 'sales';
+      p = PROJECTS.seasonProject(e, { today: shopToday(), longDate: MKT_CAL.longDate, lane });
       if (!p) return back(res, backTo, 'err', 'That season\'s last day to order has passed.');
     }
     const title = text(b.title, PROJECTS.TITLE_MAX).replace(/\s+/g, ' ') || p.title;
@@ -40103,6 +40293,7 @@ app.get('/admin/projects/:id', requireAdmin, async (req, res) => {
         : `<p class="muted">${owner ? 'Nothing here yet. Add the photos, logos and references the steps need.' : 'June adds the photos, logos and references here.'}</p>`}
       ${owner && !p.archived_at ? `<form method="post" action="/admin/projects/${Number(p.id)}/files" style="margin-top:8px">${taskUploadBox('Add files')}
         <button type="submit" class="btn" style="margin-top:6px">Save the files</button></form>` : ''}</div>`;
+    const mailCard = await mailProjectCard(p, actor, roster).catch((e) => mailCardFailed(e, 'project'));
     const addStep = owner && !p.archived_at ? `<details class="card" id="add-step"><summary><b>Add a step</b> <span class="muted">about two hours of work, at the end</span></summary>
       <form method="post" action="/admin/projects/${Number(p.id)}/steps" class="pj-form">
         <label style="flex:1 1 260px">Title <input name="title" required maxlength="${PROJECTS.TITLE_MAX}"></label>
@@ -40129,7 +40320,7 @@ app.get('/admin/projects/:id', requireAdmin, async (req, res) => {
         ${owner && !p.archived_at ? `<form method="post" action="/admin/projects/${Number(p.id)}/guide" class="pj-form">
           <label style="flex:1 1 320px">Guide link (a shared doc, https) <input name="guide_url" type="url" maxlength="500" value="${escEmail(p.guide_url || '')}" placeholder="https://..."></label>
           <button type="submit" class="btn btn-ghost">Save</button></form>` : ''}</div>` : ''}
-      ${guideCard}${filesCard}${rules}
+      ${guideCard}${filesCard}${mailCard}${rules}
       ${states.map(stepCard).join('')}
       ${addStep}${archive}${TASK_UPLOAD_JS}`, owner ? 'tasks' : 'myday'));
   } catch (err) {
@@ -42341,32 +42532,78 @@ app.get('/admin/api/team-chat', requireAdmin, async (req, res) => {
    Conversations about one order or one task (tools/lib/mailbox.js), beside
    Team chat (owner, 2026-10-18: "we need the mailbox for jobs and tasks").
    Every conversation is loaded through mailThreadFor(), which lets the owner
-   read them all and a helper only the ones they are in. Nothing is deleted:
-   Done is a status, and any new message reopens it. */
+   read them all and a helper only the ones they are in. Done is a status, and
+   any new message reopens it. Archive is the Done ones marked Done more than
+   MB.ARCHIVE_AFTER_DAYS ago: a list, not a move. Only the owner deletes: a
+   deleted one is in no list, page, badge or alert, for anyone, except the
+   owner's Deleted folder, and is erased for good MB.PURGE_AFTER_DAYS later
+   (purgeDeletedMail). */
 
 /** A reader key's name on screen: June for the owner, else the helper's. */
 function mailNameOf(roster, key) {
   return key === 'owner' ? 'June' : nameOf(roster, Number(String(key).slice(6)));
 }
 
-/** The conversation `id` if this person may read it: { t, parts, reader }, else null. */
-async function mailThreadFor(id, actor) {
+/** The conversation `id` if this person may read it: { t, parts, reader }, else
+ *  null. A deleted one is null for everyone, except the owner where
+ *  `withDeleted` is asked (its page, read only, and its files): nothing can be
+ *  written to it until it is restored. */
+async function mailThreadFor(id, actor, { withDeleted = false } = {}) {
   const n = intIn(id);
   if (!n) return null;
   const reader = CHAN.readerKey(actor);
-  const { rows: [t] } = await pool.query('SELECT * FROM mail_threads WHERE id = $1', [n]);
+  const { rows: [t] } = await pool.query(`SELECT t.*, ${MAIL_FOLDER_CASE_SQL} AS folder FROM mail_threads t WHERE t.id = $1`, [n]);
   if (!t) return null;
+  if (t.deleted_at && !(withDeleted && reader === 'owner')) return null;
   const { rows } = await pool.query('SELECT reader FROM mail_participants WHERE thread_id = $1 ORDER BY reader', [n]);
   const parts = rows.map((r) => r.reader);
   return MB.mayRead(reader, parts) ? { t, parts, reader } : null;
 }
 
 /* SQL pieces, with the reader as $1: the conversation is theirs (the owner's
-   are all of them), and a message is one they have not seen. Unread counts
-   do not look at Done: Done is one person finishing, and someone else in the
+   are all of them) and not deleted, and a message is one they have not seen.
+   Every list, count, card, badge and alert is built on MAIL_MINE_SQL, so a
+   Delete takes a conversation out of all of them at once. Unread counts do
+   not look at Done: Done is one person finishing, and someone else in the
    conversation may not have read it yet (code review, 2026-10-18). */
-const MAIL_MINE_SQL = `($1 = 'owner' OR EXISTS (SELECT 1 FROM mail_participants p WHERE p.thread_id = t.id AND p.reader = $1))`;
+const MAIL_MINE_SQL = `(t.deleted_at IS NULL AND ($1 = 'owner' OR EXISTS (SELECT 1 FROM mail_participants p WHERE p.thread_id = t.id AND p.reader = $1)))`;
+/* What the mailbox list may show this reader: their own, and for the owner
+   the deleted ones too (the Deleted folder). Only the list and its counts. */
+const MAIL_LISTED_SQL = `(${MAIL_MINE_SQL} OR ($1 = 'owner' AND t.deleted_at IS NOT NULL))`;
 const MAIL_UNSEEN_SQL = `m.author <> $1 AND NOT EXISTS (SELECT 1 FROM mail_seen s WHERE s.message_id = m.id AND s.reader = $1)`;
+/* Which folder lists a conversation: 'open', 'done' or 'archive'. This is
+   the one definition: the list, its counts, the job page's pills and the
+   conversation's back link all read it from the database, on the database's
+   clock (code review, 2026-11-28: a JavaScript twin could drift). Archive is
+   worked out from when it was marked Done, so nothing has to run to move it
+   there and a reply or Reopen brings it straight back. The day count is a
+   whole-number constant, never anything sent in. */
+const MAIL_FOLDER_CASE_SQL = `(CASE WHEN t.deleted_at IS NOT NULL THEN 'deleted' WHEN t.status = 'open' THEN 'open'
+  WHEN COALESCE(t.done_at, t.last_message_at) < NOW() - interval '${Number(MB.ARCHIVE_AFTER_DAYS)} days' THEN 'archive'
+  ELSE 'done' END)`;
+/* The first message of a clock-in note (CLOCKNOTE.SUBJECT_PATTERN) is the
+   shop's own list of a helper's tasks: it names orders nobody was talking
+   about, so it is not an order mention (code review, 2026-11-28). A reply in
+   the note that names one is. `m` is the message, `n` its conversation. */
+const MAIL_NOTE_SUBJECT_RE = CLOCKNOTE.SUBJECT_PATTERN;
+/** "Conversation `n` is a clock-in note", with the subject pattern as `param`:
+ *  the subject AND the shape sendClockInNote makes (a helper's, about no order
+ *  or task), so one someone starts by hand with a subject like it still counts
+ *  its first message as a mention (code review, 2026-11-29). */
+const mailNoteThreadSql = (param) => `(n.subject ~ ${param} AND n.created_by LIKE 'staff:%' AND n.quote_code IS NULL AND n.task_id IS NULL)`;
+const MAIL_FOLDER_LABEL = { open: 'Open', done: 'Done', archive: 'Archive', deleted: 'Deleted' };
+/** The card shown in place of a mailbox card that failed to load: a failed
+ *  load must not read as "no conversations" (code review, 2026-11-29). */
+function mailCardFailed(e, where) {
+  console.error(`${where} mailbox card failed:`, e.message);
+  return `<div class="card" id="mailbox"><div class="card-title">Mailbox</div>
+    <div class="warn">Could not load the team conversations here. Refresh to try again.</div></div>`;
+}
+/** The list's address for a folder and a search. */
+function mailListHref(folder, q) {
+  const qs = [folder !== 'open' ? `folder=${encodeURIComponent(folder)}` : '', q ? `q=${encodeURIComponent(q)}` : ''].filter(Boolean).join('&');
+  return `/admin/mailbox${qs ? `?${qs}` : ''}`;
+}
 
 /** The people in each of a set of conversations: Map id → [reader]. */
 async function mailParts(ids) {
@@ -42446,7 +42683,14 @@ const MAIL_UPLOAD_JS = `<script>(function(){
 const MAIL_CSS = `<style>
 .mb-row{align-items:flex-start}
 .mb-row.is-unread .row-main b{color:#0B1F4B}
-.mb-row.is-unread::before{content:'';width:8px;height:8px;border-radius:50%;background:#1848B8;flex:0 0 8px;margin-top:7px}
+.mb-row.is-unread .mb-link::before{content:'';width:8px;height:8px;border-radius:50%;background:#1848B8;flex:0 0 8px;margin-top:7px}
+.mb-row:hover{background:#f7f9ff}
+.mb-tick{width:20px;height:20px;flex:0 0 20px;margin:2px 0 0;cursor:pointer;accent-color:#1848B8}
+.mb-link{display:flex;align-items:flex-start;gap:12px;flex:1 1 auto;min-width:0;color:inherit;text-decoration:none}
+.mb-bulk{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:2px 4px 10px;border-bottom:1px solid #eef1f8;margin-bottom:2px}
+.mb-all{display:flex;align-items:center;gap:8px;margin:0;text-transform:none;letter-spacing:0;font-weight:600;cursor:pointer}
+.mb-all input{width:20px;height:20px;margin:0;accent-color:#1848B8}
+.mb-bulk [data-mbcount]{flex:1 1 auto}
 .mb-states{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
 .mb-msg{border-top:1px solid #eef1f8;padding:12px 2px}
 .mb-msg:first-child{border-top:0}
@@ -42454,8 +42698,47 @@ const MAIL_CSS = `<style>
 .mb-who{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
 .mb-body{white-space:pre-wrap;line-height:1.5;margin:6px 0 0;overflow-wrap:anywhere}
 .mb-seen{font-size:12px;margin-top:6px}
-@media (max-width:640px){.mb-row{flex-wrap:wrap}.mb-row .row-end{flex:1 0 100%;padding-left:20px}.mb-states{justify-content:flex-start}}
+.mb-quote{border-left:3px solid #dbe4f8;padding:4px 0 4px 10px;margin:6px 0 0}
+.mb-quote .mb-body{margin:2px 0 0;font-size:13.5px}
+@media (max-width:640px){.mb-link{flex-wrap:wrap}.mb-link .row-main{flex:1 1 0;min-width:0}.mb-link .row-end{flex:1 0 100%;padding-left:20px}.mb-states{justify-content:flex-start}
+  .mb-bulk [data-mbgo]{flex:1 0 100%}}
 </style>`;
+
+/* The list's tick boxes: Select all, a count, and the buttons (Mark Done or
+   Reopen, and the owner's Delete or Restore) only once something is ticked.
+   Every button is off while one is saving; the one pressed says Saving…
+   Without the script the boxes and buttons still work, and the server
+   refuses an empty pick. */
+const MAIL_BULK_JS = `<script>(function(){
+  document.querySelectorAll('form[data-mbbulk]').forEach(function(f){
+    var all = f.querySelector('[data-mball]'), count = f.querySelector('[data-mbcount]'),
+        gos = [].slice.call(f.querySelectorAll('[data-mbgo]')),
+        ticks = [].slice.call(f.querySelectorAll('input.mb-tick')), busy = false,
+        labels = gos.map(function(g){ return g.textContent; });
+    function sync(){
+      var n = ticks.filter(function(t){ return t.checked; }).length;
+      all.checked = n > 0 && n === ticks.length; all.indeterminate = n > 0 && n < ticks.length;
+      count.textContent = n ? n + ' selected' : 'Tick the ones you want';
+      if (!busy) gos.forEach(function(g){ g.disabled = !n; });
+    }
+    all.addEventListener('change', function(){ ticks.forEach(function(t){ t.checked = all.checked; }); sync(); });
+    ticks.forEach(function(t){ t.addEventListener('change', sync); });
+    f.addEventListener('submit', function(e){
+      if (busy || !ticks.some(function(t){ return t.checked; })) { e.preventDefault(); return; }
+      var by = e.submitter;
+      /* Delete asks first, with how many (code review, 2026-11-29). */
+      if (by && by.hasAttribute('data-mbconfirm')
+          && !window.confirm(by.getAttribute('data-mbconfirm').replace('{n}', ticks.filter(function(t){ return t.checked; }).length))) {
+        e.preventDefault(); return;
+      }
+      busy = true;
+      /* After this tick, so the pressed button's name and value still go. */
+      setTimeout(function(){ gos.forEach(function(g){ g.disabled = true; }); if (by && gos.indexOf(by) >= 0) by.textContent = 'Saving…'; }, 0);
+    });
+    window.addEventListener('pageshow', function(e){ if (e.persisted) { busy = false; gos.forEach(function(g, i){ g.textContent = labels[i]; }); sync(); } });
+    sync();
+  });
+})();</script>`;
 
 /** The reply/read pills for a conversation, from `reader`'s side. */
 function mailStatePills(roster, reader, parts, msgs, seen) {
@@ -42465,18 +42748,45 @@ function mailStatePills(roster, reader, parts, msgs, seen) {
       : pill(`${mailNameOf(roster, s.reader)}: not read yet`, 'amber')).join('');
 }
 
+/** The project a conversation is about. project_id is the only record: one
+ *  started from a step gets the step's project when it is started, so taking
+ *  it off, or moving it, is never undone by the step (code review, 2026-11-29). */
+function mailProjectIdOf(t) {
+  return Number(t.project_id) || null;
+}
+
+/** The projects of these conversations: Map id → { id, title, assigned_to, archived_at }. */
+async function mailProjectsOf(threads) {
+  const ids = [...new Set(threads.map((t) => mailProjectIdOf(t)).filter(Boolean))];
+  if (!ids.length) return new Map();
+  const { rows } = await pool.query('SELECT id, title, assigned_to, archived_at FROM task_projects WHERE id = ANY($1)', [ids]);
+  return new Map(rows.map((r) => [r.id, r]));
+}
+
 /** What a conversation is about, as plain words: the list's rows. */
-function mailAboutText(t, tasksById) {
-  if (t.quote_code) return `order ${t.quote_code}`;
-  if (t.task_id) { const task = tasksById.get(t.task_id); return `task ${task ? task.title : `#${t.task_id}`}`; }
-  return '';
+function mailAboutText(t, tasksById, projectsById = new Map()) {
+  let base = '';
+  if (t.quote_code) base = `order ${t.quote_code}`;
+  else if (t.task_id) { const task = tasksById.get(t.task_id); base = `task ${task ? task.title : `#${t.task_id}`}`; }
+  const proj = projectsById.get(mailProjectIdOf(t));
+  return [base, proj ? `project ${proj.title}` : ''].filter(Boolean).join(' · ');
 }
 
 /** What a conversation is about, as a link the reader can open. An order is
  *  linked only while they can open it: a share ends when the job is delivered
  *  or cancelled, and a teammate added to a helper's conversation about their
  *  own design job cannot open that job at all (code review, 2026-10-18). */
-async function mailAboutHtml(t, actor, tasksById) {
+async function mailAboutHtml(t, actor, tasksById, projectsById = new Map()) {
+  const base = await mailAboutBaseHtml(t, actor, tasksById);
+  /* The project is linked only for someone who may open it: the owner, and
+     the helper it is for. */
+  const proj = projectsById.get(mailProjectIdOf(t));
+  const project = !proj ? '' : projectVisibleTo(proj, actor)
+    ? `project <a href="/admin/projects/${Number(proj.id)}">${escEmail(proj.title)}</a>` : `project ${escEmail(proj.title)}`;
+  return [base, project].filter(Boolean).join(' &middot; ');
+}
+
+async function mailAboutBaseHtml(t, actor, tasksById) {
   if (t.quote_code) {
     if (!await canOpenJob(t.quote_code, actor).catch(() => false)) return `order ${escEmail(t.quote_code)}`;
     const tagged = actor.kind === 'staff' ? await ownerTaggedFor(t.quote_code, actor).catch(() => false) : false;
@@ -42490,26 +42800,185 @@ async function mailAboutHtml(t, actor, tasksById) {
   return '';
 }
 
-/** The conversations about one order, for its job page: every one, Open and Done. */
-async function mailForOrder(code, actor) {
-  const reader = CHAN.readerKey(actor);
+/** Projects a person may put a conversation under: open ones they can see
+ *  (the owner every one, a helper the ones for them), newest first as on the
+ *  projects list, up to MAIL_PROJECT_CHOICES (code review, 2026-11-29: the
+ *  old 100, oldest key date first, hid new and undated projects). */
+const MAIL_PROJECT_CHOICES = 500;
+async function mailProjectChoices(actor) {
   const { rows } = await pool.query(
-    `SELECT t.* FROM mail_threads t WHERE t.quote_code = $2 AND ${MAIL_MINE_SQL}
-      ORDER BY t.status, t.last_message_at DESC LIMIT 50`, [reader, code]);
+    `SELECT id, title, assigned_to FROM task_projects WHERE archived_at IS NULL AND ($1::int IS NULL OR assigned_to = $1)
+      ORDER BY created_at DESC, id DESC LIMIT ${MAIL_PROJECT_CHOICES}`, [actor.kind === 'staff' ? actor.id : null]);
   return rows;
 }
 
-/** The job page's mailbox card: its conversations and a button to start one. */
+/** The project `id` if this person may put a conversation under it (open,
+ *  and theirs to see), else null. */
+async function mailProjectFor(id, actor) {
+  const n = intIn(id);
+  if (!n) return null;
+  const { rows: [p] } = await pool.query('SELECT id, title, assigned_to, archived_at FROM task_projects WHERE id = $1', [n]);
+  return p && !p.archived_at && projectVisibleTo(p, actor) ? p : null;
+}
+
+/** The open project a step belongs to, for a conversation started from that
+ *  step: { id, title, assigned_to }, else null. Not checked against who is
+ *  starting it: whoever may open the step may start a conversation about it,
+ *  and it follows its step's project even when that project is someone
+ *  else's (code review, 2026-11-29). */
+async function mailStepProject(id) {
+  const n = intIn(id);
+  if (!n) return null;
+  const { rows: [p] } = await pool.query('SELECT id, title, assigned_to, archived_at FROM task_projects WHERE id = $1', [n]);
+  return p && !p.archived_at ? p : null;
+}
+
+/** The project a conversation started from `task` (a step: { project_id,
+ *  assigned_to }) follows. The owner, and a helper whose step it is, get the
+ *  step's project whoever it is for; for an unassigned step a helper gets it
+ *  only when it is a project they can see, so a project's title never
+ *  reaches someone it is hidden from (code review, 2026-11-29). */
+async function mailStepProjectFor(task, actor) {
+  if (!task || !task.project_id) return null;
+  const mine = actor.kind !== 'staff' || Number(task.assigned_to) === Number(actor.id);
+  return mine ? mailStepProject(task.project_id) : mailProjectFor(task.project_id, actor);
+}
+
+/** The project picker on the new-conversation form and a conversation's page. */
+function mailProjectSelect(choices, pickedId, id = 'mb-project') {
+  return `<select id="${id}" name="project_id" style="max-width:420px">
+    <option value="">No project</option>${choices.map((p) => `<option value="${Number(p.id)}"${Number(p.id) === Number(pickedId) ? ' selected' : ''}>${escEmail(p.title)}</option>`).join('')}</select>`;
+}
+
+/** The latest `n` messages of each of these conversations, oldest first:
+ *  Map id → { list: [], total }. */
+async function mailLatestMessages(ids, n) {
+  const out = new Map(ids.map((id) => [id, { list: [], total: 0 }]));
+  if (!ids.length) return out;
+  const { rows } = await pool.query(
+    `SELECT * FROM (
+       SELECT m.id, m.thread_id, m.author, m.body, m.file_name, m.file_url, m.edited_at, m.created_at,
+              ROW_NUMBER() OVER (PARTITION BY m.thread_id ORDER BY m.id DESC) AS rn,
+              COUNT(*) OVER (PARTITION BY m.thread_id) AS total
+         FROM mail_messages m WHERE m.thread_id = ANY($1)) x
+      WHERE rn <= $2 ORDER BY id`, [ids, n]);
+  for (const r of rows) { const o = out.get(r.thread_id); o.total = Number(r.total) || 0; o.list.push(r); }
+  return out;
+}
+
+/** The project page's mailbox card: the conversations under the project that
+ *  this person is in (one started from a step is put under its project), each
+ *  with its latest messages, and a button to start one (owner, 2026-11-28).
+ *  `roster` is the one the project page already loaded. */
+async function mailProjectCard(p, actor, roster) {
+  const reader = CHAN.readerKey(actor);
+  const { rows: threads } = await pool.query(
+    `SELECT t.*, ${MAIL_FOLDER_CASE_SQL} AS folder FROM mail_threads t WHERE ${MAIL_MINE_SQL} AND t.project_id = $2
+      ORDER BY (t.status = 'open') DESC, t.last_message_at DESC LIMIT 50`, [reader, p.id]);
+  const ids = threads.map((t) => t.id);
+  const [parts, latest] = await Promise.all([mailParts(ids), mailLatestMessages(ids, 2)]);
+  const clip = (v) => MB.clip(v, 600);
+  const convo = (t) => {
+    const l = latest.get(t.id);
+    const more = l.total - l.list.length;
+    const state = t.folder === 'open' ? pill('Open', 'blue') : t.folder === 'archive' ? pill('Archived', 'neutral') : pill('Done', 'neutral');
+    return `<div class="mb-msg">
+      <div class="mb-who"><a href="/admin/mailbox/${Number(t.id)}"><b>${escEmail(t.subject)}</b></a> ${state}
+        <span class="muted" style="font-size:12.5px">with ${escEmail(MB.others(reader, parts.get(t.id)).map((k) => mailNameOf(roster, k)).join(', ') || 'nobody else')} &middot; ${escEmail(whenShort(t.last_message_at))}</span></div>
+      ${l.list.map((x) => `<div class="mb-quote">
+        <span class="muted" style="font-size:12.5px"><b>${escEmail(x.author === reader ? 'You' : mailNameOf(roster, x.author))}</b> &middot;
+          <a href="/admin/mailbox/${Number(t.id)}#m-${x.id}">${escEmail(whenShort(x.created_at))}</a>${x.edited_at ? ' &middot; edited' : ''}</span>
+        ${x.body ? `<div class="mb-body">${escEmail(clip(String(x.body)))}</div>` : ''}
+        ${x.file_url ? `<div><a href="/admin/mailbox/file/${x.id}">${escEmail(x.file_name || 'File')}</a></div>` : ''}</div>`).join('')}
+      <div class="row-sub" style="margin-top:6px"><a href="/admin/mailbox/${Number(t.id)}#reply">${more > 0 ? `${more} earlier message${more === 1 ? '' : 's'}: open the conversation` : 'Open the conversation'} &rarr;</a></div></div>`;
+  };
+  const start = p.archived_at ? '' : `<a href="/admin/mailbox/new?project=${Number(p.id)}">${actor.kind === 'staff' ? 'Message June about this project' : 'Message about this project'} →</a>`;
+  return `${MAIL_CSS}<div class="card" id="mailbox"><div class="card-title">Mailbox <span class="muted">conversations about this project</span>${start}</div>
+    <div class="muted" style="font-size:12.5px">Every conversation put under this project, or started from one of its steps.</div>
+    ${threads.length ? threads.map(convo).join('') : '<p class="muted" style="margin:8px 0 0">No conversations about this project yet.</p>'}</div>`;
+}
+
+/** The conversations about one order, for its job page: every one this
+ *  person is in, Open, Done and archived. A conversation is about the order
+ *  when its Order code is the order, or when its subject or any of its
+ *  messages mentions the code (owner, 2026-11-28: "when I reference an order
+ *  those messages should show in the order communication"). Open ones first. */
+async function mailForOrder(code, actor) {
+  const reader = CHAN.readerKey(actor);
+  const { rows } = await pool.query(
+    `SELECT t.*, ${MAIL_FOLDER_CASE_SQL} AS folder FROM mail_threads t WHERE ${MAIL_MINE_SQL}
+        AND (t.quote_code = $2 OR t.subject ~ $3 OR t.id IN (${MAIL_MENTION_IDS_SQL}))
+      ORDER BY (t.status = 'open') DESC, t.last_message_at DESC LIMIT 50`,
+    [reader, code, MB.orderMentionSql(code), MB.mentionLike(code), MAIL_NOTE_SUBJECT_RE]);
+  return rows;
+}
+
+/* The conversations with a message that mentions an order: $3 the word
+   match (MB.orderMentionSql), $4 the plain-text pre-check that rules out
+   most messages cheaply (MB.mentionLike), $5 MAIL_NOTE_SUBJECT_RE. One pass
+   over the messages, not one per conversation (code review, 2026-11-28). */
+const MAIL_MENTION_IDS_SQL = `SELECT m.thread_id FROM mail_messages m JOIN mail_threads n ON n.id = m.thread_id
+   WHERE m.body ILIKE $4 AND m.body ~ $3
+     AND NOT (${mailNoteThreadSql('$5')} AND NOT EXISTS (SELECT 1 FROM mail_messages e WHERE e.thread_id = m.thread_id AND e.id < m.id))`;
+
+/* Messages a job page shows per conversation, of each kind. */
+const MAIL_ORDER_SHOWN = 3;
+
+/** The messages a job page shows for these conversations: the latest few that
+ *  mention the order and the latest few of the rest (for one linked by its
+ *  Order code that never names it), so a long conversation loads no more than
+ *  2 × MAIL_ORDER_SHOWN. Map id → { mention: [], latest: [], total }, oldest
+ *  first. */
+async function mailOrderMessages(ids, code) {
+  const out = new Map(ids.map((id) => [id, { mention: [], latest: [], total: 0 }]));
+  if (!ids.length) return out;
+  const { rows } = await pool.query(
+    `SELECT * FROM (
+       SELECT y.*, ROW_NUMBER() OVER (PARTITION BY y.thread_id, y.mentions ORDER BY y.id DESC) AS rn,
+              COUNT(*) OVER (PARTITION BY y.thread_id) AS total
+         FROM (SELECT m.id, m.thread_id, m.author, m.body, m.file_name, m.file_url, m.edited_at, m.created_at,
+                      (m.body ~ $2 AND NOT (${mailNoteThreadSql('$3')} AND m.id = MIN(m.id) OVER (PARTITION BY m.thread_id))) AS mentions
+                 FROM mail_messages m JOIN mail_threads n ON n.id = m.thread_id
+                WHERE m.thread_id = ANY($1)) y) x
+      WHERE rn <= ${MAIL_ORDER_SHOWN} ORDER BY id`, [ids, MB.orderMentionSql(code), MAIL_NOTE_SUBJECT_RE]);
+  for (const r of rows) {
+    const o = out.get(r.thread_id);
+    o.total = Number(r.total) || 0;
+    (r.mentions ? o.mention : o.latest).push(r);
+  }
+  return out;
+}
+
+/** The job page's mailbox card: each conversation about the order, with the
+ *  messages in it that mention the order (or, for one linked only by its
+ *  Order code, its latest messages), and a button to start one. Showing a
+ *  message here does not mark it seen: opening the conversation does. */
 async function mailOrderCard(code, actor) {
   const [threads, roster] = await Promise.all([mailForOrder(code, actor), staffRoster()]);
-  const parts = await mailParts(threads.map((t) => t.id));
+  const ids = threads.map((t) => t.id);
+  const [parts, shown] = await Promise.all([mailParts(ids), mailOrderMessages(ids, code)]);
   const reader = CHAN.readerKey(actor);
-  return `<div class="card" id="mailbox"><div class="card-title">Mailbox <span class="muted">conversations about this order</span>
+  const clip = (v) => MB.clip(v, 600);
+  const msgHtml = (t, x) => `<div class="mb-quote">
+      <span class="muted" style="font-size:12.5px"><b>${escEmail(x.author === reader ? 'You' : mailNameOf(roster, x.author))}</b> &middot;
+        <a href="/admin/mailbox/${Number(t.id)}#m-${x.id}">${escEmail(whenShort(x.created_at))}</a>${x.edited_at ? ' &middot; edited' : ''}</span>
+      ${x.body ? `<div class="mb-body">${escEmail(clip(String(x.body)))}</div>` : ''}
+      ${x.file_url ? `<div><a href="/admin/mailbox/file/${x.id}">${escEmail(x.file_name || 'File')}</a></div>` : ''}</div>`;
+  const convo = (t) => {
+    const s = shown.get(t.id);
+    const list = s.mention.length ? s.mention : s.latest;
+    const more = s.total - list.length;
+    const state = t.folder === 'open' ? pill('Open', 'blue') : t.folder === 'archive' ? pill('Archived', 'neutral') : pill('Done', 'neutral');
+    return `<div class="mb-msg">
+      <div class="mb-who"><a href="/admin/mailbox/${Number(t.id)}"><b>${escEmail(t.subject)}</b></a> ${state}
+        <span class="muted" style="font-size:12.5px">with ${escEmail(MB.others(reader, parts.get(t.id)).map((k) => mailNameOf(roster, k)).join(', ') || 'nobody else')} &middot; ${escEmail(whenShort(t.last_message_at))}</span></div>
+      ${list.map((x) => msgHtml(t, x)).join('')}
+      <div class="row-sub" style="margin-top:6px"><a href="/admin/mailbox/${Number(t.id)}#reply">${more > 0 ? `${more} more message${more === 1 ? '' : 's'} in it: open the conversation` : 'Open the conversation'} &rarr;</a></div></div>`;
+  };
+  return `${MAIL_CSS}<div class="card" id="mailbox"><div class="card-title">Mailbox <span class="muted">team conversations about this order</span>
       <a href="/admin/mailbox/new?code=${encodeURIComponent(code)}">${actor.kind === 'staff' ? 'Message June about this order' : 'Message a helper about this order'} →</a></div>
-    ${threads.length ? `<div class="rows">${threads.map((t) => `<a class="row-i" href="/admin/mailbox/${t.id}"><span class="row-main"><b>${escEmail(t.subject)}</b>
-      <div class="row-sub">with ${escEmail(MB.others(reader, parts.get(t.id)).map((k) => mailNameOf(roster, k)).join(', ') || 'nobody else')} &middot; ${escEmail(whenShort(t.last_message_at))}</div></span>
-      <span class="row-end">${t.status === 'done' ? pill('Done', 'neutral') : pill('Open', 'blue')}</span></a>`).join('')}</div>`
-      : '<p class="muted" style="margin:0">No conversations about this order yet.</p>'}</div>`;
+    <div class="muted" style="font-size:12.5px">For the team only; customers never see these. A conversation shows here when its order code is ${escEmail(code)}, or when its subject or a message mentions ${escEmail(code)}.</div>
+    ${threads.length ? threads.map(convo).join('') : '<p class="muted" style="margin:8px 0 0">No conversations about this order yet.</p>'}</div>`;
 }
 
 /** The dashboards' mailbox: open conversations, and Done ones with something
@@ -42521,7 +42990,8 @@ async function mailDashboard(actor, limit = 8) {
   const reader = CHAN.readerKey(actor);
   const { rows: threads } = await pool.query(
     `WITH mine AS (
-       SELECT t.*, (SELECT COUNT(*)::int FROM mail_messages m WHERE m.thread_id = t.id AND ${MAIL_UNSEEN_SQL}) AS unread
+       SELECT t.*, ${MAIL_FOLDER_CASE_SQL} AS folder,
+              (SELECT COUNT(*)::int FROM mail_messages m WHERE m.thread_id = t.id AND ${MAIL_UNSEEN_SQL}) AS unread
          FROM mail_threads t WHERE ${MAIL_MINE_SQL})
      SELECT * FROM mine WHERE status = 'open' OR unread > 0
       ORDER BY (unread > 0) DESC, last_message_at DESC LIMIT 100`, [reader]);
@@ -42534,7 +43004,7 @@ async function mailDashboard(actor, limit = 8) {
   const rowOf = (t) => `<a class="row-i" href="/admin/mailbox/${t.id}"><span class="row-main"><b>${escEmail(t.subject)}</b>
       <div class="row-sub">with ${escEmail(MB.others(reader, parts.get(t.id)).map((k) => mailNameOf(roster, k)).join(', ') || 'nobody else')}${
         t.quote_code ? ` &middot; order ${escEmail(t.quote_code)}` : ''} &middot; ${escEmail(whenShort(t.last_message_at))}</div></span>
-      <span class="row-end">${t.status === 'done' ? pill('Done', 'neutral') : ''}${t.unread ? pill(`${t.unread} new`, 'red') : mailStatePills(roster, reader, parts.get(t.id), msgs.get(t.id), seen)}</span></a>`;
+      <span class="row-end">${t.folder === 'archive' ? pill('Archived', 'neutral') : t.folder === 'done' ? pill('Done', 'neutral') : ''}${t.unread ? pill(`${t.unread} new`, 'red') : mailStatePills(roster, reader, parts.get(t.id), msgs.get(t.id), seen)}</span></a>`;
   const rows = shown.map(rowOf).join('');
   /* The ones with nothing new, for a page that lists the new ones itself. */
   const readRows = readFirst.map(rowOf).join('');
@@ -42545,58 +43015,239 @@ async function mailDashboard(actor, limit = 8) {
   return { rows, readRows, unreadThreads, unread: threads.filter((t) => t.unread).length, open: threads.filter((t) => t.status === 'open').length };
 }
 
+/** A day on the shop's clock, for the Deleted folder: "Jan 13". */
+function mailDay(d) {
+  return d ? new Date(d).toLocaleDateString('en-US', { timeZone: SHOP_TZ, month: 'short', day: 'numeric' }) : '—';
+}
+
 app.get('/admin/mailbox', requireAdmin, async (req, res) => {
   const actor = currentActor() || OWNER_ACTOR;
   const reader = CHAN.readerKey(actor);
-  const folder = MB.folderOf(req.query.folder);
+  const owner = reader === 'owner';
+  /* The Deleted folder is the owner's alone. */
+  const asked = MB.folderOf(req.query.folder);
+  const folder = asked === 'deleted' && !owner ? 'open' : asked;
   const q = text(req.query.q, 80);
-  const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
+  /* A search for an order code, with or without its '#', finds the
+     conversations whose Order code it is, whose subject names it, and, as the
+     job page does, those that mention it in a message. Message text is read
+     only when the code is a real order, so an ordinary six-letter word costs
+     no pass over the messages (code review, 2026-11-28). The subject match
+     drops the '#', so "#AB12CD" finds a subject that says AB12CD (code
+     review, 2026-11-29). */
+  const qShape = q.trim().toUpperCase().replace(/^#/, '');
+  const qCode = QUOTE_CODE_RE.test(qShape) ? qShape : '';
+  const like = `%${(qCode || q).replace(/[\\%_]/g, '\\$&')}%`;
   try {
+    const isOrder = qCode
+      ? (await pool.query('SELECT 1 FROM quotes WHERE code = $1', [qCode])).rows.length > 0 : false;
+    /* The status test beside the folder lets the status index narrow the
+       list; the folder itself is still MAIL_FOLDER_CASE_SQL (code review,
+       2026-11-29). */
     const [{ rows: threads }, { rows: counts }, roster] = await Promise.all([
       pool.query(
-        `SELECT t.* FROM mail_threads t WHERE t.status = $2 AND ${MAIL_MINE_SQL}
-            AND ($3 = '' OR t.subject ILIKE $4 OR t.quote_code = UPPER($3))
-          ORDER BY t.last_message_at DESC LIMIT 200`, [reader, folder, q, like]),
-      pool.query(`SELECT t.status, COUNT(*)::int AS n FROM mail_threads t WHERE ${MAIL_MINE_SQL} GROUP BY t.status`, [reader]),
+        `SELECT t.* FROM mail_threads t WHERE ${MAIL_FOLDER_CASE_SQL} = $6 AND ${MAIL_LISTED_SQL}
+            AND ($6 = 'deleted' OR t.status = (CASE WHEN $6 = 'open' THEN 'open' ELSE 'done' END))
+            AND ($2 = '' OR t.subject ILIKE $7 OR t.quote_code = $8
+                 OR ($9 AND t.id IN (${MAIL_MENTION_IDS_SQL})))
+          ORDER BY ${folder === 'deleted' ? 't.deleted_at DESC' : 't.last_message_at DESC'} LIMIT ${MB.BULK_MAX}`,
+        [reader, q, isOrder ? MB.orderMentionSql(qCode) : '$^.', isOrder ? MB.mentionLike(qCode) : '', MAIL_NOTE_SUBJECT_RE,
+          folder, like, qCode, isOrder]),
+      pool.query(
+        `SELECT ${MAIL_FOLDER_CASE_SQL} AS folder, COUNT(*)::int AS n FROM mail_threads t WHERE ${MAIL_LISTED_SQL} GROUP BY 1`, [reader]),
       staffRoster(),
     ]);
-    const n = Object.fromEntries(counts.map((c) => [c.status, c.n]));
+    const n = Object.fromEntries(counts.map((c) => [c.folder, c.n]));
     const { parts, msgs, seen } = await mailDetails(threads.map((t) => t.id));
     const taskIds = threads.map((t) => t.task_id).filter(Boolean);
     const tasksById = new Map(taskIds.length
       ? (await pool.query('SELECT id, title, done_at FROM staff_tasks WHERE id = ANY($1)', [taskIds])).rows.map((r) => [r.id, r]) : []);
+    const projectsById = await mailProjectsOf(threads);
     const rows = threads.map((t) => {
       const m = msgs.get(t.id);
       const last = m[m.length - 1];
+      /* Counted in Deleted too, so the owner sees she put away something she
+         never read (code review, 2026-11-29). */
       const unread = MB.unreadFor(reader, m, seen);
-      const about = mailAboutText(t, tasksById);
-      return `<a class="row-i mb-row${unread ? ' is-unread' : ''}" href="/admin/mailbox/${t.id}"><span class="row-main"><b>${escEmail(t.subject)}</b>
+      const about = mailAboutText(t, tasksById, projectsById);
+      /* The tick box sits beside the link, never inside it: a click on the
+         box ticks it, a click anywhere else opens the conversation. */
+      return `<div class="row-i mb-row${unread ? ' is-unread' : ''}">
+        <input type="checkbox" class="mb-tick" name="ids" value="${Number(t.id)}:${last ? Number(last.id) : 0}" aria-label="Select ${escEmail(t.subject)}">
+        <a class="mb-link" href="/admin/mailbox/${Number(t.id)}"><span class="row-main"><b>${escEmail(t.subject)}</b>
         <div class="row-sub">with ${escEmail(MB.others(reader, parts.get(t.id)).map((k) => mailNameOf(roster, k)).join(', ') || 'nobody else')}${
           about ? ` &middot; ${escEmail(about)}` : ''} &middot; ${escEmail(whenShort(t.last_message_at))}</div>
-        ${last ? `<div class="row-sub">${escEmail(mailNameOf(roster, last.author))}: ${escEmail((last.body || (last.file_name ? `sent ${last.file_name}` : '')).slice(0, 140))}</div>` : ''}</span>
-        <span class="row-end"><span class="mb-states">${unread ? pill(`${unread} new`, 'red') : ''}${mailStatePills(roster, reader, parts.get(t.id), m, seen)}</span></span></a>`;
+        ${last ? `<div class="row-sub">${escEmail(mailNameOf(roster, last.author))}: ${escEmail((last.body || (last.file_name ? `sent ${last.file_name}` : '')).slice(0, 140))}</div>` : ''}
+        ${t.deleted_at ? `<div class="row-sub">Deleted ${escEmail(mailDay(t.deleted_at))} &middot; erased for good ${escEmail(mailDay(MB.purgeDate(t.deleted_at)))}</div>` : ''}</span>
+        <span class="row-end"><span class="mb-states">${unread ? pill(`${unread} new`, 'red') : ''}${t.deleted_at ? pill('Deleted', 'amber') : mailStatePills(roster, reader, parts.get(t.id), m, seen)}</span></span></a></div>`;
     });
+    /* Each folder's action: Open ones can be marked Done, Done and archived
+       ones reopened; the owner can also delete them, and restore the
+       deleted ones (owner, 2026-11-29). */
+    const bulk = folder === 'deleted'
+      ? '<button type="submit" name="action" value="restore" class="btn" data-mbgo>Restore</button>'
+      : `${folder === 'open'
+        ? '<button type="submit" name="action" value="done" class="btn" data-mbgo>Mark Done</button>'
+        : '<button type="submit" name="action" value="open" class="btn btn-ghost" data-mbgo>Reopen</button>'}${
+        owner ? `<button type="submit" name="action" value="delete" class="btn btn-ghost" data-mbgo data-mbconfirm="Delete the {n} ticked? Nobody else will see them. They wait in Deleted for ${MB.PURGE_AFTER_DAYS} days, where you can restore them, then are erased for good.">Delete</button>` : ''}`;
+    const where = MAIL_FOLDER_LABEL[folder];
+    const deleteSay = owner
+      ? `Delete takes one off every list for everyone: it waits in Deleted, where only you see it, and is erased for good ${MB.PURGE_AFTER_DAYS} days later.`
+      : 'Only June can delete one.';
+    const emptyDone = n.archive
+      ? `Nothing marked Done in the last ${MB.ARCHIVE_AFTER_DAYS} days. Older ones are in <a href="/admin/mailbox?folder=archive">Archive</a>.`
+      : 'Nothing is Done yet.';
     res.set('Cache-Control', 'no-store');
     res.send(adminPage('Mailbox', `${MAIL_CSS}
-      ${pageHeader('Mailbox', 'One conversation per order or task. Mark one Done when it is finished: it leaves this list and your dashboard, and a reply brings it back. Nothing is ever deleted. Quick check-ins go in Team chat.',
+      ${pageHeader('Mailbox', `One conversation per order or task. Mark one Done when it is finished: it leaves this list and your dashboard, and a reply brings it back. Tick several to mark them Done together. Done ones move to Archive ${MB.ARCHIVE_AFTER_DAYS} days later. ${deleteSay} Quick check-ins go in Team chat.`,
         '<a class="btn" href="/admin/mailbox/new">New conversation</a>')}
       ${flash(req.query)}
       ${filterChips([
         { label: 'Open', href: '/admin/mailbox', on: folder === 'open', count: n.open || 0 },
         { label: 'Done', href: '/admin/mailbox?folder=done', on: folder === 'done', count: n.done || 0 },
+        { label: 'Archive', href: '/admin/mailbox?folder=archive', on: folder === 'archive', count: n.archive || 0 },
+        ...(owner ? [{ label: 'Deleted', href: '/admin/mailbox?folder=deleted', on: folder === 'deleted', count: n.deleted || 0 }] : []),
       ])}
       <form class="search" method="get" action="/admin/mailbox" role="search">
-        ${folder === 'done' ? '<input type="hidden" name="folder" value="done">' : ''}
+        ${folder !== 'open' ? `<input type="hidden" name="folder" value="${escEmail(folder)}">` : ''}
         <input type="search" name="q" value="${escEmail(q)}" maxlength="80" placeholder="Search subjects or an order code" aria-label="Search the mailbox">
         <button type="submit" class="btn btn-ghost">Search</button></form>
-      <div class="card">${rows.length ? `<div class="rows">${rows.join('')}</div>`
-        : emptyState(q ? `Nothing in ${folder === 'done' ? 'Done' : 'Open'} matches "${escEmail(q)}".`
-          : folder === 'done' ? 'Nothing is Done yet.' : 'No open conversations.',
+      ${folder === 'archive' ? `<p class="muted" style="margin:0 0 10px">Conversations marked Done more than ${MB.ARCHIVE_AFTER_DAYS} days ago. They are kept, with their messages and files, and still show on their order's or task's page. A reply or Reopen brings one back.</p>` : ''}
+      ${folder === 'deleted' ? `<p class="muted" style="margin:0 0 10px">Conversations you deleted. Only you see them: they are off every list, page, dashboard and alert. Each is erased for good, with its messages and files, ${MB.PURGE_AFTER_DAYS} days after it was deleted. Restore brings one back where it was.</p>` : ''}
+      <div class="card">${rows.length ? `<form method="post" action="/admin/mailbox/bulk" data-mbbulk>
+          <input type="hidden" name="folder" value="${escEmail(folder)}"><input type="hidden" name="q" value="${escEmail(q)}">
+          <div class="mb-bulk"><label class="mb-all"><input type="checkbox" data-mball aria-label="Select all ${rows.length} on this page"> Select all</label>
+            <span class="muted" data-mbcount aria-live="polite">Tick the ones you want</span>${bulk}</div>
+          <div class="rows">${rows.join('')}</div></form>${MAIL_BULK_JS}`
+        : emptyState(q ? `Nothing in ${where} matches "${escEmail(q)}".`
+          : folder === 'done' ? emptyDone : folder === 'archive' ? `Nothing here yet. Conversations marked Done more than ${MB.ARCHIVE_AFTER_DAYS} days ago are listed here.`
+            : folder === 'deleted' ? 'Nothing deleted.' : 'No open conversations.',
           folder === 'open' && !q ? '<a class="btn" href="/admin/mailbox/new">Start one</a>' : '')}</div>`, 'mailbox'));
   } catch (err) {
     console.error('mailbox failed:', err.message);
     res.status(500).send(adminPage('Mailbox', '<div class="card"><div class="warn">Could not load the mailbox. Refresh to try again.</div></div>', 'mailbox'));
   }
+});
+
+/* Tick several conversations and mark them Done (or, in Done and Archive,
+   reopen them) in one go (owner, 2026-11-28: "without clicking each one
+   individually"). Only conversations this person is in are touched, the same
+   rule as opening one. Each tick carries the newest message its row showed,
+   and Mark Done leaves open any conversation with a message after that, so a
+   reply that came in meanwhile is not put away unread. The ticked rows are
+   locked first: a reply being saved holds the same lock (see the reply
+   route), so it is either in before the check or waits until after.
+   The owner can also Delete ticked ones and Restore deleted ones (owner,
+   2026-11-29: "hidden but kept ... they delete permanently after 45 days"):
+   a Delete only sets deleted_at, and the hourly sweep erases a conversation
+   MB.PURGE_AFTER_DAYS later. The reply route checks deleted_at under its row
+   lock, so a reply racing a Delete is refused rather than lost into a
+   deleted one. Every bulk change is in the activity log with the
+   conversations it changed. */
+const MAIL_BULK_LOG = { done: 'mailbox bulk done', open: 'mailbox bulk reopened', delete: 'mailbox bulk deleted', restore: 'mailbox bulk restored' };
+app.post('/admin/mailbox/bulk', requireAdmin, async (req, res) => {
+  const b = req.body || {};
+  const actor = currentActor() || OWNER_ACTOR;
+  const reader = CHAN.readerKey(actor);
+  const asked = MB.folderOf(b.folder);
+  const folder = asked === 'deleted' && reader !== 'owner' ? 'open' : asked;
+  const to = mailListHref(folder, text(b.q, 80));
+  const action = MB.bulkAction(b.action);
+  const ticks = MB.pickTicks(b.ids);
+  if (!action) return back(res, to, 'err', 'Pick Mark Done or Reopen.');
+  if (!MB.mayBulk(reader, action)) return back(res, to, 'err', 'Only June can delete or restore conversations.');
+  if (ticks === null) return back(res, to, 'err', `Tick at most ${MB.BULK_MAX} at a time.`);
+  if (!ticks.length) return back(res, to, 'err', 'Tick at least one conversation first.');
+  const ids = ticks.map((x) => x.id);
+  const lasts = ticks.map((x) => x.last);
+  let changed = [], kept = 0, late = 0;
+  const client = await pool.connect().catch((e) => { console.error('mailbox bulk failed:', e.message); return null; });
+  if (!client) return back(res, to, 'err', 'That did not save. Try again.');
+  try {
+    await client.query('BEGIN');
+    if (action === 'delete' || action === 'restore') {
+      /* Locked in id order, as Mark Done and the purge lock them, so two at
+         once wait rather than deadlock (code review, 2026-11-29). $1 = 'owner'
+         again here, beside MB.mayBulk: the owner's alone. */
+      await client.query(`SELECT t.id FROM mail_threads t WHERE t.id = ANY($2::int[]) AND $1 = 'owner' ORDER BY t.id FOR UPDATE`, [reader, ids]);
+    }
+    if (action === 'delete') {
+      /* As Mark Done: one with a message after the one its row showed is
+         left alone, so a fresh reply is never put away unread. */
+      ({ rows: changed } = await client.query(
+        `UPDATE mail_threads t SET deleted_at = NOW()
+           FROM unnest($2::int[], $3::bigint[]) AS x(id, last)
+          WHERE t.id = x.id AND $1 = 'owner' AND t.deleted_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM mail_messages m WHERE m.thread_id = t.id AND m.id > x.last)
+          RETURNING t.id`, [reader, ids, lasts]));
+      ({ rows: [{ n: kept }] } = await client.query(
+        `SELECT COUNT(*)::int AS n FROM mail_threads t JOIN unnest($2::int[], $3::bigint[]) AS x(id, last) ON x.id = t.id
+          WHERE $1 = 'owner' AND t.deleted_at IS NULL
+            AND EXISTS (SELECT 1 FROM mail_messages m WHERE m.thread_id = t.id AND m.id > x.last)`, [reader, ids, lasts]));
+      /* Off everyone's bell and notifications list too. The bell's notices
+         are keyed 'mb:<id>:<message>' and made from what is unread, so after
+         a Restore the sweep makes the ones still due again, the owner's
+         included (code review, 2026-11-29). */
+      if (changed.length) {
+        await client.query(`DELETE FROM notifications WHERE kind = 'mail' AND ref LIKE ANY($1::text[])`, [changed.map((r) => `mb:${Number(r.id)}:%`)]);
+      }
+    } else if (action === 'restore') {
+      /* Not once its days are up: the purge may be removing its files. */
+      ({ rows: changed } = await client.query(
+        `UPDATE mail_threads t SET deleted_at = NULL
+          WHERE t.id = ANY($2::int[]) AND $1 = 'owner' AND t.deleted_at IS NOT NULL
+            AND t.deleted_at >= NOW() - interval '${Number(MB.PURGE_AFTER_DAYS)} days' RETURNING t.id`, [reader, ids]));
+      ({ rows: [{ n: late }] } = await client.query(
+        `SELECT COUNT(*)::int AS n FROM mail_threads t WHERE t.id = ANY($2::int[]) AND $1 = 'owner'
+            AND t.deleted_at < NOW() - interval '${Number(MB.PURGE_AFTER_DAYS)} days'`, [reader, ids]));
+    } else {
+      await client.query(`SELECT t.id FROM mail_threads t WHERE t.id = ANY($2::int[]) AND ${MAIL_MINE_SQL} ORDER BY t.id FOR UPDATE`, [reader, ids]);
+      if (action === 'done') {
+        ({ rows: changed } = await client.query(
+          `UPDATE mail_threads t SET status = 'done', done_at = NOW(), done_by = $1
+             FROM unnest($2::int[], $3::bigint[]) AS x(id, last)
+            WHERE t.id = x.id AND t.status = 'open' AND ${MAIL_MINE_SQL}
+              AND NOT EXISTS (SELECT 1 FROM mail_messages m WHERE m.thread_id = t.id AND m.id > x.last)
+            RETURNING t.id`, [reader, ids, lasts]));
+        ({ rows: [{ n: kept }] } = await client.query(
+          `SELECT COUNT(*)::int AS n FROM mail_threads t JOIN unnest($2::int[], $3::bigint[]) AS x(id, last) ON x.id = t.id
+            WHERE t.status = 'open' AND ${MAIL_MINE_SQL}
+              AND EXISTS (SELECT 1 FROM mail_messages m WHERE m.thread_id = t.id AND m.id > x.last)`, [reader, ids, lasts]));
+      } else {
+        ({ rows: changed } = await client.query(
+          `UPDATE mail_threads t SET status = 'open', done_at = NULL, done_by = NULL
+            WHERE t.id = ANY($2::int[]) AND t.status = 'done' AND ${MAIL_MINE_SQL} RETURNING t.id`, [reader, ids]));
+      }
+    }
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('mailbox bulk failed:', err.message);
+    return back(res, to, 'err', 'That did not save. Try again.');
+  } finally { client.release(); }
+  const n = changed.length;
+  /* The ids go in the detail; the request line itself is logged by the
+     mutation log (code review, 2026-11-29: no sentence in subject_id). */
+  if (n) logActivity(actor, MAIL_BULK_LOG[action], { type: 'mail' }, { ids: changed.map((r) => r.id), kept_open: kept || 0 });
+  const some = (k) => (k === 1 ? '1 conversation is' : `${k} conversations are`);
+  if (action === 'done') {
+    const said = n ? `${some(n)} Done and in the Done folder. A reply brings one back.` : 'Nothing was marked Done.';
+    const stayed = kept ? ` ${kept === 1 ? '1 stayed open: it has' : `${kept} stayed open: they have`} a new message since you loaded the page.` : '';
+    return back(res, to, n ? 'ok' : 'err', `${said}${stayed}`);
+  }
+  if (action === 'delete') {
+    if (n) notifyNow();
+    const said = n ? `${some(n)} deleted. They wait in Deleted for ${MB.PURGE_AFTER_DAYS} days, then are erased for good. Restore brings one back.` : 'Nothing was deleted.';
+    const left = kept ? ` ${kept === 1 ? '1 was left: it has' : `${kept} were left: they have`} a new message since you loaded the page.` : '';
+    return back(res, to, n ? 'ok' : 'err', `${said}${left}`);
+  }
+  if (action === 'restore') {
+    /* From a conversation's own page, back to it. */
+    const dest = n === 1 && String(b.from || '') === 'thread' ? `/admin/mailbox/${Number(changed[0].id)}` : to;
+    const tooLate = late ? ` ${late === 1 ? '1 was' : `${late} were`} deleted more than ${MB.PURGE_AFTER_DAYS} days ago and ${late === 1 ? 'is' : 'are'} being erased.` : '';
+    return back(res, dest, n ? 'ok' : 'err', `${n ? `${some(n)} restored, back in ${n === 1 ? 'its folder' : 'their folders'}.` : 'Nothing was restored.'}${tooLate}`);
+  }
+  return back(res, to, n ? 'ok' : 'err', n ? `${some(n)} open again, in the Open folder.` : 'Nothing was reopened.');
 });
 
 /** The new-conversation form. `v` is what to fill it with: from the link
@@ -42611,10 +43262,22 @@ async function mailNewPage(res, actor, v, status = 200) {
   const { rows: [q] } = code ? await pool.query('SELECT name FROM quotes WHERE code = $1', [code]) : { rows: [] };
   const taskId = intIn(v.task);
   const { rows: [task] } = taskId ? await pool.query(
-    'SELECT id, title, assigned_to FROM staff_tasks WHERE id = $1 AND ($2::int IS NULL OR assigned_to = $2 OR assigned_to IS NULL)',
+    'SELECT id, title, assigned_to, project_id FROM staff_tasks WHERE id = $1 AND ($2::int IS NULL OR assigned_to = $2 OR assigned_to IS NULL)',
     [taskId, staff ? actor.id : null]) : { rows: [] };
-  const subject = v.subject != null ? v.subject : code ? `Order ${code}${q && q.name ? ` — ${q.name}` : ''}` : task ? `Task: ${task.title}` : '';
-  const picked = new Set(v.to && v.to.length ? v.to : task && task.assigned_to ? [task.assigned_to] : []);
+  const projects = await mailProjectChoices(actor);
+  /* The step's own project is always offered, first, even when it is not
+     one of this person's, so the box does not quietly say No project. */
+  const stepProject = await mailStepProjectFor(task, actor);
+  if (stepProject && !projects.some((p) => Number(p.id) === Number(stepProject.id))) projects.unshift(stepProject);
+  /* The step's project is only the default: a project picked, or "No
+     project" picked (an empty value), wins (code review, 2026-11-29). */
+  const wantProject = v.project != null ? intIn(v.project) || null : (task && task.project_id) || null;
+  const project = projects.find((p) => Number(p.id) === Number(wantProject)) || null;
+  const subject = v.subject != null ? v.subject : code ? `Order ${code}${q && q.name ? ` — ${q.name}` : ''}` : task ? `Task: ${task.title}`
+    : project ? `Project: ${project.title}` : '';
+  /* Who it is for, ticked already: the task's helper, else the project's. */
+  const picked = new Set(v.to && v.to.length ? v.to : task && task.assigned_to ? [task.assigned_to]
+    : project && project.assigned_to ? [project.assigned_to] : []);
   const fileUrl = v.fileUrl && CHATFILES.fileUrlOk(v.fileUrl, QPHOTOS.cloudName()) ? v.fileUrl : '';
   res.status(status).set('Cache-Control', 'no-store');
   res.send(adminPage('New conversation', `${MAIL_CSS}
@@ -42632,6 +43295,8 @@ async function mailNewPage(res, actor, v, status = 200) {
       <input id="mb-subject" name="subject" required maxlength="${MB.SUBJECT_MAX}" value="${escEmail(subject)}">
       <label for="mb-code">Order code <span class="muted">(optional)</span></label>
       <input id="mb-code" name="quote_code" maxlength="20" value="${escEmail(code || (v.err ? codeRaw : ''))}" placeholder="e.g. AB12CD" style="max-width:220px">
+      ${projects.length ? `<label for="mb-project">Project <span class="muted">(optional: it shows on the project's page)</span></label>
+      ${mailProjectSelect(projects, project ? project.id : null)}` : ''}
       ${task ? `<input type="hidden" name="task_id" value="${task.id}"><p class="muted" style="margin:8px 0 0">About the task <b>${escEmail(task.title)}</b></p>` : ''}
       <label for="mb-body">Message</label>
       <textarea id="mb-body" name="body" rows="6" maxlength="${TEAM_CHAT_MAX}" placeholder="What do you need?">${escEmail(v.body || '')}</textarea>
@@ -42648,7 +43313,7 @@ app.get('/admin/mailbox/new', requireAdmin, async (req, res) => {
   const actor = currentActor() || OWNER_ACTOR;
   try {
     const to = intIn(req.query.to);
-    await mailNewPage(res, actor, { code: req.query.code, task: req.query.task, to: to ? [to] : [], err: text(req.query.err, 200) });
+    await mailNewPage(res, actor, { code: req.query.code, task: req.query.task, project: req.query.project, to: to ? [to] : [], err: text(req.query.err, 200) });
   } catch (err) {
     console.error('mailbox new failed:', err.message);
     res.status(500).send(adminPage('New conversation', '<div class="card"><div class="warn">Could not open the form. Refresh to try again.</div></div>', 'mailbox'));
@@ -42667,11 +43332,16 @@ app.post('/admin/mailbox', requireAdmin, async (req, res) => {
   const ids = MB.pickRecipients(b.to);
   const code = String(b.quote_code || '').trim().toUpperCase().replace(/^#/, '').slice(0, 20);
   const taskId = intIn(b.task_id);
+  /* Was the Project box on the form at all? Empty means "No project". */
+  const projectSent = Object.prototype.hasOwnProperty.call(b, 'project_id');
+  const projectPicked = MB.pickProject(b.project_id);
+  const projectAsked = projectPicked ? projectPicked.id : null;
   /* A refused send shows the form again with everything as it was. */
-  const again = (err) => mailNewPage(res, actor, { code, task: taskId, to: ids || [], subject: String(b.subject || '').slice(0, MB.SUBJECT_MAX), body, fileUrl, fileName, err }, 400)
+  const again = (err) => mailNewPage(res, actor, { code, task: taskId, project: projectSent ? (projectAsked || '') : undefined, to: ids || [], subject: String(b.subject || '').slice(0, MB.SUBJECT_MAX), body, fileUrl, fileName, err }, 400)
     .catch((e) => { console.error('mailbox form failed:', e.message); return back(res, '/admin/mailbox/new', 'err', err); });
   try {
     if (!subject) return await again('Give it a subject.');
+    if (projectSent && !projectPicked) return await again('Pick a project from the list, or No project.');
     if (ids === null) return await again(`Pick at most ${MB.MAX_RECIPIENTS} people.`);
     const roster = await staffRoster();
     /* Only working helpers can be written to, and never yourself. */
@@ -42680,10 +43350,24 @@ app.post('/admin/mailbox', requireAdmin, async (req, res) => {
     if (code && !(QUOTE_CODE_RE.test(code) && await canOpenJob(code, actor))) {
       return await again(`There is no order ${code} you can open. Codes are 6 or 10 letters and numbers.`);
     }
+    let stepProject = null;
     if (taskId) {
       const { rows } = await pool.query(
-        'SELECT 1 FROM staff_tasks WHERE id = $1 AND ($2::int IS NULL OR assigned_to = $2 OR assigned_to IS NULL)', [taskId, staff ? actor.id : null]);
+        'SELECT project_id, assigned_to FROM staff_tasks WHERE id = $1 AND ($2::int IS NULL OR assigned_to = $2 OR assigned_to IS NULL)', [taskId, staff ? actor.id : null]);
       if (!rows.length) return await again('That task is not one of yours.');
+      stepProject = await mailStepProjectFor(rows[0], actor);
+    }
+    /* A conversation started from a project's step follows the project,
+       unless the form said which project, or No project. The step's own
+       project may be picked by whoever may open the step; any other only
+       by someone who can see it. */
+    let projectId = null;
+    if (projectAsked) {
+      const proj = stepProject && Number(stepProject.id) === projectAsked ? stepProject : await mailProjectFor(projectAsked, actor);
+      if (!proj) return await again('That project is not one of yours, or it is archived. Pick another or No project.');
+      projectId = proj.id;
+    } else if (!projectSent && stepProject) {
+      projectId = stepProject.id;
     }
     const readers = [...new Set(['owner', author, ...to.map((id) => `staff:${id}`)])];
     const client = await pool.connect();
@@ -42708,8 +43392,8 @@ app.post('/admin/mailbox', requireAdmin, async (req, res) => {
       } else {
         /* Every start is its own conversation, even about the same order. */
         const { rows: [t] } = await client.query(
-          `INSERT INTO mail_threads (subject, quote_code, task_id, created_by) VALUES ($1, $2, $3, $4) RETURNING id`,
-          [subject, code || null, taskId, author]);
+          `INSERT INTO mail_threads (subject, quote_code, task_id, created_by, project_id) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+          [subject, code || null, taskId, author, projectId]);
         threadId = t.id;
         for (const r of readers) {
           await client.query('INSERT INTO mail_participants (thread_id, reader) VALUES ($1, $2) ON CONFLICT DO NOTHING', [threadId, r]);
@@ -42722,7 +43406,7 @@ app.post('/admin/mailbox', requireAdmin, async (req, res) => {
       throw e;
     } finally { client.release(); }
     if (refused) return await again(refused);
-    if (!repeat) logActivity(actor, 'mailbox started', { type: 'mail', id: threadId }, { subject, quote_code: code || null, task_id: taskId });
+    if (!repeat) logActivity(actor, 'mailbox started', { type: 'mail', id: threadId }, { subject, quote_code: code || null, task_id: taskId, project_id: projectId });
     return res.redirect(303, `/admin/mailbox/${threadId}`);
   } catch (err) {
     console.error('mailbox start failed:', err.message);
@@ -42733,7 +43417,8 @@ app.post('/admin/mailbox', requireAdmin, async (req, res) => {
 app.get('/admin/mailbox/:id', requireAdmin, async (req, res) => {
   const actor = currentActor() || OWNER_ACTOR;
   try {
-    const found = await mailThreadFor(req.params.id, actor);
+    /* The owner can still read a deleted one, and restore it. */
+    const found = await mailThreadFor(req.params.id, actor, { withDeleted: true });
     if (!found) {
       return res.status(404).send(adminPage('Mailbox', `<div class="card">${emptyState('That conversation is not one of yours.',
         '<a class="btn" href="/admin/mailbox">Mailbox</a>')}</div>`, 'mailbox'));
@@ -42747,7 +43432,22 @@ app.get('/admin/mailbox/:id', requireAdmin, async (req, res) => {
     const [roster, { msgs, seen }] = await Promise.all([staffRoster(), mailDetails([t.id])]);
     const m = msgs.get(t.id);
     const tasksById = new Map(t.task_id ? (await pool.query('SELECT id, title, done_at FROM staff_tasks WHERE id = $1', [t.task_id])).rows.map((r) => [r.id, r]) : []);
-    const about = await mailAboutHtml(t, actor, tasksById);
+    const projectsById = await mailProjectsOf([t]);
+    const about = await mailAboutHtml(t, actor, tasksById, projectsById);
+    /* Deleted: read only, with Restore, until it is restored or erased. */
+    const gone = !!t.deleted_at;
+    const lastShown = m.length ? Number(m[m.length - 1].id) : 0;
+    /* The owner, or whoever started it, can put it under a project later. */
+    const mayFile = !gone && (reader === 'owner' || t.created_by === reader);
+    const projects = mayFile ? await mailProjectChoices(actor) : [];
+    /* Its current project stays in the list even once archived, so saving
+       without changing it never takes it off. */
+    const current = t.project_id ? projectsById.get(Number(t.project_id)) : null;
+    if (current && !projects.some((p) => Number(p.id) === Number(current.id))) projects.push({ id: current.id, title: `${current.title}${current.archived_at ? ' (archived)' : ''}` });
+    const fileForm = mayFile && (projects.length || t.project_id) ? `<details class="card" id="project"><summary><b>Project</b> <span class="muted">${
+      t.project_id && projectsById.get(Number(t.project_id)) ? escEmail(projectsById.get(Number(t.project_id)).title) : 'none: put it under one so it shows on that project'}</span></summary>
+      <form method="post" action="/admin/mailbox/${Number(t.id)}/project" data-once class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">
+        ${mailProjectSelect(projects, t.project_id, 'mb-file-project')}<button type="submit" class="btn btn-ghost">Save</button></form></details>` : '';
     const owner = reader === 'owner';
     const msgHtml = m.map((x) => {
       const mine = x.author === reader;
@@ -42762,8 +43462,8 @@ app.get('/admin/mailbox/:id', requireAdmin, async (req, res) => {
         ${x.file_url ? `<div style="margin-top:6px"><a href="/admin/mailbox/file/${x.id}">${escEmail(x.file_name || 'File')}</a></div>` : ''}
         ${owner && x.original_body && x.original_body !== x.body ? `<details class="muted" style="margin-top:6px;font-size:12.5px"><summary>First wording</summary>
           <div class="mb-body">${escEmail(x.original_body)}</div></details>` : ''}
-        ${mine ? `<div class="mb-seen muted">${seenBy.join(' &middot; ')}</div>
-          <details style="margin-top:6px;font-size:13px"><summary>Edit</summary>
+        ${mine ? `<div class="mb-seen muted">${seenBy.join(' &middot; ')}</div>` : ''}
+        ${mine && !gone ? `<details style="margin-top:6px;font-size:13px"><summary>Edit</summary>
             <form method="post" action="/admin/mailbox/${t.id}/edit" data-once style="margin-top:6px">
               <input type="hidden" name="message_id" value="${x.id}">
               <textarea name="body" rows="3" maxlength="${TEAM_CHAT_MAX}" required>${escEmail(x.body)}</textarea>
@@ -42774,14 +43474,21 @@ app.get('/admin/mailbox/:id', requireAdmin, async (req, res) => {
     res.send(adminPage(t.subject, `${MAIL_CSS}
       ${pageHeader(t.subject, `With ${escEmail(MB.others(reader, parts).map((k) => mailNameOf(roster, k)).join(', ') || 'nobody else')}${
         about ? ` &middot; about ${about}` : ''} &middot; started by ${escEmail(t.created_by === reader ? 'you' : mailNameOf(roster, t.created_by))} ${escEmail(whenShort(t.created_at))}`,
-        `<form method="post" action="/admin/mailbox/${t.id}/status" data-once style="margin:0">
+        `${gone ? `<form method="post" action="/admin/mailbox/bulk" data-once style="margin:0">
+          <input type="hidden" name="action" value="restore"><input type="hidden" name="folder" value="deleted"><input type="hidden" name="from" value="thread">
+          <input type="hidden" name="ids" value="${Number(t.id)}:${lastShown}">
+          <button type="submit" class="btn">Restore</button></form>`
+        : `<form method="post" action="/admin/mailbox/${t.id}/status" data-once style="margin:0">
           <input type="hidden" name="status" value="${t.status === 'done' ? 'open' : 'done'}">
-          <button type="submit" class="btn${t.status === 'done' ? ' btn-ghost' : ''}">${t.status === 'done' ? 'Reopen' : 'Mark Done'}</button></form>
-         <a class="btn btn-ghost" href="/admin/mailbox${t.status === 'done' ? '?folder=done' : ''}">Mailbox</a>`)}
+          <input type="hidden" name="last" value="${lastShown}">
+          <button type="submit" class="btn${t.status === 'done' ? ' btn-ghost' : ''}">${t.status === 'done' ? 'Reopen' : 'Mark Done'}</button></form>`}
+         <a class="btn btn-ghost" href="${mailListHref(MB.folderOf(t.folder), '')}">Mailbox</a>`)}
       ${flash(req.query)}
-      ${t.status === 'done' ? `<div class="ok">Done ${escEmail(whenShort(t.done_at))}${t.done_by ? ` by ${escEmail(t.done_by === reader ? 'you' : mailNameOf(roster, t.done_by))}` : ''}. A reply reopens it.</div>` : ''}
+      ${gone ? `<div class="warn">You deleted this ${escEmail(mailDay(t.deleted_at))}. Nobody else can see it, and it is erased for good ${escEmail(mailDay(MB.purgeDate(t.deleted_at)))}. Restore brings it back where it was.</div>` : ''}
+      ${!gone && t.status === 'done' ? `<div class="ok">Done ${escEmail(whenShort(t.done_at))}${t.done_by ? ` by ${escEmail(t.done_by === reader ? 'you' : mailNameOf(roster, t.done_by))}` : ''}. A reply reopens it.</div>` : ''}
       <div class="card">${msgHtml || emptyState('No messages yet.')}</div>
-      <form method="post" action="/admin/mailbox/${t.id}/reply" class="card" data-mailform id="reply">
+      ${fileForm}
+      ${gone ? '' : `<form method="post" action="/admin/mailbox/${t.id}/reply" class="card" data-mailform id="reply">
         <label for="mb-reply">Reply</label>
         <textarea id="mb-reply" name="body" rows="4" maxlength="${TEAM_CHAT_MAX}"></textarea>
         <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
@@ -42789,7 +43496,7 @@ app.get('/admin/mailbox/:id', requireAdmin, async (req, res) => {
           <input type="hidden" name="file_url"><input type="hidden" name="file_name">
           <span class="muted" data-fstat hidden></span></div>
         <button type="submit" style="margin-top:10px">Send reply</button>
-      </form>${MAIL_UPLOAD_JS}${SHIP_ONCE_JS}`, 'mailbox'));
+      </form>${MAIL_UPLOAD_JS}`}${SHIP_ONCE_JS}`, 'mailbox'));
   } catch (err) {
     console.error('mailbox thread failed:', err.message);
     res.status(500).send(adminPage('Mailbox', '<div class="card"><div class="warn">Could not load the conversation. Refresh to try again.</div></div>', 'mailbox'));
@@ -42805,12 +43512,18 @@ app.post('/admin/mailbox/:id/reply', requireAdmin, async (req, res) => {
     const { t, reader } = found;
     /* The message and the reopen are one step: a reply is never saved while
        the conversation stays Done, and never reported unsent once saved. The
-       row lock makes a Mark Done at the same moment wait its turn. */
+       row lock makes a Mark Done at the same moment wait its turn, and a
+       Delete that got in first is seen under it: the reply is refused, not
+       saved into a conversation nobody can open. */
     const client = await pool.connect();
     let added;
     try {
       await client.query('BEGIN');
-      await client.query('SELECT 1 FROM mail_threads WHERE id = $1 FOR UPDATE', [t.id]);
+      const { rows: [lock] } = await client.query('SELECT deleted_at FROM mail_threads WHERE id = $1 FOR UPDATE', [t.id]);
+      if (!lock || lock.deleted_at) {
+        await client.query('ROLLBACK');
+        return back(res, '/admin/mailbox', 'err', 'That conversation was deleted, so the reply was not sent.');
+      }
       added = await addMailMessage(client, { threadId: t.id, author: reader, body: text(b.body, TEAM_CHAT_MAX + 1),
         fileUrl: String(b.file_url || '').trim().slice(0, 400), fileName: CHATFILES.cleanName(b.file_name) || 'File' });
       /* A new message reopens a Done conversation (owner: "when it's over
@@ -42831,21 +43544,79 @@ app.post('/admin/mailbox/:id/reply', requireAdmin, async (req, res) => {
   }
 });
 
+/* Mark Done (or Reopen) one conversation from its page. The page posts the
+   newest message it showed, and Mark Done leaves the conversation open when
+   one has come in since, as the bulk route does: the row is locked first (the
+   reply route holds the same lock), then checked in a statement of its own so
+   it sees a reply that was being saved (code review, 2026-11-29). A form
+   from before this, with no `last`, marks it Done as it always did. */
 app.post('/admin/mailbox/:id/status', requireAdmin, async (req, res) => {
   const actor = currentActor() || OWNER_ACTOR;
-  const want = String((req.body || {}).status || '') === 'open' ? 'open' : 'done';
+  const b = req.body || {};
+  const want = String(b.status || '') === 'open' ? 'open' : 'done';
+  const last = /^\d{1,15}$/.test(String(b.last || '')) ? String(Number(b.last)) : null;
   try {
     const found = await mailThreadFor(req.params.id, actor);
     if (!found) return back(res, '/admin/mailbox', 'err', 'That conversation is not one of yours.');
     const { t, reader } = found;
     if (want === 'done') {
-      await pool.query(`UPDATE mail_threads SET status = 'done', done_at = NOW(), done_by = $2 WHERE id = $1 AND status = 'open'`, [t.id, reader]);
+      const client = await pool.connect();
+      let doneNow = 0, newer = false, now = null;
+      try {
+        await client.query('BEGIN');
+        await client.query('SELECT 1 FROM mail_threads WHERE id = $1 FOR UPDATE', [t.id]);
+        ({ rowCount: doneNow } = await client.query(
+          `UPDATE mail_threads SET status = 'done', done_at = NOW(), done_by = $2
+            WHERE id = $1 AND status = 'open' AND deleted_at IS NULL
+              AND ($3::bigint IS NULL OR NOT EXISTS (SELECT 1 FROM mail_messages m WHERE m.thread_id = $1 AND m.id > $3::bigint))`,
+          [t.id, reader, last]));
+        if (!doneNow && last) {
+          ({ rows: [{ newer }] } = await client.query(
+            'SELECT EXISTS (SELECT 1 FROM mail_messages m WHERE m.thread_id = $1 AND m.id > $2::bigint) AS newer', [t.id, last]));
+        }
+        if (!doneNow) ({ rows: [now] } = await client.query('SELECT status, deleted_at FROM mail_threads WHERE id = $1', [t.id]));
+        await client.query('COMMIT');
+      } catch (e) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw e;
+      } finally { client.release(); }
+      if (newer) return back(res, `/admin/mailbox/${t.id}`, 'err', 'Not marked Done: a new message came in since you opened it. Read it, then mark it Done.');
+      /* Nothing changed and it is not Done already: say so (code review, 2026-11-29). */
+      if (!doneNow && (!now || now.deleted_at)) return back(res, '/admin/mailbox', 'err', 'That conversation was deleted.');
+      if (!doneNow && now.status !== 'done') return back(res, `/admin/mailbox/${t.id}`, 'err', 'That did not save. Try again.');
       return back(res, '/admin/mailbox', 'ok', `"${t.subject}" is Done. It is in the Done folder, and a reply brings it back.`);
     }
-    await pool.query(`UPDATE mail_threads SET status = 'open', done_at = NULL, done_by = NULL WHERE id = $1`, [t.id]);
+    const { rowCount: reopened } = await pool.query(
+      `UPDATE mail_threads SET status = 'open', done_at = NULL, done_by = NULL WHERE id = $1 AND deleted_at IS NULL`, [t.id]);
+    if (!reopened) return back(res, '/admin/mailbox', 'err', 'That conversation was deleted.');
     return back(res, `/admin/mailbox/${t.id}`, 'ok', 'Reopened.');
   } catch (err) {
     console.error('mailbox status failed:', err.message);
+    return back(res, `/admin/mailbox/${intIn(req.params.id) || ''}`, 'err', 'That did not save. Try again.');
+  }
+});
+
+/* Put a conversation under a project, or under none: the owner, or whoever
+   started it, and only a project they can see that is not archived. */
+app.post('/admin/mailbox/:id/project', requireAdmin, async (req, res) => {
+  const actor = currentActor() || OWNER_ACTOR;
+  try {
+    const found = await mailThreadFor(req.params.id, actor);
+    if (!found) return back(res, '/admin/mailbox', 'err', 'That conversation is not one of yours.');
+    const { t, reader } = found;
+    if (reader !== 'owner' && t.created_by !== reader) return back(res, `/admin/mailbox/${t.id}`, 'err', 'Only June or whoever started it can change its project.');
+    const body = req.body || {};
+    const pick = Object.prototype.hasOwnProperty.call(body, 'project_id') ? MB.pickProject(body.project_id) : null;
+    if (!pick) return back(res, `/admin/mailbox/${t.id}#project`, 'err', 'Pick a project from the list, or No project.');
+    const asked = pick.id;
+    if ((asked || null) === (Number(t.project_id) || null)) return back(res, `/admin/mailbox/${t.id}`, 'ok', 'No change.');
+    const proj = asked ? await mailProjectFor(asked, actor) : null;
+    if (asked && !proj) return back(res, `/admin/mailbox/${t.id}#project`, 'err', 'That project is not one of yours, or it is archived.');
+    await pool.query('UPDATE mail_threads SET project_id = $2 WHERE id = $1', [t.id, proj ? proj.id : null]);
+    logActivity(actor, 'mailbox project', { type: 'mail', id: t.id }, { project_id: proj ? proj.id : null });
+    return back(res, `/admin/mailbox/${t.id}`, 'ok', proj ? `Put under the project "${proj.title}". It shows on that project's page.` : 'Taken off its project.');
+  } catch (err) {
+    console.error('mailbox project failed:', err.message);
     return back(res, `/admin/mailbox/${intIn(req.params.id) || ''}`, 'err', 'That did not save. Try again.');
   }
 });
@@ -42880,7 +43651,8 @@ app.get('/admin/mailbox/file/:id', requireAdmin, async (req, res) => {
   try {
     const actor = currentActor() || OWNER_ACTOR;
     const { rows: [m] } = await pool.query('SELECT thread_id, file_url, file_name FROM mail_messages WHERE id = $1', [id]);
-    const ok = m && await mailThreadFor(m.thread_id, actor);
+    /* The owner can still open a deleted conversation's files until it is erased. */
+    const ok = m && await mailThreadFor(m.thread_id, actor, { withDeleted: true });
     const src = ok && m.file_url ? CHATFILES.downloadSource(m.file_url, QPHOTOS.cloudName()) : null;
     if (!src) return res.status(404).send('That file is not in your mailbox.');
     await sendChatFile(res, src, m.file_name, 'mailbox');
@@ -42890,6 +43662,26 @@ app.get('/admin/mailbox/file/:id', requireAdmin, async (req, res) => {
     else res.destroy(err);
   }
 });
+
+/* Conversations deleted more than MB.PURGE_AFTER_DAYS days ago, erased for
+   good with their messages and files (owner, 2026-11-29). Hourly in the
+   sweep, and once soon after a deploy, since on a day of deploys the hourly
+   sweep may never come round. */
+async function purgeDeletedMail() {
+  const r = await MAILPURGE.purgeDeleted({
+    db: pool, days: MB.PURGE_AFTER_DAYS,
+    fileSource: (url) => CHATFILES.downloadSource(url, QPHOTOS.cloudName()),
+    destroy: (src) => cloudinary.uploader.destroy(src.publicId, { resource_type: src.resourceType, invalidate: true })
+      .then((x) => { if (x && x.result && !['ok', 'not found'].includes(x.result)) throw new Error(`Cloudinary said ${x.result}`); }),
+    onFileError: (e, url) => reportError('mailbox-purge:file', e, url).catch(() => {}),
+  });
+  if (r.gaveUp) {
+    reportError('mailbox-purge:gave-up', new Error(`${r.gaveUp} deleted conversation(s) erased after ${MAILPURGE.GIVE_UP_DAYS} days of failed file removals; their files may still be on Cloudinary`)).catch(() => {});
+  }
+  const parts = [r.threads ? `${r.threads} erased (${r.messages} messages, ${r.files} files)` : '',
+    r.waiting ? `${r.waiting} waiting on a file that did not go` : '', r.fileErrors ? `${r.fileErrors} files failed` : ''].filter(Boolean);
+  return parts.join(', ');
+}
 
 /* ── end Mailbox ─────────────────────────────────────────────────────────── */
 
