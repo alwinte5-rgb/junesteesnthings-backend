@@ -26,7 +26,7 @@ const STOPS = [
   { key: 'chat', title: 'Team chat', href: '/admin/team-chat', minutes: 1, fact: 'chatted', tryIt: 'Say hello in a channel',
     what: 'Channels for the whole team or your part of it, and Direct with June. Post status with a time in it ("proof sent; banner next, by 3pm") and your end-of-day note.' },
   { key: 'mailbox', title: 'Mailbox', href: '/admin/mailbox', minutes: 1,
-    what: 'Conversations about one job or one task, kept with it, so nothing about an order is lost in chat. Every task has "Message about this task".' },
+    what: 'Conversations about one job or one task, kept with it, so nothing about an order is lost in chat. Every task has "Message about this task". Tick several to mark them Done together.' },
   { key: 'playbook', title: 'Playbook search', href: '/admin/playbook', minutes: 1,
     what: 'How we do things and ready-made replies. Type a question in plain words before you ask; if the answer is not there, say so and June may add it.' },
   { key: 'mystats', title: 'My stats', href: '/admin/my-stats', minutes: 1,

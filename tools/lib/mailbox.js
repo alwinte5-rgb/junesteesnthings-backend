@@ -5,21 +5,138 @@
    and tasks"; chat stays for check-ins and quick meetings.
 
    A conversation is open until someone marks it Done, which takes it off the
-   Open folder and the dashboards. It is never deleted or archived: it stays in
-   Done, on its order's or task's page, and any new message reopens it. Each
-   message shows who has seen it and when, and the list shows whether the
-   other side has replied.
+   Open folder and the dashboards. It stays in Done, on its order's or task's
+   page, and any new message reopens it. Thirty days after it was marked Done
+   it moves on to Archive (owner, 2026-11-28: "archive old messages"), which
+   is only where it is listed: nothing is moved or removed, so a reply or
+   Reopen brings it straight back. Which folder lists a conversation is worked
+   out in one place only, MAIL_FOLDER_CASE_SQL in server.js. Several can be
+   ticked and marked Done (or reopened) at once.
+
+   Only the owner can delete (owner, 2026-11-29: "hidden but kept ... they
+   delete permanently after 45 days"). A deleted conversation leaves every
+   list, page, badge and alert for everyone, and waits in the owner's Deleted
+   folder, where Restore brings it back. PURGE_AFTER_DAYS after it was deleted
+   it is erased for good with its messages and files
+   (tools/lib/mailbox-purge.js). Each message shows who has seen it and when,
+   and the list shows whether the other side has replied.
+
+   A conversation is about an order when its Order code is that order, or when
+   its subject or any of its messages mentions the code (owner, 2026-11-28:
+   "when I reference an order those messages should show in the order
+   communication").
 
    Readers are keyed as Team chat keys them ('owner' or 'staff:<id>',
    team-channels.js readerKey). Kept apart from the SQL so it can be tested. */
 
 const SUBJECT_MAX = 120;
 const MAX_RECIPIENTS = 20;
-const FOLDERS = ['open', 'done'];
+const FOLDERS = ['open', 'done', 'archive', 'deleted'];
+/* Days after Done that a conversation is listed under Archive. */
+const ARCHIVE_AFTER_DAYS = 30;
+/* Days a deleted conversation is kept, so a Delete can be undone, before it
+   is erased for good. */
+const PURGE_AFTER_DAYS = 45;
+/* What each bulk button does, and the ones only the owner has. */
+const BULK_ACTIONS = ['done', 'open', 'delete', 'restore'];
+const OWNER_ACTIONS = ['delete', 'restore'];
+/* Conversations one bulk action may touch: the most one page lists. */
+const BULK_MAX = 200;
 
-/** 'open' or 'done'; anything else is 'open'. */
+/** 'open', 'done', 'archive' or 'deleted'; anything else is 'open'. Only the
+ *  owner is ever shown 'deleted' (the list route checks). */
 function folderOf(v) {
   return FOLDERS.includes(String(v || '')) ? String(v) : 'open';
+}
+
+/** What a bulk form asks: 'done' (Mark Done), 'open' (Reopen), 'delete' or
+ *  'restore' (the owner's two); else null. */
+function bulkAction(v) {
+  const a = String(v || '');
+  return BULK_ACTIONS.includes(a) ? a : null;
+}
+
+/** May this reader use this bulk action? Delete and Restore are the owner's. */
+function mayBulk(reader, action) {
+  return !!action && (!OWNER_ACTIONS.includes(action) || reader === 'owner');
+}
+
+/** When a conversation deleted at `deletedAt` is erased for good, or null. */
+function purgeDate(deletedAt) {
+  const t = deletedAt ? new Date(deletedAt).getTime() : NaN;
+  return Number.isFinite(t) ? new Date(t + PURGE_AFTER_DAYS * 86400000) : null;
+}
+
+/** Text cut to `max` characters for a preview, never inside an emoji or
+ *  other character made of two UTF-16 units (code review, 2026-11-29). */
+function clip(v, max = 600) {
+  const chars = Array.from(String(v == null ? '' : v));
+  return chars.length > max ? `${chars.slice(0, max).join('')}…` : chars.join('');
+}
+
+/** The conversations ticked on the list. Each tick box carries
+ *  "<conversation id>:<id of the newest message the row showed>", so Mark Done
+ *  can leave alone one that has had a message since, whatever the clocks say.
+ *  Returns [{ id, last }] (last as a string: message ids are bigint), each
+ *  conversation once; anything not in that shape is dropped. `null` when more
+ *  than BULK_MAX are sent, so the request is refused rather than cut. */
+function pickTicks(raw) {
+  const list = (Array.isArray(raw) ? raw : raw == null || raw === '' ? [] : [raw]).map(String);
+  if (list.length > BULK_MAX) return null;
+  const out = [];
+  for (const v of list) {
+    const m = /^(\d{1,9}):(\d{1,15})$/.exec(v);
+    if (!m) continue;
+    const id = Number(m[1]);
+    if (id > 0 && !out.some((x) => x.id === id)) out.push({ id, last: String(Number(m[2])) });
+  }
+  return out;
+}
+
+/* An order code as a word of its own: not inside a longer run of letters and
+   numbers. A code with a digit in it is matched in any case, as people type
+   it; an all-letter (old six-letter) code only in capitals, so an ordinary
+   word never links a conversation. The code is checked against the quote
+   code shape first, so it is only ever letters and numbers. */
+const CODE_SHAPE = /^(?:[A-Z0-9]{6}|[A-Z0-9]{10})$/;
+function mentionParts(code) {
+  const c = String(code || '').toUpperCase();
+  if (!CODE_SHAPE.test(c)) return null;
+  return { body: `(^|[^A-Za-z0-9])${c}($|[^A-Za-z0-9])`, anyCase: /\d/.test(c) };
+}
+
+/** The Postgres regular expression for "mentions this order", for `~`.
+ *  One that matches nothing when the code is not a code. */
+function orderMentionSql(code) {
+  const m = mentionParts(code);
+  if (!m) return '$^.';
+  return `${m.anyCase ? '(?i)' : ''}${m.body}`;
+}
+
+/** The cheap pre-check for orderMentionSql, for ILIKE: any text the word
+ *  match finds also contains the code in some case, so this can rule most
+ *  messages out before the regular expression runs. Letters and digits only,
+ *  so nothing in it needs escaping. One that matches nothing when the code is
+ *  not a code. */
+function mentionLike(code) {
+  const m = mentionParts(code);
+  return m ? `%${String(code).toUpperCase()}%` : '';
+}
+
+/** Does this text mention the order? The JavaScript twin of orderMentionSql. */
+function mentionsOrder(textIn, code) {
+  const m = mentionParts(code);
+  if (!m || textIn == null) return false;
+  return new RegExp(m.body, m.anyCase ? 'i' : '').test(String(textIn));
+}
+
+/** A Project box's value: empty (or none) is "No project", else a whole
+ *  number. { id } (id null for No project), or null for anything else, so
+ *  junk is refused rather than read as No project (code review, 2026-11-29). */
+function pickProject(v) {
+  const s = v == null ? '' : String(v).trim();
+  if (s === '') return { id: null };
+  return /^\d{1,9}$/.test(s) && Number(s) > 0 ? { id: Number(s) } : null;
 }
 
 /** A subject as typed: one line, trimmed, capped. '' when empty. */
@@ -77,6 +194,7 @@ function unreadFor(reader, messages, seen) {
 }
 
 module.exports = {
-  SUBJECT_MAX, MAX_RECIPIENTS, FOLDERS,
-  folderOf, cleanSubject, pickRecipients, mayRead, others, replyState, unreadFor,
+  SUBJECT_MAX, MAX_RECIPIENTS, FOLDERS, ARCHIVE_AFTER_DAYS, PURGE_AFTER_DAYS, BULK_MAX,
+  folderOf, bulkAction, mayBulk, purgeDate, clip, pickTicks, orderMentionSql, mentionLike, mentionsOrder,
+  cleanSubject, pickRecipients, pickProject, mayRead, others, replyState, unreadFor,
 };
