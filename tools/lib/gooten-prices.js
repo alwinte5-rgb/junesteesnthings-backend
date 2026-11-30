@@ -117,8 +117,11 @@ const SPEED_NO = /ship\s*type|ship(?:ping)?\s*(?:method|option|speed)|expedited/
    town left out of the price (a vague refusal fails the SKU instead). */
 const PLACE_NO = /ship|deliver|postal|zip|address|destination|region|area|location/i;
 /* Gooten's own words that an item cannot be had (gooten-orders.js: a colour
-   with no catalog cost is then priced around, never on a vague refusal). */
-const ITEM_NO = /out of stock|discontinued|no longer|unavailable|not available|not found|inactive|invalid\s*sku|unknown\s*sku/i;
+   with no catalog cost is then priced around, never on a vague refusal).
+   Never words that are about an address or a speed: "Shipping not available
+   for this address" says nothing about the item. */
+const ITEM_NO = /out of stock|discontinued|no longer (?:sold|offered|available|exists)|invalid\s*sku|unknown\s*sku|(?:sku|product|item|variant)\b[^.]{0,40}\bnot found|inactive/i;
+const itemGone = (words) => ITEM_NO.test(words) && !PLACE_NO.test(words) && !SPEED_NO.test(words);
 
 /** One SKU's costs: { item, std, fast, dearest, itemVaries, fastMixed,
  *  fastUnsure, skipped }. Every standard answer is required: a probe left out
@@ -127,9 +130,10 @@ const ITEM_NO = /out of stock|discontinued|no longer|unavailable|not available|n
  *  no to (saidNo): it is left out of both speeds and named in `skipped`
  *  ("Key West, FL: <Gooten's words>") for the row to say. Faster shipping is all or nothing too: if Gooten says any probe
  *  has none, fast is null; if Gooten did not answer for one, the SKU fails.
- *  fastUnsure: fast is null but some core address's no was not a firm one (its
- *  words did not name the speed), so a faster price already stored is kept
- *  rather than wiped. */
+ *  fastFirmNo: a core address Gooten firmly does not sell faster shipping to.
+ *  fastUnsure: fast is null, no core address said a firm no, and some answer
+ *  was not clear (its words did not name the speed), so a faster price
+ *  already stored is kept rather than wiped. */
 async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 200, stopped = () => false } = {}) {
   if (!probes.length) throw new G.GootenError('There are no addresses to price shipping to.', 'refused');
   const jobs = [];
@@ -176,11 +180,15 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 
      it is not sold to (the Keys, say) is named in `fastOff` instead of taking
      it from every customer; one it is sold to still counts in the dearest. */
   const fast = fastAll.filter((o) => !o.to.remote);
-  const fastOff = fastAll.filter((o) => o.to.remote && !o.est);
+  /* Only Gooten's own no names a town it does not sell faster to; no clear
+     answer anywhere decides nothing (a stored faster price is then kept). */
+  const fastOff = fastAll.filter((o) => o.to.remote && !o.est && o.firm);
+  const vague = fastAll.some((o) => !o.est && !o.firm);
+  const firmNo = fast.some((o) => !o.est && o.firm);
   if (!std.length) throw new G.GootenError('Gooten would not price shipping to any of the addresses.', 'refused');
   const dearest = std.reduce((a, b) => (b.est.shipping > a.est.shipping ? b : a));
   const items = [...new Set([...std, ...fastAll].filter((o) => o.est).map((o) => o.est.items))];
-  const all = fast.every((o) => o.est);
+  const all = fast.every((o) => o.est) && !vague;
   /* Gooten priced faster shipping to some addresses and said no for others. */
   const fastMixed = fast.some((o) => o.est) && !all;
   return {
@@ -188,14 +196,36 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 
     std: dearest.est.shipping,
     fast: all ? Math.max(...fastAll.filter((o) => o.est).map((o) => o.est.shipping)) : null,
     fastMixed,
-    /* Only a refusal that did not name the speed is unsure: firm ones from
-       core addresses mean faster shipping is not sold to every customer. */
-    fastUnsure: !all && fast.some((o) => !o.est && !o.firm),
+    /* A core address Gooten firmly does not sell faster to: faster shipping is
+       gone, whatever the other answers were. Only without one is a vague
+       answer unsure. */
+    fastFirmNo: firmNo,
+    fastUnsure: !all && !firmNo && vague,
     dearest: `${dearest.to.city}, ${dearest.to.state}`,
     itemVaries: items.length > 1,
     skipped: skipped.map((o) => o.skip),
     fastOff: all ? fastOff.map((o) => `${o.to.city}, ${o.to.state}`) : [],
   };
+}
+
+/** Gooten's item cost for one SKU, from one standard price to the first core
+ *  address (the item cost does not depend on where it goes): for a colour its
+ *  catalog gives no cost. A GootenError with `gone` set is Gooten's own word
+ *  that the item cannot be had (itemGone). */
+async function itemCost(api, sku, { probe = PROBES[0], stopped = () => false } = {}) {
+  if (stopped()) throw new G.GootenError('This check was replaced by a newer one.', 'unknown');
+  const at = `${probe.city}, ${probe.state}`;
+  let est;
+  try {
+    est = G.estimate(await api.price([{ sku, qty: 1 }], probe, SPEEDS.std));
+  } catch (e) {
+    if (!(e instanceof G.GootenError)) throw e;
+    const out = new G.GootenError(`standard to ${at}: ${e.message}`, e.kind, e.status, e.said);
+    out.gone = saidNo(e) && itemGone(e.message);
+    throw out;
+  }
+  if (!est || !(est.items > 0)) throw new G.GootenError(`Gooten gave no item price to ${at}.`, 'refused');
+  return est.items;
 }
 
 async function ensureTable(pool) {
@@ -262,4 +292,4 @@ function standing(row) {
   return c.price || c.fast ? 'changed' : 'ok';
 }
 
-module.exports = { PROBES, SPEEDS, LOWER_48, shipsTo, upCent, firmPrice, dearestSku, saidNo, SPEED_NO, PLACE_NO, ITEM_NO, quoteSku, ensureTable, changes, standing };
+module.exports = { PROBES, SPEEDS, LOWER_48, shipsTo, upCent, firmPrice, dearestSku, saidNo, SPEED_NO, PLACE_NO, ITEM_NO, itemGone, itemCost, quoteSku, ensureTable, changes, standing };
