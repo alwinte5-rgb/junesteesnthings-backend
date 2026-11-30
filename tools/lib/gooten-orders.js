@@ -21,8 +21,8 @@ const P = require('./gooten-prices');
 
 /* Sizes priced per "Work out firm prices" press: each costs 2 x P.PROBES.length
    Gooten calls (20 now), so up to 800 a press; a size stored under a colour
-   with no catalog cost asks about that colour too (at most two more), so the
-   ceiling is three times that. */
+   with no catalog cost asks about that colour too (normally one more: a size
+   keeps one row). */
 const PRICE_MAX = 40;
 
 /* draft    prepared and priced, not sent
@@ -628,6 +628,10 @@ function registerGooten(app, d) {
   const RUN_MS = 20 * 60 * 1000;
   const STALE_MS = 60 * 60 * 1000;
   const running = (st) => !!st && !st.done && Date.now() - st.at < STALE_MS;
+  /* The one run that may still ask Gooten or write: a newer press anywhere
+     (only possible once an older run is stale) stops the older run at its
+     next step, so two never send calls at once. */
+  let current = null;
   const productOf = (v) => (/^\d{1,9}$/.test(String(v || '')) ? Number(v) : null);
   const pricesBack = (res, pid, ok, msg) => back(res, `/admin/gooten?product=${pid}#prices`, ok ? 'prices_ok' : 'prices_err', msg);
   const priceText = (v) => (/^\d{1,6}(\.\d{1,2})?$/.test(String(v)) ? String(v) : null);
@@ -639,7 +643,7 @@ function registerGooten(app, d) {
   async function workOutPrices(pid, state) {
     /* A run that a newer press has replaced (it hung past STALE_MS) stops at
        its next step, so two runs never write the same product's rows. */
-    const live = () => pricing.get(pid) === state;
+    const live = () => pricing.get(pid) === state && current === state;
     const list = await productsWithin(4000);
     const p = (list || []).find((x) => x.id === pid);
     const g = api();
@@ -680,16 +684,17 @@ function registerGooten(app, d) {
         /* The approve button posts the SKU back and only takes one SKU_RE
            accepts, so a size priced from any other could never be approved. */
         if (!G.SKU_RE.test(pick.sku)) throw new G.GootenError('its SKU has characters the shop cannot take, so it cannot be priced here.', 'refused');
-        /* A colour with no catalog cost could be the dearest. One the size is
-           already stored under is asked about directly too (at most two), and
-           the dearest real price wins (a tie keeps the stored one): a gap in
+        /* A colour with no catalog cost could be the dearest. Every one the
+           size is already stored under is asked about directly too, and the
+           dearest real price wins (a tie keeps the stored one): a gap in
            Gooten's catalog never moves an approval to a cheaper colour, and
            the size still ends up with one price. */
-        const extra = mine.filter((s) => s !== pick.sku && pick.noCost.includes(s) && G.SKU_RE.test(s)).slice(0, 2);
-        /* Such a colour Gooten firmly will not price (its own no: out of stock,
-           discontinued) cannot be ordered either, so the size is priced from
-           the others and says so; it never fails the size on every press. No
-           answer at all (a throttle, a timeout) still fails the size. */
+        const extra = mine.filter((s) => s !== pick.sku && pick.noCost.includes(s) && G.SKU_RE.test(s));
+        /* Such a colour Gooten says in its own words cannot be had (out of
+           stock, discontinued: P.ITEM_NO) cannot be ordered either, so the size
+           is priced from the others and says so; it never fails the size on
+           every press. Any other answer (a vague refusal, a throttle, a
+           timeout) fails the size, so its row and approval stay. */
         const refusedExtra = [];
         let best = null, pickPrice = null;
         for (const s of [pick.sku, ...extra]) {
@@ -699,9 +704,9 @@ function registerGooten(app, d) {
           try {
             q = await P.quoteSku(g, s, { pauseMs: pricePauseMs, stopped: () => !live() });
             f = P.firmPrice(q);
-            if (!f) throw new G.GootenError('Gooten’s figures could not make a safe price.', 'refused', null, true);
+            if (!f) throw new G.GootenError('Gooten’s figures could not make a safe price.', 'refused');
           } catch (e) {
-            if (s !== pick.sku && P.saidNo(e)) { refusedExtra.push(`${s} (${e.message})`); continue; }
+            if (s !== pick.sku && P.saidNo(e) && P.ITEM_NO.test(e.message)) { refusedExtra.push(`${s} (${e.message})`); continue; }
             throw e;
           }
           if (s === pick.sku) pickPrice = f.price;
@@ -741,12 +746,15 @@ function registerGooten(app, d) {
           typeof catalogCost === 'number' && Math.abs(catalogCost - q.item) >= 0.005
             && `Check: Gooten’s catalog lists ${money(catalogCost)} for this color but prices it at ${money(q.item)}, so the dearest color may be another one.`,
           pick.left.length && `${pick.left.length} color${pick.left.length === 1 ? ' has a SKU' : 's have SKUs'} the shop cannot take (${pick.left.slice(0, 3).join(', ')}${pick.left.length > 3 ? '…' : ''}), so ${pick.left.length === 1 ? 'it was' : 'they were'} left out; ${pick.left.length === 1 ? 'it' : 'they'} cannot be ordered here either.`,
-          keepFast && `Check: faster shipping was not checked again (${q.fastMixed ? 'Gooten priced it to some addresses and refused it for others' : 'Gooten refused it without saying it no longer sells it'}), so its figures are from the check on ${when(fastAt)}${prev.sku !== sku ? ` of ${prev.sku}` : ''}. Press again later.`,
+          keepFast && `Check: faster shipping was not checked again (${q.fastMixed ? 'Gooten priced it to some addresses and gave no clear answer for others' : 'Gooten refused it without saying it no longer sells it'}), so its figures are from the check on ${when(fastAt)}${prev.sku !== sku ? ` of ${prev.sku}` : ''}. Press again later.`,
           q.fastOff.length && `Faster shipping is not sold to ${q.fastOff.join(', ')}, so a customer there can have standard only.`,
           !keepFast && q.fast == null && q.fastMixed && 'Gooten sells faster shipping to some of the addresses but not all, so none is offered.',
           !keepFast && q.fast == null && q.fastUnsure && !q.fastMixed && 'Gooten refused faster shipping without saying it does not sell it, so none is offered for now.',
-          /* An approval a run removed stays said on the size until it is approved again. */
-          ...(prevOwn && prevOwn.approved_price == null ? String(prevOwn.notes || '').split('\n').filter((x) => x.startsWith(REMOVED)) : []),
+          /* An approval a run removed stays said on the size until it is
+             approved again, from whichever of its rows holds the line: the size
+             may have moved colour again since. */
+          ...(prevOwn && prevOwn.approved_price != null ? []
+            : mine.flatMap((m) => String((stored.get(m) || {}).notes || '').split('\n').filter((x) => x.startsWith(REMOVED)))),
         ].filter(Boolean).filter((x, j, all) => all.indexOf(x) === j).join('\n');
         if (!live()) return;
         /* A catalog outage (p unknown) keeps the stored product name. The
@@ -812,11 +820,11 @@ function registerGooten(app, d) {
       const n = gone.length, was = gone.filter((r) => r.approved_price != null);
       state.notes.push(`${n} older price${n === 1 ? ' was' : 's were'} removed: Gooten no longer lists ${n === 1 ? 'that SKU' : 'those SKUs'} for this product${
         was.length ? `. ${n === 1 ? 'It had' : `${was.length} of them had`} been approved (${was.map((r) => `${r.label}, ${r.sku}`).join('; ')}): that approval is gone, so approve the size’s new price if the table shows one` : ''}.`);
-      /* And on the size's remaining row, if it has one (found by its size
-         key, or its label for a row stored before keys), so a restart keeps it. */
-      for (const r of was) {
-        await addNote(pid, r.size_key ? 'size_key' : 'label', r.size_key || r.label,
-          `${REMOVED}${money(Number(r.approved_price))} for ${r.sku}, which Gooten no longer lists. Approve this price if it is right.`);
+      /* And on the size's remaining row, if it has one, found by its size key
+         (every row this code writes has one; a label can be shared, cut to 80
+         characters), so a restart keeps it. */
+      for (const r of was.filter((x) => x.size_key)) {
+        await addNote(pid, 'size_key', r.size_key, `${REMOVED}${money(Number(r.approved_price))} for ${r.sku}, which Gooten no longer lists. Approve this price if it is right.`);
       }
     }
   }
@@ -826,12 +834,11 @@ function registerGooten(app, d) {
   const REMOVED = 'Check: an approval was removed: ';
   /* How long a SKU must stay out of Gooten's list before its row is removed. */
   const MISSING_MS = 60 * 60 * 1000;
-  /* One more line on a row's notes, found by its SKU, size key or label: one
-     fixed query each, chosen by the code, never by a request. */
+  /* One more line on a row's notes, found by its SKU or size key: one fixed
+     query each, chosen by the code, never by a request. */
   const NOTE_SQL = new Map([
     ['sku', "UPDATE gooten_prices SET notes = CONCAT_WS(E'\\n', NULLIF(notes, ''), $3::text) WHERE product_id = $1 AND sku = $2::text"],
     ['size_key', "UPDATE gooten_prices SET notes = CONCAT_WS(E'\\n', NULLIF(notes, ''), $3::text) WHERE product_id = $1 AND size_key = $2::text"],
-    ['label', "UPDATE gooten_prices SET notes = CONCAT_WS(E'\\n', NULLIF(notes, ''), $3::text) WHERE product_id = $1 AND label = $2::text"],
   ]);
   /** Only a note: a failure is logged and never fails the run. */
   async function addNote(pid, by, value, line) {
@@ -852,7 +859,7 @@ function registerGooten(app, d) {
     const run = st && st.done ? `<p class="muted" style="font-size:13px;margin-bottom:4px">Last check: ${esc(when(st.at, true))}.</p>
       ${st.failed.length ? `<div class="warn">Not priced:<ul>${st.failed.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
       ${st.notes.map((x) => `<div class="muted">${esc(x)}</div>`).join('')}
-      ${st.more ? `<div class="muted">${st.total} of ${st.all} sizes were checked this time (those never checked, then those checked longest ago, go first). Press again to check the rest.</div>` : ''}` : '';
+      ${st.more ? `<div class="muted">${st.tried} of ${st.all} sizes were checked this time (those never checked, then those checked longest ago, go first). Press again to check the rest.</div>` : ''}` : '';
     /* A run's rows are all written within RUN_MS of each other, so a row far
        older than the newest one was missed by a later run: it stopped
        part-way, could not price that size, or the server restarted mid-run
@@ -928,6 +935,7 @@ function registerGooten(app, d) {
     }
     const state = { at: Date.now(), done: false, total: 0, tried: 0, priced: 0, more: false, failed: [], notes: [] };
     pricing.set(pid, state);
+    current = state;
     workOutPrices(pid, state)
       .catch((e) => {
         if (!(e instanceof G.GootenError)) console.error(`gooten prices ${pid}:`, e.message);

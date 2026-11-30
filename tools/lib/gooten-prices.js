@@ -113,6 +113,12 @@ const saidNo = (e) => e instanceof G.GootenError && e.kind === 'refused' && e.sa
    faster price already stored (gooten-orders.js keeps it). Gooten documents
    no error list, so this reads its words, never our own message. */
 const SPEED_NO = /ship\s*type|ship(?:ping)?\s*(?:method|option|speed)|expedited/i;
+/* Gooten's own words that it cannot ship to an address: only then is a remote
+   town left out of the price (a vague refusal fails the SKU instead). */
+const PLACE_NO = /ship|deliver|postal|zip|address|destination|region|area|location/i;
+/* Gooten's own words that an item cannot be had (gooten-orders.js: a colour
+   with no catalog cost is then priced around, never on a vague refusal). */
+const ITEM_NO = /out of stock|discontinued|no longer|unavailable|not available|not found|inactive|invalid\s*sku|unknown\s*sku/i;
 
 /** One SKU's costs: { item, std, fast, dearest, itemVaries, fastMixed,
  *  fastUnsure, skipped }. Every standard answer is required: a probe left out
@@ -121,9 +127,9 @@ const SPEED_NO = /ship\s*type|ship(?:ping)?\s*(?:method|option|speed)|expedited/
  *  no to (saidNo): it is left out of both speeds and named in `skipped`
  *  ("Key West, FL: <Gooten's words>") for the row to say. Faster shipping is all or nothing too: if Gooten says any probe
  *  has none, fast is null; if Gooten did not answer for one, the SKU fails.
- *  fastUnsure: fast is null but Gooten's no was not a firm one (it priced some
- *  addresses, or its words did not name the speed), so a faster price already
- *  stored is kept rather than wiped. */
+ *  fastUnsure: fast is null but some core address's no was not a firm one (its
+ *  words did not name the speed), so a faster price already stored is kept
+ *  rather than wiped. */
 async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 200, stopped = () => false } = {}) {
   if (!probes.length) throw new G.GootenError('There are no addresses to price shipping to.', 'refused');
   const jobs = [];
@@ -145,7 +151,7 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 
         if (!est) throw new G.GootenError(`Gooten gave no ${j.speed} price to ${at}.`, 'refused', null, true);
         return { ...j, est };
       } catch (e) {
-        if (j.k === 'std' && j.to.remote && saidNo(e)) return { ...j, est: null, skip: `${at}: ${e.message}` };
+        if (j.k === 'std' && j.to.remote && saidNo(e) && PLACE_NO.test(e.message)) return { ...j, est: null, skip: `${at}: ${e.message}` };
         if (j.k === 'fast' && saidNo(e)) return { ...j, est: null, firm: SPEED_NO.test(e.message) };
         const err = e instanceof G.GootenError && !e.message.includes(at) ? new G.GootenError(`${j.speed} to ${at}: ${e.message}`, e.kind, e.status, e.said) : e;
         /* A remote town's faster call with no answer counts only if the town
@@ -182,7 +188,9 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 
     std: dearest.est.shipping,
     fast: all ? Math.max(...fastAll.filter((o) => o.est).map((o) => o.est.shipping)) : null,
     fastMixed,
-    fastUnsure: !all && (fastMixed || fast.some((o) => !o.est && !o.firm)),
+    /* Only a refusal that did not name the speed is unsure: firm ones from
+       core addresses mean faster shipping is not sold to every customer. */
+    fastUnsure: !all && fast.some((o) => !o.est && !o.firm),
     dearest: `${dearest.to.city}, ${dearest.to.state}`,
     itemVaries: items.length > 1,
     skipped: skipped.map((o) => o.skip),
@@ -254,4 +262,4 @@ function standing(row) {
   return c.price || c.fast ? 'changed' : 'ok';
 }
 
-module.exports = { PROBES, SPEEDS, LOWER_48, shipsTo, upCent, firmPrice, dearestSku, saidNo, SPEED_NO, quoteSku, ensureTable, changes, standing };
+module.exports = { PROBES, SPEEDS, LOWER_48, shipsTo, upCent, firmPrice, dearestSku, saidNo, SPEED_NO, PLACE_NO, ITEM_NO, quoteSku, ensureTable, changes, standing };
