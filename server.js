@@ -1310,6 +1310,10 @@ async function initDB() {
 
   await initStaffTables();
   await backfillTaskBriefs().catch((e) => console.error('task briefs backfill failed:', e.message));
+  await syncGradSalesSteps().catch((e) => {
+    console.error('grad sales steps sync failed:', e.message);
+    reportError('grad-sales-sync', e).catch(() => {});
+  });
 
   console.log('Database ready.');
 }
@@ -39890,6 +39894,58 @@ async function saveProject(p, { assignedTo = null, createdBy = null } = {}) {
     }
     await client.query('COMMIT');
     return proj.id;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/* Myra's Grad Era project was made (2026-11-29) before its nine Challenge
+   steps were written (owner, 2026-11-30). This adds them to an open sales
+   project made without them, dated as the preset dates them, then numbers
+   every step by its day so each one opens in its turn (the steps open one at
+   a time, in step order). Nothing is removed or rewritten. It runs once per
+   project: each step it adds carries an auto_ref, and a project that already
+   has a Challenge step (made from the new preset, or synced before) is left
+   alone, so a step the owner renames is never added twice. */
+async function syncGradSalesSteps() {
+  const preset = PROJECTS.GRAD_2027_SALES;
+  const challenges = preset.steps.filter((st) => /^Challenge: /.test(st.title));
+  if (!challenges.length) return 0;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [p] } = await client.query(
+      `SELECT id, assigned_to, created_by FROM task_projects
+        WHERE auto_ref = 'mcal:graduation:2027:sales' AND archived_at IS NULL FOR UPDATE`);
+    const { rows: have } = p ? await client.query('SELECT title, auto_ref FROM staff_tasks WHERE project_id = $1', [p.id]) : { rows: [] };
+    if (!p || have.some((r) => /^Challenge: /.test(r.title) || /^grad2027-challenge:/.test(r.auto_ref || ''))
+        || have.length + challenges.length > PROJECTS.STEP_MAX) {
+      await client.query('ROLLBACK');
+      return 0;
+    }
+    const today = PROJECTS.workdayOnOrAfter(shopToday());
+    const dated = PROJECTS.dateSteps(challenges, preset.first > today ? preset.first : today);
+    let added = 0;
+    for (const [i, st] of dated.entries()) {
+      const { rowCount } = await client.query(
+        `INSERT INTO staff_tasks (title, assigned_to, business, description, how_to, goal, brief, project_id, step_no, starts_on, due_on, created_by, auto_ref)
+         VALUES ($1, $2, 'jtees', $3, $4, 'sales', $5::jsonb, $6, $7, $8::date, $9::date, $10, $11)
+         ON CONFLICT (auto_ref) DO NOTHING`,
+        [st.title, p.assigned_to, st.description || null, st.how_to || null, st.brief ? JSON.stringify(FLOW.shapeBrief(st.brief)) : null,
+          p.id, 100 + i, st.starts_on, st.due_on, p.created_by, `grad2027-challenge:${p.id}:${challenges[i].on}`]);
+      added += rowCount;
+    }
+    /* Every step by its day (undated ones last), ties in their old order. */
+    await client.query(
+      `UPDATE staff_tasks t SET step_no = r.n
+         FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY starts_on, step_no, id) AS n FROM staff_tasks WHERE project_id = $1) r
+        WHERE t.id = r.id AND t.step_no IS DISTINCT FROM r.n`, [p.id]);
+    await client.query('COMMIT');
+    if (added) console.log(`grad sales project ${p.id}: ${added} Challenge steps added`);
+    return added;
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     throw err;

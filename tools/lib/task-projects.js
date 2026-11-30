@@ -15,7 +15,9 @@ const path = require('node:path');
 const { escHtml } = require('./html-escape');
 
 const DAY = 86400000;
-const STEP_MAX = 20;
+/* 20 until Myra's Grad Era project gained nine Challenge steps (owner,
+   2026-11-30: 29 in all); the owner's "Add a step" stops here. */
+const STEP_MAX = 30;
 const TITLE_MAX = 200;
 
 /* The campaign rules, shown at the top of every campaign project and checked
