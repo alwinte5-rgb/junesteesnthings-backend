@@ -72,18 +72,36 @@ function stemOf(f) {
   return n.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/\s*\((fixed|edited)\)$/i, '').trim();
 }
 
-/** Which print file the fixed SVG's print file replaces: the one with the
- *  same name, else the only one; -1 when there is none (it is added beside
- *  the others); null when there are several and none has the name, so she
- *  must choose (a guess could leave the old words approved on the job). */
+/** Which print file the fixed SVG's print file replaces: one with the same
+ *  name (a picture first), else the only print file when it is a picture;
+ *  -1 when there is none (it is added beside the others); null otherwise, so
+ *  she must choose: a guess could set aside another design's file, or leave
+ *  the old words approved on the job. */
 function pairFor(files, n, cloud, ART) {
   const list = Array.isArray(files) ? files : [];
   const prints = list.map((f, i) => (isPrintFile(f, cloud, ART) ? i : -1)).filter((i) => i >= 0);
-  const stem = stemOf(list[n]);
-  const same = prints.filter((i) => stem && stemOf(list[i]) === stem);
-  if (same.length === 1) return same[0];
-  if (prints.length === 1) return prints[0];
+  const same = sameNamed(list, n, cloud, ART);
+  if (same.length) {
+    const pic = same.filter((i) => isPictureFile(list[i], cloud, ART));
+    return pic.length ? pic[0] : same[0];
+  }
+  if (prints.length === 1 && isPictureFile(list[prints[0]], cloud, ART)) return prints[0];
   return prints.length ? null : -1;
+}
+
+/** The print files named like the SVG at n: its own exports, with its words. */
+function sameNamed(files, n, cloud, ART) {
+  const list = Array.isArray(files) ? files : [];
+  const stem = stemOf(list[n]);
+  if (!stem) return [];
+  return list.map((f, i) => i).filter((i) => i !== n && isPrintFile(list[i], cloud, ART) && stemOf(list[i]) === stem);
+}
+
+/** The print files set aside beside the one hers replaces: every other one
+ *  named like the SVG, as each has the old words and would otherwise be
+ *  approved next to her fix. */
+function alsoFor(files, n, replace, cloud, ART) {
+  return sameNamed(files, n, cloud, ART).filter((i) => i !== replace);
 }
 
 /** "front (fixed).png" from the file it replaces. */
@@ -131,13 +149,25 @@ function changeNote(changes, max = 10000) {
  * file where the picture it replaces was (or added at the end), and what
  * they replaced, for the History.
  */
-function applyFix(files, { n, replace, svg, png }) {
+function applyFix(files, { n, replace, svg, png, also = [] }) {
   const out = files.slice();
   const setAside = [out[n]];
   out[n] = svg;
   if (replace >= 0) { setAside.push(out[replace]); out[replace] = png; }
   else out.push(png);
-  return { files: out, setAside };
+  for (const i of also) setAside.push(files[i]);
+  return { files: out.filter((_, i) => !also.includes(i)), setAside };
+}
+
+/** The URLs the page showed as set aside too (also_was): at most the job's
+ *  file count, each an art URL's length; null when it cannot be read. */
+function parseAlsoWas(v, max) {
+  if (v == null || v === '') return [];
+  if (typeof v !== 'string' || v.length > 20000) return null;
+  let list;
+  try { list = JSON.parse(v); } catch { return null; }
+  if (!Array.isArray(list) || list.length > max || !list.every((u) => typeof u === 'string' && u.length <= 400)) return null;
+  return list;
 }
 
 /* ── Fonts ──────────────────────────────────────────────────────────────── */
@@ -151,6 +181,11 @@ function applyFix(files, { n, replace, svg, png }) {
    page (art-fix-page.js NAME_OK). No space at either end: the designer's
    database ignores trailing spaces when it compares names. */
 const FONT_NAME_RE = /^(?!\s)[^\p{Cc}|<>"\\]{1,100}(?<!\s)$/u;
+/* A font name without its CSS quotes: a matching pair goes, then a stray
+   opening quote, and a stray closing double quote (no name holds one). A
+   closing apostrophe with no opening one stays: "Wizards'" is a real name. */
+const unquote = (part) => String(part).trim().replace(/^(['"])([^]*)\1$/, '$2').replace(/^(['"])(?![^]*\1$)/, '')
+  .replace(/"$/, '').trim();
 const flat = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 /* MT and PS are only how PostScript names a face ('ArialMT' is Arial). Pro
    and Std stay: 'Bebas Neue Pro' is its own font, and matching the upload
@@ -170,8 +205,7 @@ function fontQuery(q) {
   if (!raw || raw.length > 420) return null;
   const names = [];
   for (const part of raw.split('|')) {
-    /* Only a matching pair of quotes goes: "Wizards'" is a real name. */
-    const s = part.trim().replace(/^(['"])([^]*)\1$/, '$2').trim();
+    const s = unquote(part);
     if (!s || GENERIC.includes(s.toLowerCase())) continue;
     if (!FONT_NAME_RE.test(s)) return null;
     if (!names.includes(s)) names.push(s);
@@ -297,6 +331,9 @@ function registerArtFix(app, d) {
     jobPath, notifyAdd, logActivity, actor, QUOTE_CODE_RE, uploadFn, uploadMax, approve } = d;
   const fetchOut = d.fetch || ((url, init) => fetch(url, { ...init, signal: AbortSignal.timeout((init && init.timeoutMs) || 8000) }));
   const now = d.now || (() => Date.now());
+  /* How long a cached Google font waits for the designer's fresh font list
+     before it is sent anyway (the list then arrives for the next open). */
+  const recheckWait = d.recheckWaitMs > 0 ? d.recheckWaitMs : 1500;
   const pageJs = d.pageJs || (() => fs.readFileSync(PAGE_JS, 'utf8'));
   let pageJsCache = null;
   const script = () => {
@@ -389,15 +426,28 @@ function registerArtFix(app, d) {
     const exactFace = (o) => !!o && (regular
       || (flat(fq.names[0]) === flat(o) && flat(stripWeight(stripFace(fq.names[0]))) !== flat(fq.names[0])));
     const hit = fontCache.get(key);
+    /* A cached Google font set aside for the designer's own upload; still
+       sent when hers cannot be fetched. */
+    let google = null, gList = null;
     if (hit && now() - hit.at < (hit.missing || hit.approx ? MISS_TTL : FONT_TTL)) {
-      /* A Google font stands only while the designer has no upload of that
-         face: one she adds on the Fonts page is used from the next open, as
-         for a missing font (Google may have another font of that name). */
       if (!hit.google) return hit;
-      const fresh = await customNames(true);
-      if (!fresh || !exactFace(customMatch(fq.names, fresh))) return hit;
+      /* A Google font stands only while the designer has no upload of that
+         face (Google may have another font of that name), so a face she adds
+         on the Fonts page is used from the next open. Her list is waited for
+         only briefly: a slow or down designer site never holds up a font
+         already in hand for long, and the list still arrives for later. */
+      let names = custom.names;
+      if (!names || now() - custom.at >= RECHECK) {
+        let timer = null;
+        names = await Promise.race([customNames(true),
+          new Promise((resolve) => { timer = setTimeout(() => resolve(custom.names), recheckWait); if (timer.unref) timer.unref(); })]);
+        clearTimeout(timer);
+      }
+      if (!names || !exactFace(customMatch(fq.names, names))) return hit;
+      google = hit;
+      gList = names;
     }
-    let list = await customNames(false);
+    let list = google ? gList : await customNames(false);
     let own = list ? customMatch(fq.names, list) : null;
     if (list && !exactFace(own)) {
       list = await customNames(true);
@@ -424,8 +474,13 @@ function registerArtFix(app, d) {
        only matched the family tries Google for the real face first; failing
        that, the regular file is sent marked approximate, and the page says so. */
     if (exactFace(own)) {
-      const v = await fromDesigner(false);
+      const v = await fromDesigner(false).catch((err) => {
+        if (!google) throw err;
+        console.error('art fix: the designer font could not be fetched, the Google one is used:', err.message);
+        return null;
+      });
       if (v) return v;
+      if (google) return google;
     }
     for (const fam of googleFamilies(fq.names)) {
       const r = await fetchOut(googleCssUrl(fam, fq.weight, fq.italic), { headers: { 'User-Agent': 'jtees-server' } });
@@ -523,10 +578,12 @@ function registerArtFix(app, d) {
          the old words. */
       const pics = t.files.map((f, i) => ({ f, i })).filter(({ f }) => isPrintFile(f, cloud, ART));
       const pair = pairFor(t.files, n, cloud, ART);
-      const full = t.files.length >= ART.MAX_FILES;
+      /* "Nothing" adds a file; the files named like the SVG go at the same time. */
+      const full = t.files.length - alsoFor(t.files, n, -1, cloud, ART).length >= ART.MAX_FILES;
       /* Each picture's print resolution, read from its first bytes, so her
          file can carry the same; unknown (null) when it cannot be read. */
-      const dpis = await Promise.all(pics.map(({ f }, k) => (k >= 12 || !isPictureFile(f, cloud, ART) ? null
+      let reads = 0;   // at most 12 pictures are read; other print files are never read
+      const dpis = await Promise.all(pics.map(({ f }) => (!isPictureFile(f, cloud, ART) || ++reads > 12 ? null
         : fetchOut(f.url, { headers: { Range: 'bytes=0-65535' }, timeoutMs: 4000 })
           .then((r) => (r.ok ? readHead(r, 65536) : null)).then(dpiOf).catch(() => null))));
       const cfg = {
@@ -537,6 +594,8 @@ function registerArtFix(app, d) {
         pictures: pics.map(({ f, i }, k) => ({ i, url: f.url, name: f.name || `file ${i + 1}`, dpi: dpis[k], picture: isPictureFile(f, cloud, ART) })),
         /* The job's other final files, so the page can say which stay as they are. */
         files: t.files.map((f, i) => ({ i, name: (f && f.name) || `File ${i + 1}` })).filter((x) => x.i !== n),
+        /* The print files named like the SVG: set aside with the one hers replaces. */
+        same: sameNamed(t.files, n, cloud, ART),
       };
       const json = JSON.stringify(cfg).replace(/</g, '\\u003c').replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
       const opts = (pair === null ? '<option value="" selected disabled>Choose which file…</option>' : '')
@@ -566,11 +625,12 @@ function registerArtFix(app, d) {
     <input type="hidden" name="svg_was" value="${esc(t.file.url)}">
     <input type="hidden" name="png_url"><input type="hidden" name="png_name">
     <input type="hidden" name="svg_url"><input type="hidden" name="svg_name">
-    <input type="hidden" name="replace"><input type="hidden" name="replace_was"><input type="hidden" name="changes"><input type="hidden" name="approve">
+    <input type="hidden" name="replace"><input type="hidden" name="replace_was"><input type="hidden" name="also_was"><input type="hidden" name="changes"><input type="hidden" name="approve">
     <label style="display:block;margin:0 0 8px">Your print file replaces
       <select data-af="replace">${opts}<option value="-1"${pair < 0 ? ' selected' : ''}${full ? ' disabled' : ''}>${
         full ? `Nothing (not possible: the job has ${ART.MAX_FILES} files, the most it can hold)` : 'Nothing (add it as a new file)'}</option></select></label>
     <div class="muted" data-af="size" style="margin-bottom:8px"></div>
+    <div class="muted" data-af="also" style="margin-bottom:8px;display:none"></div>
     <div class="muted" data-af="others" style="margin-bottom:8px;display:none"></div>
     <label data-af="fontok" class="af-check" style="display:none;margin:0 0 10px"><input type="checkbox" data-af="fontokbox">
       The words in the preview are in the right font</label>
@@ -618,14 +678,17 @@ function registerArtFix(app, d) {
      the one she fixed: waiting for her, the same SVG, and the same picture to
      replace. A resubmit or an approval in another tab means her fix is of
      files no longer there. Each refusal says its own reason. */
-  function refusalFor(a, { n, replace, svgWas, replaceWas }, cloud) {
+  function refusalFor(a, { n, replace, svgWas, replaceWas, alsoWas }, cloud) {
     const files = a && Array.isArray(a.files) ? a.files : [];
     if (!a) return 'This job is cancelled or has no final art now, so nothing was saved.';
+    const also = isSvgFile(files[n], cloud, ART) ? alsoFor(files, n, replace, cloud, ART) : [];
     if (a.status !== 'submitted' || !isSvgFile(files[n], cloud, ART) || files[n].url !== svgWas
-        || (replace >= 0 && !(isPrintFile(files[replace], cloud, ART) && files[replace].url === replaceWas))) {
+        || (replace >= 0 && !(isPrintFile(files[replace], cloud, ART) && files[replace].url === replaceWas))
+        /* The files set aside with it are the ones the page showed her. */
+        || !Array.isArray(alsoWas) || JSON.stringify(also.map((i) => files[i].url)) !== JSON.stringify(alsoWas)) {
       return 'The final art changed while you were fixing it, so nothing was saved. Open it again.';
     }
-    if (replace < 0 && files.length >= ART.MAX_FILES) {
+    if (replace < 0 && files.length - also.length >= ART.MAX_FILES) {
       return `The job already has ${ART.MAX_FILES} final files, the most it can hold, so nothing was saved. Choose a file for your print file to replace.`;
     }
     return null;
@@ -640,7 +703,8 @@ function registerArtFix(app, d) {
     const pngUrl = String(b.png_url || ''), svgUrl = String(b.svg_url || '');
     const replace = String(b.replace) === '-1' ? -1 : parseIndex(b.replace);
     const changes = cleanChanges(b.changes);
-    const was = { n, replace, svgWas: String(b.svg_was || ''), replaceWas: String(b.replace_was || '') };
+    const was = { n, replace, svgWas: String(b.svg_was || ''), replaceWas: String(b.replace_was || ''),
+      alsoWas: parseAlsoWas(b.also_was, ART.MAX_FILES) };
     /* check=1: the page asks before it uploads anything whether this save
        would be taken, so a refused save never leaves files stored for
        nothing. Nothing is written; the save itself checks again. */
@@ -684,7 +748,7 @@ function registerArtFix(app, d) {
         await client.query('ROLLBACK');
         return res.redirect(back(code, false, refuse));
       }
-      const out = applyFix(files, { n, replace, svg: svgFile, png: pngFile });
+      const out = applyFix(files, { n, replace, svg: svgFile, png: pngFile, also: alsoFor(files, n, replace, cloud, ART) });
       const ev = [{ at, by, action: 'fix', note: changeNote(changes, ART.NOTE_MAX), set_aside: out.setAside }];
       await client.query(`UPDATE art_requests SET files = $2::jsonb, events = events || $3::jsonb, updated_at = NOW() WHERE quote_code = $1`,
         [code, JSON.stringify(out.files), JSON.stringify(ev)]);
@@ -723,6 +787,6 @@ function registerArtFix(app, d) {
 }
 
 module.exports = {
-  registerArtFix, parseIndex, isSvgFile, isPictureFile, isPrintFile, stemOf, pairFor, fixedName, cleanChanges, whyNoChanges, changeNote, applyFix,
+  registerArtFix, parseIndex, isSvgFile, isPictureFile, isPrintFile, stemOf, pairFor, sameNamed, alsoFor, parseAlsoWas, fixedName, cleanChanges, whyNoChanges, changeNote, applyFix,
   fontQuery, customMatch, googleFamilies, googleCssUrl, fontUrlFromCss, fontMime, extOf, dpiOf, readHead,
 };

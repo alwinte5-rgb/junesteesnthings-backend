@@ -25,7 +25,7 @@ test('only an SVG on our art folder can be fixed; pictures are png or jpg there'
   for (const bad of ['', '-1', '1.5', '100', 'x', null, undefined]) assert.equal(FIX.parseIndex(bad), null, String(bad));
 });
 
-test('the print file replaces the picture of the same name, else the only picture, else nothing', () => {
+test('the print file replaces the print file of the same name, else the only picture, else she chooses', () => {
   assert.equal(FIX.pairFor([SVG, BACK, PNG], 0, CLOUD, ART), 2, 'Front.svg pairs with Front.png');
   assert.equal(FIX.pairFor([SVG, PNG], 0, CLOUD, ART), 1);
   assert.equal(FIX.pairFor([SVG, { ...BACK, name: 'other.png' }], 0, CLOUD, ART), 1, 'one picture is the one');
@@ -35,6 +35,12 @@ test('the print file replaces the picture of the same name, else the only pictur
   const PDF = { url: url('frontpdf', 'pdf'), name: 'Front.pdf', by: 4 };
   assert.equal(FIX.pairFor([SVG, PDF], 0, CLOUD, ART), 1, 'the PDF print file is the one');
   assert.equal(FIX.pairFor([SVG, BACK, PDF], 0, CLOUD, ART), 2, 'Front.svg pairs with Front.pdf');
+  /* The only print file is chosen for her only when it is a picture: a PDF
+     of another name may be another design, or a vector file she would not
+     want swapped for a PNG. */
+  assert.equal(FIX.pairFor([SVG, { ...PDF, name: 'Back.pdf' }], 0, CLOUD, ART), null, 'a lone PDF of another name: she must choose');
+  assert.equal(FIX.pairFor([SVG, PDF, PNG], 0, CLOUD, ART), 2, 'two of his name: the picture is the one hers replaces');
+  assert.equal(FIX.pairFor([SVG, PDF, { ...PNG, name: 'Front.tif', url: url('fronttif', 'tif') }], 0, CLOUD, ART), 1, 'none a picture: the first');
   for (const ext of ['pdf', 'tif', 'tiff', 'psd', 'ai', 'eps', 'png', 'jpg']) assert.ok(FIX.isPrintFile({ url: url('a', ext) }, CLOUD, ART), ext);
   for (const ext of ['svg', 'dst', 'pes', 'emb', 'exp', 'zip']) assert.ok(!FIX.isPrintFile({ url: url('a', ext) }, CLOUD, ART), `${ext} is never replaced by a PNG`);
   assert.equal(FIX.pairFor([SVG, { url: url('logo', 'dst'), name: 'Front.dst' }], 0, CLOUD, ART), -1, 'stitches are not a print file her PNG can stand in for');
@@ -66,6 +72,31 @@ test('a fix replaces the SVG and its picture, or adds the picture, and keeps wha
   assert.deepEqual(b.setAside, [SVG]);
 });
 
+test('every other print file named like the SVG has the old words, so it is set aside with the one hers replaces', () => {
+  const PDF = { url: url('frontpdf', 'pdf'), name: 'Front.pdf', by: 4 };
+  const OLD = { url: url('oldfix', 'png', 'image'), name: 'Front (fixed).png', by: null };
+  const DST = { url: url('frontdst', 'dst'), name: 'Front.dst', by: 4 };
+  const files = [SVG, BACK, PNG, PDF, DST, OLD];
+  assert.deepEqual(FIX.sameNamed(files, 0, CLOUD, ART), [2, 3, 5], 'Front.png, Front.pdf and an earlier fix; never stitches or Back');
+  assert.deepEqual(FIX.alsoFor(files, 0, 2, CLOUD, ART), [3, 5]);
+  assert.deepEqual(FIX.alsoFor(files, 0, -1, CLOUD, ART), [2, 3, 5], '"Nothing": all of them go as hers is added');
+  assert.deepEqual(FIX.alsoFor([SVG, BACK], 0, 1, CLOUD, ART), []);
+  const svg = { url: url('newsvg', 'svg') }, png = { url: url('newpng', 'png', 'image') };
+  const a = FIX.applyFix(files, { n: 0, replace: 2, svg, png, also: [3, 5] });
+  assert.deepEqual(a.files, [svg, BACK, png, DST], 'hers in Front.png\'s place; the PDF and the old fix gone');
+  assert.deepEqual(a.setAside, [SVG, PNG, PDF, OLD], 'each kept for the History');
+  const b = FIX.applyFix([SVG, PNG], { n: 0, replace: -1, svg, png, also: [1] });
+  assert.deepEqual(b.files, [svg, png]);
+  assert.deepEqual(b.setAside, [SVG, PNG]);
+  /* What the page says it showed her: a short list of short strings. */
+  assert.deepEqual(FIX.parseAlsoWas('', 30), []);
+  assert.deepEqual(FIX.parseAlsoWas(undefined, 30), []);
+  assert.deepEqual(FIX.parseAlsoWas(JSON.stringify([PDF.url]), 30), [PDF.url]);
+  for (const bad of ['nope', '{}', '[1]', JSON.stringify(Array(31).fill('a')), JSON.stringify(['x'.repeat(401)]), 'x'.repeat(20001), ['a']]) {
+    assert.equal(FIX.parseAlsoWas(bad, 30), null, String(bad).slice(0, 30));
+  }
+});
+
 test('font requests: real names only, generic ones dropped, weights in hundreds', () => {
   assert.deepEqual(FIX.fontQuery({ n: "'Montserrat-Bold'|Montserrat|sans-serif", w: '700', i: '0' }),
     { names: ['Montserrat-Bold', 'Montserrat'], weight: 700, italic: 0 });
@@ -85,6 +116,11 @@ test('font requests: real names only, generic ones dropped, weights in hundreds'
   /* Only a matching pair of quotes is taken off: a real name may end in an apostrophe. */
   assert.deepEqual(FIX.fontQuery({ n: "Wizards'" }).names, ["Wizards'"]);
   assert.deepEqual(FIX.fontQuery({ n: '"Wizards\'"|\'Jimmy Script\'' }).names, ["Wizards'", 'Jimmy Script']);
+  /* A stray quote at either end (a hand-edited file) still finds the font. */
+  assert.deepEqual(FIX.fontQuery({ n: "'Jimmy Script" }).names, ['Jimmy Script']);
+  assert.deepEqual(FIX.fontQuery({ n: 'Jimmy Script"' }).names, ['Jimmy Script']);
+  assert.deepEqual(FIX.fontQuery({ n: '"Wizards\'' }).names, ["Wizards'"], 'an opening double quote goes, the apostrophe that is the name stays');
+  for (const n of ["'", '"', "''"]) assert.equal(FIX.fontQuery({ n }), null, n);
   /* Real names on the designer's Fonts page (named on core's admin, which checks nothing). */
   for (const n of ["Wizards' Magic", 'IMPOS+30', 'HBM Razed Bold (personal use only)', 'Birds of Paradise ∏ PERSONAL USE ONLY']) {
     assert.deepEqual(FIX.fontQuery({ n }), { names: [n], weight: 400, italic: 0 }, n);
@@ -127,7 +163,7 @@ test('the Artwork card offers Fix the words only to the owner, on submitted art,
 });
 
 /* ── Routes, with a fake app and database ───────────────────────────────── */
-function setup({ owner = true, row = null, fetchImpl, studio, approve, clock, connect } = {}) {
+function setup({ owner = true, row = null, fetchImpl, studio, approve, clock, connect, recheckWaitMs } = {}) {
   const routes = new Map();
   const app = { get(p, ...h) { routes.set('GET ' + p, h); }, post(p, ...h) { routes.set('POST ' + p, h); } };
   const sql = [], notes = [], logs = [], approvals = [];
@@ -151,7 +187,7 @@ function setup({ owner = true, row = null, fetchImpl, studio, approve, clock, co
     cloudName: () => CLOUD, jobPath: (c) => `/admin/production/${c}`, notifyAdd: async (l) => { notes.push(...l); },
     logActivity: (...a) => logs.push(a), actor: () => ({ kind: 'owner' }), QUOTE_CODE_RE: /^[A-Z0-9]{6,12}$/,
     uploadFn: 'function jtCldUpload(){}', uploadMax: 10 * 1024 * 1024, fetch: fetchImpl || (async () => { throw new Error('no net'); }),
-    pageJs: () => '/* page */', now: clock || (() => 1767225600000),
+    pageJs: () => '/* page */', now: clock || (() => 1767225600000), recheckWaitMs,
     approve: async (code) => {
       approvals.push(code);
       if (approve) return approve(code, state);
@@ -277,6 +313,45 @@ test('fonts: the designer\'s own first, then Google; missing is 404, an outage i
   assert.equal(jr.headers['X-Font-Approx'], undefined, 'regular text gets the file as it is');
   const notFont = setup({ studio: async (u) => (u.endsWith('.php') ? new Response(JSON.stringify({ fonts: [{ name: 'X' }] })) : new Response('<html>not a font</html>')) });
   assert.equal((await call(notFont, 'GET /admin/art-fix/font', { query: { n: 'X' } })).code, 502, 'a page in place of a font is refused');
+});
+
+test('fonts: a Google font in hand is never held up long by a slow designer site, and stands in when her upload cannot be sent', async () => {
+  let t = 1767225600000;
+  let mode = 'ok';
+  let list = [{ name: 'Jimmy Script' }];
+  const studio = (u) => {
+    if (mode === 'hang') return new Promise(() => {});
+    if (u.endsWith('/jt-fonts.php')) return Promise.resolve(new Response(JSON.stringify({ fonts: list })));
+    return Promise.resolve(mode === 'filebroken' ? new Response('', { status: 500 }) : new Response(TTF));
+  };
+  const fetchImpl = async (u) => {
+    if (u.includes('family=Brandon:')) return new Response("src: url(https://fonts.gstatic.com/s/b/v1/b.ttf) format('truetype');");
+    if (u.startsWith('https://fonts.gstatic.com/')) return new Response(TTF);
+    return new Response('', { status: 400 });
+  };
+  const s = setup({ clock: () => t, studio, fetchImpl, recheckWaitMs: 50 });
+  assert.equal((await call(s, 'GET /admin/art-fix/font', { query: { n: 'Brandon' } })).headers['X-Font-From'], 'Brandon', 'cached from Google');
+  /* The designer site stops answering: the cached copy is sent after the short wait. */
+  mode = 'hang';
+  t += 6000;
+  const started = Date.now();
+  const slow = await call(s, 'GET /admin/art-fix/font', { query: { n: 'Brandon' } });
+  assert.equal(slow.code, 200);
+  assert.ok(Date.now() - started < 2000, `answered in ${Date.now() - started} ms, not after the 8 s timeout`);
+  /* She uploads Brandon, but the designer cannot send its file just now: the Google copy, not an error. */
+  const s2 = setup({ clock: () => t, studio, fetchImpl, recheckWaitMs: 50 });
+  mode = 'ok';
+  await call(s2, 'GET /admin/art-fix/font', { query: { n: 'Brandon' } });
+  list = [{ name: 'Jimmy Script' }, { name: 'Brandon' }];
+  mode = 'filebroken';
+  t += 6000;
+  const g = await call(s2, 'GET /admin/art-fix/font', { query: { n: 'Brandon' } });
+  assert.equal(g.code, 200, 'never a 502 while a good copy is in hand');
+  assert.equal(g.headers['Cache-Control'], 'private, no-store', 'the Google copy, still not kept by the browser');
+  /* Once her file can be sent, it is the one used. */
+  mode = 'ok';
+  t += 6000;
+  assert.equal((await call(s2, 'GET /admin/art-fix/font', { query: { n: 'Brandon' } })).headers['Cache-Control'], 'private, max-age=3600');
 });
 
 test('fonts: the designer\'s site down, or a listed font it cannot send, never stops a Google font', async () => {
@@ -508,9 +583,40 @@ test('the page posts the choice the save started with, and offers no new file wh
   assert.match(page, /<input type="hidden" name="replace">/);
   assert.match(page, /<select data-af="replace">/, 'the menu itself posts nothing');
   assert.match(page, /<option value="-1">Nothing \(add it as a new file\)<\/option>/);
-  const full = setup({ row: { ...submitted(), files: [SVG, PNG, ...Array(ART.MAX_FILES - 2).fill(BACK)] } });
+  const full = setup({ row: { ...submitted(), files: [SVG, ...Array(ART.MAX_FILES - 1).fill(BACK)] } });
   const fp = (await call(full, 'GET /admin/quote/:code/art/fix/:n', { params: { code: 'ABC123', n: '0' } })).body;
   assert.match(fp, /<option value="-1" disabled>Nothing \(not possible: the job has 30 files/);
+  /* Full, but with a print file of his name: "Nothing" takes it off as hers goes on, so there is room. */
+  const room = setup({ row: { ...submitted(), files: [SVG, PNG, ...Array(ART.MAX_FILES - 2).fill(BACK)] } });
+  const rp = (await call(room, 'GET /admin/quote/:code/art/fix/:n', { params: { code: 'ABC123', n: '0' } })).body;
+  assert.match(rp, /<option value="-1">Nothing \(add it as a new file\)/);
+});
+
+test('saving sets aside his other print files of the same name, and only those the page showed her', async () => {
+  const PDF = { url: url('frontpdf', 'pdf'), name: 'Front.pdf', by: 4 };
+  const files = [SVG, PNG, PDF, BACK];
+  const s = setup({ row: { ...submitted(), files } });
+  const r = await call(s, 'GET /admin/quote/:code/art/fix/:n', { params: { code: 'ABC123', n: '0' } });
+  assert.match(r.body, /<option value="1" selected>Front\.png<\/option>/, 'his picture is the one hers replaces');
+  assert.match(r.body, /<input type="hidden" name="also_was">/);
+  const cfg = JSON.parse(r.body.slice(r.body.indexOf('id="artfix-cfg">') + 16, r.body.indexOf('</script>', r.body.indexOf('id="artfix-cfg">'))));
+  assert.deepEqual(cfg.same, [1, 2], 'the page is told which go with it');
+  const body = (also) => ({ svg_was: SVG.url, png_url: url('fixedpng', 'png', 'image'), png_name: 'Front (fixed).png', svg_url: url('fixedsvg', 'svg'),
+    svg_name: 'Front (fixed).svg', replace: '1', replace_was: PNG.url, also_was: also, changes: JSON.stringify([{ from: 'GRAUDATE', to: 'GRADUATE' }]) });
+  /* A page that did not show the PDF going (an old page, or the files changed) is refused. */
+  for (const also of ['', '[]', JSON.stringify([BACK.url]), 'garbled']) {
+    const t = setup({ row: { ...submitted(), files } });
+    const chk = await call(t, 'POST /admin/quote/:code/art/fix/:n', { params: { code: 'ABC123', n: '0' }, body: { ...body(also), check: '1' } });
+    assert.equal(chk.code, 409, also);
+    const no = await call(t, 'POST /admin/quote/:code/art/fix/:n', { params: { code: 'ABC123', n: '0' }, body: body(also) });
+    assert.match(decodeURIComponent(no.to), /art_err=The final art changed/, also);
+    assert.deepEqual(t.state.row.files, files, 'nothing changed');
+  }
+  const ok = await call(s, 'POST /admin/quote/:code/art/fix/:n', { params: { code: 'ABC123', n: '0' }, body: body(JSON.stringify([PDF.url])) });
+  assert.match(decodeURIComponent(ok.to), /art_ok=/);
+  assert.deepEqual(s.state.row.files.map((f) => f.name), ['Front (fixed).svg', 'Front (fixed).png', 'Back.png'], 'the PDF with the old words is off the job');
+  const ev = s.state.row.events[s.state.row.events.length - 1];
+  assert.deepEqual(ev.set_aside.map((f) => f.name), ['Front.svg', 'Front.png', 'Front.pdf'], 'all three kept in the History');
 });
 
 test('Save and approve: her version is saved first, then approved through the job\'s own Approve move', async () => {

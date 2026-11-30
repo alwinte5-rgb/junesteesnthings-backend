@@ -31,13 +31,14 @@
   const el = (k) => box.querySelector('[data-af="' + k + '"]');
   const ui = {
     status: el('status'), fonts: el('fonts'), grid: el('grid'), after: el('after'), orig: el('orig'), before: el('before'),
-    lines: el('lines'), form: el('form'), replace: el('replace'), size: el('size'), others: el('others'), fontok: el('fontok'),
+    lines: el('lines'), form: el('form'), replace: el('replace'), size: el('size'), also: el('also'), others: el('others'), fontok: el('fontok'),
     fontokbox: el('fontokbox'), save: el('save'), saveonly: el('saveonly'), saving: el('saving'),
   };
   /* measured: every piece of each <text> that was measured, offered or not,
-     so a retype can pin all of them where they were drawn. */
+     so a retype can pin all of them where they were drawn. inches: the SVG
+     page's own print size, when its width and height say one. */
   const st = { live: null, win: null, lines: [], skipped: [], missing: [], approx: [], vb: null, origAttrs: {}, size: null, dpi: null, busy: false,
-    measured: new Map() };
+    measured: new Map(), inches: null };
 
   function say(msg, bad) {
     ui.status.textContent = msg;
@@ -91,6 +92,19 @@
     if (/^[\d.]+(px)?$/.test(String(root.getAttribute('width') || '')) && w > 0 && h > 0) return [0, 0, w, h];
     return null;
   }
+  /* The page's print size in inches, when its width and height are written
+     in print units (12in, 304.8mm, 864pt) and have the page's shape; null
+     for px, %, no units or no size (Affinity's usual 100%), which say none. */
+  const PER_INCH = { in: 1, cm: 2.54, mm: 25.4, pt: 72, pc: 6 };
+  function inchesOf(root, vb) {
+    const read = (k) => {
+      const m = /^\s*(\d+(?:\.\d+)?|\.\d+)\s*(in|cm|mm|pt|pc)\s*$/i.exec(String(root.getAttribute(k) || ''));
+      return m ? parseFloat(m[1]) / PER_INCH[m[2].toLowerCase()] : 0;
+    };
+    const w = read('width'), h = read('height');
+    if (!(w > 0 && h > 0 && w <= 2000 && h <= 2000)) return null;
+    return Math.abs(w / h - vb[2] / vb[3]) / (vb[2] / vb[3]) < 0.01 ? { w, h } : null;
+  }
 
   fetch(cfg.source, { credentials: 'same-origin', cache: 'no-store' })
     .then((r) => r.text().then((t) => { if (!r.ok) throw new Error(t || 'The SVG could not be opened.'); return t; }))
@@ -114,6 +128,7 @@
     }
     st.vb = viewBoxOf(root);
     if (!st.vb) throw new Error('This SVG has no page size. Export it from Affinity again.');
+    st.inches = inchesOf(root, st.vb);
     st.origAttrs = { width: root.getAttribute('width'), height: root.getAttribute('height') };
 
     const frame = document.createElement('iframe');
@@ -165,12 +180,17 @@
   /* The server's rule (art-fix.js FONT_NAME_RE): real names carry
      apostrophes, brackets, + and symbols. */
   const NAME_OK = /^(?!\s)[^\p{Cc}|<>"\\]{1,100}(?<!\s)$/u;
+  /* A font name without its CSS quotes, as the server takes them off
+     (art-fix.js unquote): a matching pair goes, then a stray opening quote,
+     and a stray closing double quote. A closing apostrophe with no opening
+     one stays: "Wizards'" is a real name. */
+  const unquote = (part) => String(part).trim().replace(/^(['"])([^]*)\1$/, '$2').replace(/^(['"])(?![^]*\1$)/, '')
+    .replace(/"$/, '').trim();
   /* Every non-generic name in a font-family list, usable or not. */
   function families(css) {
     const out = [];
     for (const part of String(css || '').match(/("[^"]*"|'[^']*'|[^,]+)/g) || []) {
-      /* Only a matching pair of quotes goes: "Wizards'" is a real name. */
-      const s = part.trim().replace(/^(["'])([^]*)\1$/, '$2').trim();
+      const s = unquote(part);
       if (s && GENERIC.indexOf(s.toLowerCase()) < 0 && out.indexOf(s) < 0) out.push(s);
     }
     return out;
@@ -540,20 +560,35 @@
     const i = Number(ui.replace.value);
     return cfg.pictures.filter((p) => p.i === i)[0] || null;
   }
+  /* The other print files named like the SVG (its own exports, with the old
+     words): set aside with the one hers replaces, as the server does
+     (art-fix.js alsoFor); none until she chooses. */
+  function alsoSet() {
+    if (ui.replace.value === '') return [];
+    const r = Number(ui.replace.value);
+    return (cfg.same || []).filter((i) => i !== r).map((i) => cfg.pictures.filter((p) => p.i === i)[0]).filter(Boolean);
+  }
   /* The job's other final files stay as they are; if one of them still has
      the old words, that is what would be approved beside hers. */
   function showOthers() {
     const i = ui.replace.value === '' ? null : Number(ui.replace.value);
-    const stay = (cfg.files || []).filter((f) => f.i !== i).map((f) => f.name);
+    const also = alsoSet();
+    ui.also.style.display = also.length ? '' : 'none';
+    ui.also.textContent = also.length ? 'Also taken off the job, as copies of this SVG with the old words (they stay in the History): '
+      + also.map((p) => p.name).join(', ') + '.' : '';
+    const gone = also.map((p) => p.i);
+    const stay = (cfg.files || []).filter((f) => f.i !== i && gone.indexOf(f.i) < 0).map((f) => f.name);
     ui.others.style.display = stay.length ? '' : 'none';
     ui.others.textContent = stay.length ? 'Staying on the job as they are: ' + stay.join(', ')
       + '. If any of them has the words you fixed, choose it above, or send the art back instead.' : '';
   }
 
   /* The print file's size: the picture it replaces, when that has the same
-     shape (Affinity's own export of the same page); else the SVG's page made
-     as long as that picture, or at least cfg.minLong pixels, so a page
-     written in small numbers never becomes a small print file. */
+     shape (Affinity's own export of the same page); else the SVG page at its
+     own print size when it says one; else the page made as long as that
+     picture, or at least cfg.minLong pixels, so a page written in small
+     numbers never becomes a small print file. A size that is a guess, or
+     that carries no print size (dpi), is said under the menu. */
   function sizeUp() {
     showOriginal();
     showOthers();
@@ -566,29 +601,42 @@
     }
     const pic = picture();
     let opened = false;   // his picture was opened, so its missing dpi is known, not a failed read
-    /* dpi: the replaced picture's own print resolution, when it says one,
-       so the fixed file prints at the same size; scaled with the pixels. */
-    const fit = (w, h, why, dpi) => {
+    /* dpi: the print resolution, so the fixed file prints at the size meant;
+       scaled with the pixels. warn: said after the size when it is a guess. */
+    const fit = (w, h, why, dpi, warn) => {
       let s = 1;
       if (w * h > MAX_PIXELS) s = Math.sqrt(MAX_PIXELS / (w * h));
       st.size = { w: Math.max(1, Math.round(w * s)), h: Math.max(1, Math.round(h * s)) };
       st.dpi = dpi ? dpi * (st.size.w / w) : null;
       const inches = st.dpi ? ', ' + (st.size.w / st.dpi).toFixed(2) + ' x ' + (st.size.h / st.dpi).toFixed(2) + ' in at ' + Math.round(st.dpi) + ' dpi' : '';
+      /* With no dpi, print software guesses 72 and prints it far too big. */
+      const noDpi = st.dpi ? '' : pic && opened ? ' ' + pic.name + ' carries no print size (dpi), so this file will not either.'
+        : ' It carries no print size (dpi), so set its size when you print it.';
       ui.size.textContent = 'Your print file: ' + st.size.w + ' x ' + st.size.h + ' pixels' + inches + (why ? ' (' + why + ')' : '')
-        + (s < 1 ? '. Made smaller to fit, as the page is very large' : '') + '.'
-        + (pic && dpi == null && opened ? ' ' + pic.name + ' carries no print size (dpi), so this file will not either.' : '');
+        + (s < 1 ? '. Made smaller to fit, as the page is very large' : '') + '.' + noDpi + (warn || '');
       canSave();
     };
     /* The SVG page at `long` pixels on its long side (never smaller than it
        is); `dpi` is the resolution at `long`, scaled to the side it gets. */
-    const page = (long, why, dpi) => {
+    const page = (long, why, dpi, warn) => {
       const k = Math.max(1, long / Math.max(vw, vh)), got = Math.max(vw, vh) * k;
-      fit(vw * k, vh * k, why, dpi ? dpi * got / long : null);
+      fit(vw * k, vh * k, why, dpi ? dpi * got / long : null, warn);
     };
     const minLong = cfg.minLong > 0 ? cfg.minLong : 3600;
     const big = 'the SVG page, made ' + minLong + ' pixels on its long side to print sharp';
-    if (!pic) return page(minLong, big);
-    if (!pic.picture) return page(minLong, pic.name + ' cannot be measured here, so ' + big);
+    /* The SVG page at the print size it says (st.inches): at `dpi` (300 when
+       none is known), and never under minLong pixels, so it prints that size. */
+    const ownSize = 'the SVG page at its own print size';
+    const own = (why, dpi) => {
+      const longIn = Math.max(st.inches.w, st.inches.h);
+      const px = Math.max(minLong, longIn * (dpi > 0 ? dpi : 300));
+      page(px, why, px / longIn);
+    };
+    if (!pic) return st.inches ? own(ownSize) : page(minLong, big);
+    if (!pic.picture) {
+      const why = pic.name + ' cannot be measured here, so ';
+      return st.inches ? own(why + ownSize) : page(minLong, why + big);
+    }
     st.size = null;
     canSave();
     ui.size.textContent = 'Working out the size…';
@@ -598,13 +646,23 @@
       opened = true;
       const nw = img.naturalWidth, nh = img.naturalHeight;
       const same = Math.abs(nw / nh - vw / vh) / (vw / vh) < 0.01;
-      if (same) return fit(nw, nh, 'the same as ' + pic.name, pic.dpi > 0 ? pic.dpi : null);
-      /* Another shape (a bleed, a crop): the page as long as his picture, at
-         his dpi, so it prints the same length; never under minLong. */
+      /* His dpi; else, when the page says its print size, the dpi that puts
+         his pixels across it. */
+      if (same) return fit(nw, nh, 'the same as ' + pic.name, pic.dpi > 0 ? pic.dpi : st.inches ? nw / st.inches.w : null);
+      /* Another shape (a bleed, a crop): the page at its own print size when
+         it says one. Else the page as long as his picture, at his dpi, never
+         under minLong; a bleed or crop can make that a little off, so she
+         is told to check it. */
+      if (st.inches) return own(pic.name + ' is a different shape, so ' + ownSize, pic.dpi > 0 ? pic.dpi : null);
       const long = Math.max(nw, nh), to = Math.max(long, minLong);
-      page(to, pic.name + ' is a different shape, so the SVG page, as long as ' + pic.name, pic.dpi > 0 ? pic.dpi * to / long : null);
+      page(to, pic.name + ' is a different shape, so the SVG page, as long as ' + pic.name, pic.dpi > 0 ? pic.dpi * to / long : null,
+        ' The two may not line up exactly (a bleed or a crop), so check the print size before it is printed.');
     };
-    img.onerror = () => { if (picture() === pic) page(minLong, pic.name + ' could not be opened, so ' + big); };
+    img.onerror = () => {
+      if (picture() !== pic) return;
+      const why = pic.name + ' could not be opened, so ';
+      if (st.inches) own(why + ownSize); else page(minLong, why + big);
+    };
     img.src = pic.url;
   }
 
@@ -723,6 +781,8 @@
        while it runs, and the choice it started with is the one posted. */
     const pic = picture();
     const replace = ui.replace.value;
+    /* The files shown as also taken off: the server checks they still are. */
+    const alsoWas = JSON.stringify(alsoSet().map((p) => p.url));
     const size = { w: st.size.w, h: st.size.h }, dpi = st.dpi;
     st.busy = true;
     canSave();
@@ -730,7 +790,7 @@
     const pngName = baseName(pic ? pic.name : cfg.svgName) + ' (fixed).png';
     const svgName = baseName(cfg.svgName) + ' (fixed).svg';
     const f = ui.form;
-    preCheck({ svg_was: f.elements.svg_was.value, replace, replace_was: pic ? pic.url : '', changes: JSON.stringify(list) })
+    preCheck({ svg_was: f.elements.svg_was.value, replace, replace_was: pic ? pic.url : '', also_was: alsoWas, changes: JSON.stringify(list) })
       .then(() => {
         near('Making the print file…');
         return printFile(size.w, size.h).catch((e) => {
@@ -760,6 +820,7 @@
         f.elements.svg_name.value = svgName;
         f.elements.replace.value = replace;
         f.elements.replace_was.value = pic ? pic.url : '';
+        f.elements.also_was.value = alsoWas;
         f.elements.changes.value = JSON.stringify(list);
         f.elements.approve.value = approve ? '1' : '';
         f.submit();
