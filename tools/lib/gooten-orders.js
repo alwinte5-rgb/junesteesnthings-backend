@@ -758,11 +758,14 @@ function registerGooten(app, d) {
           return best;
         };
         /* The chosen colour priced to every address. It answered its item
-           cost a moment ago, so a refusal now, at some address, is no proof it
-           cannot be had: a stored one fails the size (its row and approval
-           stay), and one never stored gives way to the next dearest, flagged
-           on the row. The pick, with its catalog cost, and the last colour
-           left always price the size or fail it, so it ends there. */
+           cost a moment ago, so Gooten refusing it now, at some address, is no
+           proof it cannot be had: a stored one fails the size (its row and
+           approval stay), and one never stored gives way to the next dearest,
+           flagged on the row. No answer at all (a throttle, a server error, a
+           timeout) fails the size: the next colour would meet the same fault.
+           The pick, with its catalog cost, and the last colour left always
+           price the size or fail it, so it ends there; a failure then names
+           the dearer colours already tried. */
         let q = null;
         while (!q) {
           sku = choose();
@@ -774,7 +777,12 @@ function registerGooten(app, d) {
           try {
             q = await P.quoteSku(g, sku, { pauseMs: pricePauseMs, stopped: () => !live() });
           } catch (e) {
-            if (!live() || !(e instanceof G.GootenError) || catalogCost(sku) != null || mine.includes(sku) || cost.size === 1) throw e;
+            if (!live() || !(e instanceof G.GootenError)) throw e;
+            if (!P.saidNo(e) || catalogCost(sku) != null || mine.includes(sku) || cost.size === 1) {
+              if (!dearerFailed.length) throw e;
+              throw new G.GootenError(`${e.message} (dearer colors tried first: ${dearerFailed.slice(0, 3).map((x) => `${x.sku}: ${x.why}`).join('; ')})`,
+                e.kind, e.status, e.said);
+            }
             dearerFailed.push({ sku, why: e.message, cost: cost.get(sku) });
             cost.delete(sku);
           }

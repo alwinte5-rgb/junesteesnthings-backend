@@ -119,15 +119,20 @@ const PLACE_NO = /ship|deliver|postal|zip|address|destination|region|area|locati
 /* Gooten's own words that an item cannot be had (gooten-orders.js: a colour
    with no catalog cost is then priced around, never on a vague refusal).
    Never words that are about an address or a speed: "Shipping not available
-   for this address" says nothing about the item. "Not available",
-   "unavailable" or "inactive" counts only when it names the item itself
-   ("This item is currently unavailable"); on its own it could be about
-   anything. Never words that say the fault may pass ("temporarily", "try
-   again") or that are about the price lookup or Gooten's service rather than
-   the item ("Product pricing is unavailable"): those are no answer. */
-const ITEM_NO = /out of stock|discontinued|no longer (?:sold|offered|available|exists)|invalid\s*sku|unknown\s*sku|(?:sku|product|item|variant)\b[^.]{0,40}\b(?:not found|unavailable|not available|inactive)/i;
-const PASSING = /temporar|try again|retry|\blater\b|\bmoment|\bbusy\b|pric|\brate\b|\blimit|too many|time[sd]?\s*out|server|service|maintenance|look\s*up/i;
-const itemGone = (words) => ITEM_NO.test(words) && !PLACE_NO.test(words) && !SPEED_NO.test(words) && !PASSING.test(words);
+   for this address" says nothing about the item. Never words that say the
+   fault may pass ("temporarily", "try again", a rate limit): those are no
+   answer. Plain words about the item itself (out of stock, discontinued,
+   an inactive or unknown SKU) count wherever they sit ("Cannot price item:
+   SKU discontinued"). "Not available", "unavailable", "not found" or
+   "inactive" count only when they name the item, and not when what is
+   unavailable is the price lookup or Gooten's service ("Product pricing is
+   unavailable"); on its own any of them could be about anything. */
+const ITEM_NO = /out of stock|discontinued|no longer (?:sold|offered|available|exists)|invalid\s*sku|unknown\s*sku|inactive\s+(?:sku|product|item|variant)/i;
+const ITEM_NAMED = /(?:sku|product|item|variant)\b[^.]{0,40}\b(?:not found|unavailable|not available|inactive)/i;
+const ABOUT_LOOKUP = /pric|quote|server|service|look\s*up/i;
+const PASSING = /temporar|try again|retry|\blater\b|\bmoment|\bbusy\b|rate.?limit|too many|time[sd]?\s*out|maintenance/i;
+const itemGone = (words) => !PLACE_NO.test(words) && !SPEED_NO.test(words) && !PASSING.test(words)
+  && (ITEM_NO.test(words) || (ITEM_NAMED.test(words) && !ABOUT_LOOKUP.test(words)));
 
 /** One SKU's costs: { item, std, fast, dearest, itemVaries, fastMixed,
  *  fastUnsure, skipped }. Every standard answer is required: a probe left out

@@ -588,14 +588,27 @@ test('a dearer colour with no catalog cost that cannot be priced to every addres
   assert.doesNotMatch(notesOf(h, 'TEE-M-W'), /cannot supply/);
   assert.strictEqual(sizeCleanup(h).length, 0, 'Heather’s row is never removed on one address’s answer');
 
-  /* No clear answer there, never stored: priced around, flagged, and its row (if any) never removed. */
-  h = harness({ stored: white, fetcher: at(answer({}, 429)) });
+  /* Gooten refuses it there in vague words, never stored: priced around, flagged, and its row (if any) never removed. */
+  const vague = answer({ HadError: true, Errors: [{ ErrorMessage: 'Something went wrong' }] });
+  h = harness({ stored: white, fetcher: at(vague) });
   await h.post('/admin/gooten/prices', { product: '186' });
   html = await h.settled();
   assert.doesNotMatch(html, /Not priced/);
   assert.deepStrictEqual(ran(h, /INSERT INTO gooten_prices/).map((x) => x.params[1]), ['TEE-M-W']);
-  assert.match(notesOf(h, 'TEE-M-W'), /^Check: Gooten could not price TEE-M-H to every address \(standard to Miami, FL: Gooten answered 429\.?\); asked directly it costs \$11\.00, at least as much as this color, so this price may not cover it\. Press again later\.$/m);
+  assert.match(notesOf(h, 'TEE-M-W'), /^Check: Gooten could not price TEE-M-H to every address \(standard to Miami, FL: Something went wrong\); asked directly it costs \$11\.00, at least as much as this color, so this price may not cover it\. Press again later\.$/m);
   assert.strictEqual(sizeCleanup(h).length, 0, 'nothing else to remove: Heather is kept');
+
+  /* No answer at all (a throttle): the size stops there, since the next colour would meet the same fault. */
+  const asked = new Map();
+  h = harness({ stored: white, fetcher: fakeGooten(TEES, (sku, to) => {
+    asked.set(sku, (asked.get(sku) || 0) + 1);
+    return sku === 'TEE-M-H' && to.City === 'Miami' ? answer({}, 429) : answer(est(sku === 'TEE-M-H' ? 11 : 10, 5));
+  }) });
+  await h.post('/admin/gooten/prices', { product: '186' });
+  html = await h.settled();
+  assert.match(html, /Not priced:.*M \(TEE-M-H\): standard to Miami, FL: Gooten answered 429/s);
+  assert.strictEqual(ran(h, /INSERT INTO gooten_prices/).length, 0);
+  assert.strictEqual(asked.get('TEE-M-W'), 1, 'White was asked its item cost, never quoted in full');
 
   /* Stored, with no clear answer, or "Out of stock" at one address: the size fails, so its row and approval stay. */
   const heather = [{ sku: 'TEE-M-H', checked_at: new Date(Date.now() - 864e5), ship_fast: null, fast_adds: null, approved_price: '27.00', notes: '' }];
@@ -611,7 +624,7 @@ test('a dearer colour with no catalog cost that cannot be priced to every addres
 
   /* Several dearer colours that each fail at one address: each gives way, and the size ends on the catalog's dearest, priced. */
   const MANY = [TEES[0], ...['A', 'B', 'C', 'D'].map((c) => ({ Sku: `TEE-M-${c}`, Options: [{ Name: 'Size', Value: 'M' }, { Name: 'Color', Value: c }] }))];
-  h = harness({ stored: white, fetcher: fakeGooten(MANY, (sku, to) => (sku !== 'TEE-M-W' && to.City === 'Miami' ? answer({}, 429) : answer(est(sku === 'TEE-M-W' ? 10 : 11, 5)))) });
+  h = harness({ stored: white, fetcher: fakeGooten(MANY, (sku, to) => (sku !== 'TEE-M-W' && to.City === 'Miami' ? vague : answer(est(sku === 'TEE-M-W' ? 10 : 11, 5)))) });
   await h.post('/admin/gooten/prices', { product: '186' });
   html = await h.settled();
   assert.doesNotMatch(html, /Not priced/);
@@ -623,13 +636,23 @@ test('a dearer colour with no catalog cost that cannot be priced to every addres
   let wFirst = true;   // White's first call is its item cost
   h = harness({ fetcher: fakeGooten(TEES, (sku, to) => {
     if (sku === 'TEE-M-W' && wFirst) { wFirst = false; return answer({}, 503); }
-    return sku === 'TEE-M-H' && to.City === 'Miami' ? answer({}, 429) : answer(est(sku === 'TEE-M-W' ? 10 : 11, 5));
+    return sku === 'TEE-M-H' && to.City === 'Miami' ? vague : answer(est(sku === 'TEE-M-W' ? 10 : 11, 5));
   }) });
   await h.post('/admin/gooten/prices', { product: '186' });
   html = await h.settled();
   assert.doesNotMatch(html, /Not priced/);
   assert.deepStrictEqual(ran(h, /INSERT INTO gooten_prices/).map((x) => x.params[1]), ['TEE-M-W']);
-  assert.match(notesOf(h, 'TEE-M-W'), /^Check: Gooten could not price TEE-M-H to every address \(standard to Miami, FL: Gooten answered 429\.?\); asked directly it costs \$11\.00, at least this color’s catalog cost, so this price may not cover it\. Press again later\.$/m);
+  assert.match(notesOf(h, 'TEE-M-W'), /^Check: Gooten could not price TEE-M-H to every address \(standard to Miami, FL: Something went wrong\); asked directly it costs \$11\.00, at least this color’s catalog cost, so this price may not cover it\. Press again later\.$/m);
+
+  /* The last colour left fails too: the size's error names the dearer ones tried first. */
+  const BARE = [{ Sku: 'TEE-M-A', Options: [{ Name: 'Size', Value: 'M' }, { Name: 'Color', Value: 'Ash' }] },
+    { Sku: 'TEE-M-B', Options: [{ Name: 'Size', Value: 'M' }, { Name: 'Color', Value: 'Bone' }] }];
+  h = harness({ fetcher: fakeGooten(BARE, (sku, to) => (to.City !== 'Miami' ? answer(est(sku === 'TEE-M-A' ? 12 : 11, 5))
+    : sku === 'TEE-M-A' ? vague : answer({}, 429))) });
+  await h.post('/admin/gooten/prices', { product: '186' });
+  html = await h.settled();
+  assert.match(html, /Not priced:.*M \(TEE-M-B\): standard to Miami, FL: Gooten answered 429\.? \(dearer colors tried first: TEE-M-A: standard to Miami, FL: Something went wrong\)/s);
+  assert.strictEqual(ran(h, /INSERT INTO gooten_prices/).length, 0);
 });
 
 test('a size whose one colour has no catalog cost is priced straight away, with no comparison said', async () => {
@@ -1051,10 +1074,11 @@ test('only Gooten’s own words that a colour cannot be had, or that it cannot s
     assert.strictEqual(sizeCleanup(h).length, 0, 'and its approved row stays');
   }
   for (const words of ['Out of stock', 'This SKU is discontinued', 'Product 123 not found', 'Product not available',
-    'This item is currently unavailable', 'This SKU is inactive']) assert.ok(P.itemGone(words), words);
+    'This item is currently unavailable', 'This SKU is inactive', 'Inactive SKU: TEE-M-H', 'Inactive product',
+    'Cannot price item: SKU discontinued', 'No pricing available: SKU discontinued']) assert.ok(P.itemGone(words), words);
   for (const words of ['Gooten refused that.', 'Something went wrong', 'Gooten’s figures could not make a safe price.', 'Not available', 'Unavailable',
     'ShipToAddress: Shipping not available for this address', 'Item out of stock for expedited shipping', 'Product not available in this region',
-    'Product pricing is temporarily unavailable', 'Product service unavailable, try again later', 'Item lookup unavailable', 'Recipe inactive',
+    'Product pricing is temporarily unavailable', 'Product pricing is unavailable', 'Item quote service unavailable', 'Product service unavailable, try again later', 'Item lookup unavailable', 'Recipe inactive',
     'Inactive', 'Item temporarily out of stock', 'SKU not found: rate limit exceeded']) assert.ok(!P.itemGone(words), words);
 
   /* A remote town: a vague no is no answer, not a reason to leave the town out. */
