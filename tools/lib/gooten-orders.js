@@ -19,14 +19,17 @@ const G = require('./gooten');
 const GD = require('./gooten-designer');
 const P = require('./gooten-prices');
 
-/* Sizes priced per "Work out firm prices" press: each costs 2 x P.PROBES.length
-   Gooten calls (20 now), so up to 800 a press, plus one call for each colour
-   with no catalog cost (at most NOCOST_MAX a size) and one for the catalog's
-   dearest to compare with them. A colour with no catalog cost that cannot be
-   priced in full gives way to the next: at most QUOTE_MAX full quotes a size. */
+/* Sizes priced per "Work out firm prices" press. A size's full quote costs
+   2 x P.PROBES.length Gooten calls (20 now), so 800 a press when every colour
+   has a catalog cost. A size with colours the catalog gives no cost also asks
+   each of them its item cost (one call, at most NOCOST_MAX) and the catalog's
+   dearest one more; and a dearer one of them that cannot be priced in full
+   gives way to the next, so in the worst case each of those NOCOST_MAX + 1
+   colours is quoted in full: 231 calls for that size. A quote
+   that fails stops at its first bad batch, and a run stops starting sizes
+   after RUN_MS, which caps a press whatever the catalog holds. */
 const PRICE_MAX = 40;
 const NOCOST_MAX = 10;
-const QUOTE_MAX = 3;
 
 /* draft    prepared and priced, not sent
  * sending  claimed by a click; still here after 10 minutes is 'unknown'
@@ -703,20 +706,23 @@ function registerGooten(app, d) {
            asked its own too (the catalog and the price call can differ). The
            dearest wins; a tie keeps a stored colour, then the pick, then the
            lowest SKU, never Gooten's list order. A gap in Gooten's catalog
-           never moves an approval to a cheaper colour.
-           A colour Gooten says in its own words cannot be had (out of stock,
-           discontinued) is priced around; a stored one giving no clear answer
-           fails the size, so its row and approval stay; any other is flagged
-           on the row. A bug, or a replaced run, fails the size. */
+           never moves an approval to a cheaper colour. A size whose one colour
+           has no catalog cost has nothing to compare, so it is not asked.
+           Asked its item cost, a colour Gooten says in its own words cannot be
+           had (out of stock, discontinued) is priced around; a stored one
+           giving no clear answer fails the size, so its row and approval stay;
+           any other is flagged on the row. A bug, or a replaced run, fails
+           the size. */
         const catalogCost = (s) => {
           const c = (grp.costs || []).find((x) => x.sku === s);
           return c && typeof c.cost === 'number' && c.cost > 0 ? c.cost : null;
         };
         const pickListed = catalogCost(pick.sku);
+        const alone = pickListed == null && pick.noCost.length <= 1;
         const rank = (s) => (mine.includes(s) ? 0 : 2) + (s === pick.sku ? 0 : 1);
         const order = (a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0);
-        const asked = pick.noCost.filter((s) => G.SKU_RE.test(s)).sort(order).slice(0, NOCOST_MAX);
-        const cost = new Map();   // item cost of each colour still in the running, all from one source
+        const asked = alone ? [] : pick.noCost.filter((s) => G.SKU_RE.test(s)).sort(order).slice(0, NOCOST_MAX);
+        const cost = new Map(alone ? [[pick.sku, 0]] : []);   // item cost of each colour still in the running, all from one source
         const refusedExtra = [], unclear = [], dearerFailed = [];
         let pickByCatalog = null;
         const ask = async (s) => {
@@ -751,26 +757,25 @@ function registerGooten(app, d) {
           for (const [s, c] of cost) if (best == null || c > cost.get(best) || (c === cost.get(best) && order(s, best) < 0)) best = s;
           return best;
         };
-        /* The chosen colour priced to every address. One with no catalog cost
-           that cannot be priced there gives way to the next dearest: priced
-           around when Gooten says it cannot be had, flagged on the row when it
-           was never stored; a stored one fails the size. The pick, with its
-           catalog cost, always prices or fails the size. */
+        /* The chosen colour priced to every address. It answered its item
+           cost a moment ago, so a refusal now, at some address, is no proof it
+           cannot be had: a stored one fails the size (its row and approval
+           stay), and one never stored gives way to the next dearest, flagged
+           on the row. The pick, with its catalog cost, and the last colour
+           left always price the size or fail it, so it ends there. */
         let q = null;
-        for (let n = 1; !q; n++) {
+        while (!q) {
           sku = choose();
           if (sku == null) {
             sku = pick.sku;
-            throw new G.GootenError(`Gooten priced none of this size’s colors (${[...refusedExtra, ...unclear.map((s) => `${s}: no clear answer`),
-              ...dearerFailed.map((x) => `${x.sku} (${x.why})`)].slice(0, 3).join('; ')}).`, 'refused');
+            const why = [...refusedExtra, ...unclear.map((s) => `${s}: no clear answer`)].slice(0, 3).join('; ');
+            throw new G.GootenError(`Gooten priced none of this size’s colors${why ? ` (${why})` : ''}.`, 'refused');
           }
           try {
             q = await P.quoteSku(g, sku, { pauseMs: pricePauseMs, stopped: () => !live() });
           } catch (e) {
-            if (!live() || !(e instanceof G.GootenError) || catalogCost(sku) != null || n >= QUOTE_MAX) throw e;
-            if (e.gone) refusedExtra.push(`${sku} (${e.message})`);
-            else if (mine.includes(sku)) throw e;
-            else dearerFailed.push({ sku, why: e.message });
+            if (!live() || !(e instanceof G.GootenError) || catalogCost(sku) != null || mine.includes(sku) || cost.size === 1) throw e;
+            dearerFailed.push({ sku, why: e.message, cost: cost.get(sku) });
             cost.delete(sku);
           }
         }
@@ -808,13 +813,15 @@ function registerGooten(app, d) {
           pick.varies && (beyond.length
             ? `Check: this size’s ${pick.differs.join(' and ')} options cost Gooten different amounts, and one price covers the dearest${looks ? ` (${looks})` : ''}: a cheaper ${beyond.join(' or ')} pays the same.`
             : `The colors cost Gooten different amounts; this is the dearest${looks ? ` (${looks})` : ''}.`),
-          listedCost == null && `Priced from ${sku}: Gooten’s catalog gives it no cost, and asked directly it ${
+          listedCost == null && !alone && `Priced from ${sku}: Gooten’s catalog gives it no cost, and asked directly it ${
             pickListed != null && ties.includes(pick.sku) ? `costs the same as ${pick.sku}, the dearest listed, so the size stays on it`
               : ties.length ? `costs the most, the same as ${few(ties)}` : 'costs the most'}.`,
           pickByCatalog && `Check: Gooten would not give ${pick.sku}’s item cost directly (${pickByCatalog}), so it was compared with the colors its catalog gives no cost by its catalog cost, ${money(pickListed)}.`,
           unasked.length && `Check: Gooten lists no cost for some colors (${few(unasked)}), more than the ${NOCOST_MAX} asked directly, so this price may not cover ${them(unasked)}.`,
           unclear.length && `Check: Gooten lists no cost for ${few(unclear)} and gave no clear answer when asked, so this price may not cover ${them(unclear)}.`,
-          ...dearerFailed.map((x) => `Check: Gooten could not price ${x.sku} to every address (${x.why}); asked directly it costs at least as much as this color, so this price may not cover it. Press again later.`),
+          /* Compared with this colour's catalog cost when Gooten would not give its item cost directly. */
+          ...dearerFailed.map((x) => `Check: Gooten could not price ${x.sku} to every address (${x.why}); asked directly it costs ${money(x.cost)}, at least ${
+            pickByCatalog && sku === pick.sku ? `this color’s catalog cost` : 'as much as this color'}, so this price may not cover it. Press again later.`),
           refusedExtra.length && `Check: Gooten says it cannot supply ${refusedExtra.join('; ')}, a color its catalog gives no cost, so this price is from the other colors.`,
           q.skipped.length && `Check: Gooten would not price shipping to ${q.skipped.join('; ')}, so this price leaves ${q.skipped.length === 1 ? 'that town' : 'those towns'} out. A customer there may not be shippable.`,
           listedCost != null && Math.abs(listedCost - q.item) >= 0.005
@@ -921,9 +928,11 @@ function registerGooten(app, d) {
     ['size_key', "UPDATE gooten_prices SET notes = CONCAT_WS(E'\\n', NULLIF(notes, ''), $3::text) WHERE product_id = $1 AND size_key = $2::text"],
   ]);
   /* A row's notes without its removed-approval lines (those starting with
-     parameter $n, passed REMOVED), the rest kept in order. n is the code's own. */
-  const withoutRemoved = (n) => `array_to_string(ARRAY(SELECT t.l FROM unnest(string_to_array(notes, E'\\n')) WITH ORDINALITY AS t(l, n)
-             WHERE left(t.l, length($${n}::text)) <> $${n}::text ORDER BY t.n), E'\\n')`;
+     parameter $n, passed REMOVED), the rest kept in order; notes without one
+     are left exactly as they are. n is the code's own. */
+  const withoutRemoved = (n) => `CASE WHEN strpos(notes, $${n}::text) > 0
+             THEN array_to_string(ARRAY(SELECT t.l FROM unnest(string_to_array(notes, E'\\n')) WITH ORDINALITY AS t(l, n)
+             WHERE left(t.l, length($${n}::text)) <> $${n}::text ORDER BY t.n), E'\\n') ELSE notes END`;
   /** Only a note: a failure is logged and never fails the run. */
   async function addNote(pid, by, value, line) {
     await pool.query(NOTE_SQL.get(by), [pid, value, line]).catch((e) => console.error(`gooten prices ${pid} note:`, e.message));
@@ -1074,7 +1083,7 @@ function registerGooten(app, d) {
            key): a kept colour would otherwise still warn, and carry it back on
            a later move. Only a note: a failure is logged, the approval stands. */
         await pool.query(`UPDATE gooten_prices SET notes = ${withoutRemoved(3)}
-          WHERE product_id = $1 AND sku <> $2::text AND size_key <> ''
+          WHERE product_id = $1 AND sku <> $2::text AND size_key <> '' AND strpos(notes, $3::text) > 0
             AND size_key = (SELECT size_key FROM gooten_prices WHERE product_id = $1 AND sku = $2::text)`, [pid, sku, REMOVED])
           .catch((e) => console.error('gooten price approve notes:', e.message));
       }

@@ -119,11 +119,15 @@ const PLACE_NO = /ship|deliver|postal|zip|address|destination|region|area|locati
 /* Gooten's own words that an item cannot be had (gooten-orders.js: a colour
    with no catalog cost is then priced around, never on a vague refusal).
    Never words that are about an address or a speed: "Shipping not available
-   for this address" says nothing about the item. "Not available" or
-   "unavailable" counts only when it names the item itself ("This item is
-   currently unavailable"); on its own it could be about anything. */
-const ITEM_NO = /out of stock|discontinued|no longer (?:sold|offered|available|exists)|invalid\s*sku|unknown\s*sku|inactive|(?:sku|product|item|variant)\b[^.]{0,40}\b(?:not found|unavailable|not available)/i;
-const itemGone = (words) => ITEM_NO.test(words) && !PLACE_NO.test(words) && !SPEED_NO.test(words);
+   for this address" says nothing about the item. "Not available",
+   "unavailable" or "inactive" counts only when it names the item itself
+   ("This item is currently unavailable"); on its own it could be about
+   anything. Never words that say the fault may pass ("temporarily", "try
+   again") or that are about the price lookup or Gooten's service rather than
+   the item ("Product pricing is unavailable"): those are no answer. */
+const ITEM_NO = /out of stock|discontinued|no longer (?:sold|offered|available|exists)|invalid\s*sku|unknown\s*sku|(?:sku|product|item|variant)\b[^.]{0,40}\b(?:not found|unavailable|not available|inactive)/i;
+const PASSING = /temporar|try again|retry|\blater\b|\bmoment|\bbusy\b|pric|\brate\b|\blimit|too many|time[sd]?\s*out|server|service|maintenance|look\s*up/i;
+const itemGone = (words) => ITEM_NO.test(words) && !PLACE_NO.test(words) && !SPEED_NO.test(words) && !PASSING.test(words);
 
 /** One SKU's costs: { item, std, fast, dearest, itemVaries, fastMixed,
  *  fastUnsure, skipped }. Every standard answer is required: a probe left out
@@ -135,8 +139,8 @@ const itemGone = (words) => ITEM_NO.test(words) && !PLACE_NO.test(words) && !SPE
  *  fastFirmNo: a core address Gooten firmly does not sell faster shipping to.
  *  fastUnsure: fast is null, no core address said a firm no, and some answer
  *  was not clear (its words did not name the speed), so a faster price
- *  already stored is kept rather than wiped. A GootenError it throws with
- *  `gone` set is Gooten's own word that the item cannot be had (itemGone). */
+ *  already stored is kept rather than wiped. One address refusing is never
+ *  read as the item being gone (gooten-orders.js asks itemCost that). */
 async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 200, stopped = () => false } = {}) {
   if (!probes.length) throw new G.GootenError('There are no addresses to price shipping to.', 'refused');
   const jobs = [];
@@ -161,9 +165,6 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 
         if (j.k === 'std' && j.to.remote && saidNo(e) && PLACE_NO.test(e.message)) return { ...j, est: null, skip: `${at}: ${e.message}` };
         if (j.k === 'fast' && saidNo(e)) return { ...j, est: null, firm: SPEED_NO.test(e.message) };
         const err = e instanceof G.GootenError && !e.message.includes(at) ? new G.GootenError(`${j.speed} to ${at}: ${e.message}`, e.kind, e.status, e.said) : e;
-        /* Gooten's own word that the item cannot be had, read from its words
-           alone (never the address added above), as itemCost does. */
-        if (err instanceof G.GootenError) err.gone = saidNo(e) && itemGone(e.message);
         /* A remote town's faster call with no answer counts only if the town
            stays in the price: its standard answer (perhaps in another batch)
            decides, below. */

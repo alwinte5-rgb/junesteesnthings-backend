@@ -122,7 +122,8 @@ test('firm prices on a real Postgres: every query the card runs', { skip }, asyn
     /* Approving the size clears that line from its other rows too (found by size key), keeping their other notes. */
     const removedLine = got[0].notes.split('\n').find((x) => x.startsWith('Check: an approval was removed: '));
     await pool.query(`INSERT INTO gooten_prices (product_id, sku, product_name, label, item_cost, ship_std, price, notes, size_key)
-      VALUES (186, 'MUG-11-H', 'Accent Mugs', '11oz', 1, 1, 3, $1, $2), (186, 'MUG-99-H', 'Accent Mugs', '99oz', 1, 1, 3, $1, 'other size')`,
+      VALUES (186, 'MUG-11-H', 'Accent Mugs', '11oz', 1, 1, 3, $1, $2), (186, 'MUG-99-H', 'Accent Mugs', '99oz', 1, 1, 3, $1, 'other size'),
+        (186, 'MUG-11-N', 'Accent Mugs', '11oz', 1, 1, 3, '', $2), (186, 'MUG-11-E', 'Accent Mugs', '11oz', 1, 1, 3, 'Only this', $2)`,
     [`Keep me\n${removedLine}`, key]);
     const w = (await rows()).find((x) => x.sku === 'MUG-11-W');
     assert.match((await approve('MUG-11-W', w.price, w.fast_adds || '')).to, /prices_ok=Approved/);
@@ -130,7 +131,12 @@ test('firm prices on a real Postgres: every query the card runs', { skip }, asyn
     assert.doesNotMatch(after.get('MUG-11-W'), /an approval was removed/);
     assert.strictEqual(after.get('MUG-11-H'), 'Keep me', 'a sibling row of the size loses the line, and only it');
     assert.match(after.get('MUG-99-H'), /an approval was removed/, 'another size keeps its own');
-    await pool.query("DELETE FROM gooten_prices WHERE sku IN ('MUG-11-H', 'MUG-99-H')");
+    assert.strictEqual(after.get('MUG-11-N'), '', 'a sibling with no notes is left as it is');
+    assert.strictEqual(after.get('MUG-11-E'), 'Only this', 'a sibling without the line is left as it is');
+    /* Approving a row with no notes leaves them as they are. */
+    assert.match((await approve('MUG-11-N', '3.00', '')).to, /prices_ok=Approved/);
+    assert.strictEqual(new Map((await rows()).map((x) => [x.sku, x.notes])).get('MUG-11-N'), '');
+    await pool.query("DELETE FROM gooten_prices WHERE sku IN ('MUG-11-H', 'MUG-99-H', 'MUG-11-N', 'MUG-11-E')");
 
     /* A SKU back in the list is unmarked, even unpriced. */
     await pool.query("UPDATE gooten_prices SET missing_since = NOW() WHERE sku = 'MUG-11-W'");
