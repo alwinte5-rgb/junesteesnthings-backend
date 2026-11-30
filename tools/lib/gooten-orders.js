@@ -780,7 +780,8 @@ function registerGooten(app, d) {
             if (!live() || !(e instanceof G.GootenError)) throw e;
             if (!P.saidNo(e) || catalogCost(sku) != null || mine.includes(sku) || cost.size === 1) {
               if (!dearerFailed.length) throw e;
-              throw new G.GootenError(`${e.message} (dearer colors tried first: ${dearerFailed.slice(0, 3).map((x) => `${x.sku}: ${x.why}`).join('; ')})`,
+              throw new G.GootenError(`${e.message} (dearer colors tried first: ${dearerFailed.slice(0, 3).map((x) => `${x.sku}: ${x.why}`).join('; ')}${
+                dearerFailed.length > 3 ? `; ${dearerFailed.length - 3} more` : ''})`,
                 e.kind, e.status, e.said);
             }
             dearerFailed.push({ sku, why: e.message, cost: cost.get(sku) });

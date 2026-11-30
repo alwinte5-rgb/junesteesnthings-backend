@@ -1078,7 +1078,9 @@ test('only Gooten’s own words that a colour cannot be had, or that it cannot s
     'Cannot price item: SKU discontinued', 'No pricing available: SKU discontinued']) assert.ok(P.itemGone(words), words);
   for (const words of ['Gooten refused that.', 'Something went wrong', 'Gooten’s figures could not make a safe price.', 'Not available', 'Unavailable',
     'ShipToAddress: Shipping not available for this address', 'Item out of stock for expedited shipping', 'Product not available in this region',
-    'Product pricing is temporarily unavailable', 'Product pricing is unavailable', 'Item quote service unavailable', 'Product service unavailable, try again later', 'Item lookup unavailable', 'Recipe inactive',
+    'Product pricing is temporarily unavailable', 'Product pricing is unavailable', 'Item quote service unavailable',
+    'Pricing service error: SKU discontinued', 'Request limit reached: item out of stock', 'Order limit exceeded, SKU discontinued',
+    'Internal error: product not found', 'An error occurred: item out of stock', 'Product service unavailable, try again later', 'Item lookup unavailable', 'Recipe inactive',
     'Inactive', 'Item temporarily out of stock', 'SKU not found: rate limit exceeded']) assert.ok(!P.itemGone(words), words);
 
   /* A remote town: a vague no is no answer, not a reason to leave the town out. */
