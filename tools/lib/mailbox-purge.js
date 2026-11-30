@@ -23,7 +23,8 @@
    (with or without its version, the extension in either case), and a
    message holding the same file under another spelling must keep it
    (security review, 2026-11-29). Run from the hourly sweep in server.js; the
-   end-to-end test calls it against a real Postgres. */
+   end-to-end test, ~/.local/share/jtees-e2e/run-mailbox.cjs, calls it
+   against a real Postgres, the activity log's clean-up included. */
 
 const MB = require('./mailbox');
 
@@ -67,12 +68,14 @@ async function filesStillUsed(db, srcs, erasing, fileSource) {
  * @param {function} [o.destroy]  ({ publicId, resourceType }) → Promise; no files
  *                              are removed when it is missing
  * @param {function} [o.onFileError]  (err, url) → void
- * @returns {Promise<{ threads, messages, files, fileErrors, waiting, gaveUp, scrubbed }>}
+ * @returns {Promise<{ threads, messages, files, fileErrors, waiting, gaveUp, scrubbed, scrubError }>}
+ *   scrubError: why the clean-up of the log's addresses failed, if it did;
+ *   it never costs the rest of the result (code review, 2026-11-30)
  */
 async function purgeDeleted({ db, days, fileSource, destroy, onFileError }) {
   const n = Number(days);
   if (!Number.isInteger(n) || n < 1) throw new Error('purgeDeleted: days must be a whole number of at least 1');
-  const out = { threads: 0, messages: 0, files: 0, fileErrors: 0, waiting: 0, gaveUp: 0 };
+  const out = { threads: 0, messages: 0, files: 0, fileErrors: 0, waiting: 0, gaveUp: 0, scrubbed: 0 };
   const tried = [];
   for (let round = 0; round < ROUNDS; round++) {
     /* Nothing can bring these back now: Restore refuses past `days`. */
@@ -85,34 +88,37 @@ async function purgeDeleted({ db, days, fileSource, destroy, onFileError }) {
     for (const k of Object.keys(out)) out[k] += r[k];
     tried.push(...due.map((x) => x.id));
   }
-  out.scrubbed = await scrubActivity(db);
+  /* Caught, so a failure here never hides what was erased, or the gave-up
+     alert the caller sends from it (code review, 2026-11-30). */
+  try { out.scrubbed += await scrubAddresses(db); } catch (e) { out.scrubError = e; }
   return out;
 }
 
-/** Takes conversations' subjects out of the activity log (owner,
- *  2026-11-30), once a run and outside the erase, so a run that stopped part
- *  way is made up by the next (code review, 2026-11-30: not two passes over
- *  the log per batch, inside the batch's locks). The log keeps the lines,
- *  as the record of who did what.
- *  - A "mailbox started" line whose conversation is gone loses its subject.
- *  - An address into the Mailbox loses its search text and its message, as
- *    MB.logLocation does when a line is written; this catches lines written
- *    before that, or by the older copy still running during a deploy.
- *  Returns how many lines changed. */
-async function scrubActivity(db) {
-  const { rowCount: started } = await db.query(
-    `UPDATE staff_activity a SET detail = a.detail - 'subject'
-      WHERE a.action = 'mailbox started' AND a.detail ? 'subject'
-        AND NOT EXISTS (SELECT 1 FROM mail_threads t WHERE t.id::text = a.subject_id)`);
-  const { rowCount: addresses } = await db.query(
-    `UPDATE staff_activity SET detail = jsonb_set(detail, '{location}', to_jsonb(regexp_replace(detail->>'location', $2, $4, 'g')))
-      WHERE detail->>'location' ~ $1 AND detail->>'location' ~ $3`,
-    [MB.LOG_PATH_SQL, MB.LOG_TEXT_SQL, MB.LOG_FILLED_SQL, '\\1\\2=']);
-  return (started || 0) + (addresses || 0);
+/* Lines a deploy's older copy may still write the old way: the last week's,
+   read on the log's created_at index (code review, 2026-11-30: not the whole
+   log every hour). */
+const RECENT_DAYS = 7;
+
+/** An address into the Mailbox in the activity log loses its search text and
+ *  its message, which can name a conversation (owner, 2026-11-30), as
+ *  MB.logLocation does when a line is written. The whole log once (claimed
+ *  in once_fixes, in the same statement, so a pass that fails is tried again
+ *  next run), then only lines from the last RECENT_DAYS. The lines stay, as
+ *  the record of who did what. Returns how many lines changed. */
+async function scrubAddresses(db) {
+  const set = `detail = jsonb_set(detail, '{location}', to_jsonb(regexp_replace(detail->>'location', $2, $4, 'g')))`;
+  const dirty = `detail->>'location' ~ $1 AND detail->>'location' ~ $3`;
+  const args = [MB.LOG_PATH_SQL, MB.LOG_TEXT_SQL, MB.LOG_FILLED_SQL, '\\1\\2='];
+  const { rowCount: all } = await db.query(
+    `WITH claim AS (INSERT INTO once_fixes (name) VALUES ('mailbox-log-addresses') ON CONFLICT DO NOTHING RETURNING 1)
+     UPDATE staff_activity SET ${set} WHERE EXISTS (SELECT 1 FROM claim) AND ${dirty}`, args);
+  const { rowCount: recent } = await db.query(
+    `UPDATE staff_activity SET ${set} WHERE created_at > NOW() - interval '${RECENT_DAYS} days' AND ${dirty}`, args);
+  return (all || 0) + (recent || 0);
 }
 
 async function purgeBatch({ db, n, due, fileSource, destroy, onFileError }) {
-  const out = { threads: 0, messages: 0, files: 0, fileErrors: 0, waiting: 0, gaveUp: 0 };
+  const out = { threads: 0, messages: 0, files: 0, fileErrors: 0, waiting: 0, gaveUp: 0, scrubbed: 0 };
   const ids = due.map((r) => r.id);
   const failed = new Set();
   if (typeof destroy === 'function') {
@@ -169,10 +175,20 @@ async function purgeBatch({ db, n, due, fileSource, destroy, onFileError }) {
        keyed 'mb:<id>' (unreadConversations in server.js). */
     await client.query(`DELETE FROM notifications WHERE kind = 'mail' AND ref LIKE ANY($1::text[])`, [locked.map((id) => `mb:${id}:%`)]);
     await client.query('DELETE FROM team_chat_reads WHERE convo = ANY($1::text[])', [locked.map((id) => `mb:${id}`)]);
+    /* The line that started each one keeps the rest of its detail but not
+       the subject (owner, 2026-11-30), in the same transaction as the erase,
+       so it can never be missed. It is written just after its conversation
+       is saved, so the search starts at the oldest one's creation, on the
+       log's created_at index (code review, 2026-11-30). */
+    const { rowCount: scrubbed } = await client.query(
+      `UPDATE staff_activity SET detail = detail - 'subject'
+        WHERE created_at >= (SELECT MIN(created_at) FROM mail_threads WHERE id = ANY($1::int[]))
+          AND action = 'mailbox started' AND subject_id = ANY($1::int[]::text[]) AND detail ? 'subject'`, [locked]);
     await client.query('DELETE FROM mail_threads WHERE id = ANY($1::int[])', [locked]);
     await client.query('COMMIT');
     out.threads = locked.length;
     out.messages = messages;
+    out.scrubbed = scrubbed || 0;
     out.gaveUp = locked.filter((id) => failed.has(id)).length;
   } catch (e) {
     await client.query('ROLLBACK').catch(() => {});

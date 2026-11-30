@@ -158,21 +158,31 @@ test('the log cleaner and the purge use the same patterns, so a line the log wro
   }
 });
 
-test('the purge scrubs the activity log once a run, outside the erase, and keeps the lines (owner, 2026-11-30)', () => {
+test('the purge takes subjects out of the activity log and keeps the lines (owner, 2026-11-30)', () => {
   const purge = fs.readFileSync(path.join(__dirname, '..', 'tools', 'lib', 'mailbox-purge.js'), 'utf8');
+  /* The line that started a conversation: in the erase's own transaction, so
+     it cannot be missed, read from the oldest one's creation on the
+     created_at index, not the whole log (code review, 2026-11-30). */
   const tx = purge.slice(purge.indexOf("await client.query('BEGIN')"), purge.indexOf("await client.query('COMMIT')"));
-  assert.doesNotMatch(tx, /staff_activity/, 'not inside the batch\'s locks (code review, 2026-11-30)');
-  const run = purge.slice(purge.indexOf('async function purgeDeleted('), purge.indexOf('async function scrubActivity('));
-  assert.match(run, /for \(let round = 0; round < ROUNDS; round\+\+\) \{[\s\S]*\}\n  out\.scrubbed = await scrubActivity\(db\);/, 'after every batch');
-  const scrub = purge.slice(purge.indexOf('async function scrubActivity('), purge.indexOf('async function purgeBatch('));
-  assert.doesNotMatch(scrub, /DELETE/, 'the lines stay, as the record of who did what');
-  /* A started line loses its subject only once its conversation is gone
-     (still there while it waits in Deleted, so Restore loses nothing). */
-  assert.match(scrub, /SET detail = a\.detail - 'subject'\s+WHERE a\.action = 'mailbox started' AND a\.detail \? 'subject'\s+AND NOT EXISTS \(SELECT 1 FROM mail_threads t WHERE t\.id::text = a\.subject_id\)/);
-  assert.match(scrub, /regexp_replace\(detail->>'location', \$2, \$4, 'g'\)/);
-  assert.match(scrub, /WHERE detail->>'location' ~ \$1 AND detail->>'location' ~ \$3`,\s+\[MB\.LOG_PATH_SQL, MB\.LOG_TEXT_SQL, MB\.LOG_FILLED_SQL, '\\\\1\\\\2='\]\)/);
-  /* That is where the subject is on a started line. */
+  assert.match(tx, /UPDATE staff_activity SET detail = detail - 'subject'\s+WHERE created_at >= \(SELECT MIN\(created_at\) FROM mail_threads WHERE id = ANY\(\$1::int\[\]\)\)\s+AND action = 'mailbox started' AND subject_id = ANY\(\$1::int\[\]::text\[\]\) AND detail \? 'subject'`, \[locked\]\);\s+await client\.query\('DELETE FROM mail_threads/,
+    'before its conversation row goes, which the created_at bound reads');
+  /* That is where the subject is on a started line, written after the
+     conversation is saved. */
   assert.match(src, /logActivity\(actor, 'mailbox started', \{ type: 'mail', id: threadId \}, \{ subject,/);
+  /* Addresses: the whole log once, then the last week only. */
+  const scrub = purge.slice(purge.indexOf('async function scrubAddresses('), purge.indexOf('async function purgeBatch('));
+  assert.match(scrub, /WITH claim AS \(INSERT INTO once_fixes \(name\) VALUES \('mailbox-log-addresses'\) ON CONFLICT DO NOTHING RETURNING 1\)\s+UPDATE staff_activity SET \$\{set\} WHERE EXISTS \(SELECT 1 FROM claim\) AND \$\{dirty\}/);
+  assert.match(scrub, /WHERE created_at > NOW\(\) - interval '\$\{RECENT_DAYS\} days' AND \$\{dirty\}/);
+  assert.match(purge, /const RECENT_DAYS = 7;/);
+  assert.match(scrub, /regexp_replace\(detail->>'location', \$2, \$4, 'g'\)/);
+  assert.match(scrub, /const args = \[MB\.LOG_PATH_SQL, MB\.LOG_TEXT_SQL, MB\.LOG_FILLED_SQL, '\\\\1\\\\2='\];/);
+  assert.doesNotMatch(purge.slice(purge.indexOf('async function purgeDeleted(')), /DELETE FROM staff_activity/, 'the lines stay, as the record of who did what');
+  /* A failed clean-up never costs the rest of the result, the gave-up alert
+     included; the caller reports it (code review, 2026-11-30). */
+  assert.match(purge, /try \{ out\.scrubbed \+= await scrubAddresses\(db\); \} catch \(e\) \{ out\.scrubError = e; \}\n  return out;/);
+  const caller = src.slice(src.indexOf('async function purgeDeletedMail('), src.indexOf('/* ── end Mailbox'));
+  assert.match(caller, /if \(r\.scrubError\) reportError\('mailbox-purge:activity-log', r\.scrubError\)/);
+  assert.match(caller, /if \(r\.gaveUp\) \{\s+reportError\('mailbox-purge:gave-up'/);
 });
 
 test('order mentions: a trigram index, built after listening without blocking writes; a database without pg_trgm still runs', () => {
@@ -182,6 +192,15 @@ test('order mentions: a trigram index, built after listening without blocking wr
   assert.match(fn, /CREATE EXTENSION IF NOT EXISTS pg_trgm/);
   assert.match(fn, /CREATE INDEX CONCURRENTLY IF NOT EXISTS mail_messages_body_trgm_idx ON mail_messages USING gin \(body gin_trgm_ops\)/);
   assert.match(fn, /indisvalid[\s\S]*DROP INDEX CONCURRENTLY IF EXISTS mail_messages_body_trgm_idx/, 'a build cut off part way is made again');
+  /* Its own connection: one copy builds at a time, a stuck transaction is a
+     logged failure, and the lock and limits go with the connection (code
+     review, 2026-11-30). */
+  assert.match(fn, /const client = await pool\.connect\(\);/);
+  assert.doesNotMatch(fn, /pool\.query/);
+  assert.match(fn, /SET lock_timeout = '5min'[\s\S]*SET statement_timeout = '30min'[\s\S]*pg_try_advisory_lock\(hashtext\('mail_messages_body_trgm_idx'\)\)[\s\S]*if \(!got\) return/);
+  assert.ok(fn.indexOf('pg_try_advisory_lock') < fn.indexOf('indisvalid'), 'the lock is held before an invalid index is judged broken');
+  assert.match(fn, /\} finally \{\s+client\.release\(true\);/);
+
   const listen = src.slice(src.indexOf('.then(() => app.listen(PORT'), src.indexOf('.catch(err => {', src.indexOf('.then(() => app.listen(PORT')));
   assert.match(listen, /ensureMailMentionIndex\(\)[\s\S]*\.catch\(\(e\) => console\.error\(/, 'after listening; logged, not fatal');
   assert.match(src, /WHERE m\.body ILIKE \$4 AND m\.body ~ \$3/, 'the pre-check the index answers stays in the mention query');

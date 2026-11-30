@@ -43050,15 +43050,32 @@ async function mailForOrder(code, actor) {
    build cut off part way (a deploy, a restart) leaves an invalid index that
    IF NOT EXISTS would skip for ever, so that one is dropped and made again.
    The search works without it, only slower, so a failure (no pg_trgm on the
-   database) is logged, never fatal. Returns what it did. */
+   database) is logged, never fatal. Returns what it did.
+   On a connection of its own (code review, 2026-11-30):
+   - an advisory lock, so a second copy starting during a build (an
+     overlapping deploy) leaves it alone instead of reading the half-made
+     index as a broken one and dropping it;
+   - time limits, so a transaction left open somewhere makes this a logged
+     failure that the next start tries again, not a wait for ever;
+   - closed afterwards rather than handed back to the pool, which lets go of
+     the lock and the limits with it. */
 async function ensureMailMentionIndex() {
-  await pool.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');
-  const { rows: [ix] } = await pool.query(
-    `SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('mail_messages_body_trgm_idx')`);
-  if (ix && ix.indisvalid) return 'there';
-  if (ix) await pool.query('DROP INDEX CONCURRENTLY IF EXISTS mail_messages_body_trgm_idx');
-  await pool.query('CREATE INDEX CONCURRENTLY IF NOT EXISTS mail_messages_body_trgm_idx ON mail_messages USING gin (body gin_trgm_ops)');
-  return ix ? 'made again' : 'made';
+  const client = await pool.connect();
+  try {
+    await client.query("SET lock_timeout = '5min'");
+    await client.query("SET statement_timeout = '30min'");
+    const { rows: [{ got }] } = await client.query(`SELECT pg_try_advisory_lock(hashtext('mail_messages_body_trgm_idx')) AS got`);
+    if (!got) return 'being made by another copy';
+    await client.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');
+    const { rows: [ix] } = await client.query(
+      `SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('mail_messages_body_trgm_idx')`);
+    if (ix && ix.indisvalid) return 'there';
+    if (ix) await client.query('DROP INDEX CONCURRENTLY IF EXISTS mail_messages_body_trgm_idx');
+    await client.query('CREATE INDEX CONCURRENTLY IF NOT EXISTS mail_messages_body_trgm_idx ON mail_messages USING gin (body gin_trgm_ops)');
+    return ix ? 'made again' : 'made';
+  } finally {
+    client.release(true);
+  }
 }
 const MAIL_MENTION_IDS_SQL = `SELECT m.thread_id FROM mail_messages m JOIN mail_threads n ON n.id = m.thread_id
    WHERE m.body ILIKE $4 AND m.body ~ $3
@@ -43818,12 +43835,14 @@ async function purgeDeletedMail() {
       .then((x) => { if (x && x.result && !['ok', 'not found'].includes(x.result)) throw new Error(`Cloudinary said ${x.result}`); }),
     onFileError: (e, url) => reportError('mailbox-purge:file', e, url).catch(() => {}),
   });
+  if (r.scrubError) reportError('mailbox-purge:activity-log', r.scrubError).catch(() => {});
   if (r.gaveUp) {
     reportError('mailbox-purge:gave-up', new Error(`${r.gaveUp} deleted conversation(s) erased after ${MAILPURGE.GIVE_UP_DAYS} days of failed file removals; their files may still be on Cloudinary`)).catch(() => {});
   }
   const parts = [r.threads ? `${r.threads} erased (${r.messages} messages, ${r.files} files)` : '',
     r.waiting ? `${r.waiting} waiting on a file that did not go` : '', r.fileErrors ? `${r.fileErrors} files failed` : '',
-    r.scrubbed ? `${r.scrubbed} activity line(s) lost a subject` : ''].filter(Boolean);
+    r.scrubbed ? `${r.scrubbed} activity line(s) lost a subject` : '',
+    r.scrubError ? `activity log clean-up failed: ${r.scrubError.message}` : ''].filter(Boolean);
   return parts.join(', ');
 }
 
