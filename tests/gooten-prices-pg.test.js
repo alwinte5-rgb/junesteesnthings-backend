@@ -21,9 +21,13 @@ test('firm prices on a real Postgres: every query the card runs', { skip }, asyn
   const { Pool } = require('pg');
   const schema = `gooten_pg_${process.pid}_${Date.now()}`;
   const admin = new Pool({ connectionString: URL_ });
-  await admin.query(`CREATE SCHEMA ${schema}`);
-  const pool = new Pool({ connectionString: URL_, options: `-c search_path=${schema}` });
+  /* Everything after the first pool is inside the try, so a failed setup
+     still ends the pools and the run exits instead of hanging. */
+  let pool = null, made = false;
   try {
+    await admin.query(`CREATE SCHEMA ${schema}`);
+    made = true;
+    pool = new Pool({ connectionString: URL_, options: `-c search_path=${schema}` });
     const answer = (json, status = 200) => ({ status, ok: status < 300, json: async () => json });
     const est = (items, shipping) => ({ ItemsPrice: { ItemsTotalPrice: { Price: items } }, ShippingPrice: { ShippingTotal: { Price: shipping } } });
     const catalog = { 'product-catalog': [{ name: 'Drinkware', items: [{ type: 'product', product_id: 186, name: 'Accent Mugs' }] }] };
@@ -115,6 +119,19 @@ test('firm prices on a real Postgres: every query the card runs', { skip }, asyn
     assert.ok(!got.some((x) => x.sku === 'MUG-OLD'), 'a failed size does not hold the clean-up back');
     assert.match(got[0].notes, /an approval was removed: \$3\.00 for MUG-OLD, which Gooten no longer lists/);
 
+    /* Approving the size clears that line from its other rows too (found by size key), keeping their other notes. */
+    const removedLine = got[0].notes.split('\n').find((x) => x.startsWith('Check: an approval was removed: '));
+    await pool.query(`INSERT INTO gooten_prices (product_id, sku, product_name, label, item_cost, ship_std, price, notes, size_key)
+      VALUES (186, 'MUG-11-H', 'Accent Mugs', '11oz', 1, 1, 3, $1, $2), (186, 'MUG-99-H', 'Accent Mugs', '99oz', 1, 1, 3, $1, 'other size')`,
+    [`Keep me\n${removedLine}`, key]);
+    const w = (await rows()).find((x) => x.sku === 'MUG-11-W');
+    assert.match((await approve('MUG-11-W', w.price, w.fast_adds || '')).to, /prices_ok=Approved/);
+    const after = new Map((await rows()).map((x) => [x.sku, x.notes]));
+    assert.doesNotMatch(after.get('MUG-11-W'), /an approval was removed/);
+    assert.strictEqual(after.get('MUG-11-H'), 'Keep me', 'a sibling row of the size loses the line, and only it');
+    assert.match(after.get('MUG-99-H'), /an approval was removed/, 'another size keeps its own');
+    await pool.query("DELETE FROM gooten_prices WHERE sku IN ('MUG-11-H', 'MUG-99-H')");
+
     /* A SKU back in the list is unmarked, even unpriced. */
     await pool.query("UPDATE gooten_prices SET missing_since = NOW() WHERE sku = 'MUG-11-W'");
     await run();
@@ -144,8 +161,8 @@ test('firm prices on a real Postgres: every query the card runs', { skip }, asyn
     /* The price card and the product page read back every column. */
     assert.match(await page('186'), /Firm prices for customers/);
   } finally {
-    await pool.end();
-    await admin.query(`DROP SCHEMA ${schema} CASCADE`);
+    if (pool) await pool.end().catch(() => {});
+    if (made) await admin.query(`DROP SCHEMA ${schema} CASCADE`).catch((e) => console.error('drop schema:', e.message));
     await admin.end();
   }
 });

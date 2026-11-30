@@ -119,8 +119,10 @@ const PLACE_NO = /ship|deliver|postal|zip|address|destination|region|area|locati
 /* Gooten's own words that an item cannot be had (gooten-orders.js: a colour
    with no catalog cost is then priced around, never on a vague refusal).
    Never words that are about an address or a speed: "Shipping not available
-   for this address" says nothing about the item. */
-const ITEM_NO = /out of stock|discontinued|no longer (?:sold|offered|available|exists)|invalid\s*sku|unknown\s*sku|(?:sku|product|item|variant)\b[^.]{0,40}\bnot found|inactive/i;
+   for this address" says nothing about the item. "Not available" or
+   "unavailable" counts only when it names the item itself ("This item is
+   currently unavailable"); on its own it could be about anything. */
+const ITEM_NO = /out of stock|discontinued|no longer (?:sold|offered|available|exists)|invalid\s*sku|unknown\s*sku|inactive|(?:sku|product|item|variant)\b[^.]{0,40}\b(?:not found|unavailable|not available)/i;
 const itemGone = (words) => ITEM_NO.test(words) && !PLACE_NO.test(words) && !SPEED_NO.test(words);
 
 /** One SKU's costs: { item, std, fast, dearest, itemVaries, fastMixed,
@@ -133,7 +135,8 @@ const itemGone = (words) => ITEM_NO.test(words) && !PLACE_NO.test(words) && !SPE
  *  fastFirmNo: a core address Gooten firmly does not sell faster shipping to.
  *  fastUnsure: fast is null, no core address said a firm no, and some answer
  *  was not clear (its words did not name the speed), so a faster price
- *  already stored is kept rather than wiped. */
+ *  already stored is kept rather than wiped. A GootenError it throws with
+ *  `gone` set is Gooten's own word that the item cannot be had (itemGone). */
 async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 200, stopped = () => false } = {}) {
   if (!probes.length) throw new G.GootenError('There are no addresses to price shipping to.', 'refused');
   const jobs = [];
@@ -158,6 +161,9 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 
         if (j.k === 'std' && j.to.remote && saidNo(e) && PLACE_NO.test(e.message)) return { ...j, est: null, skip: `${at}: ${e.message}` };
         if (j.k === 'fast' && saidNo(e)) return { ...j, est: null, firm: SPEED_NO.test(e.message) };
         const err = e instanceof G.GootenError && !e.message.includes(at) ? new G.GootenError(`${j.speed} to ${at}: ${e.message}`, e.kind, e.status, e.said) : e;
+        /* Gooten's own word that the item cannot be had, read from its words
+           alone (never the address added above), as itemCost does. */
+        if (err instanceof G.GootenError) err.gone = saidNo(e) && itemGone(e.message);
         /* A remote town's faster call with no answer counts only if the town
            stays in the price: its standard answer (perhaps in another batch)
            decides, below. */
@@ -177,8 +183,12 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 
   const std = out.filter((o) => o.k === 'std' && !gone.has(o.to));
   const fastAll = out.filter((o) => o.k === 'fast' && !gone.has(o.to));
   /* Faster shipping is all or nothing over the core addresses. A remote town
-     it is not sold to (the Keys, say) is named in `fastOff` instead of taking
-     it from every customer; one it is sold to still counts in the dearest. */
+     Gooten firmly does not sell it to (the Keys, say) is named in `fastOff`
+     instead of taking it from every customer; one it is sold to still counts
+     in the dearest. A remote town with no clear answer is different: it may
+     be sold there and be the dearest, so a price without it could fall short.
+     It leaves faster shipping unsettled (fastUnsure: a stored faster price is
+     kept, and none is made from nothing) until it answers clearly. */
   const fast = fastAll.filter((o) => !o.to.remote);
   /* Only Gooten's own no names a town it does not sell faster to; no clear
      answer anywhere decides nothing (a stored faster price is then kept). */
