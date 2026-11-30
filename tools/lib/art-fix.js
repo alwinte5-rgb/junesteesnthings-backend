@@ -42,6 +42,11 @@ const PICTURE_EXTS = ['png', 'jpg', 'jpeg'];
    with the old words). Never an SVG (another design's live text), stitches
    (DST, PES, EMB, EXP) or a ZIP. */
 const PRINT_EXTS = PICTURE_EXTS.concat(['pdf', 'tif', 'tiff', 'psd', 'ai', 'eps']);
+/* A flat export of the same art (a picture, PDF or TIFF): the kind taken off
+   the job on its own when it is named like the SVG. A PSD, AI or EPS is a
+   layered or vector master production may print or edit from, so it is
+   only ever replaced when she chooses it herself. */
+const EXPORT_EXTS = PICTURE_EXTS.concat(['pdf', 'tif', 'tiff']);
 /* A print file drawn at the SVG's own page size is as small as the page's
    numbers: Affinity can write a 12-inch page as 864. With no picture of the
    same page to copy, it is drawn at least this long on its long side (12
@@ -65,6 +70,9 @@ function isPictureFile(f, cloud, ART) {
 function isPrintFile(f, cloud, ART) {
   return !!f && ART.artUrlOk(f.url, cloud) && PRINT_EXTS.includes(extOf(f.url));
 }
+function isExportFile(f, cloud, ART) {
+  return !!f && ART.artUrlOk(f.url, cloud) && EXPORT_EXTS.includes(extOf(f.url));
+}
 
 /** A file's name without its extension, for matching front.svg to front.png. */
 function stemOf(f) {
@@ -72,8 +80,9 @@ function stemOf(f) {
   return n.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/\s*\((fixed|edited)\)$/i, '').trim();
 }
 
-/** Which print file the fixed SVG's print file replaces: one with the same
- *  name (a picture first), else the only print file when it is a picture;
+/** Which print file the fixed SVG's print file replaces: a flat export with
+ *  the same name (a picture first), else the only print file when it is a
+ *  picture (never a PSD, AI or EPS master unless she chooses it);
  *  -1 when there is none (it is added beside the others); null otherwise, so
  *  she must choose: a guess could set aside another design's file, or leave
  *  the old words approved on the job. */
@@ -89,17 +98,19 @@ function pairFor(files, n, cloud, ART) {
   return prints.length ? null : -1;
 }
 
-/** The print files named like the SVG at n: its own exports, with its words. */
+/** The flat exports named like the SVG at n (a picture, PDF or TIFF): its
+ *  own exports, with its words. A master (PSD, AI, EPS) of that name is not
+ *  one: it stays on the job unless she chooses it. */
 function sameNamed(files, n, cloud, ART) {
   const list = Array.isArray(files) ? files : [];
   const stem = stemOf(list[n]);
   if (!stem) return [];
-  return list.map((f, i) => i).filter((i) => i !== n && isPrintFile(list[i], cloud, ART) && stemOf(list[i]) === stem);
+  return list.map((f, i) => i).filter((i) => i !== n && isExportFile(list[i], cloud, ART) && stemOf(list[i]) === stem);
 }
 
-/** The print files set aside beside the one hers replaces: every other one
- *  named like the SVG, as each has the old words and would otherwise be
- *  approved next to her fix. */
+/** The print files set aside beside the one hers replaces: every other flat
+ *  export named like the SVG, as each has the old words and would otherwise
+ *  be approved next to her fix. */
 function alsoFor(files, n, replace, cloud, ART) {
   return sameNamed(files, n, cloud, ART).filter((i) => i !== replace);
 }
@@ -334,6 +345,11 @@ function registerArtFix(app, d) {
   /* How long a cached Google font waits for the designer's fresh font list
      before it is sent anyway (the list then arrives for the next open). */
   const recheckWait = d.recheckWaitMs > 0 ? d.recheckWaitMs : 1500;
+  /* After the list fails to arrive within that wait, opens for this long send
+     the cached Google font at once and only ask for the list in the
+     background, so a down designer site costs one wait, not one per font. */
+  const SLOW_SKIP = 60 * 1000;
+  let listSlowUntil = 0;
   const pageJs = d.pageJs || (() => fs.readFileSync(PAGE_JS, 'utf8'));
   let pageJsCache = null;
   const script = () => {
@@ -437,11 +453,18 @@ function registerArtFix(app, d) {
          only briefly: a slow or down designer site never holds up a font
          already in hand for long, and the list still arrives for later. */
       let names = custom.names;
-      if (!names || now() - custom.at >= RECHECK) {
-        let timer = null;
+      const stale = !names || now() - custom.at >= RECHECK;
+      if (stale && now() < listSlowUntil) {
+        customNames(true);   // in the background; its answer is for later opens
+      } else if (stale) {
+        let timer = null, late = false;
         names = await Promise.race([customNames(true),
-          new Promise((resolve) => { timer = setTimeout(() => resolve(custom.names), recheckWait); if (timer.unref) timer.unref(); })]);
+          new Promise((resolve) => { timer = setTimeout(() => { late = true; resolve(custom.names); }, recheckWait); if (timer.unref) timer.unref(); })]);
         clearTimeout(timer);
+        if (late) {
+          listSlowUntil = now() + SLOW_SKIP;
+          console.error(`art fix: the designer font list took over ${recheckWait} ms, so cached Google fonts are sent without it for a minute`);
+        }
       }
       if (!names || !exactFace(customMatch(fq.names, names))) return hit;
       google = hit;
@@ -787,6 +810,6 @@ function registerArtFix(app, d) {
 }
 
 module.exports = {
-  registerArtFix, parseIndex, isSvgFile, isPictureFile, isPrintFile, stemOf, pairFor, sameNamed, alsoFor, parseAlsoWas, fixedName, cleanChanges, whyNoChanges, changeNote, applyFix,
+  registerArtFix, parseIndex, isSvgFile, isPictureFile, isPrintFile, isExportFile, stemOf, pairFor, sameNamed, alsoFor, parseAlsoWas, fixedName, cleanChanges, whyNoChanges, changeNote, applyFix,
   fontQuery, customMatch, googleFamilies, googleCssUrl, fontUrlFromCss, fontMime, extOf, dpiOf, readHead,
 };

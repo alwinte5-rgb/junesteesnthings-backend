@@ -648,7 +648,12 @@
       const same = Math.abs(nw / nh - vw / vh) / (vw / vh) < 0.01;
       /* His dpi; else, when the page says its print size, the dpi that puts
          his pixels across it. */
-      if (same) return fit(nw, nh, 'the same as ' + pic.name, pic.dpi > 0 ? pic.dpi : st.inches ? nw / st.inches.w : null);
+      if (same && pic.dpi > 0) return fit(nw, nh, 'the same as ' + pic.name, pic.dpi);
+      if (same && st.inches) {
+        return fit(nw, nh, 'the same as ' + pic.name, nw / st.inches.w, ' ' + pic.name
+          + ' carries no print size (dpi), so its dpi is worked out from the size the SVG page says; check it before it is printed.');
+      }
+      if (same) return fit(nw, nh, 'the same as ' + pic.name, null);
       /* Another shape (a bleed, a crop): the page at its own print size when
          it says one. Else the page as long as his picture, at his dpi, never
          under minLong; a bleed or crop can make that a little off, so she

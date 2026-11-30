@@ -81,6 +81,20 @@ test('every other print file named like the SVG has the old words, so it is set 
   assert.deepEqual(FIX.alsoFor(files, 0, 2, CLOUD, ART), [3, 5]);
   assert.deepEqual(FIX.alsoFor(files, 0, -1, CLOUD, ART), [2, 3, 5], '"Nothing": all of them go as hers is added');
   assert.deepEqual(FIX.alsoFor([SVG, BACK], 0, 1, CLOUD, ART), []);
+  /* A layered or vector master of the same name (PSD, AI, EPS) is never taken
+     off on its own: production may print or edit from it. */
+  const PSD = { url: url('frontpsd', 'psd'), name: 'Front.psd', by: 4 };
+  const AI = { url: url('frontai', 'ai'), name: 'Front.ai', by: 4 };
+  const EPS = { url: url('fronteps', 'eps'), name: 'Front.eps', by: 4 };
+  const masters = [SVG, PNG, PSD, AI, EPS, PDF];
+  assert.deepEqual(FIX.sameNamed(masters, 0, CLOUD, ART), [1, 5], 'only the flat exports: Front.png and Front.pdf');
+  assert.deepEqual(FIX.alsoFor(masters, 0, 1, CLOUD, ART), [5]);
+  assert.deepEqual(FIX.applyFix(masters, { n: 0, replace: 1, svg: { url: 'x.svg' }, png: { url: 'x.png' }, also: FIX.alsoFor(masters, 0, 1, CLOUD, ART) }).files,
+    [{ url: 'x.svg' }, { url: 'x.png' }, PSD, AI, EPS], 'the masters stay on the job');
+  assert.equal(FIX.pairFor([SVG, PSD], 0, CLOUD, ART), null, 'a lone master of his name is not chosen for her: she must choose');
+  assert.equal(FIX.pairFor([SVG, EPS, PNG], 0, CLOUD, ART), 2, 'his PNG, not his EPS');
+  assert.equal(FIX.isPrintFile(PSD, CLOUD, ART) && !FIX.isExportFile(PSD, CLOUD, ART) && FIX.isExportFile(PDF, CLOUD, ART), true,
+    'a master can still be chosen by hand; it is just never taken on its own');
   const svg = { url: url('newsvg', 'svg') }, png = { url: url('newpng', 'png', 'image') };
   const a = FIX.applyFix(files, { n: 0, replace: 2, svg, png, also: [3, 5] });
   assert.deepEqual(a.files, [svg, BACK, png, DST], 'hers in Front.png\'s place; the PDF and the old fix gone');
@@ -324,20 +338,35 @@ test('fonts: a Google font in hand is never held up long by a slow designer site
     if (u.endsWith('/jt-fonts.php')) return Promise.resolve(new Response(JSON.stringify({ fonts: list })));
     return Promise.resolve(mode === 'filebroken' ? new Response('', { status: 500 }) : new Response(TTF));
   };
+  /* Google's file is told apart from the designer's by its bytes. */
+  const GTTF = Buffer.concat([Buffer.from([0, 1, 0, 0]), Buffer.alloc(40, 7)]);
   const fetchImpl = async (u) => {
     if (u.includes('family=Brandon:')) return new Response("src: url(https://fonts.gstatic.com/s/b/v1/b.ttf) format('truetype');");
-    if (u.startsWith('https://fonts.gstatic.com/')) return new Response(TTF);
+    if (u.startsWith('https://fonts.gstatic.com/')) return new Response(GTTF);
     return new Response('', { status: 400 });
   };
-  const s = setup({ clock: () => t, studio, fetchImpl, recheckWaitMs: 50 });
+  /* A wait of 1 s, so "waited" (at least 0.9 s) and "did not wait" (under
+     0.9 s) stay far apart even on a slow machine. */
+  const WAIT = 1000;
+  const s = setup({ clock: () => t, studio, fetchImpl, recheckWaitMs: WAIT });
   assert.equal((await call(s, 'GET /admin/art-fix/font', { query: { n: 'Brandon' } })).headers['X-Font-From'], 'Brandon', 'cached from Google');
   /* The designer site stops answering: the cached copy is sent after the short wait. */
   mode = 'hang';
   t += 6000;
-  const started = Date.now();
+  let started = Date.now();
   const slow = await call(s, 'GET /admin/art-fix/font', { query: { n: 'Brandon' } });
+  const took = Date.now() - started;
   assert.equal(slow.code, 200);
-  assert.ok(Date.now() - started < 2000, `answered in ${Date.now() - started} ms, not after the 8 s timeout`);
+  assert.equal(slow.headers['X-Font-From'], 'Brandon', 'the cached Google font');
+  assert.ok(Buffer.from(slow.body).equals(GTTF), 'its bytes, whole');
+  assert.ok(took >= WAIT - 100 && took < 5000, `waited the short wait, not the 8 s timeout: ${took} ms`);
+  /* For a minute after, an open no longer waits for the list at all. */
+  t += 6000;
+  started = Date.now();
+  const next = await call(s, 'GET /admin/art-fix/font', { query: { n: 'Brandon' } });
+  assert.equal(next.code, 200);
+  assert.ok(Buffer.from(next.body).equals(GTTF), 'the cached Google font again');
+  assert.ok(Date.now() - started < WAIT - 100, `sent without waiting again: ${Date.now() - started} ms`);
   /* She uploads Brandon, but the designer cannot send its file just now: the Google copy, not an error. */
   const s2 = setup({ clock: () => t, studio, fetchImpl, recheckWaitMs: 50 });
   mode = 'ok';
@@ -347,6 +376,7 @@ test('fonts: a Google font in hand is never held up long by a slow designer site
   t += 6000;
   const g = await call(s2, 'GET /admin/art-fix/font', { query: { n: 'Brandon' } });
   assert.equal(g.code, 200, 'never a 502 while a good copy is in hand');
+  assert.ok(Buffer.from(g.body).equals(GTTF), 'the Google copy\'s bytes');
   assert.equal(g.headers['Cache-Control'], 'private, no-store', 'the Google copy, still not kept by the browser');
   /* Once her file can be sent, it is the one used. */
   mode = 'ok';
