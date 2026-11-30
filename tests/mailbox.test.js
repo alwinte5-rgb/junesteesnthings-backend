@@ -110,6 +110,12 @@ test('a Delete only hides; rows are erased only by the purge; Archive is a list,
   assert.match(purge, /WHERE deleted_at IS NOT NULL AND deleted_at < NOW\(\) - interval '\$\{n\} days'/, 'only deleted ones, only once their days are up');
   assert.match(purge, /if \(!Number\.isInteger\(n\) \|\| n < 1\) throw/, 'the day count is a checked whole number');
   assert.match(src, /MAILPURGE\.purgeDeleted\(\{\s*db: pool, days: MB\.PURGE_AFTER_DAYS,/);
+  /* Files first, rows after, so a file that fails is tried again; "still
+     used" compares Cloudinary files, not address text (reviews, 2026-11-29). */
+  assert.ok(purge.indexOf('await destroy(src)') < purge.indexOf('DELETE FROM mail_messages'), 'files go before the rows');
+  assert.match(purge, /const erase = ids\.filter\(\(id\) => !failed\.has\(id\) \|\| giveUp\.has\(id\)\);/);
+  assert.match(purge, /return !!o && o\.publicId === src\.publicId && o\.resourceType === src\.resourceType;/);
+  assert.match(purge, /const like = `%\/\$\{stem\.replace\(\/\[\\\\%_\]\/g, '\\\\\$&'\)\}\.%`;/, 'LIKE wildcards in the name are escaped');
   assert.strictEqual(MB.PURGE_AFTER_DAYS, 45, 'owner, 2026-11-29: "they delete permanently after 45 days"');
 });
 
@@ -330,6 +336,7 @@ test('bulk picks: Mark Done, Reopen, and the owner\'s Delete and Restore; each t
 test('bulk route: signed-in helpers too, only their own conversations; Delete and Restore the owner\'s; logged', () => {
   assert.strictEqual(STAFF.permForRoute('POST', '/admin/mailbox/bulk'), 'any');
   const bulk = route("app.post('/admin/mailbox/bulk', requireAdmin");
+  const list = route("app.get('/admin/mailbox', requireAdmin");
   assert.match(bulk, /MB\.bulkAction\(b\.action\)/);
   assert.match(bulk, /if \(!MB\.mayBulk\(reader, action\)\) return back\(res, to, 'err', 'Only June can delete or restore conversations\.'\)/);
   assert.ok(bulk.indexOf('MB.mayBulk(') < bulk.indexOf("'BEGIN'"), 'refused before anything is touched');
@@ -338,16 +345,23 @@ test('bulk route: signed-in helpers too, only their own conversations; Delete an
   assert.match(bulk, /if \(!ticks\.length\)/, 'nothing ticked is refused');
   const updates = bulk.match(/UPDATE mail_threads t SET[^`]+/g) || [];
   assert.strictEqual(updates.length, 4, 'Delete, Restore, Done, Reopen');
-  assert.match(updates[0], /SET deleted_at = NOW\(\)\s+WHERE t\.id = ANY\(\$2::int\[\]\) AND \$1 = 'owner' AND t\.deleted_at IS NULL/);
-  assert.match(updates[1], /SET deleted_at = NULL\s+WHERE t\.id = ANY\(\$2::int\[\]\) AND \$1 = 'owner' AND t\.deleted_at IS NOT NULL/);
+  assert.match(updates[0], /SET deleted_at = NOW\(\)\s+FROM unnest\(\$2::int\[\], \$3::bigint\[\]\) AS x\(id, last\)\s+WHERE t\.id = x\.id AND \$1 = 'owner' AND t\.deleted_at IS NULL\s+AND NOT EXISTS \(SELECT 1 FROM mail_messages m WHERE m\.thread_id = t\.id AND m\.id > x\.last\)/,
+    'a conversation with a reply since the list loaded is not deleted (code review, 2026-11-29)');
+  assert.match(updates[1], /SET deleted_at = NULL\s+WHERE t\.id = ANY\(\$2::int\[\]\) AND \$1 = 'owner' AND t\.deleted_at IS NOT NULL\s+AND t\.deleted_at >= NOW\(\) - interval '\$\{Number\(MB\.PURGE_AFTER_DAYS\)\} days'/,
+    'no Restore once the purge may be removing its files');
+  assert.match(bulk, /if \(action === 'delete' \|\| action === 'restore'\) \{[\s\S]*?ORDER BY t\.id FOR UPDATE/, 'locked in id order, as everything else locks them');
+  assert.match(bulk, /DELETE FROM notifications WHERE kind = 'mail' AND recipient <> 'owner' AND ref LIKE ANY\(\$1::text\[\]\)/, 'off every helper\'s notifications');
+  assert.match(bulk, /if \(n\) notifyNow\(\);/);
+  assert.match(bulk, /String\(b\.from \|\| ''\) === 'thread' \? `\/admin\/mailbox\/\$\{Number\(changed\[0\]\.id\)\}`/, 'Restore from its page goes back to it');
   assert.match(updates[2], /WHERE t\.id = x\.id AND t\.status = 'open' AND \$\{MAIL_MINE_SQL\}/);
   assert.match(updates[3], /WHERE t\.id = ANY\(\$2::int\[\]\) AND t\.status = 'done' AND \$\{MAIL_MINE_SQL\}/);
-  assert.doesNotMatch(bulk, /DELETE FROM/, 'a Delete only hides it');
+  assert.doesNotMatch(bulk, /DELETE FROM mail_/, 'a Delete only hides it');
+  assert.match(list, /data-mbconfirm="Delete the \{n\} ticked\?/, 'Delete asks first');
+  assert.match(src, /by\.hasAttribute\('data-mbconfirm'\)\s*&& !window\.confirm\(/);
   assert.match(bulk, /logActivity\(actor, MAIL_BULK_LOG\[action\], \{ type: 'mail' \}/, 'a wrong Select all can be traced');
   assert.match(src, /const MAIL_BULK_LOG = \{ done: 'mailbox bulk done', open: 'mailbox bulk reopened', delete: 'mailbox bulk deleted', restore: 'mailbox bulk restored' \}/);
   assert.match(bulk, /ids: changed\.map\(\(r\) => r\.id\)/);
-  const list = route("app.get('/admin/mailbox', requireAdmin");
-  assert.match(list, /owner \? '<button type="submit" name="action" value="delete"/, 'only the owner is shown Delete');
+  assert.match(list, /owner \? `<button type="submit" name="action" value="delete"/, 'only the owner is shown Delete');
   assert.match(list, /value="restore" class="btn" data-mbgo>Restore</);
 });
 
@@ -357,6 +371,8 @@ test('single Mark Done leaves open a conversation with a message after the page 
   assert.ok(status.indexOf('FOR UPDATE') < status.indexOf("SET status = 'done'"), 'then checked in its own statement');
   assert.match(status, /\$3::bigint IS NULL OR NOT EXISTS \(SELECT 1 FROM mail_messages m WHERE m\.thread_id = \$1 AND m\.id > \$3::bigint\)/);
   assert.match(status, /Not marked Done: a new message came in since you opened it/);
+  assert.match(status, /if \(!doneNow && \(!now \|\| now\.deleted_at\)\) return back\(res, '\/admin\/mailbox', 'err'/, 'no success when nothing was saved');
+  assert.match(status, /if \(!doneNow && now\.status !== 'done'\) return back\(/);
   assert.match(route("app.get('/admin/mailbox/:id', requireAdmin"), /<input type="hidden" name="last" value="\$\{lastShown\}">/);
 });
 
@@ -499,10 +515,15 @@ test('a project is picked only from open ones the person can see', () => {
 
 test('starting one: the project is checked; a step\'s project is the default, and No project stays No project', () => {
   const create = route("app.post('/admin/mailbox', requireAdmin");
-  assert.match(create, /const proj = await mailProjectFor\(projectAsked, actor\);\s*if \(!proj\) return await again\(/);
+  assert.match(create, /const proj = stepProject && Number\(stepProject\.id\) === projectAsked \? stepProject : await mailProjectFor\(projectAsked, actor\);\s*if \(!proj\) return await again\(/,
+    'any project but the step\'s own must be one the person can see');
   assert.match(create, /SELECT project_id FROM staff_tasks WHERE id = \$1 AND/);
+  assert.ok(create.indexOf('stepProject = await mailStepProject(') < create.indexOf('if (projectAsked)'), 'the step is checked first');
   assert.match(create, /const projectSent = Object\.prototype\.hasOwnProperty\.call\(b, 'project_id'\);/);
-  assert.match(create, /if \(!projectSent && rows\[0\]\.project_id\)/, 'the step\'s project only when the form did not say');
+  assert.match(create, /\} else if \(!projectSent && stepProject\) \{\s*projectId = stepProject\.id;/, 'the step\'s project only when the form did not say');
+  assert.match(fn('async function mailStepProject('), /return p && !p\.archived_at \? p : null;/);
+  assert.match(fn('async function mailNewPage('), /if \(stepProject && !projects\.some\(\(p\) => Number\(p\.id\) === Number\(stepProject\.id\)\)\) projects\.unshift\(stepProject\);/,
+    'the step\'s project is offered even when it is someone else\'s (code review, 2026-11-29)');
   assert.match(fn('async function mailNewPage('), /const wantProject = v\.project != null \? intIn\(v\.project\) \|\| null : \(task && task\.project_id\) \|\| null;/);
   assert.match(create, /INSERT INTO mail_threads \(subject, quote_code, task_id, created_by, project_id\) VALUES \(\$1, \$2, \$3, \$4, \$5\)/);
 });
