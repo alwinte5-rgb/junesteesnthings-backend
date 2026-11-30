@@ -70,27 +70,40 @@ async function filesStillUsed(db, srcs, erasing, fileSource) {
  * @param {function} [o.onFileError]  (err, url) → void
  * @returns {Promise<{ threads, messages, files, fileErrors, waiting, gaveUp, scrubbed, scrubError }>}
  *   scrubError: why the clean-up of the log's addresses failed, if it did;
- *   it never costs the rest of the result (code review, 2026-11-30)
+ *   it never costs the rest of the result (code review, 2026-11-30).
+ *   A batch that fails rejects, with what the run did before it (the log's
+ *   clean-up included) as the error's `partial`.
  */
 async function purgeDeleted({ db, days, fileSource, destroy, onFileError }) {
   const n = Number(days);
   if (!Number.isInteger(n) || n < 1) throw new Error('purgeDeleted: days must be a whole number of at least 1');
   const out = { threads: 0, messages: 0, files: 0, fileErrors: 0, waiting: 0, gaveUp: 0, scrubbed: 0 };
   const tried = [];
-  for (let round = 0; round < ROUNDS; round++) {
-    /* Nothing can bring these back now: Restore refuses past `days`. */
-    const { rows: due } = await db.query(
-      `SELECT id, deleted_at < NOW() - interval '${n + GIVE_UP_DAYS} days' AS give_up FROM mail_threads
-        WHERE deleted_at IS NOT NULL AND deleted_at < NOW() - interval '${n} days' AND NOT (id = ANY($1::int[]))
-        ORDER BY id LIMIT ${BATCH}`, [tried]);
-    if (!due.length) break;
-    const r = await purgeBatch({ db, n, due, fileSource, destroy, onFileError });
-    for (const k of Object.keys(out)) out[k] += r[k];
-    tried.push(...due.map((x) => x.id));
-  }
-  /* Caught, so a failure here never hides what was erased, or the gave-up
-     alert the caller sends from it (code review, 2026-11-30). */
+  let batchError = null;
+  try {
+    for (let round = 0; round < ROUNDS; round++) {
+      /* Nothing can bring these back now: Restore refuses past `days`. */
+      const { rows: due } = await db.query(
+        `SELECT id, deleted_at < NOW() - interval '${n + GIVE_UP_DAYS} days' AS give_up FROM mail_threads
+          WHERE deleted_at IS NOT NULL AND deleted_at < NOW() - interval '${n} days' AND NOT (id = ANY($1::int[]))
+          ORDER BY id LIMIT ${BATCH}`, [tried]);
+      if (!due.length) break;
+      const r = await purgeBatch({ db, n, due, fileSource, destroy, onFileError });
+      for (const k of Object.keys(out)) out[k] += r[k];
+      tried.push(...due.map((x) => x.id));
+    }
+  } catch (e) { batchError = e; }
+  /* Runs even when a batch failed, so one that fails every run never holds
+     the log's clean-up back; and caught, so a failure here never hides what
+     was erased, or the gave-up alert the caller sends from it (code review,
+     2026-11-30). */
   try { out.scrubbed += await scrubAddresses(db); } catch (e) { out.scrubError = e; }
+  if (batchError) {
+    /* The batches before the failed one are erased for good: the caller
+       still alerts on them from here. */
+    if (batchError && typeof batchError === 'object') batchError.partial = out;
+    throw batchError;
+  }
   return out;
 }
 

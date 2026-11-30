@@ -179,10 +179,17 @@ test('the purge takes subjects out of the activity log and keeps the lines (owne
   assert.doesNotMatch(purge.slice(purge.indexOf('async function purgeDeleted(')), /DELETE FROM staff_activity/, 'the lines stay, as the record of who did what');
   /* A failed clean-up never costs the rest of the result, the gave-up alert
      included; the caller reports it (code review, 2026-11-30). */
-  assert.match(purge, /try \{ out\.scrubbed \+= await scrubAddresses\(db\); \} catch \(e\) \{ out\.scrubError = e; \}\n  return out;/);
+  const run = purge.slice(purge.indexOf('async function purgeDeleted('), purge.indexOf('const RECENT_DAYS'));
+  assert.match(run, /\} catch \(e\) \{ batchError = e; \}[\s\S]*try \{ out\.scrubbed \+= await scrubAddresses\(db\); \} catch \(e\) \{ out\.scrubError = e; \}/,
+    'the clean-up runs even when a batch failed (code review, 2026-11-30)');
+  assert.ok(run.indexOf('scrubAddresses(db)') < run.indexOf('throw batchError'), 'and before the failure is passed on');
+  assert.match(run, /batchError\.partial = out;\s+throw batchError;/, 'with what was done before it');
   const caller = src.slice(src.indexOf('async function purgeDeletedMail('), src.indexOf('/* ── end Mailbox'));
   assert.match(caller, /if \(r\.scrubError\) reportError\('mailbox-purge:activity-log', r\.scrubError\)/);
   assert.match(caller, /if \(r\.gaveUp\) \{\s+reportError\('mailbox-purge:gave-up'/);
+  /* Both ways out alert on what was erased. */
+  assert.match(caller, /\} catch \(e\) \{[\s\S]*if \(e && e\.partial\) mailPurgeAlerts\(e\.partial\);\s+throw e;\s+\}\s+mailPurgeAlerts\(r\);/);
+  assert.match(caller, /activity line\(s\) cleaned/, 'not "lost a subject": an address clean-up counts too');
 });
 
 test('order mentions: a trigram index, built after listening without blocking writes; a database without pg_trgm still runs', () => {
@@ -195,14 +202,19 @@ test('order mentions: a trigram index, built after listening without blocking wr
   /* Its own connection: one copy builds at a time, a stuck transaction is a
      logged failure, and the lock and limits go with the connection (code
      review, 2026-11-30). */
-  assert.match(fn, /const client = await pool\.connect\(\);/);
-  assert.doesNotMatch(fn, /pool\.query/);
+  assert.match(fn, /const client = new Client\(PG_CONFIG\);/, 'not one of the pool\'s: the app keeps all of them during a build');
+  assert.doesNotMatch(fn, /pool\.(query|connect)/);
+  assert.match(fn, /client\.on\('error', /, 'a dropped connection is logged, not a crash');
+  assert.match(src, /const \{ Pool, Client \} = require\('pg'\);/);
   assert.match(fn, /SET lock_timeout = '5min'[\s\S]*SET statement_timeout = '30min'[\s\S]*pg_try_advisory_lock\(hashtext\('mail_messages_body_trgm_idx'\)\)[\s\S]*if \(!got\) return/);
   assert.ok(fn.indexOf('pg_try_advisory_lock') < fn.indexOf('indisvalid'), 'the lock is held before an invalid index is judged broken');
-  assert.match(fn, /\} finally \{\s+client\.release\(true\);/);
+  assert.match(fn, /\} finally \{\s+await client\.end\(\)\.catch\(\(\) => \{\}\);/);
 
   const listen = src.slice(src.indexOf('.then(() => app.listen(PORT'), src.indexOf('.catch(err => {', src.indexOf('.then(() => app.listen(PORT')));
-  assert.match(listen, /ensureMailMentionIndex\(\)[\s\S]*\.catch\(\(e\) => console\.error\(/, 'after listening; logged, not fatal');
+  assert.match(listen, /ensureMailMentionIndex\(\)[\s\S]*\.catch\(\(e\) => \{\s+console\.error\(/, 'after listening; logged, not fatal');
+  assert.match(listen, /reportError\('mailbox-mention-index', e\)/, 'and in the error digest, since a slow search says nothing (code review, 2026-11-30)');
+  const comment = src.slice(src.indexOf('/* The conversations with a message that mentions an order'), src.indexOf('const MAIL_MENTION_IDS_SQL = '));
+  assert.doesNotMatch(comment, /async function/, 'the mention query\'s comment sits on the mention query');
   assert.match(src, /WHERE m\.body ILIKE \$4 AND m\.body ~ \$3/, 'the pre-check the index answers stays in the mention query');
 });
 

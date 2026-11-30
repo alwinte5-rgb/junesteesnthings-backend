@@ -12,8 +12,11 @@ const path = require('node:path');
 const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
 
 test('database sessions run on Chicago time, so month-end money lands in the right month', () => {
-  const pool = server.slice(server.indexOf('const pool = new Pool({'), server.indexOf('});', server.indexOf('const pool = new Pool({')));
-  assert.match(pool, /options: `-c TimeZone=\$\{\(process\.env\.JT_TIMEZONE \|\| 'America\/Chicago'\)/);
+  /* PG_CONFIG: the pool's settings, and the mention index build's own
+     connection's (ensureMailMentionIndex). */
+  const cfg = server.slice(server.indexOf('const PG_CONFIG = {'), server.indexOf('};', server.indexOf('const PG_CONFIG = {')));
+  assert.match(cfg, /options: `-c TimeZone=\$\{\(process\.env\.JT_TIMEZONE \|\| 'America\/Chicago'\)/);
+  assert.match(server, /const pool = new Pool\(PG_CONFIG\);/);
 });
 
 test('the hourly sweep does not depend on the designer key, only on running in production', () => {

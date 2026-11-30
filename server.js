@@ -154,7 +154,7 @@ const crypto     = require('crypto');
 /* Runs the shared pricing source (quotePricingSource) so the server prices a
    line with the same characters the browser does. See that function. */
 const vm         = require('vm');
-const { Pool }   = require('pg');
+const { Pool, Client } = require('pg');
 const { Resend } = require('resend');
 const axios      = require('axios');
 const cloudinary = require('cloudinary').v2;
@@ -442,11 +442,14 @@ app.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
    month, and expired quotes hours before the shop's day ended. TIMESTAMPTZ
    values themselves are absolute and unaffected; only calendar grouping moves.
    Same zone the app already uses for business days (JT_TIMEZONE). */
-const pool = new Pool({
+const PG_CONFIG = {
   connectionString: process.env.DATABASE_URL,
   ssl: { rejectUnauthorized: false },
   options: `-c TimeZone=${(process.env.JT_TIMEZONE || 'America/Chicago').replace(/[^A-Za-z0-9_/+-]/g, '')}`,
-});
+};
+/* PG_CONFIG is also used by the one job that needs a connection of its own
+   (ensureMailMentionIndex), so both connect the same way. */
+const pool = new Pool(PG_CONFIG);
 /* Every delivery booking is made, moved and freed through this one store,
    whichever checkout asked (tools/lib/delivery-store.js). */
 const DELIVERY = createDeliveryStore(pool);
@@ -43035,13 +43038,6 @@ async function mailForOrder(code, actor) {
   return rows;
 }
 
-/* The conversations with a message that mentions an order: $3 the word
-   match (MB.orderMentionSql), $4 the plain-text pre-check that rules out
-   most messages cheaply (MB.mentionLike), $5 MAIL_NOTE_SUBJECT_RE. One pass
-   over the messages, not one per conversation (code review, 2026-11-28).
-   The ILIKE is what mail_messages_body_trgm_idx answers, so keep it: the
-   regular expression alone would read every message again. */
-
 /* The trigram index that answers MAIL_MENTION_IDS_SQL's ILIKE pre-check:
    without it, finding the messages that mention an order reads every message
    (owner OK'd the index, 2026-11-30). Made after listening and CONCURRENTLY
@@ -43057,11 +43053,16 @@ async function mailForOrder(code, actor) {
      index as a broken one and dropping it;
    - time limits, so a transaction left open somewhere makes this a logged
      failure that the next start tries again, not a wait for ever;
-   - closed afterwards rather than handed back to the pool, which lets go of
-     the lock and the limits with it. */
+   - a Client of its own, not one of the pool's, so the app keeps every
+     pool connection while a build waits or runs (code review, 2026-11-30);
+     closed afterwards, which lets go of the lock and the limits with it. */
 async function ensureMailMentionIndex() {
-  const client = await pool.connect();
+  const client = new Client(PG_CONFIG);
+  /* An open Client with no listener takes the process down when the
+     database drops the connection. */
+  client.on('error', (e) => console.error('mailbox mention index connection:', e.message));
   try {
+    await client.connect();
     await client.query("SET lock_timeout = '5min'");
     await client.query("SET statement_timeout = '30min'");
     const { rows: [{ got }] } = await client.query(`SELECT pg_try_advisory_lock(hashtext('mail_messages_body_trgm_idx')) AS got`);
@@ -43074,9 +43075,16 @@ async function ensureMailMentionIndex() {
     await client.query('CREATE INDEX CONCURRENTLY IF NOT EXISTS mail_messages_body_trgm_idx ON mail_messages USING gin (body gin_trgm_ops)');
     return ix ? 'made again' : 'made';
   } finally {
-    client.release(true);
+    await client.end().catch(() => {});
   }
 }
+
+/* The conversations with a message that mentions an order: $3 the word
+   match (MB.orderMentionSql), $4 the plain-text pre-check that rules out
+   most messages cheaply (MB.mentionLike), $5 MAIL_NOTE_SUBJECT_RE. One pass
+   over the messages, not one per conversation (code review, 2026-11-28).
+   The ILIKE is what mail_messages_body_trgm_idx answers, so keep it: the
+   regular expression alone would read every message again. */
 const MAIL_MENTION_IDS_SQL = `SELECT m.thread_id FROM mail_messages m JOIN mail_threads n ON n.id = m.thread_id
    WHERE m.body ILIKE $4 AND m.body ~ $3
      AND NOT (${mailNoteThreadSql('$5')} AND NOT EXISTS (SELECT 1 FROM mail_messages e WHERE e.thread_id = m.thread_id AND e.id < m.id))`;
@@ -43828,22 +43836,36 @@ app.get('/admin/mailbox/file/:id', requireAdmin, async (req, res) => {
    sweep, and once soon after a deploy, since on a day of deploys the hourly
    sweep may never come round. */
 async function purgeDeletedMail() {
-  const r = await MAILPURGE.purgeDeleted({
-    db: pool, days: MB.PURGE_AFTER_DAYS,
-    fileSource: (url) => CHATFILES.downloadSource(url, QPHOTOS.cloudName()),
-    destroy: (src) => cloudinary.uploader.destroy(src.publicId, { resource_type: src.resourceType, invalidate: true })
-      .then((x) => { if (x && x.result && !['ok', 'not found'].includes(x.result)) throw new Error(`Cloudinary said ${x.result}`); }),
-    onFileError: (e, url) => reportError('mailbox-purge:file', e, url).catch(() => {}),
-  });
+  let r;
+  try {
+    r = await MAILPURGE.purgeDeleted({
+      db: pool, days: MB.PURGE_AFTER_DAYS,
+      fileSource: (url) => CHATFILES.downloadSource(url, QPHOTOS.cloudName()),
+      destroy: (src) => cloudinary.uploader.destroy(src.publicId, { resource_type: src.resourceType, invalidate: true })
+        .then((x) => { if (x && x.result && !['ok', 'not found'].includes(x.result)) throw new Error(`Cloudinary said ${x.result}`); }),
+      onFileError: (e, url) => reportError('mailbox-purge:file', e, url).catch(() => {}),
+    });
+  } catch (e) {
+    /* A batch failed: what was erased before it still gets its alerts, then
+       the sweep reports the failure itself (code review, 2026-11-30). */
+    if (e && e.partial) mailPurgeAlerts(e.partial);
+    throw e;
+  }
+  mailPurgeAlerts(r);
+  const parts = [r.threads ? `${r.threads} erased (${r.messages} messages, ${r.files} files)` : '',
+    r.waiting ? `${r.waiting} waiting on a file that did not go` : '', r.fileErrors ? `${r.fileErrors} files failed` : '',
+    r.scrubbed ? `${r.scrubbed} activity line(s) cleaned` : '',
+    r.scrubError ? `activity log clean-up failed: ${r.scrubError.message}` : ''].filter(Boolean);
+  return parts.join(', ');
+}
+
+/** The purge's alerts for the owner's error digest: a log clean-up that
+ *  failed, and conversations erased with files that never went. */
+function mailPurgeAlerts(r) {
   if (r.scrubError) reportError('mailbox-purge:activity-log', r.scrubError).catch(() => {});
   if (r.gaveUp) {
     reportError('mailbox-purge:gave-up', new Error(`${r.gaveUp} deleted conversation(s) erased after ${MAILPURGE.GIVE_UP_DAYS} days of failed file removals; their files may still be on Cloudinary`)).catch(() => {});
   }
-  const parts = [r.threads ? `${r.threads} erased (${r.messages} messages, ${r.files} files)` : '',
-    r.waiting ? `${r.waiting} waiting on a file that did not go` : '', r.fileErrors ? `${r.fileErrors} files failed` : '',
-    r.scrubbed ? `${r.scrubbed} activity line(s) lost a subject` : '',
-    r.scrubError ? `activity log clean-up failed: ${r.scrubError.message}` : ''].filter(Boolean);
-  return parts.join(', ');
 }
 
 /* ── end Mailbox ─────────────────────────────────────────────────────────── */
@@ -49439,7 +49461,12 @@ initDB()
     archiveSettledHelpers().catch((e) => console.error('archiving settled helpers:', e.message));
     ensureMailMentionIndex()
       .then((did) => { if (did !== 'there') console.log(`mailbox mention index ${did}`); })
-      .catch((e) => console.error('mailbox mention index not made (order mentions read every message):', e.message));
+      .catch((e) => {
+        console.error('mailbox mention index not made (order mentions read every message):', e.message);
+        /* To the owner's error digest too: the search still works, only
+           slower, so nothing else would ever say (code review, 2026-11-30). */
+        reportError('mailbox-mention-index', e).catch(() => {});
+      });
   }))
   .catch(err => {
     console.error('DB init failed, exiting:', err.message);
