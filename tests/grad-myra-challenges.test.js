@@ -76,15 +76,37 @@ test('each Challenge has a check-in with June and keeps the shop\'s rules', () =
   assert.match(say, /Never contact them and never pretend to be a customer/);
 });
 
-function run({ project = { id: 5, assigned_to: 9, created_by: null }, have = FIRST_20.map((title) => ({ title, auto_ref: null })), today = '2026-11-30', failAt = null } = {}) {
+test('placeSteps slots new steps in by day without moving anyone, never ahead of started or done work', () => {
+  const ex = (id, step_no, starts_on, more = {}) => ({ id, step_no, starts_on, ...more });
+  const base = [ex(1, 1, '2026-12-07'), ex(2, 2, '2026-12-18'), ex(3, 3, '2027-01-04'), ex(4, 4, '2027-01-21')];
+  const add = [{ id: 11, starts_on: '2026-12-21' }, { id: 12, starts_on: '2027-01-08' }, { id: 13, starts_on: '2027-01-11' }, { id: 14, starts_on: '2027-04-19' }];
+  assert.strictEqual(P.placeSteps(base, add).join(), '1,2,11,3,12,13,4,14', 'by day, the last at the end');
+  // The owner's own step, dated early but put last on purpose, stays last; nobody else moves.
+  const owner = [...base, ex(5, 5, '2026-12-10')];
+  assert.strictEqual(P.placeSteps(owner, add).join(), '1,2,11,3,12,13,4,5,14');
+  // Myra started step 3 early (a late sync): nothing new goes ahead of it.
+  const started = base.map((s) => (s.id === 3 ? { ...s, started: true } : s));
+  assert.strictEqual(P.placeSteps(started, [{ id: 11, starts_on: '2026-12-21' }, { id: 12, starts_on: '2027-01-08' }]).join(), '1,2,3,11,12,4',
+    'both after the started step, in day order');
+  const done = base.map((s) => (s.id === 4 ? { ...s, done: true } : s));
+  assert.strictEqual(P.placeSteps(done, [{ id: 11, starts_on: '2026-12-21' }]).join(), '1,2,3,4,11', 'never ahead of a step already done');
+  // Same day as an existing step: after it.
+  assert.strictEqual(P.placeSteps(base, [{ id: 9, starts_on: '2027-01-04' }]).join(), '1,2,3,9,4');
+  // Undated steps are never an anchor.
+  assert.strictEqual(P.placeSteps([ex(1, 1, null), ex(2, 2, '2027-02-01')], [{ id: 9, starts_on: '2027-01-01' }]).join(), '1,9,2');
+});
+
+function run({ project = { id: 5, assigned_to: 9, created_by: null }, have = FIRST_20.map((title, i) => ({ id: i + 1, title, auto_ref: null, step_no: i + 1, starts_on: steps.filter((x) => !/^Challenge: /.test(x.title))[i].on, started: false, done: false })),
+               today = '2026-11-30', failAt = null } = {}) {
   const sql = [];
+  let nextId = 1000;
   const client = {
     query: async (q, args) => {
       sql.push([q.replace(/\s+/g, ' ').trim(), args]);
       if (failAt && q.includes(failAt)) throw new Error('db down');
       if (/FROM task_projects/.test(q)) return { rows: project ? [project] : [] };
-      if (/SELECT title, auto_ref FROM staff_tasks/.test(q)) return { rows: have };
-      if (/INSERT INTO staff_tasks/.test(q)) return { rowCount: 1 };
+      if (/FROM staff_tasks WHERE project_id/.test(q)) return { rows: have };
+      if (/INSERT INTO staff_tasks/.test(q)) return { rows: [{ id: nextId++ }] };
       return { rows: [], rowCount: 0 };
     },
     release() { this.released = true; },
@@ -94,13 +116,14 @@ function run({ project = { id: 5, assigned_to: 9, created_by: null }, have = FIR
     PROJECTS: P, FLOW, JSON, console: { log() {}, error() {} },
     shopToday: () => today,
     pool: { connect: async () => client },
+    reportError: async (...a) => { errors.push(a); },
   };
   vm.createContext(sandbox);
   vm.runInContext(lift('syncGradSalesSteps') + ';this.f = syncGradSalesSteps;', sandbox);
   return { f: sandbox.f, sql, client, errors };
 }
 
-test('the project made with 20 steps gets all nine Challenges once, each on its day, then every step is numbered by day', async () => {
+test('the project made with 20 steps gets all nine Challenges once, each on its day, slotted in by day', async () => {
   const r = run();
   assert.strictEqual(await r.f(), 9);
   const q = r.sql.map(([s]) => s);
@@ -108,24 +131,28 @@ test('the project made with 20 steps gets all nine Challenges once, each on its 
   assert.match(q[1], /WHERE auto_ref = 'mcal:graduation:2027:sales' AND archived_at IS NULL FOR UPDATE/);
   const ins = r.sql.filter(([s]) => /INSERT INTO staff_tasks/.test(s));
   assert.strictEqual(ins.length, 9);
-  assert.match(ins[0][0], /ON CONFLICT \(auto_ref\) DO NOTHING/);
+  assert.match(ins[0][0], /ON CONFLICT \(auto_ref\) DO NOTHING RETURNING id/);
   assert.strictEqual(JSON.stringify(ins.map(([, a]) => a[7])), JSON.stringify(challenges.map((s) => s.on)), 'each on its written day');
   assert.strictEqual(JSON.stringify(ins.map(([, a]) => a[10])), JSON.stringify(challenges.map((s) => `grad2027-challenge:5:${s.on}`)));
   assert.ok(ins.every(([, a]) => a[1] === 9 && a[5] === 5), "Myra's, in her project");
   assert.ok(ins.every(([, a]) => JSON.parse(a[4]).why), 'with the full brief');
-  const renumber = q.find((s) => /UPDATE staff_tasks t SET step_no = r\.n/.test(s));
-  assert.match(renumber, /ROW_NUMBER\(\) OVER \(ORDER BY starts_on, step_no, id\)/);
-  assert.match(renumber, /WHERE project_id = \$1/);
+  const [upd, args] = r.sql.find(([s]) => /UPDATE staff_tasks t SET step_no = v\.n/.test(s));
+  assert.match(upd, /FROM unnest\(\$1::int\[\], \$2::int\[\]\) AS v\(id, n\) WHERE t\.id = v\.id AND t\.project_id = \$3/);
+  // The 29 in the preset's own order: the 20 kept theirs, each Challenge on its day.
+  const byId = Object.fromEntries([...FIRST_20.map((t, i) => [i + 1, t]), ...challenges.map((c, i) => [1000 + i, c.title])]);
+  assert.strictEqual(JSON.stringify(args[0].map((id) => byId[id])), JSON.stringify(steps.map((s) => s.title)));
+  assert.strictEqual(JSON.stringify(args[1]), JSON.stringify(steps.map((_, i) => i + 1)));
+  assert.strictEqual(args[2], 5);
   assert.strictEqual(q[q.length - 1], 'COMMIT');
   assert.ok(r.client.released);
 });
 
-test('left alone: no project, one made from the new steps, one synced before (even renamed), or one with no room', async () => {
+test('left alone: no project, one made from the new steps, one synced before (even renamed); the owner\'s own "Challenge:" step does not block it', async () => {
+  const row = (title, auto_ref = null, i = 0) => ({ id: i + 1, title, auto_ref, step_no: i + 1, starts_on: null, started: false, done: false });
   const cases = {
     'no project': { project: null },
-    'made with the Challenges': { have: steps.map((s) => ({ title: s.title, auto_ref: null })) },
-    'synced, then a step renamed': { have: [...FIRST_20.map((title) => ({ title, auto_ref: null })), { title: 'Close a group', auto_ref: 'grad2027-challenge:5:2027-02-18' }] },
-    'no room': { have: Array.from({ length: 22 }, (_, i) => ({ title: 'Step ' + i, auto_ref: null })) },
+    'made with the Challenges': { have: steps.map((s, i) => row(s.title, null, i)) },
+    'synced, then a step renamed': { have: [...FIRST_20.map((t, i) => row(t, null, i)), row('Close a group', 'grad2027-challenge:5:2027-02-18', 20)] },
   };
   for (const [name, opts] of Object.entries(cases)) {
     const r = run(opts);
@@ -133,7 +160,18 @@ test('left alone: no project, one made from the new steps, one synced before (ev
     assert.ok(!r.sql.some(([s]) => /INSERT INTO staff_tasks|UPDATE staff_tasks/.test(s)), name);
     assert.strictEqual(r.sql[r.sql.length - 1][0], 'ROLLBACK', name);
     assert.ok(r.client.released, name);
+    assert.strictEqual(r.errors.length, 0, name);
   }
+  const own = run({ have: [...FIRST_20.map((t, i) => row(t, null, i)).slice(0, 19), row('Challenge: call 5 past customers', null, 19)] });
+  assert.strictEqual(await own.f(), 9, 'only the written Challenge titles count');
+});
+
+test('no room for all nine: nothing added, and it is reported', async () => {
+  const r = run({ have: Array.from({ length: 22 }, (_, i) => ({ id: i + 1, title: 'Step ' + i, auto_ref: null, step_no: i + 1, starts_on: null, started: false, done: false })) });
+  assert.strictEqual(await r.f(), 0);
+  assert.ok(!r.sql.some(([s]) => /INSERT INTO staff_tasks/.test(s)));
+  assert.strictEqual(r.errors.length, 1);
+  assert.match(r.errors[0][1].message, /22 steps: no room for the 9 Challenge steps \(30 at most\)/);
 });
 
 test('a Challenge day already past when it syncs moves to today; a failure rolls everything back', async () => {

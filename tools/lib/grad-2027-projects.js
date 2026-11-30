@@ -604,7 +604,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
         {
           why: 'A balloon decorator or a photographer talks to grad families before they think about shirts. A partner who mentions us brings customers our posts never reach.',
           gives: ["June's OK on what we offer partners", "Ely's flyer"],
-          done: ['10 businesses contacted by email or contact form', 'Each logged as a lead', 'Two partners sharing our flyer, or each answer written down', 'Nothing offered that June did not approve'],
+          done: withRules(['10 businesses contacted by email or contact form', 'Each logged as a lead', 'Two partners sharing our flyer, or each answer written down', 'Nothing offered that June did not approve']),
           proof: 'The list with each answer.',
           proof_required: true,
           example: `"Hi! I'm Myra from June's Tees in Lakeview. We make grad shirts, stoles and big head cutouts, and our families often ask who does balloons. Would you like to swap flyers for the grad season?"`,
@@ -630,7 +630,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
         {
           why: 'The easiest extra sale is the one the customer adds herself. Your numbers tell June whether to put it on every grad quote.',
           gives: ["June's pick of the extra"],
-          done: ['Every family grad quote for two weeks had the optional extra', 'The tally in your note', 'Your suggestion for the rest of the season'],
+          done: withRules(['Every family grad quote for two weeks had the optional extra', 'The tally in your note', 'Your suggestion for the rest of the season']),
           proof: 'The tally.',
           proof_required: true,
           example: '"Mar 22 to Apr 2: 18 family quotes, 11 accepted, 4 of them with the stole ticked. Suggest: keep the stole on every family quote."',
@@ -656,7 +656,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
         {
           why: 'Groups order again from the shop that made the hand-out easy. Running one from start to finish teaches you everything a group needs, so the next one is quick.',
           gives: ['June prints and packs it'],
-          done: ['Names and sizes sheet complete and checked', 'Proof approved in writing', 'Paid, packed by name and picked up', 'A photo asked for, with permission'],
+          done: withRules(['Names and sizes sheet complete and checked', 'Proof approved in writing', 'Paid, packed by name and picked up', 'A photo asked for, with permission']),
           proof: 'The completed sheet and the approved proof.',
           proof_required: true,
           example: '"Lake View PTO: 64 names and sizes back Apr 26, proof OK Apr 28, balance paid May 3, picked up May 10. Photo promised for Monday."',

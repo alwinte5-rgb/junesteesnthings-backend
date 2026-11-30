@@ -329,6 +329,25 @@ function seasonProject(e, { now = new Date(), today: todayIso, longDate, lane = 
   };
 }
 
+/** Steps added to a project that already exists, placed among its steps
+ *  without moving any of them: each new step (oldest day first) goes before
+ *  the first existing step dated after it that nobody has started, and never
+ *  ahead of a step that is started or done; with no such step, at the end.
+ *  `existing`: [{ id, step_no, starts_on ('YYYY-MM-DD' or null), started, done }],
+ *  `added`: [{ id, starts_on }]. Returns every id in its new order. */
+function placeSteps(existing, added) {
+  const list = [...existing].sort((a, b) => (a.step_no || 0) - (b.step_no || 0) || a.id - b.id)
+    .map((s) => ({ id: s.id, starts_on: s.starts_on || null, touched: Boolean(s.started || s.done), isNew: false }));
+  const byDay = [...added].sort((a, b) => String(a.starts_on || '9999').localeCompare(String(b.starts_on || '9999')) || a.id - b.id);
+  for (const n of byDay) {
+    const floor = list.reduce((at, s, i) => (s.touched ? i : at), -1) + 1;
+    let at = list.findIndex((s, i) => i >= floor && !s.isNew && !s.touched && s.starts_on && n.starts_on && s.starts_on > n.starts_on);
+    if (at === -1) at = list.length;
+    list.splice(at, 0, { id: n.id, starts_on: n.starts_on || null, touched: false, isNew: true });
+  }
+  return list.map((s) => s.id);
+}
+
 /* ── Where each step stands ───────────────────────────────────────────────── */
 
 /** Each step with its state: done, current (the first not completed),
@@ -503,5 +522,5 @@ function ymdOf(v) {
 
 module.exports = {
   RULES, RULES_DONE, CHRISTMAS_2026, GRAD_2027_DESIGN, GRAD_2027_SALES, SEASON_PRESETS, SALES_PRESETS, STEP_MAX, TITLE_MAX, GUIDE_MAX, guideHtml,
-  addWorkDays, workDaysBetween, workdayOnOrAfter, validDate, seasonSteps, seasonProject, dateSteps, stepStates, canStart, shapeStepEdit, timelineSvg, ymdOf, withDay,
+  addWorkDays, workDaysBetween, workdayOnOrAfter, validDate, seasonSteps, seasonProject, dateSteps, placeSteps, stepStates, canStart, shapeStepEdit, timelineSvg, ymdOf, withDay,
 };
