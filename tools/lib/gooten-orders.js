@@ -652,7 +652,7 @@ function registerGooten(app, d) {
        past PRICE_MAX or after Gooten reorders its list; and a tie, a colour
        with no catalog cost, or a faster answer that was not clear is settled
        against what the size is stored under. */
-    const { rows: had } = await pool.query('SELECT sku, checked_at, ship_fast, fast_adds, approved_price, notes FROM gooten_prices WHERE product_id = $1', [pid]);
+    const { rows: had } = await pool.query('SELECT sku, checked_at, ship_fast, fast_adds, fast_checked_at, approved_price, notes FROM gooten_prices WHERE product_id = $1', [pid]);
     const stored = new Map(had.map((r) => [r.sku, r]));
     const age = (grp) => {
       const t = (grp.costs || []).map((c) => stored.get(c.sku)).filter(Boolean).map((r) => new Date(r.checked_at).getTime()).filter(Number.isFinite);
@@ -691,19 +691,20 @@ function registerGooten(app, d) {
            the others and says so; it never fails the size on every press. No
            answer at all (a throttle, a timeout) still fails the size. */
         const refusedExtra = [];
-        let best = null;
+        let best = null, pickPrice = null;
         for (const s of [pick.sku, ...extra]) {
           sku = s;
           if (best && pricePauseMs) await new Promise((r) => setTimeout(r, pricePauseMs));
           let q, f;
           try {
-            q = await P.quoteSku(g, s, { pauseMs: pricePauseMs });
+            q = await P.quoteSku(g, s, { pauseMs: pricePauseMs, stopped: () => !live() });
             f = P.firmPrice(q);
             if (!f) throw new G.GootenError('Gooten’s figures could not make a safe price.', 'refused', null, true);
           } catch (e) {
             if (s !== pick.sku && P.saidNo(e)) { refusedExtra.push(`${s} (${e.message})`); continue; }
             throw e;
           }
+          if (s === pick.sku) pickPrice = f.price;
           if (!best || f.price > best.f.price || (f.price === best.f.price && mine.includes(s) && !mine.includes(best.sku))) best = { sku: s, q, f };
         }
         ({ sku } = best);
@@ -717,6 +718,8 @@ function registerGooten(app, d) {
            holds them: the size may have just moved to another colour. */
         const prev = [sku, ...mine].map((s) => stored.get(s)).find((r) => r && r.fast_adds != null) || null;
         const keepFast = q.fast == null && q.fastUnsure && !!prev;
+        /* When the kept figures were really read, however many checks kept them since. */
+        const fastAt = keepFast ? (prev.fast_checked_at || prev.checked_at) : null;
         /* What the owner must know before approving, kept on the row. */
         const catalogCost = ((grp.costs || []).find((c) => c.sku === sku) || {}).cost;
         const unpriced = pick.noCost.filter((s) => s !== sku && !extra.includes(s));
@@ -730,14 +733,16 @@ function registerGooten(app, d) {
           pick.varies && (beyond.length
             ? `Check: this size’s ${pick.differs.join(' and ')} options cost Gooten different amounts, and one price covers the dearest${looks ? ` (${looks})` : ''}: a cheaper ${beyond.join(' or ')} pays the same.`
             : `The colors cost Gooten different amounts; this is the dearest${looks ? ` (${looks})` : ''}.`),
-          sku !== pick.sku && `Priced from ${sku}: Gooten’s catalog gives it no cost, and asked directly it costs the most.`,
+          sku !== pick.sku && `Priced from ${sku}: Gooten’s catalog gives it no cost, and asked directly it ${
+            best.f.price > pickPrice ? 'costs the most' : `costs the same as ${pick.sku}, the dearest listed, so the size stays on it`}.`,
           unpriced.length && 'Check: Gooten lists no cost for some colors, so this price may not cover them.',
           refusedExtra.length && `Check: Gooten would not price ${refusedExtra.join('; ')}, a color its catalog gives no cost, so this price is from the other colors.`,
           q.skipped.length && `Check: Gooten would not price shipping to ${q.skipped.join('; ')}, so this price leaves ${q.skipped.length === 1 ? 'that town' : 'those towns'} out. A customer there may not be shippable.`,
           typeof catalogCost === 'number' && Math.abs(catalogCost - q.item) >= 0.005
             && `Check: Gooten’s catalog lists ${money(catalogCost)} for this color but prices it at ${money(q.item)}, so the dearest color may be another one.`,
           pick.left.length && `${pick.left.length} color${pick.left.length === 1 ? ' has a SKU' : 's have SKUs'} the shop cannot take (${pick.left.slice(0, 3).join(', ')}${pick.left.length > 3 ? '…' : ''}), so ${pick.left.length === 1 ? 'it was' : 'they were'} left out; ${pick.left.length === 1 ? 'it' : 'they'} cannot be ordered here either.`,
-          keepFast && `Check: faster shipping was not checked again (${q.fastMixed ? 'Gooten priced it to some addresses and refused it for others' : 'Gooten refused it without saying it no longer sells it'}), so its figures are from the check on ${when(prev.checked_at)}${prev.sku !== sku ? ` of ${prev.sku}` : ''}. Press again later.`,
+          keepFast && `Check: faster shipping was not checked again (${q.fastMixed ? 'Gooten priced it to some addresses and refused it for others' : 'Gooten refused it without saying it no longer sells it'}), so its figures are from the check on ${when(fastAt)}${prev.sku !== sku ? ` of ${prev.sku}` : ''}. Press again later.`,
+          q.fastOff.length && `Faster shipping is not sold to ${q.fastOff.join(', ')}, so a customer there can have standard only.`,
           !keepFast && q.fast == null && q.fastMixed && 'Gooten sells faster shipping to some of the addresses but not all, so none is offered.',
           !keepFast && q.fast == null && q.fastUnsure && !q.fastMixed && 'Gooten refused faster shipping without saying it does not sell it, so none is offered for now.',
           /* An approval a run removed stays said on the size until it is approved again. */
@@ -748,20 +753,22 @@ function registerGooten(app, d) {
            fallback name is its own parameter: $1 is an INT column, and a
            parameter Postgres must read as two types refuses the whole query. */
         await pool.query(
-          `INSERT INTO gooten_prices (product_id, sku, product_name, label, item_cost, ship_std, ship_fast, price, fast_adds, dearest, notes, checked_at)
-           VALUES ($1, $2, COALESCE($3::text, $12::text), $4, $5, $6, $7, $8, $9, $10, $11, NOW())
+          `INSERT INTO gooten_prices (product_id, sku, product_name, label, item_cost, ship_std, ship_fast, price, fast_adds, dearest, notes, checked_at,
+             fast_checked_at, size_key)
+           VALUES ($1, $2, COALESCE($3::text, $12::text), $4, $5, $6, $7, $8, $9, $10, $11, NOW(), COALESCE($13::timestamptz, NOW()), $14::text)
            ON CONFLICT (product_id, sku) DO UPDATE SET product_name = COALESCE($3::text, gooten_prices.product_name), label = EXCLUDED.label,
              item_cost = EXCLUDED.item_cost, ship_std = EXCLUDED.ship_std, ship_fast = EXCLUDED.ship_fast, price = EXCLUDED.price,
-             fast_adds = EXCLUDED.fast_adds, dearest = EXCLUDED.dearest, notes = EXCLUDED.notes, checked_at = NOW()`,
+             fast_adds = EXCLUDED.fast_adds, dearest = EXCLUDED.dearest, notes = EXCLUDED.notes, checked_at = NOW(),
+             fast_checked_at = EXCLUDED.fast_checked_at, size_key = EXCLUDED.size_key, missing_since = NULL`,
           [pid, sku, p ? p.name : null, grp.label, q.item, q.std, keepFast ? prev.ship_fast : q.fast, f.price, keepFast ? prev.fast_adds : f.fastAdds,
-            q.dearest, notes, `Gooten product ${pid}`]);
+            q.dearest, notes, `Gooten product ${pid}`, fastAt, grp.key || '']);
         wrote = true;
         state.priced++;
         /* The size now has its new price, so a row for another of its
            colours is a second price for the same size: removed here, whatever
            the other sizes do, once the new row is written. Not a colour with no
            catalog cost that was not asked about: it could be the dearest. A
-           colour Gooten stopped listing is left to the clean-run-only clean-up
+           colour Gooten stopped listing is left to the two-check clean-up
            below: this one answer may simply have left it out. */
         const others = (grp.costs || []).map((c) => c.sku).filter((s) => s && s !== sku && !unpriced.includes(s));
         if (others.length && live()) {
@@ -775,6 +782,7 @@ function registerGooten(app, d) {
           if (lost.length) await addNote(pid, 'sku', sku, `${REMOVED}${lost.map((r) => `${money(Number(r.approved_price))} for ${r.sku}`).join(', ')}, when this size moved to ${sku}. Approve this price if it is right.`);
         }
       } catch (e) {
+        if (!live()) return;   // replaced by a newer press: it reports for both
         if (!(e instanceof G.GootenError)) console.error(`gooten prices ${pid} ${sku}:`, e.message);
         state.failed.push(wrote
           ? `${grp.label} (${sku}): priced, but its older color price could not be removed. Press again to tidy it.`
@@ -784,33 +792,50 @@ function registerGooten(app, d) {
       }
     }
     if (!live()) return;
-    /* A row for a SKU Gooten no longer lists for this product at all,
-       measured against Gooten's whole options list (fetched in full above, and
-       never empty here), never just the sizes priced, so sizes past PRICE_MAX
-       keep theirs. A size that failed to price does not shorten that list, so
-       it does not hold the clean-up back: a dropped SKU never keeps an
-       approval for something that cannot be ordered. */
-    const { rows: gone } = await pool.query('DELETE FROM gooten_prices WHERE product_id = $1 AND NOT (sku = ANY($2::text[])) RETURNING sku, label, approved_price',
-      [pid, listed]);
+    /* Rows for SKUs Gooten's whole options list (fetched in full above, never
+       empty here) does not have, never just the sizes priced, so sizes past
+       PRICE_MAX keep theirs. One answer may leave a SKU out (out of stock, a
+       catalog glitch), so the first check only marks the row (the card says so
+       on it), and it is removed when a check at least MISSING_MS later still
+       leaves it out. A size that failed to price does not shorten the list, so
+       it does not hold this back. */
+    await pool.query('UPDATE gooten_prices SET missing_since = NULL WHERE product_id = $1 AND missing_since IS NOT NULL AND sku = ANY($2::text[])', [pid, listed]);
+    const { rows: gone } = await pool.query(`DELETE FROM gooten_prices WHERE product_id = $1 AND NOT (sku = ANY($2::text[]))
+      AND missing_since IS NOT NULL AND missing_since < $3::timestamptz RETURNING sku, label, size_key, approved_price`,
+    [pid, listed, new Date(state.at - MISSING_MS)]);
+    const { rows: marked } = await pool.query(`UPDATE gooten_prices SET missing_since = NOW() WHERE product_id = $1 AND NOT (sku = ANY($2::text[]))
+      AND missing_since IS NULL RETURNING sku, label`, [pid, listed]);
+    if (marked.length) {
+      state.notes.push(`${marked.length} price${marked.length === 1 ? ' is' : 's are'} for a SKU Gooten’s list left out this time (${marked.map((r) => `${r.label}, ${r.sku}`).join('; ')}): kept for now, and removed if a check an hour or more from now still leaves ${marked.length === 1 ? 'it' : 'them'} out.`);
+    }
     if (gone.length) {
       const n = gone.length, was = gone.filter((r) => r.approved_price != null);
       state.notes.push(`${n} older price${n === 1 ? ' was' : 's were'} removed: Gooten no longer lists ${n === 1 ? 'that SKU' : 'those SKUs'} for this product${
         was.length ? `. ${n === 1 ? 'It had' : `${was.length} of them had`} been approved (${was.map((r) => `${r.label}, ${r.sku}`).join('; ')}): that approval is gone, so approve the size’s new price if the table shows one` : ''}.`);
-      /* And on the size's remaining row, if it has one, so a restart keeps it. */
-      for (const r of was) await addNote(pid, 'label', r.label, `${REMOVED}${money(Number(r.approved_price))} for ${r.sku}, which Gooten no longer lists. Approve this price if it is right.`);
+      /* And on the size's remaining row, if it has one (found by its size
+         key, or its label for a row stored before keys), so a restart keeps it. */
+      for (const r of was) {
+        await addNote(pid, r.size_key ? 'size_key' : 'label', r.size_key || r.label,
+          `${REMOVED}${money(Number(r.approved_price))} for ${r.sku}, which Gooten no longer lists. Approve this price if it is right.`);
+      }
     }
   }
 
   /* Lines a run adds to a row when it removed an approval; carried on the
      size's row by later checks until the size is approved again. */
   const REMOVED = 'Check: an approval was removed: ';
-  /** One more line on a row's notes, found by its SKU or by its size label.
-   *  Only a note: a failure is logged and never fails the run. */
+  /* How long a SKU must stay out of Gooten's list before its row is removed. */
+  const MISSING_MS = 60 * 60 * 1000;
+  /* One more line on a row's notes, found by its SKU, size key or label: one
+     fixed query each, chosen by the code, never by a request. */
+  const NOTE_SQL = new Map([
+    ['sku', "UPDATE gooten_prices SET notes = CONCAT_WS(E'\\n', NULLIF(notes, ''), $3::text) WHERE product_id = $1 AND sku = $2::text"],
+    ['size_key', "UPDATE gooten_prices SET notes = CONCAT_WS(E'\\n', NULLIF(notes, ''), $3::text) WHERE product_id = $1 AND size_key = $2::text"],
+    ['label', "UPDATE gooten_prices SET notes = CONCAT_WS(E'\\n', NULLIF(notes, ''), $3::text) WHERE product_id = $1 AND label = $2::text"],
+  ]);
+  /** Only a note: a failure is logged and never fails the run. */
   async function addNote(pid, by, value, line) {
-    const q = by === 'label'
-      ? "UPDATE gooten_prices SET notes = CONCAT_WS(E'\\n', NULLIF(notes, ''), $3::text) WHERE product_id = $1 AND label = $2::text"
-      : "UPDATE gooten_prices SET notes = CONCAT_WS(E'\\n', NULLIF(notes, ''), $3::text) WHERE product_id = $1 AND sku = $2::text";
-    await pool.query(q, [pid, value, line]).catch((e) => console.error(`gooten prices ${pid} note:`, e.message));
+    await pool.query(NOTE_SQL.get(by), [pid, value, line]).catch((e) => console.error(`gooten prices ${pid} note:`, e.message));
   }
 
   async function pricesCard(pid, query = {}) {
@@ -874,7 +899,9 @@ function registerGooten(app, d) {
           : `<span class="muted">Not approved</span> ${approve(r, 'Approve')}`;
       const notes = String(r.notes || '').split('\n').filter(Boolean).map((x) => (/^Check: /.test(x)
         ? `<div class="warn" style="font-size:12px;margin-top:4px">${esc(x)}</div>` : `<div class="muted" style="font-size:12px">${esc(x)}</div>`)).join('');
-      return `<tr><td style="padding:6px">${esc(r.label)}<div class="muted" style="font-size:12px"><code>${esc(r.sku)}</code> · checked ${esc(when(r.checked_at))}</div>${notes}</td>
+      /* Marked by the two-check clean-up (workOutPrices): said on the row itself. */
+      const missing = r.missing_since ? `<div class="warn" style="font-size:12px;margin-top:4px">Gooten’s list left this SKU out on ${esc(when(r.missing_since))}. It is removed if a check an hour or more after that still leaves it out.</div>` : '';
+      return `<tr><td style="padding:6px">${esc(r.label)}<div class="muted" style="font-size:12px"><code>${esc(r.sku)}</code> · checked ${esc(when(r.checked_at))}</div>${missing}${notes}</td>
         <td style="padding:6px;white-space:nowrap">2 × ${m(r.item_cost)} + ${m(r.ship_std)} = <b>${m(r.price)}</b>
           <div class="muted" style="font-size:12px">shipping to ${esc(r.dearest || 'the dearest address')}</div></td>
         <td style="padding:6px;white-space:nowrap">${r.fast_adds == null ? '<span class="muted">none</span>' : `+${m(r.fast_adds)}<div class="muted" style="font-size:12px">${fastMath(r)}</div>`}</td>

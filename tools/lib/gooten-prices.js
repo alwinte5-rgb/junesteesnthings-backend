@@ -124,7 +124,7 @@ const SPEED_NO = /ship\s*type|ship(?:ping)?\s*(?:method|option|speed)|expedited/
  *  fastUnsure: fast is null but Gooten's no was not a firm one (it priced some
  *  addresses, or its words did not name the speed), so a faster price already
  *  stored is kept rather than wiped. */
-async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 200 } = {}) {
+async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 200, stopped = () => false } = {}) {
   if (!probes.length) throw new G.GootenError('There are no addresses to price shipping to.', 'refused');
   const jobs = [];
   for (const to of probes) for (const [k, speed] of Object.entries(SPEEDS)) jobs.push({ to, k, speed });
@@ -132,6 +132,8 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 
   for (let i = 0; i < jobs.length; i += concurrency) {
     /* A short pause between batches: one press asks Gooten hundreds of prices. */
     if (i && pauseMs) await new Promise((r) => setTimeout(r, pauseMs));
+    /* A run a newer press replaced asks Gooten nothing more. */
+    if (stopped()) throw new G.GootenError('This check was replaced by a newer one.', 'unknown');
     /* allSettled: a failed batch finishes before the next SKU starts, so no
        more than `concurrency` calls are ever out at once. */
     const settled = await Promise.allSettled(jobs.slice(i, i + concurrency).map(async (j) => {
@@ -145,8 +147,12 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 
       } catch (e) {
         if (j.k === 'std' && j.to.remote && saidNo(e)) return { ...j, est: null, skip: `${at}: ${e.message}` };
         if (j.k === 'fast' && saidNo(e)) return { ...j, est: null, firm: SPEED_NO.test(e.message) };
-        if (e instanceof G.GootenError && !e.message.includes(at)) throw new G.GootenError(`${j.speed} to ${at}: ${e.message}`, e.kind, e.status, e.said);
-        throw e;
+        const err = e instanceof G.GootenError && !e.message.includes(at) ? new G.GootenError(`${j.speed} to ${at}: ${e.message}`, e.kind, e.status, e.said) : e;
+        /* A remote town's faster call with no answer counts only if the town
+           stays in the price: its standard answer (perhaps in another batch)
+           decides, below. */
+        if (j.k === 'fast' && j.to.remote) return { ...j, est: null, err };
+        throw err;
       }
     }));
     const bad = settled.find((s) => s.status === 'rejected');
@@ -156,23 +162,31 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 
   /* A remote town Gooten will not ship to is left out of both speeds. */
   const skipped = out.filter((o) => o.skip);
   const gone = new Set(skipped.map((o) => o.to));
+  const lost = out.find((o) => o.err && !gone.has(o.to));
+  if (lost) throw lost.err;
   const std = out.filter((o) => o.k === 'std' && !gone.has(o.to));
-  const fast = out.filter((o) => o.k === 'fast' && !gone.has(o.to));
+  const fastAll = out.filter((o) => o.k === 'fast' && !gone.has(o.to));
+  /* Faster shipping is all or nothing over the core addresses. A remote town
+     it is not sold to (the Keys, say) is named in `fastOff` instead of taking
+     it from every customer; one it is sold to still counts in the dearest. */
+  const fast = fastAll.filter((o) => !o.to.remote);
+  const fastOff = fastAll.filter((o) => o.to.remote && !o.est);
   if (!std.length) throw new G.GootenError('Gooten would not price shipping to any of the addresses.', 'refused');
   const dearest = std.reduce((a, b) => (b.est.shipping > a.est.shipping ? b : a));
-  const items = [...new Set([...std, ...fast].filter((o) => o.est).map((o) => o.est.items))];
+  const items = [...new Set([...std, ...fastAll].filter((o) => o.est).map((o) => o.est.items))];
   const all = fast.every((o) => o.est);
   /* Gooten priced faster shipping to some addresses and said no for others. */
   const fastMixed = fast.some((o) => o.est) && !all;
   return {
     item: Math.max(...items),
     std: dearest.est.shipping,
-    fast: all ? Math.max(...fast.map((o) => o.est.shipping)) : null,
+    fast: all ? Math.max(...fastAll.filter((o) => o.est).map((o) => o.est.shipping)) : null,
     fastMixed,
     fastUnsure: !all && (fastMixed || fast.some((o) => !o.est && !o.firm)),
     dearest: `${dearest.to.city}, ${dearest.to.state}`,
     itemVaries: items.length > 1,
     skipped: skipped.map((o) => o.skip),
+    fastOff: all ? fastOff.map((o) => `${o.to.city}, ${o.to.state}`) : [],
   };
 }
 
@@ -197,12 +211,23 @@ async function ensureTable(pool) {
          line each (lines starting "Check:" are warnings). Stored, so a
          restart never hides them. */
       notes           TEXT NOT NULL DEFAULT '',
+      /* When the faster figures were last read from Gooten: a check that
+         could not read them clearly keeps them, and says how old they are. */
+      fast_checked_at TIMESTAMPTZ,
+      /* The first check whose options list left this SKU out: it is removed
+         only if a later check leaves it out too (one answer may skip it). */
+      missing_since   TIMESTAMPTZ,
+      /* pickSkus's key for the size (its canvas options), steadier than the
+         label shown, which is rebuilt each check and cut to 80 characters. */
+      size_key        TEXT NOT NULL DEFAULT '',
       /* One product's price per SKU: a SKU Gooten lists under two products
          is priced, and approved, for each on its own. */
       PRIMARY KEY (product_id, sku)
     )`);
-  /* notes came after the first version of this table. */
-  await pool.query("ALTER TABLE gooten_prices ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT ''");
+  /* Columns that came after the first version of this table. */
+  await pool.query(`ALTER TABLE gooten_prices ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS fast_checked_at TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS missing_since TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS size_key TEXT NOT NULL DEFAULT ''`);
 }
 
 /** What has changed since the owner approved a row:
