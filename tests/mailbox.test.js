@@ -367,7 +367,11 @@ test('order mentions: a trigram index, built after listening without blocking wr
   assert.ok(fn.indexOf('pg_try_advisory_lock') < fn.indexOf('indisvalid'), 'the lock is held before an invalid index is judged broken');
   assert.match(fn, /\} finally \{\s+await client\.end\(\)\.catch\(\(\) => \{\}\);/);
 
-  const listen = src.slice(src.indexOf('.then(() => app.listen(PORT'), src.indexOf('.catch(err => {', src.indexOf('.then(() => app.listen(PORT')));
+  /* The startup block, found by the comment that opens its after-listening
+     work (the shortest unique text). */
+  const after = src.indexOf('/* After listening, so it never holds up a deploy. */');
+  assert.ok(after > 0, 'the after-listening block is found');
+  const listen = src.slice(after, src.indexOf('.catch(err => {', after));
   assert.match(listen, /ensureMailMentionIndex\(\)[\s\S]*\.catch\(\(e\) => \{\s+console\.error\(/, 'after listening; logged, not fatal');
   assert.match(listen, /reportError\('mailbox-mention-index', e\)/, 'and in the error digest, since a slow search says nothing (code review, 2026-11-30)');
   const comment = src.slice(src.indexOf('/* The conversations with a message that mentions an order'), src.indexOf('const MAIL_MENTION_IDS_SQL = '));
