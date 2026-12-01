@@ -106,7 +106,7 @@ async function purgeDeleted({ db, days, fileSource, destroy, onFileError }) {
   try { out.scrubbed += await scrubAddresses(db); } catch (e) {
     /* Always an Error, so a thrown null or string still alerts and logs
        (code review, 2026-12-01). */
-    out.scrubError = e instanceof Error ? e : asError(e, 'activity log clean-up failed');
+    out.scrubError = e instanceof Error && e.message ? e : asError(e, 'activity log clean-up failed');
   }
   if (failed) {
     /* The batches before the failed one are erased for good: the caller
@@ -132,7 +132,7 @@ async function purgeDeleted({ db, days, fileSource, destroy, onFileError }) {
  *  digest shows what an unwrapped one would; the original as `cause`, set as
  *  `new Error(m, { cause })` sets it (code review, 2026-12-01). */
 function asError(orig, fallback) {
-  const message = orig && typeof orig.message === 'string' ? orig.message
+  const message = orig && typeof orig.message === 'string' && orig.message ? orig.message
     : typeof orig === 'string' && orig ? orig : fallback;
   const wrapped = new Error(message);
   if (orig && typeof orig === 'object') {
@@ -167,6 +167,13 @@ async function scrubAddresses(db) {
   return (all || 0) + (recent || 0);
 }
 
+/* The caller's file-error callback, which can never fail the batch (code
+   review, 2026-12-01). */
+function tellFileError(onFileError, e, url) {
+  if (typeof onFileError !== 'function') return;
+  try { onFileError(e, url); } catch { /* the file stays counted in fileErrors */ }
+}
+
 async function purgeBatch({ db, n, due, fileSource, destroy, onFileError }) {
   const out = { threads: 0, messages: 0, files: 0, fileErrors: 0, waiting: 0, gaveUp: 0, scrubbed: 0 };
   const ids = due.map((r) => r.id);
@@ -189,7 +196,7 @@ async function purgeBatch({ db, n, due, fileSource, destroy, onFileError }) {
       /* Could not tell: keep every file and every conversation with one. */
       for (const it of items) { for (const t of it.threads) failed.add(t); }
       out.fileErrors += items.length;
-      if (items.length && typeof onFileError === 'function') onFileError(e, items[0].url);
+      if (items.length) tellFileError(onFileError, e, items[0].url);
     }
     for (const it of used ? items : []) {
       if (used.has(`${it.src.resourceType}|${it.src.publicId}`)) continue;
@@ -199,7 +206,7 @@ async function purgeBatch({ db, n, due, fileSource, destroy, onFileError }) {
       } catch (e) {
         out.fileErrors++;
         for (const t of it.threads) failed.add(t);
-        if (typeof onFileError === 'function') onFileError(e, it.url);
+        tellFileError(onFileError, e, it.url);
       }
     }
   }

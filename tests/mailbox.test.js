@@ -180,7 +180,7 @@ test('the purge takes subjects out of the activity log and keeps the lines (owne
   /* A failed clean-up never costs the rest of the result, the gave-up alert
      included; the caller reports it (code review, 2026-11-30). */
   const run = purge.slice(purge.indexOf('async function purgeDeleted('), purge.indexOf('const RECENT_DAYS'));
-  assert.match(run, /\} catch \(e\) \{ failed = true; batchError = e; \}[\s\S]*try \{ out\.scrubbed \+= await scrubAddresses\(db\); \} catch \(e\) \{[\s\S]{0,200}out\.scrubError = /,
+  assert.match(run, /\} catch \(e\) \{ failed = true; batchError = e; \}[\s\S]*try \{ out\.scrubbed \+= await scrubAddresses\(db\); \} catch \(e\) \{[\s\S]*?out\.scrubError = /,
     'the clean-up runs even when a batch failed (code review, 2026-11-30)');
   assert.ok(run.indexOf('scrubAddresses(db)') < run.indexOf('throw batchError'), 'and before the failure is passed on');
   const caller = src.slice(src.indexOf('async function purgeDeletedMail('), src.indexOf('/* ── end Mailbox'));
@@ -226,7 +226,7 @@ test('a batch that fails with an error that cannot carry the result still hands 
   /* A clean-up that throws something other than an Error still counts as
      failed, with an Error the alert and the log can read. */
   const driverStyle = { message: 'permission denied for table staff_activity', code: '42501' };
-  for (const thrown of [undefined, null, '', 'denied', driverStyle]) {
+  for (const thrown of [undefined, null, '', 'denied', driverStyle, new Error(''), { message: '' }]) {
     const db = { query: async (sql) => {
       if (/UPDATE staff_activity/.test(sql)) throw thrown;
       return { rowCount: 0, rows: [] };
@@ -236,6 +236,11 @@ test('a batch that fails with an error that cannot carry the result still hands 
     assert.strictEqual(r.scrubError.message, thrown === 'denied' ? 'denied' : thrown === driverStyle ? driverStyle.message : 'activity log clean-up failed');
     if (thrown === driverStyle) assert.strictEqual(r.scrubError.code, '42501', 'with its code');
   }
+  /* The caller's file-error callback is only ever called through the guard,
+     so one that throws never fails a batch (code review, 2026-12-01). */
+  const purgeSrc = fs.readFileSync(path.join(__dirname, '..', 'tools', 'lib', 'mailbox-purge.js'), 'utf8');
+  assert.strictEqual((purgeSrc.match(/onFileError\(e, /g) || []).length, 1, 'one call, inside tellFileError');
+  assert.match(purgeSrc, /try \{ onFileError\(e, url\); \} catch/);
   /* One that can carry it is passed on as it is. */
   const plain = new Error('db gone');
   const db = { query: async (sql) => { if (/SELECT id, deleted_at/.test(sql)) throw plain; return { rowCount: 0, rows: [] }; } };

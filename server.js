@@ -43887,7 +43887,7 @@ function mailPurgeSummary(r) {
  *  failure (code review, 2026-12-01). */
 function mailPurgeAlerts(r) {
   const send = (kind, make) => {
-    try { reportError(kind, make()).catch(() => {}); } catch (x) { console.error(`${kind}: alert not sent:`, x && x.message); }
+    try { Promise.resolve(reportError(kind, make())).catch(() => {}); } catch (x) { console.error(`${kind}: alert not sent:`, x && x.message); }
   };
   let scrubError, gaveUp;
   try { ({ scrubError, gaveUp } = r); } catch (x) { console.error('mailbox purge: alerting:', x && x.message); return; }
