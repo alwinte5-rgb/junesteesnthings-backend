@@ -551,6 +551,12 @@ const ROUTES = {
   /* Claude reads a message for accuracy and tone before it is sent. */
   'POST /admin/api/quote/:code/review-message': 'customers.message',
   'POST /admin/quote/:code/art/decide': 'owner',
+  /* Fix the words in the final art (tools/lib/art-fix.js): the owner's own fix. */
+  'GET /admin/quote/:code/art/fix/:n': 'owner',
+  'GET /admin/quote/:code/art/fix/:n/source': 'owner',
+  'POST /admin/quote/:code/art/fix/:n': 'owner',
+  'GET /admin/art-fix/font': 'owner',
+  'GET /admin/art-fix.js': 'owner',
   'POST /admin/quote/:code/art/ack': 'art.work',
   'POST /admin/job-notes': 'any',
   'POST /admin/job-notes/:id/address': 'any',

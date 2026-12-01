@@ -138,6 +138,7 @@ const HIRING = require('./tools/lib/hiring');
 const HIRE_POSTING = require('./tools/lib/hiring-posting');
 const PROOFS = require('./tools/lib/job-proofs');
 const ART = require('./tools/lib/art-pipeline');
+const ART_FIX = require('./tools/lib/art-fix');
 const WELCOME = require('./tools/lib/staff-welcome');
 const AGREEMENT = require('./tools/lib/staff-agreement');
 const MSGFILES = require('./tools/lib/message-files');
@@ -26759,7 +26760,7 @@ async function fetchAttachments(files) {
 const ART_ACTIONS = {
   request: 'Sent to the designer', question: 'Asked a question', answer: 'Answered',
   submit: 'Submitted final art', approve: 'Approved the final art', changes: 'Asked for changes',
-  review: 'Reviewed it', reassign: 'Moved to another designer',
+  review: 'Reviewed it', reassign: 'Moved to another designer', fix: 'Fixed the words',
 };
 /* Is the request open on this row an automatic review (autoArtSweep)? The
    LAST request event decides, as ART.isAutoRequest does: the owner sending a
@@ -26924,25 +26925,40 @@ async function jobArtCard(q, query) {
   if (mine && ART.canMove('submit', st)) {
     actions += `<p class="muted" style="margin:10px 0 0">Check the customer's artwork: a clean, high-resolution PNG that prints sharp at the size ordered.
       Fix it if it needs it, upload the print-ready file and press <b>Submit final art to the owner</b>.
+      Upload the Affinity SVG too (File &rsaquo; Export &rsaquo; SVG, with <b>Text as curves</b> off), so June can fix a word herself instead of sending it back.
       ${actorLevel('customers.message') === 'off'
         ? 'Need something from the customer? Ask June in Team chat with exactly what is missing.'
         : 'Need something from the customer? Message them on the <a href="#messages">Messages</a> card on this page.'}</p>`;
     actions += form('work', `${noteBox('A note for the owner: what is in the files and what you fixed')}
       <button type="submit" name="move" value="submit"${files.length ? '' : ' disabled title="Upload the final files first"'}>Submit final art to the owner</button>`);
   }
+  if (owner && ART.canMove('approve', st) && !files.some((f) => ART_FIX.isSvgFile(f, cloud, ART))) {
+    /* Only a choice: most art has no word to fix, and stitch files never do. */
+    actions += `<p class="muted" style="margin:10px 0 0">To fix a word yourself, the files need the Affinity SVG with <b>Text as curves</b> off.
+      Only if a word is wrong: send it back and ask for the SVG.</p>`;
+  }
   if (owner && ART.canMove('approve', st)) {
     actions += form('decide', `${noteBox('Note to the designer (needed when sending back)')}
       <button type="submit" name="move" value="approve">Approve final art</button>
       <button type="submit" name="move" value="changes" class="btn-ghost">Send back for changes</button>`);
   }
+  /* A fix keeps what it replaced, linked, so the designer's version is one click away. */
+  const replacedBy = (e) => {
+    const old = e.action === 'fix' && Array.isArray(e.set_aside) ? e.set_aside.filter((f) => f && ART.artUrlOk(f.url, cloud)) : [];
+    return old.length ? `<div class="row-sub">Replaced: ${old.map((f) => `<a href="${escEmail(f.url)}" target="_blank" rel="noopener">${
+      escEmail(f.name || 'File')}</a>`).join(', ')}</div>` : '';
+  };
   const events = (a ? a.events : []).slice().reverse().map((e) => `<div class="row-i"><span class="row-main" style="white-space:normal">
       <b>${escEmail(ART_ACTIONS[e.action] || e.action)}</b> &middot; ${escEmail(e.by == null && (e.auto || e.system) ? 'Automatic' : who(e.by))}
-      ${e.note ? `<div class="row-sub" style="white-space:pre-wrap">${escEmail(e.note)}</div>` : ''}</span>
+      ${e.note ? `<div class="row-sub" style="white-space:pre-wrap">${escEmail(e.note)}</div>` : ''}${replacedBy(e)}</span>
       <span class="row-end muted">${escEmail(whenShort(e.at))}</span></div>`).join('');
-  const fileRows = files.map((f, n) => `<div class="row-i"><span class="row-main"><a href="${escEmail(f.url)}" target="_blank" rel="noopener"><b>${
+  const fileRows = files.map((f) => `<div class="row-i"><span class="row-main"><a href="${escEmail(f.url)}" target="_blank" rel="noopener"><b>${
       escEmail(f.name || 'File')}</b></a><div class="row-sub">${escEmail(who(f.by))} &middot; ${escEmail(whenShort(f.at))}</div></span>
       <span class="row-end">${mine && ART.canAddFile(st) ? `<form method="post" action="/admin/quote/${escEmail(q.code)}/art/file" style="margin:0">
-        <input type="hidden" name="remove" value="${n}"><button type="submit" class="btn btn-ghost">Remove</button></form>` : ''}</span></div>`).join('');
+        <input type="hidden" name="remove" value="${a.files.indexOf(f)}"><button type="submit" class="btn btn-ghost">Remove</button></form>` : ''}${
+        /* The row's place in the stored list, not in this filtered one: Remove and the fix routes read the stored list. */
+        owner && st === 'submitted' && ART_FIX.isSvgFile(f, cloud, ART)
+          ? `<a class="btn" href="/admin/quote/${escEmail(q.code)}/art/fix/${a.files.indexOf(f)}">Fix the words</a>` : ''}</span></div>`).join('');
   return `<div class="card" id="art" style="margin-top:14px">
     <h2 class="card-title">Artwork ${a ? pill(ART.STATES[st].label, ART.STATES[st].tone) : ''}</h2>
     ${flashMsg}
@@ -26984,6 +27000,14 @@ function artMoveHandler(moves) {
 app.post('/admin/quote/:code/art/request', requireAdmin, artMoveHandler(['request', 'answer']));
 app.post('/admin/quote/:code/art/work', requireAdmin, artMoveHandler(['submit']));
 app.post('/admin/quote/:code/art/decide', requireAdmin, artMoveHandler(['approve', 'changes']));
+/* "Fix the words": the owner retypes words in the final art's Affinity SVG
+   and approves her version (tools/lib/art-fix.js). */
+require('./tools/lib/art-fix').registerArtFix(app, {
+  requireAdmin, isOwner, adminPage, pageHeader, esc: escEmail, pool, studioFetch, STUDIO_BASE, ART,
+  cloudName: () => QPHOTOS.cloudName(), jobPath, notifyAdd, logActivity, actor: () => currentActor() || OWNER_ACTOR,
+  QUOTE_CODE_RE, uploadFn: CLD_UPLOAD_FN, uploadMax: CLOUDINARY_UPLOAD_MAX,
+  approve: (code) => artMove(code, 'approve', currentActor() || OWNER_ACTOR),
+});
 
 /* Add or remove a final file while the art is with the designer. */
 app.post('/admin/quote/:code/art/file', requireAdmin, async (req, res) => {
