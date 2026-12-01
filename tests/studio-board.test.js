@@ -38,6 +38,7 @@ function extractConst(anchor) {
 }
 
 globalThis.__studioBoardSTAFF = require('../tools/lib/staff');
+globalThis.__studioBoardRUSHFLAG = require('../tools/lib/rush-flag');
 const lib = vm.runInThisContext(`(function () {
   const STUDIO_BASE = 'https://design.example';
   const round2 = (n) => Math.round(Number(n) * 100) / 100;
@@ -48,6 +49,7 @@ const lib = vm.runInThisContext(`(function () {
   const firstTouchLabel = () => '';
   const parseFirstTouch = () => null;
   const STAFF = globalThis.__studioBoardSTAFF;
+  const RUSHFLAG = globalThis.__studioBoardRUSHFLAG;
   const OWNER_ACTOR = { kind: 'owner', id: null, perms: null };
   let actor = null;
   const currentActor = () => actor;
