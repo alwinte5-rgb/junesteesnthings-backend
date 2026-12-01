@@ -261,7 +261,7 @@ test('a batch that fails with an error that cannot carry the result still hands 
     const told = [];
     const r = await MAILPURGE.purgeDeleted({ db: fileDb(new Error('lookup failed')), days: 45, fileSource, destroy: async () => {}, onFileError: (e, url) => told.push([e.message, url]) });
     assert.strictEqual(r.fileErrors, 2);
-    assert.deepStrictEqual(told, [['lookup failed', 'https://x/a.png and 1 more']]);
+    assert.deepStrictEqual(told, [['lookup failed (in-use check; 2 files held back)', 'https://x/a.png']], 'a real address; the count is in the error');
   } finally { console.error = quietErr; }
   /* One that can carry it is passed on as it is. */
   const plain = new Error('db gone');

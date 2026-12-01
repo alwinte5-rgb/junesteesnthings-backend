@@ -67,17 +67,18 @@ async function filesStillUsed(db, srcs, erasing, fileSource) {
  *                              this shop's chat storage, else null
  * @param {function} [o.destroy]  ({ publicId, resourceType }) → Promise; no files
  *                              are removed when it is missing
- * @param {function} [o.onFileError]  (err, url) → void or a promise; url is the
- *                              file, or for a failed in-use check the first one
- *                              and how many more it held back
+ * @param {function} [o.onFileError]  (err, url) → void or a promise; url is always
+ *                              a file's own address (for a failed in-use check,
+ *                              the first; the error says how many it held back)
  * @returns {Promise<{ threads, messages, files, fileErrors, waiting, gaveUp, scrubbed, scrubError }>}
  *   scrubError: why the clean-up of the log's addresses failed, if it did;
  *   it never costs the rest of the result (code review, 2026-11-30).
  *   A batch that fails rejects, with what the run did before it (the log's
- *   clean-up included) as the error's `partial`. What was thrown is passed
- *   on as it is when it can carry that; anything else (a frozen error, a
- *   string, null) arrives as a new Error with the original as `cause`, and
- *   its own fields (`code`, `detail`...) and stack when it had them.
+ *   clean-up included) as the error's `partial`. An Error with a message
+ *   that can carry that is passed on as it is; anything else (a plain
+ *   object, a frozen or blank error, a string, null) arrives as a new Error
+ *   (asError) with the original as `cause`, and its own enumerable fields
+ *   (`code`, `detail`...) and stack when it had them.
  */
 async function purgeDeleted({ db, days, fileSource, destroy, onFileError }) {
   const n = Number(days);
@@ -174,7 +175,9 @@ async function scrubAddresses(db) {
    2026-12-01). The file stays counted in fileErrors either way. */
 function tellFileError(onFileError, e, url) {
   if (typeof onFileError !== 'function') return;
-  const lost = (x) => console.error(`mailbox purge: file error not reported (${url}):`, e && e.message, '|', x && x.message);
+  const lost = (x) => {
+    try { console.error(`mailbox purge: file error not reported (${url}):`, e && e.message, '|', x && x.message); } catch { /* nowhere left to say it */ }
+  };
   try { Promise.resolve(onFileError(e, url)).catch(lost); } catch (x) { lost(x); }
 }
 
@@ -201,7 +204,11 @@ async function purgeBatch({ db, n, due, fileSource, destroy, onFileError }) {
       for (const it of items) { for (const t of it.threads) failed.add(t); }
       out.fileErrors += items.length;
       /* One fault (the check), one alert, naming how many files it held back. */
-      if (items.length) tellFileError(onFileError, e, items.length > 1 ? `${items[0].url} and ${items.length - 1} more` : items[0].url);
+      if (items.length) {
+        const why = asError(e, 'the in-use check failed');
+        if (items.length > 1) why.message = `${why.message} (in-use check; ${items.length} files held back)`;
+        tellFileError(onFileError, why, items[0].url);
+      }
     }
     for (const it of used ? items : []) {
       if (used.has(`${it.src.resourceType}|${it.src.publicId}`)) continue;
