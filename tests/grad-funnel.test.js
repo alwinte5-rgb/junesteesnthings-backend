@@ -226,6 +226,9 @@ function run({ projects = { 'mcal:graduation:2027': { id: 4, assigned_to: 7, cre
 steps = { 4: rows(ELY_OLD), 5: rows(MYRA_OLD).map((r) => ({ ...r, id: r.id + 100 })) }, claimed = [], today = '2026-12-02', failAt = null } = {}) {
   const sql = [];
   let nextId = 1000;
+  /* The project's steps as the database holds them, so the order is worked
+     out from what is there after the writes. */
+  const state = Object.fromEntries(Object.entries(steps).map(([pid, list]) => [pid, list.map((r) => ({ ...r }))]));
   const client = {
     query: async (q, args) => {
       const one = q.replace(/\s+/g, ' ').trim();
@@ -233,8 +236,20 @@ steps = { 4: rows(ELY_OLD), 5: rows(MYRA_OLD).map((r) => ({ ...r, id: r.id + 100
       if (failAt && one.includes(failAt)) throw new Error('db down');
       if (/FROM task_projects/.test(one)) return { rows: projects[args[0]] ? [projects[args[0]]] : [] };
       if (/INSERT INTO once_fixes/.test(one)) return { rows: claimed.includes(args[0]) ? [] : [{ '?column?': 1 }] };
-      if (/FROM staff_tasks t WHERE t.project_id/.test(one)) return { rows: steps[args[0]] || [] };
-      if (/DELETE FROM staff_tasks/.test(one)) return { rows: args[0].map((id) => ({ id })) };
+      if (/FROM staff_tasks t WHERE t.project_id/.test(one)) return { rows: (state[args[0]] || []).map((r) => ({ ...r })) };
+      if (/FROM staff_tasks WHERE project_id = \$1 AND NOT/.test(one)) {
+        return { rows: (state[args[0]] || []).filter((r) => !args[1].includes(r.id)).map((r) => ({ ...r })) };
+      }
+      if (/UPDATE staff_tasks t SET description/.test(one)) {
+        const r = (state[args[1]] || []).find((x) => x.id === args[0] && !x.touched);
+        if (r && args[5]) r.starts_on = args[5];
+        return { rows: [], rowCount: r ? 1 : 0 };
+      }
+      if (/DELETE FROM staff_tasks/.test(one)) {
+        const out = (state[args[1]] || []).filter((x) => args[0].includes(x.id) && !x.touched);
+        state[args[1]] = state[args[1]].filter((x) => !out.includes(x));
+        return { rows: out.map((x) => ({ id: x.id })) };
+      }
       if (/INSERT INTO staff_tasks/.test(one)) return { rows: [{ id: nextId++ }] };
       return { rows: [], rowCount: 0 };
     },
@@ -266,8 +281,9 @@ test('both old projects get the pass once: claimed, reworded, merged step out, n
   assert.deepStrictEqual(claims.map(([, n]) => n), ['grad2027-funnel:4', 'grad2027-funnel:5']);
   assert.match(claims[0][0], /ON CONFLICT DO NOTHING RETURNING 1/);
   // Only untouched steps are written, and only in their own project.
-  const upd = r.sql.filter(([s]) => /UPDATE staff_tasks SET description/.test(s));
-  assert.ok(upd.every(([s]) => /WHERE id = \$1 AND project_id = \$2 AND started_at IS NULL AND done_at IS NULL/.test(s)));
+  const upd = r.sql.filter(([s]) => /UPDATE staff_tasks t SET description/.test(s));
+  const untouched = /t\.started_at IS NULL AND t\.done_at IS NULL AND t\.files = '\[\]'::jsonb AND NOT EXISTS \(SELECT 1 FROM mail_threads m WHERE m\.task_id = t\.id\)/;
+  assert.ok(upd.every(([s]) => /WHERE t\.id = \$1 AND t\.project_id = \$2 AND /.test(s) && untouched.test(s)), 'each write re-checks untouched');
   assert.strictEqual(upd.filter(([, a]) => a[1] === 4).length, 20);
   assert.strictEqual(upd.filter(([, a]) => a[1] === 5).length, 28);
   assert.ok(upd.every(([, a]) => JSON.parse(a[4]).why), 'with the full brief');
@@ -275,7 +291,8 @@ test('both old projects get the pass once: claimed, reworded, merged step out, n
   assert.deepStrictEqual(moved.map(([, a]) => [a[0], a[5], a[6]]), [[ELY_OLD.findIndex(([t]) => t === PICTURES) + 1, '2027-03-15', '2027-03-15']]);
   // The merged step: deleted only if still untouched, in her project.
   const [del, dargs] = r.sql.find(([s]) => /DELETE FROM staff_tasks/.test(s));
-  assert.match(del, /t\.project_id = \$2 AND t\.started_at IS NULL AND t\.done_at IS NULL AND t\.files = '\[\]'::jsonb AND NOT EXISTS \(SELECT 1 FROM mail_threads/);
+  assert.match(del, /t\.project_id = \$2 AND /);
+  assert.match(del, untouched);
   assert.strictEqual(JSON.stringify(dargs), JSON.stringify([[100 + MYRA_OLD.findIndex(([t]) => t === MERGED) + 1], 5]));
   // The new steps, with their days, the assignee and the full brief.
   const ins = r.sql.filter(([s]) => /INSERT INTO staff_tasks/.test(s));
@@ -328,21 +345,36 @@ test('a guide the owner rewrote is kept; the steps still get the pass', async ()
   assert.ok(r.sql.some(([s]) => /DELETE FROM staff_tasks/.test(s)), 'the old steps still told it apart');
 });
 
-test('no room: nothing changed and it is reported; a failure rolls back and is thrown', async () => {
+test('no room: its steps are kept and it is reported once (claimed); a failure rolls back and is thrown', async () => {
   const full = rows([...MYRA_OLD, ...Array.from({ length: 2 }, (_, i) => [`June's step ${i}`, '2027-07-08'])]);
   const r = run({ projects: { 'mcal:graduation:2027:sales': { id: 5, assigned_to: 9, created_by: null, guide: OLD_GUIDE } }, steps: { 5: full } });
   assert.strictEqual(full.length, 31);
-  // 31 - 1 + 1 = 31 > 30.
-  assert.strictEqual(await r.f(), 0);
-  assert.ok(!r.sql.some(([s]) => /UPDATE staff|UPDATE task|DELETE|INSERT INTO staff_tasks/.test(s)));
+  // 31 - 1 + 1 = 31 > 30: the steps stay as they are; the old guide is still replaced.
+  assert.strictEqual(await r.f(), 1);
+  assert.ok(!r.sql.some(([s]) => /UPDATE staff|DELETE|INSERT INTO staff_tasks/.test(s)));
+  assert.ok(r.sql.some(([s]) => /UPDATE task_projects SET guide/.test(s)));
   assert.strictEqual(r.errors.length, 1);
-  assert.match(r.errors[0][1].message, /project 5 would have 31 steps after the funnel pass \(30 at most\)/);
-  assert.strictEqual(r.sql[r.sql.length - 1][0], 'ROLLBACK', 'the claim goes with it, so it tries again once there is room');
+  assert.match(r.errors[0][1].message, /project 5 would have 31 steps after the funnel pass \(30 at most\): its steps are left as they are/);
+  assert.strictEqual(r.sql[r.sql.length - 1][0], 'COMMIT', 'claimed, so the report comes once, not at every boot');
 
   const broken = run({ failAt: 'DELETE FROM staff_tasks' });
   await assert.rejects(broken.f(), /db down/);
   assert.strictEqual(broken.sql[broken.sql.length - 1][0], 'ROLLBACK');
   assert.strictEqual(broken.client.releases, 2, 'the first lane committed; the second rolled back and was released');
+});
+
+test("Ely's old project is still found when June moved the pictures and rewrote the guide: by its old words", async () => {
+  const old = rows(ELY_OLD, { [PICTURES]: { starts_on: '2027-04-08' } }).map((x) => ({ ...x, how_to: 'the words it was made with' }));
+  const plan = P.reviseSteps(old, ELY, REV.design, { today: '2026-12-02' });
+  assert.ok(plan.stale);
+  assert.deepStrictEqual(plan.add.map((a) => a.title), [LAUNCH_KIT]);
+  const r = run({ projects: { 'mcal:graduation:2027': { id: 4, assigned_to: 7, created_by: null, guide: 'June wrote her own.' } }, steps: { 4: old } });
+  assert.strictEqual(await r.f(), 1);
+  assert.ok(r.sql.some(([s, a]) => /INSERT INTO staff_tasks/.test(s) && a[0] === LAUNCH_KIT));
+  assert.ok(!r.sql.some(([s]) => /UPDATE task_projects SET guide/.test(s)), 'her guide is kept');
+  // The new steps' own words are not "old": a fresh project is never stale.
+  const fresh = rows(ELY.steps.map((x) => [x.title, x.on])).map((x) => ({ ...x, how_to: find(ELY, x.title).how_to }));
+  assert.strictEqual(P.reviseSteps(fresh, ELY, REV.design, { today: '2026-12-02' }).stale, false);
 });
 
 test('it runs at boot after the Challenge sync, and a failure is reported, not fatal', () => {

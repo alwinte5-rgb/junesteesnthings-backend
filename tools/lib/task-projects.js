@@ -351,7 +351,7 @@ function placeSteps(existing, added) {
 
 /** A written project's new version, worked out for a project made from an
  *  earlier one (Grad Era 2027's funnel pass). `have`: the project's steps,
- *  [{ id, title, starts_on ('YYYY-MM-DD' or null), touched }], touched meaning
+ *  [{ id, title, how_to, starts_on ('YYYY-MM-DD' or null), touched }], touched meaning
  *  started, done, or with files or a conversation on it. `rev`: { added,
  *  removed, moved } (grad-2027-projects.js). Steps are matched by title only,
  *  so a step the owner renamed, and one she added herself, are never changed.
@@ -361,10 +361,11 @@ function placeSteps(existing, added) {
  *  past day moving to `today`. Returns { update: [{ id, description, how_to,
  *  brief, starts_on?, due_on? }], remove: [ids], kept: [touched ids the new
  *  version leaves out], add: [dated steps], stale }. `stale`: the project
- *  still shows the earlier version (a removed step, or a moved step on its
- *  old day); with the guide it was made with, that is how the caller tells a
- *  project made before the change from one made after it, whose steps the
- *  owner may already have renamed. */
+ *  still shows the earlier version: a step of the preset with other words
+ *  (the owner cannot edit a step's words, only its title and days), a
+ *  removed step, or a moved step on its old day. That is how the caller
+ *  tells a project made before the change from one made after it, whose
+ *  steps the owner may already have renamed or moved. */
 function reviseSteps(have, preset, rev, { today }) {
   if (!validDate(today)) throw new Error('reviseSteps needs today as YYYY-MM-DD');
   const byTitle = new Map(preset.steps.map((s) => [s.title, s]));
@@ -373,7 +374,9 @@ function reviseSteps(have, preset, rev, { today }) {
   const out = { update: [], remove: [], kept: [], add: [], stale: false };
   for (const r of have) {
     const mvFrom = Object.hasOwn(moved, r.title) ? moved[r.title].from : null;
-    if (removed.has(r.title) || (mvFrom && r.starts_on === mvFrom)) out.stale = true;
+    const was = byTitle.get(r.title);
+    if (removed.has(r.title) || (mvFrom && r.starts_on === mvFrom)
+        || (was && typeof r.how_to === 'string' && r.how_to !== was.how_to)) out.stale = true;
     if (removed.has(r.title)) {
       (r.touched ? out.kept : out.remove).push(r.id);
       continue;
