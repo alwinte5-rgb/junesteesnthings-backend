@@ -68,8 +68,10 @@ async function filesStillUsed(db, srcs, erasing, fileSource) {
  * @param {function} [o.destroy]  ({ publicId, resourceType }) → Promise; no files
  *                              are removed when it is missing
  * @param {function} [o.onFileError]  (err, url) → void or a promise; url is always
- *                              a file's own address (for a failed in-use check,
- *                              the first; the error says how many it held back)
+ *                              a file's own address. For a failed in-use check it
+ *                              is the first file's, and err is a new Error saying
+ *                              so and how many it held back (the original as its
+ *                              cause); a failed delete passes its error as thrown.
  * @returns {Promise<{ threads, messages, files, fileErrors, waiting, gaveUp, scrubbed, scrubError }>}
  *   scrubError: why the clean-up of the log's addresses failed, if it did;
  *   it never costs the rest of the result (code review, 2026-11-30).
@@ -129,14 +131,20 @@ async function purgeDeleted({ db, days, fileSource, destroy, onFileError }) {
   return out;
 }
 
+/** What was thrown, as words: its message when it had a string one (or was
+ *  a non-empty string), else `fallback`. */
+function messageOf(orig, fallback) {
+  return orig && typeof orig.message === 'string' && orig.message ? orig.message
+    : typeof orig === 'string' && orig ? orig : fallback;
+}
+
 /** Whatever was thrown, as an Error the alerts and the log can read: its
  *  message when it had a string one (or was a string), else `fallback`; its
  *  own fields (a database error's code, detail, severity) and stack, so the
  *  digest shows what an unwrapped one would; the original as `cause`, set as
  *  `new Error(m, { cause })` sets it (code review, 2026-12-01). */
 function asError(orig, fallback) {
-  const message = orig && typeof orig.message === 'string' && orig.message ? orig.message
-    : typeof orig === 'string' && orig ? orig : fallback;
+  const message = messageOf(orig, fallback);
   const wrapped = new Error(message);
   if (orig && typeof orig === 'object') {
     try { Object.assign(wrapped, orig); } catch { /* the cause still has them */ }
@@ -205,8 +213,13 @@ async function purgeBatch({ db, n, due, fileSource, destroy, onFileError }) {
       out.fileErrors += items.length;
       /* One fault (the check), one alert, naming how many files it held back. */
       if (items.length) {
-        const why = asError(e, 'the in-use check failed');
-        if (items.length > 1) why.message = `${why.message} (in-use check; ${items.length} files held back)`;
+        /* One fault (the check), one alert, always marked as the check's so
+           it never reads as that file's own delete failing, with how many
+           files it held back; a new Error whose stack is where the check
+           ran, the original as its cause (code review, 2026-12-01). */
+        const k = items.length;
+        const why = new Error(`${messageOf(e, 'the in-use check failed')} (in-use check; ${k} file${k === 1 ? '' : 's'} held back${k > 1 ? ', the first shown' : ''})`, { cause: e });
+        if (e && typeof e === 'object' && e.code !== undefined) why.code = e.code;
         tellFileError(onFileError, why, items[0].url);
       }
     }

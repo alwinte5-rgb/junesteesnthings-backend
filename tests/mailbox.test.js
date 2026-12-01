@@ -240,12 +240,14 @@ test('a batch that fails with an error that cannot carry the result still hands 
   /* A file-error callback that throws, or rejects, never fails a batch;
      the file stays counted and its conversation waits (code review,
      2026-12-01). A failed in-use check is one alert naming how many files. */
-  const fileDb = (inUse) => {
+  const fileDb = (...a) => {
+    const failCheck = a.length > 0;
+    const [inUse, files = 2] = a;
     let picks = 0;
     return { query: async (sql) => {
-      if (/SELECT id, deleted_at/.test(sql)) return { rows: picks++ ? [] : [{ id: 7, give_up: false }, { id: 8, give_up: false }] };
-      if (/SELECT thread_id, file_url/.test(sql)) return { rows: [{ thread_id: 7, file_url: 'https://x/a.png' }, { thread_id: 8, file_url: 'https://x/b.png' }] };
-      if (/SELECT file_url FROM mail_messages/.test(sql)) { if (inUse) throw inUse; return { rows: [] }; }
+      if (/SELECT id, deleted_at/.test(sql)) return { rows: picks++ ? [] : [{ id: 7, give_up: false }, { id: 8, give_up: false }].slice(0, files) };
+      if (/SELECT thread_id, file_url/.test(sql)) return { rows: [{ thread_id: 7, file_url: 'https://x/a.png' }, { thread_id: 8, file_url: 'https://x/b.png' }].slice(0, files) };
+      if (/SELECT file_url FROM mail_messages/.test(sql)) { if (failCheck) throw inUse; return { rows: [] }; }
       return { rowCount: 0, rows: [] };
     } };
   };
@@ -258,10 +260,26 @@ test('a batch that fails with an error that cannot carry the result still hands 
       assert.strictEqual(r.fileErrors, 2);
       assert.strictEqual(r.waiting, 2);
     }
-    const told = [];
-    const r = await MAILPURGE.purgeDeleted({ db: fileDb(new Error('lookup failed')), days: 45, fileSource, destroy: async () => {}, onFileError: (e, url) => told.push([e.message, url]) });
+    const lookup = new Error('lookup failed');
+    for (const [thrown, files, message] of [
+      [lookup, 2, 'lookup failed (in-use check; 2 files held back, the first shown)'],
+      [lookup, 1, 'lookup failed (in-use check; 1 file held back)'],
+      ['refused', 1, 'refused (in-use check; 1 file held back)'],
+      [undefined, 1, 'the in-use check failed (in-use check; 1 file held back)']]) {
+      const told = [];
+      const r = await MAILPURGE.purgeDeleted({ db: fileDb(thrown, files), days: 45, fileSource, destroy: async () => {}, onFileError: (e, url) => told.push([e, url]) });
+      assert.strictEqual(r.fileErrors, files);
+      assert.strictEqual(told.length, 1, 'one fault, one alert');
+      assert.strictEqual(told[0][1], 'https://x/a.png', 'a real address');
+      assert.strictEqual(told[0][0].message, message, 'always marked as the check\'s, even for one file');
+      assert.strictEqual(told[0][0].cause, thrown, 'the original is its cause');
+    }
+    /* A callback that rejects while the console itself throws: still no
+       failed batch and no stray rejection. */
+    console.error = () => { throw new Error('console broke'); };
+    const r = await MAILPURGE.purgeDeleted({ db: fileDb(), days: 45, fileSource, destroy: async () => { throw new Error('cloudinary down'); }, onFileError: async () => { throw new Error('reporter broke'); } });
     assert.strictEqual(r.fileErrors, 2);
-    assert.deepStrictEqual(told, [['lookup failed (in-use check; 2 files held back)', 'https://x/a.png']], 'a real address; the count is in the error');
+    await new Promise((done) => setImmediate(done));
   } finally { console.error = quietErr; }
   /* One that can carry it is passed on as it is. */
   const plain = new Error('db gone');
