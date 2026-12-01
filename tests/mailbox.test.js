@@ -180,12 +180,12 @@ test('the purge takes subjects out of the activity log and keeps the lines (owne
   /* A failed clean-up never costs the rest of the result, the gave-up alert
      included; the caller reports it (code review, 2026-11-30). */
   const run = purge.slice(purge.indexOf('async function purgeDeleted('), purge.indexOf('const RECENT_DAYS'));
-  assert.match(run, /\} catch \(e\) \{ failed = true; batchError = e; \}[\s\S]*try \{ out\.scrubbed \+= await scrubAddresses\(db\); \} catch \(e\) \{/,
+  assert.match(run, /\} catch \(e\) \{ failed = true; batchError = e; \}[\s\S]*try \{ out\.scrubbed \+= await scrubAddresses\(db\); \} catch \(e\) \{[\s\S]{0,200}out\.scrubError = /,
     'the clean-up runs even when a batch failed (code review, 2026-11-30)');
   assert.ok(run.indexOf('scrubAddresses(db)') < run.indexOf('throw batchError'), 'and before the failure is passed on');
   const caller = src.slice(src.indexOf('async function purgeDeletedMail('), src.indexOf('/* ── end Mailbox'));
-  assert.match(caller, /if \(r\.scrubError\) reportError\('mailbox-purge:activity-log', r\.scrubError\)/);
-  assert.match(caller, /if \(r\.gaveUp\) \{\s+reportError\('mailbox-purge:gave-up'/);
+  assert.match(caller, /send\('mailbox-purge:activity-log'/);
+  assert.match(caller, /send\('mailbox-purge:gave-up'/);
   assert.match(caller, /activity line\(s\) cleaned/, 'not "lost a subject": an address clean-up counts too');
 });
 
@@ -213,6 +213,7 @@ test('a batch that fails with an error that cannot carry the result still hands 
     assert.strictEqual(err.message, message);
     assert.ok(err === thrown || (Object.prototype.hasOwnProperty.call(err, 'cause') && err.cause === thrown),
       'the real failure is kept, as the cause when wrapped, even when it had a cause of its own');
+    if (err !== thrown) assert.strictEqual(Object.getOwnPropertyDescriptor(err, 'cause').enumerable, false, 'set as new Error(m, { cause }) sets it');
     if (thrown === frozen) {
       assert.strictEqual(err.code, '57P01', 'with its code');
       assert.strictEqual(err.detail, frozen.detail, 'and its other fields');
@@ -224,14 +225,16 @@ test('a batch that fails with an error that cannot carry the result still hands 
   }
   /* A clean-up that throws something other than an Error still counts as
      failed, with an Error the alert and the log can read. */
-  for (const thrown of [undefined, null, '', 'denied']) {
+  const driverStyle = { message: 'permission denied for table staff_activity', code: '42501' };
+  for (const thrown of [undefined, null, '', 'denied', driverStyle]) {
     const db = { query: async (sql) => {
       if (/UPDATE staff_activity/.test(sql)) throw thrown;
       return { rowCount: 0, rows: [] };
     } };
     const r = await MAILPURGE.purgeDeleted({ db, days: 45 });
     assert.ok(r.scrubError instanceof Error, `${String(thrown)}: the clean-up's failure is recorded`);
-    assert.strictEqual(r.scrubError.message, thrown === 'denied' ? 'denied' : 'activity log clean-up failed');
+    assert.strictEqual(r.scrubError.message, thrown === 'denied' ? 'denied' : thrown === driverStyle ? driverStyle.message : 'activity log clean-up failed');
+    if (thrown === driverStyle) assert.strictEqual(r.scrubError.code, '42501', 'with its code');
   }
   /* One that can carry it is passed on as it is. */
   const plain = new Error('db gone');
@@ -262,7 +265,8 @@ test('a failed purge: a clean-up failure is always its own alert, and what it er
 test('a purge run that fails part way alerts on and logs what it erased, then fails the sweep step (code review, 2026-12-01)', async () => {
   const lift = (head) => { const i = src.indexOf(head); return src.slice(i, src.indexOf('\n}\n', i) + 2); };
   const sent = [], logged = [];
-  const reportError = (kind, e) => { sent.push([kind, e.message]); return Promise.resolve(); };
+  let reportImpl = (kind, e) => { sent.push([kind, e.message]); return Promise.resolve(); };
+  const reportError = (kind, e) => reportImpl(kind, e);
   const quiet = { log: (s) => logged.push(s), error() {}, warn() {} };
   const MAILPURGE = { GIVE_UP_DAYS: 7 };
   const make = new Function('MAILPURGE', 'MB', 'pool', 'CHATFILES', 'QPHOTOS', 'cloudinary', 'reportError', 'console',
@@ -284,6 +288,19 @@ test('a purge run that fails part way alerts on and logs what it erased, then fa
   MAILPURGE.purgeDeleted = async () => ({ threads: 2, messages: 5, files: 0, fileErrors: 0, waiting: 0, gaveUp: 0, scrubbed: 1 });
   assert.strictEqual(await run(), '2 erased (5 messages, 0 files), 1 activity line(s) cleaned');
   assert.deepStrictEqual(sent, []);
+
+  /* An alert that throws on the spot: the log line still comes first, the
+     other alert is still tried, the batch's failure is still the one passed
+     on, and a run that worked still worked (code review, 2026-12-01). */
+  const tried = [];
+  reportImpl = (kind) => { tried.push(kind); throw new Error('sentry down'); };
+  logged.length = 0;
+  MAILPURGE.purgeDeleted = async () => { throw failure; };
+  await assert.rejects(run(), (e) => e === failure);
+  assert.strictEqual(logged.length, 1, 'what was erased is logged');
+  assert.deepStrictEqual(tried.sort(), ['mailbox-purge:activity-log', 'mailbox-purge:gave-up'], 'each alert on its own');
+  MAILPURGE.purgeDeleted = async () => ({ threads: 1, messages: 1, files: 0, fileErrors: 0, waiting: 0, gaveUp: 1, scrubbed: 0 });
+  assert.strictEqual(await run(), '1 erased (1 messages, 0 files)', 'not turned into a failed run');
 });
 
 test('order mentions: a trigram index, built after listening without blocking writes; a database without pg_trgm still runs', () => {

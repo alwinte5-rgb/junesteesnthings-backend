@@ -43853,16 +43853,17 @@ async function purgeDeletedMail() {
     /* A batch failed: what was erased before it still gets its alerts and
        its log line (code review, 2026-12-01), then the sweep reports the
        failure itself (code review, 2026-11-30). */
-    /* Caught, so the batch's own failure is always the one passed on. */
-    try {
-      if (e && e.partial) {
-        mailPurgeAlerts(e.partial);
-        /* A clean-up failure stays in this line too: with the database down,
-           the console is the one record the alert cannot take away. */
+    if (e && e.partial) {
+      /* The log line first and on its own, so an alert that fails never
+         takes it away; a clean-up failure stays in it too: with the
+         database down, the console is the one record left. Caught, so the
+         batch's own failure is always the one passed on. */
+      try {
         const did = mailPurgeSummary(e.partial);
         if (did) console.log(`mailbox purge before it failed: ${did}`);
-      }
-    } catch (x) { console.error('mailbox purge: reporting a failed run:', x && x.message); }
+      } catch (x) { console.error('mailbox purge: logging a failed run:', x && x.message); }
+      mailPurgeAlerts(e.partial);
+    }
     throw e;
   }
   mailPurgeAlerts(r);
@@ -43881,11 +43882,18 @@ function mailPurgeSummary(r) {
  *  failed, and conversations erased with files that never went. A clean-up
  *  failure is always its own alert, even when a batch failed too: matching
  *  the two by their wording could hide one that failed for its own reason
- *  (code review, 2026-12-01). */
+ *  (code review, 2026-12-01). Never throws: an alert that fails must not
+ *  turn a purge that worked into a failed one, or replace a batch's own
+ *  failure (code review, 2026-12-01). */
 function mailPurgeAlerts(r) {
-  if (r.scrubError) reportError('mailbox-purge:activity-log', r.scrubError).catch(() => {});
-  if (r.gaveUp) {
-    reportError('mailbox-purge:gave-up', new Error(`${r.gaveUp} deleted conversation(s) erased after ${MAILPURGE.GIVE_UP_DAYS} days of failed file removals; their files may still be on Cloudinary`)).catch(() => {});
+  const send = (kind, make) => {
+    try { reportError(kind, make()).catch(() => {}); } catch (x) { console.error(`${kind}: alert not sent:`, x && x.message); }
+  };
+  let scrubError, gaveUp;
+  try { ({ scrubError, gaveUp } = r); } catch (x) { console.error('mailbox purge: alerting:', x && x.message); return; }
+  if (scrubError) send('mailbox-purge:activity-log', () => scrubError);
+  if (gaveUp) {
+    send('mailbox-purge:gave-up', () => new Error(`${gaveUp} deleted conversation(s) erased after ${MAILPURGE.GIVE_UP_DAYS} days of failed file removals; their files may still be on Cloudinary`));
   }
 }
 

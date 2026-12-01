@@ -106,8 +106,7 @@ async function purgeDeleted({ db, days, fileSource, destroy, onFileError }) {
   try { out.scrubbed += await scrubAddresses(db); } catch (e) {
     /* Always an Error, so a thrown null or string still alerts and logs
        (code review, 2026-12-01). */
-    out.scrubError = e instanceof Error ? e
-      : new Error(typeof e === 'string' && e ? e : 'activity log clean-up failed', { cause: e });
+    out.scrubError = e instanceof Error ? e : asError(e, 'activity log clean-up failed');
   }
   if (failed) {
     /* The batches before the failed one are erased for good: the caller
@@ -120,23 +119,29 @@ async function purgeDeleted({ db, days, fileSource, destroy, onFileError }) {
       try { batchError.partial = out; carried = batchError.partial === out; } catch { /* wrapped below */ }
       if (carried) throw batchError;
     }
-    const orig = batchError;
-    const message = orig && typeof orig.message === 'string' ? orig.message
-      : typeof orig === 'string' ? orig : 'mailbox purge: a batch failed';
-    const wrapped = new Error(message, { cause: orig });
-    if (orig && typeof orig === 'object') {
-      /* Its own fields (a database error's code, detail, severity) and its
-         stack, so the digest shows what an unwrapped one would; the message
-         stays the string worked out above. */
-      try { Object.assign(wrapped, orig); } catch { /* the cause still has them */ }
-      wrapped.message = message;
-      wrapped.cause = orig;
-      if (typeof orig.stack === 'string') wrapped.stack = orig.stack;
-    }
+    const wrapped = asError(batchError, 'mailbox purge: a batch failed');
     wrapped.partial = out;
     throw wrapped;
   }
   return out;
+}
+
+/** Whatever was thrown, as an Error the alerts and the log can read: its
+ *  message when it had a string one (or was a string), else `fallback`; its
+ *  own fields (a database error's code, detail, severity) and stack, so the
+ *  digest shows what an unwrapped one would; the original as `cause`, set as
+ *  `new Error(m, { cause })` sets it (code review, 2026-12-01). */
+function asError(orig, fallback) {
+  const message = orig && typeof orig.message === 'string' ? orig.message
+    : typeof orig === 'string' && orig ? orig : fallback;
+  const wrapped = new Error(message);
+  if (orig && typeof orig === 'object') {
+    try { Object.assign(wrapped, orig); } catch { /* the cause still has them */ }
+    if (typeof orig.stack === 'string') wrapped.stack = orig.stack;
+  }
+  wrapped.message = message;
+  Object.defineProperty(wrapped, 'cause', { value: orig, writable: true, configurable: true, enumerable: false });
+  return wrapped;
 }
 
 /* Lines a deploy's older copy may still write the old way: the last week's,
