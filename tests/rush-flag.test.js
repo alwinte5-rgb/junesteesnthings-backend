@@ -34,10 +34,12 @@ function extractFn(name) {
   throw new Error(`unbalanced braces reading ${name}`);
 }
 
-test('a quote job with a rush is flagged until it has left the shop', () => {
-  const q = { rush_pct: '35.00', needed_by: new Date(2026, 11, 4) };
+test('a paid quote job with a rush is flagged until it has left the shop', () => {
+  const q = { rush_pct: '35.00', needed_by: new Date(2026, 11, 4), paid_amount: '50.00' };
   assert.deepStrictEqual(R.rushOfQuote(q), { pct: 35, fee: 0, by: '2026-12-04' });
-  assert.strictEqual(R.rushOfQuote({ rush_pct: 0 }), null, 'no rush');
+  assert.strictEqual(R.rushOfQuote({ ...q, paid_amount: 0 }), null, 'accepted, deposit not paid yet: not work to hurry');
+  assert.strictEqual(R.rushOfQuote({ ...q, paid_amount: null }), null);
+  assert.strictEqual(R.rushOfQuote({ rush_pct: 0, paid_amount: 50 }), null, 'no rush');
   assert.strictEqual(R.rushOfQuote({ rush_pct: null }), null, 'a quote from before rush existed');
   assert.strictEqual(R.rushOfQuote({ ...q, cancelled_at: new Date() }), null);
   assert.strictEqual(R.rushOfQuote({ ...q, shipped_at: new Date() }), null);
@@ -55,6 +57,7 @@ test('a studio order with a rush fee is flagged; shipped, refunded or older feed
     assert.strictEqual(R.rushOfStudio({ ...o, status }), null, status);
   }
   assert.strictEqual(R.rushOfStudio({ ...o, refunded: 120 }), null, 'fully refunded');
+  assert.strictEqual(R.rushOfStudio({ ...o, paid: 0, status: 'pending' }), null, 'an unpaid checkout is not a paid rush');
   assert.ok(R.rushOfStudio({ ...o, refunded: 20 }), 'a partial refund is still work');
   assert.strictEqual(R.rushOfStudio({ ...o, rush_fee: 'NaN', rush_pct: 'x' }), null, 'junk reads as no rush');
 });
@@ -90,7 +93,7 @@ test('the board, the studio list, the job page and the dashboard all use the one
   assert.match(list, /RUSHFLAG\.rushOfStudio\(o\)/);
   assert.match(list, /row-rush/);
   /* The quote card on the Production board. */
-  assert.match(src, /const rush = RUSHFLAG\.rushOfQuote\(q\);\s*return `<article class="kcard\$\{rush \? ' kcard-rush'/);
+  assert.match(src, /const rush = RUSHFLAG\.rushOfQuote\(q\);\s*return `<article class="kcard\$\{risk \? ' kcard-risk' : ''\}\$\{rush \? ' kcard-rush' : ''\}">/, 'a late rush keeps its late outline');
   /* The job page banner. */
   assert.match(src, /RUSHFLAG\.rushOfQuote\(q\) \? `<div class="card row-rush"/);
   /* The dashboard: rush rows lead "Needs you now", in red. */
@@ -104,8 +107,12 @@ test('the board, the studio list, the job page and the dashboard all use the one
 
 test('a studio card turns red with its rush, and links to the customer', () => {
   globalThis.__rushFlagLib = R;
+  globalThis.__rushFlagSTAFF = require('../tools/lib/staff');
   const lib = vm.runInThisContext(`(function () {
     const RUSHFLAG = globalThis.__rushFlagLib;
+    const STAFF = globalThis.__rushFlagSTAFF;
+    const OWNER_ACTOR = { kind: 'owner', id: null, perms: null };
+    const currentActor = () => null;
     const STUDIO_BASE = 'https://design.example';
     const round2 = (n) => Math.round(Number(n) * 100) / 100;
     const money = (n) => '$' + Number(n || 0).toFixed(2);
@@ -161,7 +168,11 @@ test('the profile page shows studio orders, and a studio-only customer gets one'
   const route = src.slice(at, src.indexOf("\napp.", at + 10));
   assert.match(route, /fetchStudioOrdersFor\(email\)/);
   /* Studio orders need orders.view, the permission behind /admin/orders. */
-  assert.match(route, /const seeStudio = STAFF\.mayUseRoute\(currentActor\(\) \|\| OWNER_ACTOR, 'GET', '\/admin\/orders'\);\s*let studio;\s*if \(!seeStudio\) \{\s*studio = \{ orders: \[\], error: null \};/);
+  assert.match(route, /const seeStudio = STAFF\.mayUseRoute\(currentActor\(\) \|\| OWNER_ACTOR, 'GET', '\/admin\/orders'\);\s*let studio = \{ orders: \[\], error: null \};/);
+  assert.match(route, /if \(seeStudio\) \{/, 'the studio is asked only for someone allowed to see studio orders');
+  /* A phone search merges the email lookup with the phone on recent orders. */
+  assert.match(route, /\.\.\.byEmail\.orders, \.\.\.\(feed \? \(feed\.orders \|\| \[\]\)\.filter\(\(o\) => tel\(o\) === digits\)/);
+  assert.match(route, /Found by phone among recent orders: search their email to see every order\./);
   assert.match(route, /if \(!found && !sOrders\.length\)/, 'no page only when there are neither quotes nor studio orders');
   assert.match(route, /<b style="color:#0B1F4B">Studio orders<\/b>/);
   assert.match(route, /Their studio orders could not be loaded right now/);

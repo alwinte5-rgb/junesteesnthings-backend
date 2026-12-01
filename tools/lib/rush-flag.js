@@ -8,12 +8,16 @@
    but its orders feed never sent them, so nothing here could tell a rush
    order from any other.
 
-   One definition for both halves of the shop:
-   - a quote job is a rush when its agreed rush_pct is above 0;
+   One definition for both halves of the shop, and only for orders with money
+   in ("paid for rush"; an unpaid checkout or a quote still waiting on its
+   deposit is not work to hurry yet):
+   - a quote job is a rush when its agreed rush_pct is above 0 and something
+     has been paid on it;
    - a studio order is a rush when the feed's rush_fee or rush_pct is above 0
-     (the designer's jt-holiday-rush.php fee, already inside the total).
+     (the designer's jt-holiday-rush.php fee, already inside the total) and it
+     is paid.
    An order stops being flagged once nothing is left to hurry: cancelled,
-   shipped, delivered or picked up, or (studio) fully refunded.
+   shipped, delivered or picked up, or fully refunded.
 
    Dates are composed from their parts, never from a locale format, so the
    label reads the same on every server. */
@@ -58,6 +62,7 @@ function pctOf(v) {
 /** A quote job's rush, or null when it has none or nothing is left to hurry. */
 function rushOfQuote(q) {
   if (!q || q.cancelled_at || q.shipped_at || q.delivered_at) return null;
+  if (!(Number(q.paid_amount) > 0)) return null;
   const pct = pctOf(q.rush_pct);
   if (!pct) return null;
   return { pct, fee: 0, by: rushYmd(q.needed_by) };
@@ -69,6 +74,7 @@ function rushOfStudio(o) {
   const st = String(o.status || '').toLowerCase();
   if (st === 'cancel' || st === 'shipped' || st === 'complete') return null;
   const paid = Number(o.paid || 0);
+  if (!(paid > 0)) return null;
   const refunded = Number(o.refunded || 0);
   if (refunded > 0 && refunded >= paid - 0.005) return null;
   const fee = Number(o.rush_fee);

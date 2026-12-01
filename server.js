@@ -24333,16 +24333,25 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
        permission behind /admin/orders): a helper who may see customers but
        not studio orders gets the quotes alone, as before. */
     const seeStudio = STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'GET', '/admin/orders');
-    let studio;
-    if (!seeStudio) {
-      studio = { orders: [], error: null };
-    } else if (email) {
-      studio = await fetchStudioOrdersFor(email);
-    } else {
-      const digits = q.replace(/\D/g, '').slice(-10);
-      const feed = await fetchStudioOrders().catch((e) => ({ orders: [], error: e.message }));
+    let studio = { orders: [], error: null };
+    /* A phone search also matches the phone on the studio's recent orders
+       (the main feed: newest 100 plus unshipped paid), so an order placed
+       under another email still shows; older ones are found by email only,
+       and the page says so when no email was known. */
+    let recentOnly = false;
+    if (seeStudio) {
+      const digits = q.includes('@') ? '' : q.replace(/\D/g, '').slice(-10);
+      const [byEmail, feed] = await Promise.all([
+        email ? fetchStudioOrdersFor(email) : Promise.resolve({ orders: [], error: null }),
+        digits.length === 10 ? fetchStudioOrders().catch((e) => ({ orders: [], error: e.message })) : Promise.resolve(null),
+      ]);
       const tel = (o) => String(o.phone || (o.ship_to && o.ship_to.phone) || '').replace(/\D/g, '').slice(-10);
-      studio = { orders: digits.length === 10 ? (feed.orders || []).filter((o) => tel(o) === digits) : [], error: feed.error || null };
+      const seen = new Set();
+      const orders = [...byEmail.orders, ...(feed ? (feed.orders || []).filter((o) => tel(o) === digits) : [])]
+        .filter((o) => !seen.has(Number(o.id)) && seen.add(Number(o.id)))
+        .sort((a, b) => Number(b.id) - Number(a.id));
+      studio = { orders, error: byEmail.error || (feed && feed.error) || null };
+      recentOnly = !email && !!feed;
     }
     const sOrders = studio.orders;
     const studioWarn = studio.error && studio.error !== 'JT_INTERNAL_KEY not set';
@@ -24530,7 +24539,8 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
       ${sOrders.length ? `
       <div class="card" id="studio-orders">
         <b style="color:#0B1F4B">Studio orders</b>
-        <div class="muted" style="font-size:12px;margin-bottom:6px">Placed online at design.jtees.net. Each opens in the studio.</div>
+        <div class="muted" style="font-size:12px;margin-bottom:6px">Placed online at design.jtees.net. Each opens in the studio.${
+          recentOnly ? ' Found by phone among recent orders: search their email to see every order.' : ''}</div>
         <table class="items" style="margin-top:8px">
           <thead><tr><th>Order</th><th class="num">Date</th><th class="num">Total</th><th class="num">Status</th></tr></thead>
           <tbody>${studioRows}</tbody>
@@ -24881,7 +24891,10 @@ async function fetchStudioOrders() {
  *  profile never shows "no studio orders" for orders it could not read. */
 async function fetchStudioOrdersFor(email) {
   const want = String(email || '').trim().toLowerCase();
-  if (!want || want.length > 254 || !want.includes('@')) return { orders: [], error: null };
+  /* The studio's own check (orders_feed.php): one @, no spaces or control
+     characters, 254 at most. Anything else is not looked up, so it never
+     reads as the studio being down. */
+  if (!want || want.length > 254 || !/^[^@\s\x00-\x1f\x7f]+@[^@\s\x00-\x1f\x7f]+$/.test(want)) return { orders: [], error: null };
   if (!process.env.JT_INTERNAL_KEY) return { orders: [], error: 'JT_INTERNAL_KEY not set' };
   try {
     const r = await studioFetch(`${STUDIO_BASE}/orders_feed.php?email=${encodeURIComponent(want)}`);
@@ -25017,7 +25030,7 @@ function studioCard(o, disputes) {
       ${studioExemptChip(o)}
     </div>
     ${next}
-    <div class="kmove">${o.email ? `<a class="kbtn kbtn-link" href="/admin/customer?q=${encodeURIComponent(String(o.email))}"
+    <div class="kmove">${o.email && STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'GET', '/admin/customer') ? `<a class="kbtn kbtn-link" href="/admin/customer?q=${encodeURIComponent(String(o.email))}"
          title="Their customer profile: every quote and studio order">Customer</a>` : '<span></span>'}
       <a class="kbtn kbtn-link" href="${STUDIO_BASE}/admin.php?lumise-page=order&order_id=${encodeURIComponent(id)}"
          target="_blank" rel="noopener" title="Design previews, print files and the packing slip">Open in studio</a></div>
@@ -25051,6 +25064,7 @@ function studioOrdersSection(feed, { heading = true, disputes = null, unpaidOnly
      for someone the route lets in (ROUTES: leads.dismiss), so nobody is shown
      a button that answers "not allowed". */
   const canRemove = STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'POST', '/admin/studio/hide');
+  const canProfile = STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'GET', '/admin/customer');
   const removeBtn = (kind, id) => !canRemove ? '' : `<form method="POST" action="/admin/studio/hide" style="display:inline;margin-left:8px"
       onsubmit="var b=this.querySelector('button');if(b.disabled)return false;b.disabled=true;return true;">
       <input type="hidden" name="kind" value="${kind}"><input type="hidden" name="id" value="${Number(id)}">
@@ -25072,8 +25086,8 @@ function studioOrdersSection(feed, { heading = true, disputes = null, unpaidOnly
         <span class="chip" style="background:#eef1f8;color:#46505f">Studio</span>
         ${RUSHFLAG.rushChip(rush)}
         <b>Order #${escEmail(String(o.id))}</b>
-        <span class="muted">${escEmail(o.name || 'no name')}${o.email ? ` &middot; <a href="/admin/customer?q=${
-          encodeURIComponent(String(o.email))}" title="Their customer profile">${escEmail(o.email)}</a>` : ''}${
+        <span class="muted">${escEmail(o.name || 'no name')}${!o.email ? '' : canProfile ? ` &middot; <a href="/admin/customer?q=${
+          encodeURIComponent(String(o.email))}" title="Their customer profile">${escEmail(o.email)}</a>` : ' &middot; ' + escEmail(o.email)}${
           unpaidOnly && (o.phone || (o.ship_to && o.ship_to.phone)) ? ' &middot; ' + escEmail(o.phone || o.ship_to.phone) : ''}</span>
         <span style="margin-left:auto;white-space:nowrap">${money(o.total)}${
           owed > 0 ? ` <span style="color:#b91c1c">&middot; ${money(owed)} due</span>` : ''}${
@@ -26088,7 +26102,7 @@ async function renderBoard(VIEW, req, res) {
               const act = JOB_STAGES[c.i].cols.every(col => q[col])
                 ? JOB_STAGES[c.i + 1] : JOB_STAGES[c.i];
               const rush = RUSHFLAG.rushOfQuote(q);
-              return `<article class="kcard${rush ? ' kcard-rush' : risk ? ' kcard-risk' : ''}">
+              return `<article class="kcard${risk ? ' kcard-risk' : ''}${rush ? ' kcard-rush' : ''}">
                 <div class="kcard-top">
                   <a href="/admin/production/${q.code}" class="kcard-name">${escEmail(q.name || q.code)}</a>
                   ${due ? `<span class="kcard-due">${due}</span>` : ''}
