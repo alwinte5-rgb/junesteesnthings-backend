@@ -74,14 +74,17 @@ async function filesStillUsed(db, srcs, erasing, fileSource) {
  *   A batch that fails rejects, with what the run did before it (the log's
  *   clean-up included) as the error's `partial`. What was thrown is passed
  *   on as it is when it can carry that; anything else (a frozen error, a
- *   string) arrives as a new Error with the original as `cause`, and its
- *   `code` and stack when it had them.
+ *   string, null) arrives as a new Error with the original as `cause`, and
+ *   its own fields (`code`, `detail`...) and stack when it had them.
  */
 async function purgeDeleted({ db, days, fileSource, destroy, onFileError }) {
   const n = Number(days);
   if (!Number.isInteger(n) || n < 1) throw new Error('purgeDeleted: days must be a whole number of at least 1');
   const out = { threads: 0, messages: 0, files: 0, fileErrors: 0, waiting: 0, gaveUp: 0, scrubbed: 0 };
   const tried = [];
+  /* A flag, not the error's truthiness: a batch that throws null or
+     undefined has still failed (code review, 2026-12-01). */
+  let failed = false;
   let batchError = null;
   try {
     for (let round = 0; round < ROUNDS; round++) {
@@ -95,26 +98,33 @@ async function purgeDeleted({ db, days, fileSource, destroy, onFileError }) {
       for (const k of Object.keys(out)) out[k] += r[k];
       tried.push(...due.map((x) => x.id));
     }
-  } catch (e) { batchError = e; }
+  } catch (e) { failed = true; batchError = e; }
   /* Runs even when a batch failed, so one that fails every run never holds
      the log's clean-up back; and caught, so a failure here never hides what
      was erased, or the gave-up alert the caller sends from it (code review,
      2026-11-30). */
   try { out.scrubbed += await scrubAddresses(db); } catch (e) { out.scrubError = e; }
-  if (batchError) {
+  if (failed) {
     /* The batches before the failed one are erased for good: the caller
        still alerts on them from here. */
-    /* One that cannot carry it (not an object, or frozen) is wrapped, so
-       the alerts are never lost to a TypeError (code review, 2026-12-01). */
-    if (batchError && typeof batchError === 'object' && Object.isExtensible(batchError)) {
-      batchError.partial = out;
-      throw batchError;
+    /* One that cannot carry it (not an object, frozen, a read-only
+       `partial`) is wrapped, so the alerts are never lost to a TypeError
+       (code review, 2026-12-01). */
+    if (batchError && typeof batchError === 'object') {
+      let carried = false;
+      try { batchError.partial = out; carried = batchError.partial === out; } catch { /* wrapped below */ }
+      if (carried) throw batchError;
     }
     const orig = batchError;
-    const wrapped = new Error(orig && typeof orig.message === 'string' ? orig.message
-      : typeof orig === 'string' ? orig : 'mailbox purge: a batch failed', { cause: orig });
+    const message = orig && typeof orig.message === 'string' ? orig.message
+      : typeof orig === 'string' ? orig : 'mailbox purge: a batch failed';
+    const wrapped = new Error(message, { cause: orig });
     if (orig && typeof orig === 'object') {
-      if (orig.code !== undefined) wrapped.code = orig.code;
+      /* Its own fields (a database error's code, detail, severity) and its
+         stack, so the digest shows what an unwrapped one would; the message
+         stays the string worked out above. */
+      try { Object.assign(wrapped, orig); } catch { /* the cause still has them */ }
+      wrapped.message = message;
       if (typeof orig.stack === 'string') wrapped.stack = orig.stack;
     }
     wrapped.partial = out;

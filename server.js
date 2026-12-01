@@ -43855,9 +43855,9 @@ async function purgeDeletedMail() {
        failure itself (code review, 2026-11-30). */
     if (e && e.partial) {
       mailPurgeAlerts(e.partial);
-      /* What was erased only: a clean-up failure has its own alert, and the
-         sweep logs the batch's. */
-      const did = mailPurgeSummary({ ...e.partial, scrubError: null });
+      /* A clean-up failure stays in this line too: with the database down,
+         the console is the one record the alert cannot take away. */
+      const did = mailPurgeSummary(e.partial);
       if (did) console.log(`mailbox purge before it failed: ${did}`);
     }
     throw e;
