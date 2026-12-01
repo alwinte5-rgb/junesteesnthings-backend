@@ -43057,7 +43057,10 @@ async function mailForOrder(code, actor) {
      pool connection while a build waits or runs (code review, 2026-11-30);
      closed afterwards, which lets go of the lock and the limits with it. */
 async function ensureMailMentionIndex() {
-  const client = new Client(PG_CONFIG);
+  /* A connect that stalls would otherwise wait for ever, with nothing logged
+     or reported (code review, 2026-12-01); the pool's settings are left as
+     they are. */
+  const client = new Client({ ...PG_CONFIG, connectionTimeoutMillis: 30000 });
   /* An open Client with no listener takes the process down when the
      database drops the connection. */
   client.on('error', (e) => console.error('mailbox mention index connection:', e.message));
@@ -43846,23 +43849,36 @@ async function purgeDeletedMail() {
       onFileError: (e, url) => reportError('mailbox-purge:file', e, url).catch(() => {}),
     });
   } catch (e) {
-    /* A batch failed: what was erased before it still gets its alerts, then
-       the sweep reports the failure itself (code review, 2026-11-30). */
-    if (e && e.partial) mailPurgeAlerts(e.partial);
+    /* A batch failed: what was erased before it still gets its alerts and
+       its log line (code review, 2026-12-01), then the sweep reports the
+       failure itself (code review, 2026-11-30). */
+    if (e && e.partial) {
+      mailPurgeAlerts(e.partial, e);
+      const did = mailPurgeSummary(e.partial);
+      if (did) console.log(`mailbox purge before it failed: ${did}`);
+    }
     throw e;
   }
   mailPurgeAlerts(r);
-  const parts = [r.threads ? `${r.threads} erased (${r.messages} messages, ${r.files} files)` : '',
+  return mailPurgeSummary(r);
+}
+
+/** What a purge run did, as one line for the sweep's log. */
+function mailPurgeSummary(r) {
+  return [r.threads ? `${r.threads} erased (${r.messages} messages, ${r.files} files)` : '',
     r.waiting ? `${r.waiting} waiting on a file that did not go` : '', r.fileErrors ? `${r.fileErrors} files failed` : '',
     r.scrubbed ? `${r.scrubbed} activity line(s) cleaned` : '',
-    r.scrubError ? `activity log clean-up failed: ${r.scrubError.message}` : ''].filter(Boolean);
-  return parts.join(', ');
+    r.scrubError ? `activity log clean-up failed: ${r.scrubError.message}` : ''].filter(Boolean).join(', ');
 }
 
 /** The purge's alerts for the owner's error digest: a log clean-up that
- *  failed, and conversations erased with files that never went. */
-function mailPurgeAlerts(r) {
-  if (r.scrubError) reportError('mailbox-purge:activity-log', r.scrubError).catch(() => {});
+ *  failed, and conversations erased with files that never went. A clean-up
+ *  that failed the same way as the batch (the database down) is that one
+ *  fault, which the sweep reports already, not a second one (code review,
+ *  2026-12-01). */
+function mailPurgeAlerts(r, batchError) {
+  const sameFault = batchError && r.scrubError && r.scrubError.message === batchError.message;
+  if (r.scrubError && !sameFault) reportError('mailbox-purge:activity-log', r.scrubError).catch(() => {});
   if (r.gaveUp) {
     reportError('mailbox-purge:gave-up', new Error(`${r.gaveUp} deleted conversation(s) erased after ${MAILPURGE.GIVE_UP_DAYS} days of failed file removals; their files may still be on Cloudinary`)).catch(() => {});
   }

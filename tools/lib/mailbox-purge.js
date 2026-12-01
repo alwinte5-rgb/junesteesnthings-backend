@@ -101,8 +101,16 @@ async function purgeDeleted({ db, days, fileSource, destroy, onFileError }) {
   if (batchError) {
     /* The batches before the failed one are erased for good: the caller
        still alerts on them from here. */
-    if (batchError && typeof batchError === 'object') batchError.partial = out;
-    throw batchError;
+    /* One that cannot carry it (not an object, or frozen) is wrapped, so
+       the alerts are never lost to a TypeError (code review, 2026-12-01). */
+    if (batchError && typeof batchError === 'object' && Object.isExtensible(batchError)) {
+      batchError.partial = out;
+      throw batchError;
+    }
+    const wrapped = new Error(batchError && batchError.message ? batchError.message : String(batchError));
+    wrapped.cause = batchError;
+    wrapped.partial = out;
+    throw wrapped;
   }
   return out;
 }
