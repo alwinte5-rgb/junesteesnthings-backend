@@ -1,0 +1,311 @@
+'use strict';
+
+/* Firm, all-in prices for Gooten products a customer orders on their own
+ * (owner, 2026-11-28). No route lives here: the /admin/gooten page and its
+ * buttons are in gooten-orders.js.
+ *
+ *   price       = 2 x Gooten's item cost + Gooten's standard shipping, at cost
+ *   faster adds = Gooten's faster shipping - its standard shipping, at cost
+ *
+ * Shipping is never inside the x2 (owner rule 2026-10-10, reconfirmed for
+ * Gooten 2026-11-28). It is built into the price, so it has to cover the
+ * dearest address the shop ships to: the most expensive of a spread of
+ * lower-48 addresses. Gooten products do not ship to Alaska, Hawaii or Puerto
+ * Rico (owner, 2026-11-28). A price sells nothing until the owner approves it. */
+
+const G = require('./gooten');
+
+/* State capitols and city halls at the corners of the lower 48 and between,
+   plus three towns carriers charge extra to reach (extended delivery areas:
+   the Keys, rural Nevada, far northern Maine), so a remote ZIP's surcharge is
+   in the dearest figure. Still a sample, not every ZIP. Only prices are asked
+   for; nothing is ever ordered to these addresses. Every core address must
+   answer; a remote town Gooten firmly will not ship to is left out of the
+   price and said so on the row (quoteSku `skipped`), since one vendor's gap
+   there must not make the whole product unpriceable.
+
+   For the customer checkout (plan step 2), still to do there:
+   - faster shipping may be offered only once Gooten's delivery days show it
+     arrives sooner (AGENTS.md: a paid upgrade must be verified to be one).
+     Gooten's price answer read here carries amounts only, so nothing on this
+     page proves it; an approved faster price is not yet an offer.
+   - a customer's own shipping figure above the one built into the price is
+     refused rather than absorbed. */
+const PROBES = [
+  { name: 'Washington State Capitol', street1: '416 Sid Snyder Ave SW', city: 'Olympia', state: 'WA', zip: '98504' },
+  { name: 'California State Capitol', street1: '1315 10th St', city: 'Sacramento', state: 'CA', zip: '95814' },
+  { name: 'Montana State Capitol', street1: '1301 E 6th Ave', city: 'Helena', state: 'MT', zip: '59601' },
+  { name: 'Texas State Capitol', street1: '1100 Congress Ave', city: 'Austin', state: 'TX', zip: '78701' },
+  { name: 'Miami City Hall', street1: '3500 Pan American Dr', city: 'Miami', state: 'FL', zip: '33133' },
+  { name: 'Maine State House', street1: '210 State St', city: 'Augusta', state: 'ME', zip: '04330' },
+  { name: 'North Dakota State Capitol', street1: '600 E Boulevard Ave', city: 'Bismarck', state: 'ND', zip: '58505' },
+  { name: 'Key West City Hall', street1: '1300 White St', city: 'Key West', state: 'FL', zip: '33040', remote: true },
+  { name: 'White Pine County Courthouse', street1: '801 Clark St', city: 'Ely', state: 'NV', zip: '89301', remote: true },
+  { name: 'Fort Kent Town Office', street1: '416 W Main St', city: 'Fort Kent', state: 'ME', zip: '04743', remote: true },
+];
+
+/** The speeds a customer can choose, and Gooten's name for each. */
+const SPEEDS = { std: 'standard', fast: 'expedited' };
+
+/** Gooten products ship only here (no AK, HI, PR or the territories). For the
+ *  customer checkout (plan step 2): nothing on this branch enforces it yet, so
+ *  the price card says only that the prices cover the lower 48. */
+const LOWER_48 = new Set(('AL AZ AR CA CO CT DE DC FL GA ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND '
+  + 'OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY').split(' '));
+const shipsTo = (state) => LOWER_48.has(String(state || '').trim().toUpperCase());
+
+/** Up to the next cent, without float noise turning $117.23 into $117.24. */
+const upCent = (n) => Math.ceil(Math.round(n * 10000) / 100) / 100;
+
+/** { price, fastAdds } from Gooten's figures, or null when they cannot make a
+ *  safe price. fastAdds is null when Gooten has no faster shipping for it, or
+ *  sells it for no more than standard: a paid upgrade must be one (AGENTS.md),
+ *  and Gooten charging more for it is the only sign of that read here (its
+ *  delivery days are not read yet). */
+function firmPrice({ item, std, fast }) {
+  if (!(typeof item === 'number' && item > 0) || !(typeof std === 'number' && std >= 0)) return null;
+  return {
+    price: upCent(2 * item + std),
+    fastAdds: typeof fast === 'number' && fast > std ? upCent(fast - std) : null,
+  };
+}
+
+/** The SKU a size is priced from (gooten-designer.js pickSkus group): the
+ *  colour (or other cosmetic option: decoration technique, accent) with the
+ *  highest catalog cost, so the one price covers every one of them. A tie goes
+ *  to `prefer` (SKUs the size is already stored under, so a re-check never
+ *  moves its approval for nothing), then to pickSkus's own pick (plain white),
+ *  then to the lowest SKU: never to the order Gooten happened to list them in.
+ *  A SKU the shop cannot take (G.SKU_RE) is left out: it cannot be ordered here
+ *  (gooten.js parseLines refuses it) and must not stop its size being priced.
+ *  { sku, varies: they cost different amounts, unknown: some have no cost,
+ *    noCost: those SKUs, differs: names of the options that vary within the
+ *    size, left: SKUs left out }. */
+function dearestSku(grp, prefer = []) {
+  const all = (grp && Array.isArray(grp.costs) ? grp.costs : []).filter((c) => c && c.sku);
+  const ok = all.filter((c) => G.SKU_RE.test(c.sku));
+  const known = ok.filter((c) => typeof c.cost === 'number' && c.cost > 0);
+  const pref = new Set(prefer);
+  const rank = (c) => (pref.has(c.sku) ? 0 : 2) + (c.sku === grp.sku ? 0 : 1);
+  const first = (a, b) => rank(a) - rank(b) || (a.sku < b.sku ? -1 : a.sku > b.sku ? 1 : 0);
+  let best = null;
+  for (const c of known) if (!best || c.cost > best.cost || (c.cost === best.cost && first(c, best) < 0)) best = c;
+  const stored = ok.find((c) => pref.has(c.sku));
+  const sku = best ? best.sku : stored ? stored.sku : G.SKU_RE.test(String(grp.sku || '')) || !ok.length ? grp.sku : ok[0].sku;
+  const looksOf = (c) => (c && Array.isArray(c.looks) ? c.looks : []);
+  const names = [...new Set(ok.flatMap((c) => looksOf(c).map(([n]) => n)))];
+  const differs = names.filter((n) => new Set(ok.map((c) => (looksOf(c).find(([m]) => m === n) || [])[1] || '')).size > 1);
+  return { sku, varies: new Set(known.map((c) => c.cost)).size > 1, unknown: known.length < ok.length,
+    noCost: ok.filter((c) => !known.includes(c)).map((c) => c.sku), differs,
+    left: all.filter((c) => !G.SKU_RE.test(c.sku)).map((c) => c.sku) };
+}
+
+/** Gooten itself saying it has no such price (its own HadError answer, or a
+ *  well-formed answer without one), as against no answer at all: a timeout, a
+ *  throttle, a server error, a key refusal or an unreadable body says nothing
+ *  about whether the speed is sold. */
+const saidNo = (e) => e instanceof G.GootenError && e.kind === 'refused' && e.said === true
+  && !(e.status >= 500 || [401, 403, 408, 425, 429].includes(e.status));
+
+/* Gooten's own words naming the speed itself ("ShipType not available"):
+   only then is its no a firm one. Any other refusal (a vague HadError, an
+   answer without the figure) may be a passing fault, so it never wipes a
+   faster price already stored (gooten-orders.js keeps it). Gooten documents
+   no error list, so this reads its words, never our own message. */
+const SPEED_NO = /ship\s*type|ship(?:ping)?\s*(?:method|option|speed)|expedited/i;
+/* Gooten's own words that it cannot ship to an address: only then is a remote
+   town left out of the price (a vague refusal fails the SKU instead). */
+const PLACE_NO = /ship|deliver|postal|zip|address|destination|region|area|location/i;
+/* Gooten's own words that an item cannot be had (gooten-orders.js: a colour
+   with no catalog cost is then priced around, never on a vague refusal).
+   Never words that are about an address or a speed: "Shipping not available
+   for this address" says nothing about the item. Never words that say the
+   fault may pass ("temporarily", "try again", a limit reached, a server or
+   service error): those are no answer, whatever item words come with them. Plain words about the item itself (out of stock, discontinued,
+   an inactive or unknown SKU) count wherever they sit ("Cannot price item:
+   SKU discontinued"). "Not available", "unavailable", "not found" or
+   "inactive" count only when they name the item, and not when what is
+   unavailable is the price lookup or Gooten's service ("Product pricing is
+   unavailable"); on its own any of them could be about anything. */
+const ITEM_NO = /out of stock|discontinued|no longer (?:sold|offered|available|exists)|invalid\s*sku|unknown\s*sku|inactive\s+(?:sku|product|item|variant)/i;
+const ITEM_NAMED = /(?:sku|product|item|variant)\b[^.]{0,40}\b(?:not found|unavailable|not available|inactive)/i;
+const ABOUT_LOOKUP = /pric|quote|server|service|look\s*up/i;
+const PASSING = /temporar|try again|retry|\blater\b|\bmoment|\bbusy\b|\blimit(?:s|ed)?\b|too many|time[sd]?\s*out|maintenance|(?:server|service|internal|system)\s+error|error\s+occurred/i;
+const itemGone = (words) => !PLACE_NO.test(words) && !SPEED_NO.test(words) && !PASSING.test(words)
+  && (ITEM_NO.test(words) || (ITEM_NAMED.test(words) && !ABOUT_LOOKUP.test(words)));
+
+/** One SKU's costs: { item, std, fast, dearest, itemVaries, fastMixed,
+ *  fastUnsure, skipped }. Every standard answer is required: a probe left out
+ *  could be the dearest address, so one failure fails the SKU and nothing is
+ *  priced from the rest. The one exception is a remote town Gooten firmly says
+ *  no to (saidNo): it is left out of both speeds and named in `skipped`
+ *  ("Key West, FL: <Gooten's words>") for the row to say. Faster shipping is all or nothing too: if Gooten says any probe
+ *  has none, fast is null; if Gooten did not answer for one, the SKU fails.
+ *  fastFirmNo: a core address Gooten firmly does not sell faster shipping to.
+ *  fastUnsure: fast is null, no core address said a firm no, and some answer
+ *  was not clear (its words did not name the speed), so a faster price
+ *  already stored is kept rather than wiped. One address refusing is never
+ *  read as the item being gone (gooten-orders.js asks itemCost that). */
+async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 200, stopped = () => false } = {}) {
+  if (!probes.length) throw new G.GootenError('There are no addresses to price shipping to.', 'refused');
+  const jobs = [];
+  for (const to of probes) for (const [k, speed] of Object.entries(SPEEDS)) jobs.push({ to, k, speed });
+  const out = [];
+  for (let i = 0; i < jobs.length; i += concurrency) {
+    /* A short pause between batches: one press asks Gooten hundreds of prices. */
+    if (i && pauseMs) await new Promise((r) => setTimeout(r, pauseMs));
+    /* A run a newer press replaced asks Gooten nothing more. */
+    if (stopped()) throw new G.GootenError('This check was replaced by a newer one.', 'unknown');
+    /* allSettled: a failed batch finishes before the next SKU starts, so no
+       more than `concurrency` calls are ever out at once. */
+    const settled = await Promise.allSettled(jobs.slice(i, i + concurrency).map(async (j) => {
+      const at = `${j.to.city}, ${j.to.state}`;
+      try {
+        const est = G.estimate(await api.price([{ sku, qty: 1 }], j.to, j.speed));
+        /* A well-formed answer without the figure: a no, but not a firm one. */
+        if (!est && j.k === 'fast') return { ...j, est: null, firm: false };
+        if (!est) throw new G.GootenError(`Gooten gave no ${j.speed} price to ${at}.`, 'refused', null, true);
+        return { ...j, est };
+      } catch (e) {
+        if (j.k === 'std' && j.to.remote && saidNo(e) && PLACE_NO.test(e.message)) return { ...j, est: null, skip: `${at}: ${e.message}` };
+        if (j.k === 'fast' && saidNo(e)) return { ...j, est: null, firm: SPEED_NO.test(e.message) };
+        const err = e instanceof G.GootenError && !e.message.includes(at) ? new G.GootenError(`${j.speed} to ${at}: ${e.message}`, e.kind, e.status, e.said) : e;
+        /* A remote town's faster call with no answer counts only if the town
+           stays in the price: its standard answer (perhaps in another batch)
+           decides, below. */
+        if (j.k === 'fast' && j.to.remote) return { ...j, est: null, err };
+        throw err;
+      }
+    }));
+    const bad = settled.find((s) => s.status === 'rejected');
+    if (bad) throw bad.reason;
+    out.push(...settled.map((s) => s.value));
+  }
+  /* A remote town Gooten will not ship to is left out of both speeds. */
+  const skipped = out.filter((o) => o.skip);
+  const gone = new Set(skipped.map((o) => o.to));
+  const lost = out.find((o) => o.err && !gone.has(o.to));
+  if (lost) throw lost.err;
+  const std = out.filter((o) => o.k === 'std' && !gone.has(o.to));
+  const fastAll = out.filter((o) => o.k === 'fast' && !gone.has(o.to));
+  /* Faster shipping is all or nothing over the core addresses. A remote town
+     Gooten firmly does not sell it to (the Keys, say) is named in `fastOff`
+     instead of taking it from every customer; one it is sold to still counts
+     in the dearest. A remote town with no clear answer is different: it may
+     be sold there and be the dearest, so a price without it could fall short.
+     It leaves faster shipping unsettled (fastUnsure: a stored faster price is
+     kept, and none is made from nothing) until it answers clearly. */
+  const fast = fastAll.filter((o) => !o.to.remote);
+  /* Only Gooten's own no names a town it does not sell faster to; no clear
+     answer anywhere decides nothing (a stored faster price is then kept). */
+  const fastOff = fastAll.filter((o) => o.to.remote && !o.est && o.firm);
+  const vague = fastAll.some((o) => !o.est && !o.firm);
+  const firmNo = fast.some((o) => !o.est && o.firm);
+  if (!std.length) throw new G.GootenError('Gooten would not price shipping to any of the addresses.', 'refused');
+  const dearest = std.reduce((a, b) => (b.est.shipping > a.est.shipping ? b : a));
+  const items = [...new Set([...std, ...fastAll].filter((o) => o.est).map((o) => o.est.items))];
+  const all = fast.every((o) => o.est) && !vague;
+  /* Gooten priced faster shipping to some addresses and said no for others. */
+  const fastMixed = fast.some((o) => o.est) && !all;
+  return {
+    item: Math.max(...items),
+    std: dearest.est.shipping,
+    fast: all ? Math.max(...fastAll.filter((o) => o.est).map((o) => o.est.shipping)) : null,
+    fastMixed,
+    /* A core address Gooten firmly does not sell faster to: faster shipping is
+       gone, whatever the other answers were. Only without one is a vague
+       answer unsure. */
+    fastFirmNo: firmNo,
+    fastUnsure: !all && !firmNo && vague,
+    dearest: `${dearest.to.city}, ${dearest.to.state}`,
+    itemVaries: items.length > 1,
+    skipped: skipped.map((o) => o.skip),
+    fastOff: all ? fastOff.map((o) => `${o.to.city}, ${o.to.state}`) : [],
+  };
+}
+
+/** Gooten's item cost for one SKU, from one standard price to the first core
+ *  address (the item cost does not depend on where it goes): for a colour its
+ *  catalog gives no cost. A GootenError with `gone` set is Gooten's own word
+ *  that the item cannot be had (itemGone). */
+async function itemCost(api, sku, { probe = PROBES[0], stopped = () => false } = {}) {
+  if (stopped()) throw new G.GootenError('This check was replaced by a newer one.', 'unknown');
+  const at = `${probe.city}, ${probe.state}`;
+  let est;
+  try {
+    est = G.estimate(await api.price([{ sku, qty: 1 }], probe, SPEEDS.std));
+  } catch (e) {
+    if (!(e instanceof G.GootenError)) throw e;
+    const out = new G.GootenError(`standard to ${at}: ${e.message}`, e.kind, e.status, e.said);
+    out.gone = saidNo(e) && itemGone(e.message);
+    throw out;
+  }
+  if (!est || !(est.items > 0)) throw new G.GootenError(`Gooten gave no item price to ${at}.`, 'refused');
+  return est.items;
+}
+
+async function ensureTable(pool) {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS gooten_prices (
+      product_id      INT NOT NULL,
+      sku             TEXT NOT NULL,
+      product_name    TEXT NOT NULL,
+      label           TEXT NOT NULL,
+      item_cost       NUMERIC(10,2) NOT NULL,
+      ship_std        NUMERIC(10,2) NOT NULL,
+      ship_fast       NUMERIC(10,2),
+      price           NUMERIC(10,2) NOT NULL,
+      fast_adds       NUMERIC(10,2),
+      dearest         TEXT NOT NULL DEFAULT '',
+      checked_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      approved_price  NUMERIC(10,2),
+      approved_fast   NUMERIC(10,2),
+      approved_at     TIMESTAMPTZ,
+      /* What the owner must know about this price before approving it, one
+         line each (lines starting "Check:" are warnings). Stored, so a
+         restart never hides them. */
+      notes           TEXT NOT NULL DEFAULT '',
+      /* When the faster figures were last read from Gooten: a check that
+         could not read them clearly keeps them, and says how old they are. */
+      fast_checked_at TIMESTAMPTZ,
+      /* The first check whose options list left this SKU out: it is removed
+         only if a later check leaves it out too (one answer may skip it). */
+      missing_since   TIMESTAMPTZ,
+      /* pickSkus's key for the size (its canvas options), steadier than the
+         label shown, which is rebuilt each check and cut to 80 characters. */
+      size_key        TEXT NOT NULL DEFAULT '',
+      /* One product's price per SKU: a SKU Gooten lists under two products
+         is priced, and approved, for each on its own. */
+      PRIMARY KEY (product_id, sku)
+    )`);
+  /* Columns that came after the first version of this table. */
+  await pool.query(`ALTER TABLE gooten_prices ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS fast_checked_at TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS missing_since TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS size_key TEXT NOT NULL DEFAULT ''`);
+}
+
+/** What has changed since the owner approved a row:
+ *  { price: Gooten's price now needs more than was approved,
+ *    fast: 'risen' (faster needs more), 'new' (faster is offered and was not
+ *          approved), 'gone' (faster was approved and Gooten no longer sells
+ *          it to every address), or null }. */
+function changes(row) {
+  const n = (v) => (v == null ? null : Number(v));
+  const fa = n(row.fast_adds), af = n(row.approved_fast);
+  return {
+    price: n(row.price) > n(row.approved_price),
+    fast: fa == null ? (af == null ? null : 'gone') : af == null ? 'new' : fa > af ? 'risen' : null,
+  };
+}
+
+/** Where a row stands, for the page: 'new' (never approved), 'ok' (approved
+ *  and it still covers what Gooten sells and charges), 'changed' (Gooten costs
+ *  more, or its faster shipping came or went: it must be approved again).
+ *  A cheaper Gooten keeps the approved price. */
+function standing(row) {
+  if (row.approved_price == null) return 'new';
+  const c = changes(row);
+  return c.price || c.fast ? 'changed' : 'ok';
+}
+
+module.exports = { PROBES, SPEEDS, LOWER_48, shipsTo, upCent, firmPrice, dearestSku, saidNo, SPEED_NO, PLACE_NO, ITEM_NO, itemGone, itemCost, quoteSku, ensureTable, changes, standing };

@@ -44,10 +44,13 @@ function optionPairs(options) {
   return String(options || '').split(/, (?=[^,:]{1,40}: )/).map((p) => { const i = p.indexOf(': '); return i > 0 ? [p.slice(0, i), p.slice(i + 2)] : null; }).filter(Boolean);
 }
 
-/** One group per canvas-changing option set: [{ key, label, skus }], label made
- *  of only the options that differ between groups. `skus` is that group's SKUs
- *  to try in turn (plain white first, then up to FALLBACKS more): one colour
- *  whose template cannot be read must not lose the whole size. */
+/** One group per canvas-changing option set: [{ key, label, skus, costs }], label
+ *  made of only the options that differ between groups. `skus` is that group's
+ *  SKUs to try in turn (plain white first, then up to FALLBACKS more): one colour
+ *  whose template cannot be read must not lose the whole size. `costs` is every
+ *  SKU in the group with Gooten's catalog cost and its cosmetic options (colour,
+ *  decoration technique...: [[name, value]]), so a price can cover the dearest
+ *  of them and say which option made it dearest (gooten-prices.js dearestSku). */
 function pickSkus(rows, max = MAX_TEMPLATES) {
   const groups = new Map();
   for (const r of rows || []) {
@@ -57,8 +60,9 @@ function pickSkus(rows, max = MAX_TEMPLATES) {
     /* Plain white shows the blank best; "White With Black Accents" is not it. */
     const white = optionPairs(r.options).some(([n, v]) => /colou?r/i.test(n) && /^\s*white\s*$/i.test(v));
     let g = groups.get(key);
-    if (!g) groups.set(key, (g = { key, shape, white: [], other: [] }));
+    if (!g) groups.set(key, (g = { key, shape, white: [], other: [], costs: [] }));
     (white ? g.white : g.other).push(r.sku);
+    g.costs.push({ sku: r.sku, cost: r.cost == null ? null : r.cost, looks: optionPairs(r.options).filter(([n]) => COSMETIC.test(n)) });
   }
   const list = [...groups.values()];
   const names = new Set(list.flatMap((g) => g.shape.map(([n]) => n)));
@@ -66,7 +70,7 @@ function pickSkus(rows, max = MAX_TEMPLATES) {
   return {
     total: list.length,
     picked: list.slice(0, max).map((g) => ({
-      key: g.key, skus: [...g.white, ...g.other].slice(0, 1 + FALLBACKS), sku: [...g.white, ...g.other][0],
+      key: g.key, skus: [...g.white, ...g.other].slice(0, 1 + FALLBACKS), sku: [...g.white, ...g.other][0], costs: g.costs,
       label: (varies.length ? g.shape.filter(([n]) => varies.includes(n)) : g.shape).map(([n, v]) => (varies.length === 1 ? v : `${n}: ${v}`)).join(', ').slice(0, 80) || 'Standard',
     })),
   };
