@@ -154,7 +154,7 @@ const crypto     = require('crypto');
 /* Runs the shared pricing source (quotePricingSource) so the server prices a
    line with the same characters the browser does. See that function. */
 const vm         = require('vm');
-const { Pool }   = require('pg');
+const { Pool, Client } = require('pg');
 const { Resend } = require('resend');
 const axios      = require('axios');
 const cloudinary = require('cloudinary').v2;
@@ -442,11 +442,15 @@ app.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
    month, and expired quotes hours before the shop's day ended. TIMESTAMPTZ
    values themselves are absolute and unaffected; only calendar grouping moves.
    Same zone the app already uses for business days (JT_TIMEZONE). */
-const pool = new Pool({
+const PG_CONFIG = {
   connectionString: process.env.DATABASE_URL,
   ssl: { rejectUnauthorized: false },
   options: `-c TimeZone=${(process.env.JT_TIMEZONE || 'America/Chicago').replace(/[^A-Za-z0-9_/+-]/g, '')}`,
-});
+};
+/* PG_CONFIG is also used by the one job that needs a connection of its own
+   (ensureMailMentionIndex), so both connect with the same settings; that
+   job adds a connect time limit of its own. */
+const pool = new Pool(PG_CONFIG);
 /* Every delivery booking is made, moved and freed through this one store,
    whichever checkout asked (tools/lib/delivery-store.js). */
 const DELIVERY = createDeliveryStore(pool);
@@ -1816,6 +1820,8 @@ async function initStaffTables() {
       created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )`);
   await pool.query('CREATE INDEX IF NOT EXISTS mail_messages_thread_idx ON mail_messages (thread_id, id)');
+  /* mail_messages_body_trgm_idx is made after listening, not here
+     (ensureMailMentionIndex). */
   await pool.query(`
     CREATE TABLE IF NOT EXISTS mail_seen (
       message_id  BIGINT NOT NULL,
@@ -4347,7 +4353,9 @@ function logMutationOnFinish(req, res, actor) {
       : params.id ? { type: 'record', id: params.id } : {};
     const detail = { status: res.statusCode };
     const loc = res.get('Location');
-    if (loc) detail.location = String(loc).slice(0, 200);
+    /* An address into the Mailbox without the text that can name a
+       conversation (MB.logLocation). */
+    if (loc) detail.location = MB.logLocation(loc).slice(0, 200);
     for (const k of ['step', 'stage', 'channel', 'decision', 'outcome', 'kind']) {
       if (req.body && typeof req.body[k] === 'string') detail[k] = req.body[k].slice(0, 60);
     }
@@ -43031,10 +43039,56 @@ async function mailForOrder(code, actor) {
   return rows;
 }
 
+/* The trigram index that answers MAIL_MENTION_IDS_SQL's ILIKE pre-check:
+   without it, finding the messages that mention an order reads every message
+   (owner OK'd the index, 2026-11-30). Made after listening and CONCURRENTLY
+   (code review, 2026-11-30): a plain CREATE INDEX blocks every new message
+   while it builds, and in initDB it held the deploy back from listening. A
+   build cut off part way (a deploy, a restart) leaves an invalid index that
+   IF NOT EXISTS would skip for ever, so that one is dropped and made again.
+   The search works without it, only slower, so a failure (no pg_trgm on the
+   database) is logged, never fatal. Returns what it did.
+   On a connection of its own (code review, 2026-11-30):
+   - an advisory lock, so a second copy starting during a build (an
+     overlapping deploy) leaves it alone instead of reading the half-made
+     index as a broken one and dropping it;
+   - time limits, so a transaction left open somewhere makes this a logged
+     failure that the next start tries again, not a wait for ever;
+   - a Client of its own, not one of the pool's, so the app keeps every
+     pool connection while a build waits or runs (code review, 2026-11-30);
+     closed afterwards, which lets go of the lock and the limits with it. */
+async function ensureMailMentionIndex() {
+  /* A connect that stalls would otherwise wait for ever, with nothing logged
+     or reported (code review, 2026-12-01); the pool's settings are left as
+     they are. */
+  const client = new Client({ ...PG_CONFIG, connectionTimeoutMillis: 30000 });
+  /* An open Client with no listener takes the process down when the
+     database drops the connection. */
+  client.on('error', (e) => console.error('mailbox mention index connection:', e.message));
+  try {
+    await client.connect();
+    await client.query("SET lock_timeout = '5min'");
+    await client.query("SET statement_timeout = '30min'");
+    const { rows: [{ got }] } = await client.query(`SELECT pg_try_advisory_lock(hashtext('mail_messages_body_trgm_idx')) AS got`);
+    if (!got) return 'being made by another copy';
+    await client.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');
+    const { rows: [ix] } = await client.query(
+      `SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('mail_messages_body_trgm_idx')`);
+    if (ix && ix.indisvalid) return 'there';
+    if (ix) await client.query('DROP INDEX CONCURRENTLY IF EXISTS mail_messages_body_trgm_idx');
+    await client.query('CREATE INDEX CONCURRENTLY IF NOT EXISTS mail_messages_body_trgm_idx ON mail_messages USING gin (body gin_trgm_ops)');
+    return ix ? 'made again' : 'made';
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
 /* The conversations with a message that mentions an order: $3 the word
    match (MB.orderMentionSql), $4 the plain-text pre-check that rules out
    most messages cheaply (MB.mentionLike), $5 MAIL_NOTE_SUBJECT_RE. One pass
-   over the messages, not one per conversation (code review, 2026-11-28). */
+   over the messages, not one per conversation (code review, 2026-11-28).
+   The ILIKE is what mail_messages_body_trgm_idx answers, so keep it: the
+   regular expression alone would read every message again. */
 const MAIL_MENTION_IDS_SQL = `SELECT m.thread_id FROM mail_messages m JOIN mail_threads n ON n.id = m.thread_id
    WHERE m.body ILIKE $4 AND m.body ~ $3
      AND NOT (${mailNoteThreadSql('$5')} AND NOT EXISTS (SELECT 1 FROM mail_messages e WHERE e.thread_id = m.thread_id AND e.id < m.id))`;
@@ -43786,19 +43840,62 @@ app.get('/admin/mailbox/file/:id', requireAdmin, async (req, res) => {
    sweep, and once soon after a deploy, since on a day of deploys the hourly
    sweep may never come round. */
 async function purgeDeletedMail() {
-  const r = await MAILPURGE.purgeDeleted({
-    db: pool, days: MB.PURGE_AFTER_DAYS,
-    fileSource: (url) => CHATFILES.downloadSource(url, QPHOTOS.cloudName()),
-    destroy: (src) => cloudinary.uploader.destroy(src.publicId, { resource_type: src.resourceType, invalidate: true })
-      .then((x) => { if (x && x.result && !['ok', 'not found'].includes(x.result)) throw new Error(`Cloudinary said ${x.result}`); }),
-    onFileError: (e, url) => reportError('mailbox-purge:file', e, url).catch(() => {}),
-  });
-  if (r.gaveUp) {
-    reportError('mailbox-purge:gave-up', new Error(`${r.gaveUp} deleted conversation(s) erased after ${MAILPURGE.GIVE_UP_DAYS} days of failed file removals; their files may still be on Cloudinary`)).catch(() => {});
+  let r;
+  try {
+    r = await MAILPURGE.purgeDeleted({
+      db: pool, days: MB.PURGE_AFTER_DAYS,
+      fileSource: (url) => CHATFILES.downloadSource(url, QPHOTOS.cloudName()),
+      destroy: (src) => cloudinary.uploader.destroy(src.publicId, { resource_type: src.resourceType, invalidate: true })
+        .then((x) => { if (x && x.result && !['ok', 'not found'].includes(x.result)) throw new Error(`Cloudinary said ${x.result}`); }),
+      /* Its failures are caught and logged by the purge (tellFileError). */
+      onFileError: (e, url) => reportError('mailbox-purge:file', e, url),
+    });
+  } catch (e) {
+    /* A batch failed: what was erased before it still gets its alerts and
+       its log line (code review, 2026-12-01), then the sweep reports the
+       failure itself (code review, 2026-11-30). */
+    if (e && e.partial) {
+      /* The log line first and on its own, so an alert that fails never
+         takes it away; a clean-up failure stays in it too: with the
+         database down, the console is the one record left. Caught, so the
+         batch's own failure is always the one passed on. */
+      try {
+        const did = mailPurgeSummary(e.partial);
+        if (did) console.log(`mailbox purge before it failed: ${did}`);
+      } catch (x) { console.error('mailbox purge: logging a failed run:', x && x.message); }
+      mailPurgeAlerts(e.partial);
+    }
+    throw e;
   }
-  const parts = [r.threads ? `${r.threads} erased (${r.messages} messages, ${r.files} files)` : '',
-    r.waiting ? `${r.waiting} waiting on a file that did not go` : '', r.fileErrors ? `${r.fileErrors} files failed` : ''].filter(Boolean);
-  return parts.join(', ');
+  mailPurgeAlerts(r);
+  return mailPurgeSummary(r);
+}
+
+/** What a purge run did, as one line for the sweep's log. */
+function mailPurgeSummary(r) {
+  return [r.threads ? `${r.threads} erased (${r.messages} messages, ${r.files} files)` : '',
+    r.waiting ? `${r.waiting} waiting on a file that did not go` : '', r.fileErrors ? `${r.fileErrors} files failed` : '',
+    r.scrubbed ? `${r.scrubbed} activity line(s) cleaned` : '',
+    r.scrubError ? `activity log clean-up failed: ${r.scrubError.message}` : ''].filter(Boolean).join(', ');
+}
+
+/** The purge's alerts for the owner's error digest: a log clean-up that
+ *  failed, and conversations erased with files that never went. A clean-up
+ *  failure is always its own alert, even when a batch failed too: matching
+ *  the two by their wording could hide one that failed for its own reason
+ *  (code review, 2026-12-01). Never throws: an alert that fails must not
+ *  turn a purge that worked into a failed one, or replace a batch's own
+ *  failure (code review, 2026-12-01). */
+function mailPurgeAlerts(r) {
+  const send = (kind, make) => {
+    try { Promise.resolve(reportError(kind, make())).catch(() => {}); } catch (x) { console.error(`${kind}: alert not sent:`, x && x.message); }
+  };
+  let scrubError, gaveUp;
+  try { ({ scrubError, gaveUp } = r); } catch (x) { console.error('mailbox purge: alerting:', x && x.message); return; }
+  if (scrubError) send('mailbox-purge:activity-log', () => scrubError);
+  if (gaveUp) {
+    send('mailbox-purge:gave-up', () => new Error(`${gaveUp} deleted conversation(s) erased after ${MAILPURGE.GIVE_UP_DAYS} days of failed file removals; their files may still be on Cloudinary`));
+  }
 }
 
 /* ── end Mailbox ─────────────────────────────────────────────────────────── */
@@ -49392,6 +49489,14 @@ initDB()
     /* After listening, so it never holds up a deploy. */
     anchorUndatedPaidJobs().catch((e) => console.error('working dates from deposits:', e.message));
     archiveSettledHelpers().catch((e) => console.error('archiving settled helpers:', e.message));
+    ensureMailMentionIndex()
+      .then((did) => { if (did !== 'there') console.log(`mailbox mention index ${did}`); })
+      .catch((e) => {
+        console.error('mailbox mention index not made (order mentions read every message):', e.message);
+        /* To the owner's error digest too: the search still works, only
+           slower, so nothing else would ever say (code review, 2026-11-30). */
+        reportError('mailbox-mention-index', e).catch(() => {});
+      });
   }))
   .catch(err => {
     console.error('DB init failed, exiting:', err.message);
