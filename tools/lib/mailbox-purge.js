@@ -103,7 +103,12 @@ async function purgeDeleted({ db, days, fileSource, destroy, onFileError }) {
      the log's clean-up back; and caught, so a failure here never hides what
      was erased, or the gave-up alert the caller sends from it (code review,
      2026-11-30). */
-  try { out.scrubbed += await scrubAddresses(db); } catch (e) { out.scrubError = e; }
+  try { out.scrubbed += await scrubAddresses(db); } catch (e) {
+    /* Always an Error, so a thrown null or string still alerts and logs
+       (code review, 2026-12-01). */
+    out.scrubError = e instanceof Error ? e
+      : new Error(typeof e === 'string' && e ? e : 'activity log clean-up failed', { cause: e });
+  }
   if (failed) {
     /* The batches before the failed one are erased for good: the caller
        still alerts on them from here. */
@@ -125,6 +130,7 @@ async function purgeDeleted({ db, days, fileSource, destroy, onFileError }) {
          stays the string worked out above. */
       try { Object.assign(wrapped, orig); } catch { /* the cause still has them */ }
       wrapped.message = message;
+      wrapped.cause = orig;
       if (typeof orig.stack === 'string') wrapped.stack = orig.stack;
     }
     wrapped.partial = out;

@@ -43853,13 +43853,16 @@ async function purgeDeletedMail() {
     /* A batch failed: what was erased before it still gets its alerts and
        its log line (code review, 2026-12-01), then the sweep reports the
        failure itself (code review, 2026-11-30). */
-    if (e && e.partial) {
-      mailPurgeAlerts(e.partial);
-      /* A clean-up failure stays in this line too: with the database down,
-         the console is the one record the alert cannot take away. */
-      const did = mailPurgeSummary(e.partial);
-      if (did) console.log(`mailbox purge before it failed: ${did}`);
-    }
+    /* Caught, so the batch's own failure is always the one passed on. */
+    try {
+      if (e && e.partial) {
+        mailPurgeAlerts(e.partial);
+        /* A clean-up failure stays in this line too: with the database down,
+           the console is the one record the alert cannot take away. */
+        const did = mailPurgeSummary(e.partial);
+        if (did) console.log(`mailbox purge before it failed: ${did}`);
+      }
+    } catch (x) { console.error('mailbox purge: reporting a failed run:', x && x.message); }
     throw e;
   }
   mailPurgeAlerts(r);

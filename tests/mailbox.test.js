@@ -180,7 +180,7 @@ test('the purge takes subjects out of the activity log and keeps the lines (owne
   /* A failed clean-up never costs the rest of the result, the gave-up alert
      included; the caller reports it (code review, 2026-11-30). */
   const run = purge.slice(purge.indexOf('async function purgeDeleted('), purge.indexOf('const RECENT_DAYS'));
-  assert.match(run, /\} catch \(e\) \{ failed = true; batchError = e; \}[\s\S]*try \{ out\.scrubbed \+= await scrubAddresses\(db\); \} catch \(e\) \{ out\.scrubError = e; \}/,
+  assert.match(run, /\} catch \(e\) \{ failed = true; batchError = e; \}[\s\S]*try \{ out\.scrubbed \+= await scrubAddresses\(db\); \} catch \(e\) \{/,
     'the clean-up runs even when a batch failed (code review, 2026-11-30)');
   assert.ok(run.indexOf('scrubAddresses(db)') < run.indexOf('throw batchError'), 'and before the failure is passed on');
   const caller = src.slice(src.indexOf('async function purgeDeletedMail('), src.indexOf('/* ── end Mailbox'));
@@ -195,10 +195,12 @@ test('a batch that fails with an error that cannot carry the result still hands 
   frozen.code = '57P01';
   frozen.detail = 'terminating connection due to administrator command';
   Object.freeze(frozen);
+  const inner = new Error('socket hang up');
+  const chained = Object.freeze(Object.assign(new Error('db gone'), { cause: inner, code: 'E' }));
   const readOnly = new Error('db gone');
   Object.defineProperty(readOnly, 'partial', { value: null, writable: false });
   const cases = [[frozen, 'db gone'], ['db gone', 'db gone'], [Object.freeze({ message: 'db gone' }), 'db gone'], [readOnly, 'db gone'],
-    [undefined, 'mailbox purge: a batch failed'], [null, 'mailbox purge: a batch failed'], [Object.freeze({ message: 123 }), 'mailbox purge: a batch failed']];
+    [undefined, 'mailbox purge: a batch failed'], [null, 'mailbox purge: a batch failed'], [Object.freeze({ message: 123 }), 'mailbox purge: a batch failed'], [chained, 'db gone']];
   for (const [thrown, message] of cases) {
     let scrubs = 0;
     const db = { query: async (sql) => {
@@ -209,7 +211,8 @@ test('a batch that fails with an error that cannot carry the result still hands 
     const err = await MAILPURGE.purgeDeleted({ db, days: 45 }).then(() => null, (e) => e);
     assert.ok(err instanceof Error, `${String(thrown)}: rejects with an Error, never as a run that worked`);
     assert.strictEqual(err.message, message);
-    assert.ok(err === thrown || err.cause === thrown, 'the real failure is kept');
+    assert.ok(err === thrown || (Object.prototype.hasOwnProperty.call(err, 'cause') && err.cause === thrown),
+      'the real failure is kept, as the cause when wrapped, even when it had a cause of its own');
     if (thrown === frozen) {
       assert.strictEqual(err.code, '57P01', 'with its code');
       assert.strictEqual(err.detail, frozen.detail, 'and its other fields');
@@ -218,6 +221,17 @@ test('a batch that fails with an error that cannot carry the result still hands 
     assert.ok(err.partial, 'with what the run did');
     assert.strictEqual(err.partial.scrubbed, 2, 'the log clean-up still ran');
     assert.strictEqual(scrubs, 2);
+  }
+  /* A clean-up that throws something other than an Error still counts as
+     failed, with an Error the alert and the log can read. */
+  for (const thrown of [undefined, null, '', 'denied']) {
+    const db = { query: async (sql) => {
+      if (/UPDATE staff_activity/.test(sql)) throw thrown;
+      return { rowCount: 0, rows: [] };
+    } };
+    const r = await MAILPURGE.purgeDeleted({ db, days: 45 });
+    assert.ok(r.scrubError instanceof Error, `${String(thrown)}: the clean-up's failure is recorded`);
+    assert.strictEqual(r.scrubError.message, thrown === 'denied' ? 'denied' : 'activity log clean-up failed');
   }
   /* One that can carry it is passed on as it is. */
   const plain = new Error('db gone');
@@ -262,6 +276,10 @@ test('a purge run that fails part way alerts on and logs what it erased, then fa
   assert.strictEqual(logged.length, 1);
   assert.match(logged[0], /100 erased \(900 messages, 3 files\)/, 'and logged');
   assert.match(logged[0], /activity log clean-up failed: permission denied/, 'the console keeps the clean-up failure, whatever the digest can record');
+  /* Reporting it can never replace the batch's own failure. */
+  const odd = Object.assign(new Error('db gone'), { partial: { get scrubError() { throw new Error('boom'); } } });
+  MAILPURGE.purgeDeleted = async () => { throw odd; };
+  await assert.rejects(run(), (e) => e === odd);
   sent.length = 0; logged.length = 0;
   MAILPURGE.purgeDeleted = async () => ({ threads: 2, messages: 5, files: 0, fileErrors: 0, waiting: 0, gaveUp: 0, scrubbed: 1 });
   assert.strictEqual(await run(), '2 erased (5 messages, 0 files), 1 activity line(s) cleaned');
