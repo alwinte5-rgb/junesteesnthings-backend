@@ -43847,7 +43847,8 @@ async function purgeDeletedMail() {
       fileSource: (url) => CHATFILES.downloadSource(url, QPHOTOS.cloudName()),
       destroy: (src) => cloudinary.uploader.destroy(src.publicId, { resource_type: src.resourceType, invalidate: true })
         .then((x) => { if (x && x.result && !['ok', 'not found'].includes(x.result)) throw new Error(`Cloudinary said ${x.result}`); }),
-      onFileError: (e, url) => reportError('mailbox-purge:file', e, url).catch(() => {}),
+      /* Its failures are caught and logged by the purge (tellFileError). */
+      onFileError: (e, url) => reportError('mailbox-purge:file', e, url),
     });
   } catch (e) {
     /* A batch failed: what was erased before it still gets its alerts and

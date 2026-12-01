@@ -180,7 +180,7 @@ test('the purge takes subjects out of the activity log and keeps the lines (owne
   /* A failed clean-up never costs the rest of the result, the gave-up alert
      included; the caller reports it (code review, 2026-11-30). */
   const run = purge.slice(purge.indexOf('async function purgeDeleted('), purge.indexOf('const RECENT_DAYS'));
-  assert.match(run, /\} catch \(e\) \{ failed = true; batchError = e; \}[\s\S]*try \{ out\.scrubbed \+= await scrubAddresses\(db\); \} catch \(e\) \{[\s\S]*?out\.scrubError = /,
+  assert.match(run, /\} catch \(e\) \{ failed = true; batchError = e; \}[\s\S]*try \{ out\.scrubbed \+= await scrubAddresses\(db\); \}/,
     'the clean-up runs even when a batch failed (code review, 2026-11-30)');
   assert.ok(run.indexOf('scrubAddresses(db)') < run.indexOf('throw batchError'), 'and before the failure is passed on');
   const caller = src.slice(src.indexOf('async function purgeDeletedMail('), src.indexOf('/* ── end Mailbox'));
@@ -200,7 +200,8 @@ test('a batch that fails with an error that cannot carry the result still hands 
   const readOnly = new Error('db gone');
   Object.defineProperty(readOnly, 'partial', { value: null, writable: false });
   const cases = [[frozen, 'db gone'], ['db gone', 'db gone'], [Object.freeze({ message: 'db gone' }), 'db gone'], [readOnly, 'db gone'],
-    [undefined, 'mailbox purge: a batch failed'], [null, 'mailbox purge: a batch failed'], [Object.freeze({ message: 123 }), 'mailbox purge: a batch failed'], [chained, 'db gone']];
+    [undefined, 'mailbox purge: a batch failed'], [null, 'mailbox purge: a batch failed'], [Object.freeze({ message: 123 }), 'mailbox purge: a batch failed'], [chained, 'db gone'],
+    [new Error(''), 'mailbox purge: a batch failed'], [{ message: '' }, 'mailbox purge: a batch failed'], [{ message: 'db gone' }, 'db gone']];
   for (const [thrown, message] of cases) {
     let scrubs = 0;
     const db = { query: async (sql) => {
@@ -236,11 +237,32 @@ test('a batch that fails with an error that cannot carry the result still hands 
     assert.strictEqual(r.scrubError.message, thrown === 'denied' ? 'denied' : thrown === driverStyle ? driverStyle.message : 'activity log clean-up failed');
     if (thrown === driverStyle) assert.strictEqual(r.scrubError.code, '42501', 'with its code');
   }
-  /* The caller's file-error callback is only ever called through the guard,
-     so one that throws never fails a batch (code review, 2026-12-01). */
-  const purgeSrc = fs.readFileSync(path.join(__dirname, '..', 'tools', 'lib', 'mailbox-purge.js'), 'utf8');
-  assert.strictEqual((purgeSrc.match(/onFileError\(e, /g) || []).length, 1, 'one call, inside tellFileError');
-  assert.match(purgeSrc, /try \{ onFileError\(e, url\); \} catch/);
+  /* A file-error callback that throws, or rejects, never fails a batch;
+     the file stays counted and its conversation waits (code review,
+     2026-12-01). A failed in-use check is one alert naming how many files. */
+  const fileDb = (inUse) => {
+    let picks = 0;
+    return { query: async (sql) => {
+      if (/SELECT id, deleted_at/.test(sql)) return { rows: picks++ ? [] : [{ id: 7, give_up: false }, { id: 8, give_up: false }] };
+      if (/SELECT thread_id, file_url/.test(sql)) return { rows: [{ thread_id: 7, file_url: 'https://x/a.png' }, { thread_id: 8, file_url: 'https://x/b.png' }] };
+      if (/SELECT file_url FROM mail_messages/.test(sql)) { if (inUse) throw inUse; return { rows: [] }; }
+      return { rowCount: 0, rows: [] };
+    } };
+  };
+  const fileSource = (u) => ({ resourceType: 'image', publicId: u.slice(-5, -4) });
+  const quietErr = console.error;
+  console.error = () => {};
+  try {
+    for (const onFileError of [() => { throw new Error('reporter broke'); }, async () => { throw new Error('reporter broke'); }]) {
+      const r = await MAILPURGE.purgeDeleted({ db: fileDb(), days: 45, fileSource, destroy: async () => { throw new Error('cloudinary down'); }, onFileError });
+      assert.strictEqual(r.fileErrors, 2);
+      assert.strictEqual(r.waiting, 2);
+    }
+    const told = [];
+    const r = await MAILPURGE.purgeDeleted({ db: fileDb(new Error('lookup failed')), days: 45, fileSource, destroy: async () => {}, onFileError: (e, url) => told.push([e.message, url]) });
+    assert.strictEqual(r.fileErrors, 2);
+    assert.deepStrictEqual(told, [['lookup failed', 'https://x/a.png and 1 more']]);
+  } finally { console.error = quietErr; }
   /* One that can carry it is passed on as it is. */
   const plain = new Error('db gone');
   const db = { query: async (sql) => { if (/SELECT id, deleted_at/.test(sql)) throw plain; return { rowCount: 0, rows: [] }; } };
