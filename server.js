@@ -448,7 +448,8 @@ const PG_CONFIG = {
   options: `-c TimeZone=${(process.env.JT_TIMEZONE || 'America/Chicago').replace(/[^A-Za-z0-9_/+-]/g, '')}`,
 };
 /* PG_CONFIG is also used by the one job that needs a connection of its own
-   (ensureMailMentionIndex), so both connect the same way. */
+   (ensureMailMentionIndex), so both connect with the same settings; that
+   job adds a connect time limit of its own. */
 const pool = new Pool(PG_CONFIG);
 /* Every delivery booking is made, moved and freed through this one store,
    whichever checkout asked (tools/lib/delivery-store.js). */
@@ -43853,8 +43854,10 @@ async function purgeDeletedMail() {
        its log line (code review, 2026-12-01), then the sweep reports the
        failure itself (code review, 2026-11-30). */
     if (e && e.partial) {
-      mailPurgeAlerts(e.partial, e);
-      const did = mailPurgeSummary(e.partial);
+      mailPurgeAlerts(e.partial);
+      /* What was erased only: a clean-up failure has its own alert, and the
+         sweep logs the batch's. */
+      const did = mailPurgeSummary({ ...e.partial, scrubError: null });
       if (did) console.log(`mailbox purge before it failed: ${did}`);
     }
     throw e;
@@ -43873,12 +43876,11 @@ function mailPurgeSummary(r) {
 
 /** The purge's alerts for the owner's error digest: a log clean-up that
  *  failed, and conversations erased with files that never went. A clean-up
- *  that failed the same way as the batch (the database down) is that one
- *  fault, which the sweep reports already, not a second one (code review,
- *  2026-12-01). */
-function mailPurgeAlerts(r, batchError) {
-  const sameFault = batchError && r.scrubError && r.scrubError.message === batchError.message;
-  if (r.scrubError && !sameFault) reportError('mailbox-purge:activity-log', r.scrubError).catch(() => {});
+ *  failure is always its own alert, even when a batch failed too: matching
+ *  the two by their wording could hide one that failed for its own reason
+ *  (code review, 2026-12-01). */
+function mailPurgeAlerts(r) {
+  if (r.scrubError) reportError('mailbox-purge:activity-log', r.scrubError).catch(() => {});
   if (r.gaveUp) {
     reportError('mailbox-purge:gave-up', new Error(`${r.gaveUp} deleted conversation(s) erased after ${MAILPURGE.GIVE_UP_DAYS} days of failed file removals; their files may still be on Cloudinary`)).catch(() => {});
   }

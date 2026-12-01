@@ -72,7 +72,10 @@ async function filesStillUsed(db, srcs, erasing, fileSource) {
  *   scrubError: why the clean-up of the log's addresses failed, if it did;
  *   it never costs the rest of the result (code review, 2026-11-30).
  *   A batch that fails rejects, with what the run did before it (the log's
- *   clean-up included) as the error's `partial`.
+ *   clean-up included) as the error's `partial`. What was thrown is passed
+ *   on as it is when it can carry that; anything else (a frozen error, a
+ *   string) arrives as a new Error with the original as `cause`, and its
+ *   `code` and stack when it had them.
  */
 async function purgeDeleted({ db, days, fileSource, destroy, onFileError }) {
   const n = Number(days);
@@ -107,8 +110,13 @@ async function purgeDeleted({ db, days, fileSource, destroy, onFileError }) {
       batchError.partial = out;
       throw batchError;
     }
-    const wrapped = new Error(batchError && batchError.message ? batchError.message : String(batchError));
-    wrapped.cause = batchError;
+    const orig = batchError;
+    const wrapped = new Error(orig && typeof orig.message === 'string' ? orig.message
+      : typeof orig === 'string' ? orig : 'mailbox purge: a batch failed', { cause: orig });
+    if (orig && typeof orig === 'object') {
+      if (orig.code !== undefined) wrapped.code = orig.code;
+      if (typeof orig.stack === 'string') wrapped.stack = orig.stack;
+    }
     wrapped.partial = out;
     throw wrapped;
   }
