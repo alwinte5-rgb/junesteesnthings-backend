@@ -459,7 +459,7 @@ function registerArtFix(app, d) {
       } else if (stale) {
         let timer = null, late = false;
         names = await Promise.race([customNames(true),
-          new Promise((resolve) => { timer = setTimeout(() => { late = true; resolve(custom.names); }, recheckWait); if (timer.unref) timer.unref(); })]);
+          new Promise((resolve) => { timer = setTimeout(() => { late = true; resolve(custom.names); }, recheckWait); })]);
         clearTimeout(timer);
         if (late) {
           listSlowUntil = now() + SLOW_SKIP;
