@@ -160,6 +160,8 @@ test('the profile page shows studio orders, and a studio-only customer gets one'
   assert.notStrictEqual(at, -1);
   const route = src.slice(at, src.indexOf("\napp.", at + 10));
   assert.match(route, /fetchStudioOrdersFor\(email\)/);
+  /* Studio orders need orders.view, the permission behind /admin/orders. */
+  assert.match(route, /const seeStudio = STAFF\.mayUseRoute\(currentActor\(\) \|\| OWNER_ACTOR, 'GET', '\/admin\/orders'\);\s*let studio;\s*if \(!seeStudio\) \{\s*studio = \{ orders: \[\], error: null \};/);
   assert.match(route, /if \(!found && !sOrders\.length\)/, 'no page only when there are neither quotes nor studio orders');
   assert.match(route, /<b style="color:#0B1F4B">Studio orders<\/b>/);
   assert.match(route, /Their studio orders could not be loaded right now/);

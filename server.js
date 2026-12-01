@@ -24329,8 +24329,14 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
        phone search, by the email on their quotes, else by the phone on the
        studio's recent orders. */
     const email = q.includes('@') ? q.toLowerCase() : String((found && found.email) || '').trim().toLowerCase();
+    /* Studio orders only for someone allowed to see them (orders.view, the
+       permission behind /admin/orders): a helper who may see customers but
+       not studio orders gets the quotes alone, as before. */
+    const seeStudio = STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'GET', '/admin/orders');
     let studio;
-    if (email) {
+    if (!seeStudio) {
+      studio = { orders: [], error: null };
+    } else if (email) {
       studio = await fetchStudioOrdersFor(email);
     } else {
       const digits = q.replace(/\D/g, '').slice(-10);
