@@ -4,7 +4,9 @@
  * some more challenging tasks to Myra ... she has the most opportunity in her
  * project. I am still involved in her work"). Nothing of the first 20 steps is
  * removed, each Challenge has a check-in with June, and the project made on
- * 2026-11-29 gets them once, in date order (syncGradSalesSteps).
+ * 2026-11-29 gets them once, in date order (syncGradSalesSteps). The funnel
+ * pass that came after (tests/grad-funnel.test.js) merged one of the 20 and
+ * added a step; the fixtures below are the 20 that project really has.
  *
  * Run: node --test tests/grad-myra-challenges.test.js
  */
@@ -36,23 +38,33 @@ function lift(name) {
   throw new Error('unbalanced braces reading ' + name);
 }
 
-/* The 20 steps Myra's project was made with on 2026-11-29. */
-const FIRST_20 = [
-  'Learn the grad products and write your cheat sheet', 'Practice quote: a family graduation order',
-  'Graduation and prom dates for 40 schools', 'Past graduation customers', 'Forty schools and groups to contact',
-  'Your grad message scripts', 'Together with Ely: campaign kickoff (30 minutes)', 'The 8 questions for every grad lead',
-  'Together with Ely: words for the school and group flyer', 'Launch: email the first 20 schools and groups',
-  'Follow up the first 20 and email the next 20', 'Invite past grad customers back',
-  'Together with Ely: February review (30 minutes)', 'Families season: your daily grad routine for one week',
-  'Prom send-off outreach', 'Last-day-to-order list for every school', 'Open grad quotes: one personal follow-up each',
-  'Together with Ely: mid-season review (30 minutes)', 'Last call before June 16',
-  'Together with Ely: wrap-up and the holiday playbook',
+/* The 20 steps Myra's project was made with on 2026-11-29, and their days. */
+const FIRST_20_DAYS = [
+  ['Learn the grad products and write your cheat sheet', '2026-12-07'], ['Practice quote: a family graduation order', '2026-12-09'],
+  ['Graduation and prom dates for 40 schools', '2026-12-11'], ['Past graduation customers', '2026-12-14'],
+  ['Forty schools and groups to contact', '2026-12-16'], ['Your grad message scripts', '2026-12-18'],
+  ['Together with Ely: campaign kickoff (30 minutes)', '2027-01-04'], ['The 8 questions for every grad lead', '2027-01-06'],
+  ['Together with Ely: words for the school and group flyer', '2027-01-21'], ['Launch: email the first 20 schools and groups', '2027-02-01'],
+  ['Follow up the first 20 and email the next 20', '2027-02-08'], ['Invite past grad customers back', '2027-02-15'],
+  ['Together with Ely: February review (30 minutes)', '2027-02-25'], ['Families season: your daily grad routine for one week', '2027-03-01'],
+  ['Prom send-off outreach', '2027-03-15'], ['Last-day-to-order list for every school', '2027-04-05'],
+  ['Open grad quotes: one personal follow-up each', '2027-05-03'], ['Together with Ely: mid-season review (30 minutes)', '2027-05-27'],
+  ['Last call before June 16', '2027-06-07'], ['Together with Ely: wrap-up and the holiday playbook', '2027-07-07'],
 ];
+const FIRST_20 = FIRST_20_DAYS.map(([t]) => t);
+const MERGED = 'The 8 questions for every grad lead';
+const FUNNEL_TEST = 'Test the grad funnel from your own phone';
 const steps = P.GRAD_2027_SALES.steps;
 const challenges = steps.filter((s) => /^Challenge: /.test(s.title));
+/* The 29 the Challenge sync makes of those 20: the preset before the funnel
+   pass (the merged step back after the kickoff, the funnel test not yet in). */
+const OLD_29 = steps.map((s) => s.title).filter((t) => t !== FUNNEL_TEST);
+OLD_29.splice(OLD_29.indexOf('Together with Ely: campaign kickoff (30 minutes)') + 1, 0, MERGED);
 
-test('the first 20 steps are all still there, in their order, and nine Challenges are added', () => {
-  assert.strictEqual(JSON.stringify(steps.filter((s) => !/^Challenge: /.test(s.title)).map((s) => s.title)), JSON.stringify(FIRST_20));
+test('the first 20 steps are still there in their order, less the merged one and with the funnel test, and nine Challenges are added', () => {
+  const now = FIRST_20.filter((t) => t !== MERGED);
+  now.splice(now.indexOf('Launch: email the first 20 schools and groups'), 0, FUNNEL_TEST);
+  assert.strictEqual(JSON.stringify(steps.filter((s) => !/^Challenge: /.test(s.title)).map((s) => s.title)), JSON.stringify(now));
   assert.strictEqual(challenges.length, 9);
   assert.strictEqual(steps.length, 29);
   assert.ok(steps.length <= P.STEP_MAX, 'the project fits');
@@ -96,7 +108,7 @@ test('placeSteps slots new steps in by day without moving anyone, never ahead of
   assert.strictEqual(P.placeSteps([ex(1, 1, null), ex(2, 2, '2027-02-01')], [{ id: 9, starts_on: '2027-01-01' }]).join(), '1,9,2');
 });
 
-function run({ project = { id: 5, assigned_to: 9, created_by: null }, have = FIRST_20.map((title, i) => ({ id: i + 1, title, auto_ref: null, step_no: i + 1, starts_on: steps.filter((x) => !/^Challenge: /.test(x.title))[i].on, started: false, done: false })),
+function run({ project = { id: 5, assigned_to: 9, created_by: null }, have = FIRST_20_DAYS.map(([title, on], i) => ({ id: i + 1, title, auto_ref: null, step_no: i + 1, starts_on: on, started: false, done: false })),
                today = '2026-11-30', failAt = null } = {}) {
   const sql = [];
   let nextId = 1000;
@@ -140,8 +152,8 @@ test('the project made with 20 steps gets all nine Challenges once, each on its 
   assert.match(upd, /FROM unnest\(\$1::int\[\], \$2::int\[\]\) AS v\(id, n\) WHERE t\.id = v\.id AND t\.project_id = \$3/);
   // The 29 in the preset's own order: the 20 kept theirs, each Challenge on its day.
   const byId = Object.fromEntries([...FIRST_20.map((t, i) => [i + 1, t]), ...challenges.map((c, i) => [1000 + i, c.title])]);
-  assert.strictEqual(JSON.stringify(args[0].map((id) => byId[id])), JSON.stringify(steps.map((s) => s.title)));
-  assert.strictEqual(JSON.stringify(args[1]), JSON.stringify(steps.map((_, i) => i + 1)));
+  assert.strictEqual(JSON.stringify(args[0].map((id) => byId[id])), JSON.stringify(OLD_29));
+  assert.strictEqual(JSON.stringify(args[1]), JSON.stringify(OLD_29.map((_, i) => i + 1)));
   assert.strictEqual(args[2], 5);
   assert.strictEqual(q[q.length - 1], 'COMMIT');
   assert.ok(r.client.released);

@@ -1,0 +1,355 @@
+'use strict';
+
+/* Grad Era 2027, the funnel pass (owner, 2026-11-30: "make sure tasks align
+ * with our funnel and if they dont add relevant tasks and remove redundant
+ * tasks"). Ely's and Myra's steps say what the shop's own systems do: a lead
+ * Myra finds goes on Leads as "I found this customer" (the automatic lead
+ * follow-ups skip those), her quote note comes after the automatic reminder,
+ * "Text GRAD" leads every printed piece, and the last day to order is the
+ * shop's 2 weeks. Two steps added (Ely's launch kit, Myra's test of every way
+ * in), one merged away (the 8 questions, now in the practice call), one moved
+ * (the email pictures, before the first email). Projects made before it get
+ * the same changes once (syncGradFunnel), touching only steps nobody started.
+ *
+ * Run: node --test tests/grad-funnel.test.js
+ */
+
+const { test } = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const P = require('../tools/lib/task-projects');
+const FLOW = require('../tools/lib/task-flow');
+
+const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+const guide = fs.readFileSync(path.join(__dirname, '..', 'tools', 'lib', 'guides', 'grad-era-2027.md'), 'utf8');
+
+function lift(name) {
+  let at = src.indexOf(`function ${name}(`);
+  assert.notStrictEqual(at, -1, `${name} not found in server.js`);
+  if (src.slice(at - 6, at) === 'async ') at -= 6;
+  let i = src.indexOf('(', at);
+  for (let paren = 0; i < src.length; i++) {
+    if (src[i] === '(') paren++;
+    else if (src[i] === ')' && --paren === 0) { i++; break; }
+  }
+  let depth = 0;
+  for (i = src.indexOf('{', i); i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}' && --depth === 0) return src.slice(at, i + 1);
+  }
+  throw new Error('unbalanced braces reading ' + name);
+}
+
+const ELY = P.GRAD_2027_DESIGN;
+const MYRA = P.GRAD_2027_SALES;
+const REV = P.GRAD_2027_REVISION;
+const LAUNCH_KIT = REV.design.added[0];
+const FUNNEL_TEST = REV.sales.added[0];
+const MERGED = REV.sales.removed[0];
+const PICTURES = 'Graduation email pictures';
+const find = (preset, title) => preset.steps.find((s) => s.title === title);
+const words = (s) => JSON.stringify(s);
+
+/* What each project was made with, before the funnel pass (main at #604):
+   Ely's 20 and Myra's 29 (her 20 plus the nine Challenges), with their days. */
+const ELY_OLD = [
+  ['Together with Myra: campaign kickoff (30 minutes)', '2027-01-04'], ['Grad product lineup: what we sell and what is missing', '2027-01-05'],
+  ['The campaign look: headline, colors, fonts, hero sketch', '2027-01-06'], ['Photo and video shot list for June', '2027-01-07'],
+  ['Four graduation family shirt designs', '2027-01-11'], ['Prom send-off designs', '2027-01-13'], ['Kindergarten and 8th grade designs', '2027-01-15'],
+  ['Yard sign, banner and backdrop layouts', '2027-01-19'], ['Together with Myra: school and group flyer', '2027-01-21'],
+  ['Campaign hero, website banner, email header and ad pictures', '2027-01-25'], ['The graduation page: photos and a phone check', '2027-01-27'],
+  ['Eight flat product mockups', '2027-01-28'], ['February posts: schools and early families', '2027-02-01'], ["Two Reels from June's clips", '2027-02-10'],
+  ['Together with Myra: February review (30 minutes)', '2027-02-25'], ['March and April posts: families and prom', '2027-03-01'],
+  [PICTURES, '2027-04-01'], ['May and June posts: order-by countdown', '2027-04-28'],
+  ['Together with Myra: mid-season review (30 minutes)', '2027-05-27'], ['Together with Myra: wrap-up and the holiday playbook', '2027-07-07'],
+];
+const MYRA_OLD = MYRA.steps.filter((s) => s.title !== FUNNEL_TEST).map((s) => [s.title, s.on]);
+MYRA_OLD.splice(MYRA_OLD.findIndex(([t]) => t === 'Together with Ely: campaign kickoff (30 minutes)') + 1, 0, [MERGED, '2027-01-06']);
+const rows = (list, more = {}) => list.map(([title, on], i) => ({ id: i + 1, title, step_no: i + 1, starts_on: on, started: false, done: false, touched: false, ...(more[title] || {}) }));
+
+/* ── What the steps say ─────────────────────────────────────────────────── */
+
+test('the funnel steps: added, merged, moved, and both projects still fit', () => {
+  assert.strictEqual(ELY.steps.length, 21);
+  assert.strictEqual(MYRA.steps.length, 29);
+  assert.ok(ELY.steps.length <= P.STEP_MAX && MYRA.steps.length <= P.STEP_MAX);
+  assert.strictEqual(find(ELY, LAUNCH_KIT).on, '2027-01-26');
+  assert.strictEqual(find(MYRA, FUNNEL_TEST).on, '2027-01-28', 'a work day before the Feb 1 launch');
+  assert.strictEqual(find(MYRA, MERGED), undefined);
+  assert.strictEqual(find(ELY, PICTURES).on, '2027-03-15');
+  const practice = MYRA.steps.find((s) => /^Challenge: the hard questions/.test(s.title));
+  assert.match(practice.how_to, /Learn the 8 questions/, 'the 8 questions live on in the practice call');
+  assert.match(practice.how_to, /one who leaves out some of the 8/);
+  for (const preset of [ELY, MYRA]) {
+    const days = preset.steps.map((s) => s.on);
+    assert.deepStrictEqual([...days].sort(), days, `${preset.key}: in day order`);
+    for (const s of preset.steps) {
+      assert.ok(![0, 6].includes(new Date(s.on + 'T12:00:00Z').getUTCDay()), `${s.title}: a work day`);
+      assert.ok(FLOW.shapeBrief(s.brief), s.title);
+    }
+  }
+  for (const day of ['2027-01-04', '2027-01-21', '2027-02-25', '2027-05-27', '2027-07-07']) {
+    assert.ok(ELY.steps.some((s) => s.on === day && /^Together/.test(s.title)) && MYRA.steps.some((s) => s.on === day && /^Together/.test(s.title)), day);
+  }
+});
+
+test('every step matches what the shop does by itself', () => {
+  const all = [...ELY.steps, ...MYRA.steps];
+  const say = all.map(words).join(' ');
+  // The shop's rules (feedback: marketing rules).
+  assert.doesNotMatch(say, /Oak Lawn|849-1854|(?<![Nn]o )free shipping|same[- ]day (rush|turnaround|printing)|rush fee of|\d+ ?% (rush|fee)/i);
+  // The last day to order is 2 weeks before a ceremony, never 3 weeks or 21 days.
+  assert.doesNotMatch(say + guide, /3 weeks before|21 days|minus 21/);
+  assert.match(find(MYRA, 'Last-day-to-order list for every school').how_to, /ceremony date minus 14 days/);
+  assert.match(guide, /last day to order is 2 weeks before the ceremony/);
+  // Leads Myra finds are hers and are never followed up by the system.
+  for (const t of ['Forty schools and groups to contact', 'Prom send-off outreach']) assert.match(find(MYRA, t).how_to, /I found this customer/, t);
+  assert.match(find(MYRA, 'Follow up the first 20 and email the next 20').how_to, /never follows up a lead you found/);
+  assert.doesNotMatch(say, /log each (one )?as a lead/i, 'partners go on a sheet, past customers on their quote');
+  // Her quote note comes after the system's own 3-day reminder, not on top of it.
+  assert.doesNotMatch(say + guide, /personal one after 3 days|not accepted after 3 days: one personal note/);
+  assert.match(find(MYRA, 'Families season: your daily grad routine for one week').how_to, /one reminder 3 days after a quote/);
+  // GRAD texters already have the grad questions: nobody asks them again.
+  assert.match(find(MYRA, 'Families season: your daily grad routine for one week').how_to, /"You texted:" already got the grad questions/);
+  // "Text GRAD" leads every printed piece and the posts; DM GRAD is gone from captions.
+  for (const s of [find(ELY, 'Together with Myra: school and group flyer'), find(MYRA, 'Together with Ely: words for the school and group flyer')]) {
+    assert.match(s.how_to, /Text GRAD to \(773\) 900-4592/, s.title);
+  }
+  assert.doesNotMatch(say, /DM us GRAD/);
+});
+
+test('nothing is done twice: one step tests the doors, one checks the look', () => {
+  const taps = [...ELY.steps, ...MYRA.steps].filter((s) => /Tap each button/.test(s.how_to));
+  assert.deepStrictEqual(taps.map((s) => s.title), [FUNNEL_TEST]);
+  assert.doesNotMatch(find(ELY, 'The graduation page: photos and a phone check').how_to, /text GRAD|Tap/i);
+  assert.match(find(MYRA, FUNNEL_TEST).how_to, /text GRAD to \(773\) 900-4592 from your own phone/);
+  assert.match(find(MYRA, FUNNEL_TEST).how_to, /Ask June to let both test leads go/);
+  // Past prom customers hear from Myra once in the spring, not twice.
+  assert.match(find(MYRA, 'Prom send-off outreach').how_to, /do not email them again/);
+  // The prom dates come from her December sheet, not a second search.
+  assert.match(find(MYRA, 'Prom send-off outreach').how_to, /prom dates on your December school sheet/);
+});
+
+test('the launch kit never posts, spends or prices anything, and the guide has the Instagram GRAD answer', () => {
+  const kit = find(ELY, LAUNCH_KIT);
+  assert.match(kit.how_to, /June sets the budget and switches each one on/);
+  assert.ok(kit.brief.done.includes('Nothing posted, switched on or paid for by you'));
+  assert.match(kit.how_to, /The Instagram GRAD answer/);
+  assert.match(guide, /\*\*The Instagram GRAD answer\*\*/);
+  const answer = guide.slice(guide.indexOf('**The Instagram GRAD answer**'));
+  assert.match(answer.split('\n')[1], /^"Congrats to your grad!.*jtees\.net\/graduation.*text GRAD to \(773\) 900-4592\."$/);
+  assert.match(guide, /\| Jan 26 \| Launch kit/);
+  assert.match(guide, /\| Jan 28 \| Test every way in/);
+});
+
+test('the revision names the guide the old projects were made with, never the new one', () => {
+  assert.strictEqual(REV.name, 'grad2027-funnel');
+  assert.ok(REV.guides.every((h) => /^[0-9a-f]{64}$/.test(h)));
+  assert.ok(!REV.guides.includes(P.guideHash(guide)), 'the new guide must not read as the old one');
+  assert.strictEqual(P.guideHash('a\r\nb\n\n'), P.guideHash('a\nb'), 'line ends and trailing space do not count');
+  assert.notStrictEqual(P.guideHash('a'), P.guideHash('b'));
+  for (const t of [...REV.design.added, ...REV.sales.added]) assert.ok(find(ELY, t) || find(MYRA, t), t);
+  for (const t of Object.keys(REV.design.moved)) assert.ok(find(ELY, t), t);
+});
+
+/* ── reviseSteps ────────────────────────────────────────────────────────── */
+
+test("Myra's old project: the merged step out, the funnel test in on its day, every untouched step reworded", () => {
+  const r = P.reviseSteps(rows(MYRA_OLD), MYRA, REV.sales, { today: '2026-12-02' });
+  assert.ok(r.stale);
+  assert.deepStrictEqual(r.remove, [MYRA_OLD.findIndex(([t]) => t === MERGED) + 1]);
+  assert.deepStrictEqual(r.kept, []);
+  assert.deepStrictEqual(r.add.map((s) => [s.title, s.starts_on, s.due_on]), [[FUNNEL_TEST, '2027-01-28', '2027-01-28']]);
+  assert.strictEqual(r.update.length, 28);
+  const lastDay = r.update.find((u) => u.id === MYRA_OLD.findIndex(([t]) => t === 'Last-day-to-order list for every school') + 1);
+  assert.match(lastDay.how_to, /minus 14 days/);
+  assert.ok(r.update.every((u) => !u.starts_on), 'nothing of hers moves');
+});
+
+test('started, done or worked-on steps are never changed or removed; renamed ones are the owner\'s', () => {
+  const have = rows(MYRA_OLD, {
+    [MERGED]: { started: true, touched: true },
+    'Your grad message scripts': { done: true, touched: true },
+    'Past graduation customers': { touched: true },          // files or a conversation on it
+    'Prom send-off outreach': { title: 'Prom outreach (June\'s words)' },
+  });
+  const r = P.reviseSteps(have, MYRA, REV.sales, { today: '2026-12-02' });
+  assert.deepStrictEqual(r.remove, []);
+  assert.deepStrictEqual(r.kept, [have.find((x) => x.title === MERGED).id]);
+  const ids = new Set(r.update.map((u) => u.id));
+  for (const t of [MERGED, 'Your grad message scripts', 'Past graduation customers', "Prom outreach (June's words)"]) {
+    assert.ok(!ids.has(have.find((x) => x.title === t).id), t);
+  }
+  assert.strictEqual(r.update.length, 25);
+});
+
+test("Ely's old project: the launch kit in, the email pictures moved only while still on April 1", () => {
+  const r = P.reviseSteps(rows(ELY_OLD), ELY, REV.design, { today: '2026-12-02' });
+  assert.ok(r.stale);
+  assert.deepStrictEqual(r.add.map((s) => [s.title, s.starts_on]), [[LAUNCH_KIT, '2027-01-26']]);
+  assert.deepStrictEqual(r.remove, []);
+  const pic = r.update.find((u) => u.id === ELY_OLD.findIndex(([t]) => t === PICTURES) + 1);
+  assert.strictEqual(pic.starts_on, '2027-03-15');
+  assert.strictEqual(pic.due_on, '2027-03-15');
+  assert.strictEqual(r.update.filter((u) => u.starts_on).length, 1);
+  // June moved it herself: her day stays, the words still change.
+  const hers = P.reviseSteps(rows(ELY_OLD, { [PICTURES]: { starts_on: '2027-04-08' } }), ELY, REV.design, { today: '2026-12-02' });
+  const p2 = hers.update.find((u) => u.id === ELY_OLD.findIndex(([t]) => t === PICTURES) + 1);
+  assert.strictEqual(p2.starts_on, undefined);
+  assert.match(p2.how_to, /Prom \(from about March 20\)/);
+  // Late: a day gone by moves to today.
+  const late = P.reviseSteps(rows(ELY_OLD), ELY, REV.design, { today: '2027-03-17' });
+  assert.strictEqual(late.update.find((u) => u.starts_on).starts_on, '2027-03-17');
+  assert.strictEqual(late.add[0].starts_on, '2027-03-17');
+});
+
+test('a project made from the new steps is not stale and gets nothing added or taken out', () => {
+  for (const [preset, change] of [[ELY, REV.design], [MYRA, REV.sales]]) {
+    const r = P.reviseSteps(rows(preset.steps.map((s) => [s.title, s.on])), preset, change, { today: '2026-12-02' });
+    assert.strictEqual(r.stale, false, preset.key);
+    assert.deepStrictEqual([r.add, r.remove, r.kept], [[], [], []], preset.key);
+    assert.ok(r.update.every((u) => !u.starts_on), preset.key);
+  }
+  // Even with the new step renamed by the owner before the sync saw it.
+  const renamed = rows(MYRA.steps.map((s) => [s.title === FUNNEL_TEST ? 'Myra tests the funnel' : s.title, s.on]));
+  assert.strictEqual(P.reviseSteps(renamed, MYRA, REV.sales, { today: '2026-12-02' }).stale, false);
+  assert.throws(() => P.reviseSteps([], MYRA, REV.sales, { today: 'soon' }), /YYYY-MM-DD/);
+});
+
+/* ── syncGradFunnel (server.js), against a fake database ────────────────── */
+
+const OLD_GUIDE = 'The guide the projects were made with.\n';
+function run({ projects = { 'mcal:graduation:2027': { id: 4, assigned_to: 7, created_by: null, guide: OLD_GUIDE },
+  'mcal:graduation:2027:sales': { id: 5, assigned_to: 9, created_by: null, guide: OLD_GUIDE } },
+steps = { 4: rows(ELY_OLD), 5: rows(MYRA_OLD).map((r) => ({ ...r, id: r.id + 100 })) }, claimed = [], today = '2026-12-02', failAt = null } = {}) {
+  const sql = [];
+  let nextId = 1000;
+  const client = {
+    query: async (q, args) => {
+      const one = q.replace(/\s+/g, ' ').trim();
+      sql.push([one, args]);
+      if (failAt && one.includes(failAt)) throw new Error('db down');
+      if (/FROM task_projects/.test(one)) return { rows: projects[args[0]] ? [projects[args[0]]] : [] };
+      if (/INSERT INTO once_fixes/.test(one)) return { rows: claimed.includes(args[0]) ? [] : [{ '?column?': 1 }] };
+      if (/FROM staff_tasks t WHERE t.project_id/.test(one)) return { rows: steps[args[0]] || [] };
+      if (/DELETE FROM staff_tasks/.test(one)) return { rows: args[0].map((id) => ({ id })) };
+      if (/INSERT INTO staff_tasks/.test(one)) return { rows: [{ id: nextId++ }] };
+      return { rows: [], rowCount: 0 };
+    },
+    releases: 0,
+    release() { this.releases++; },
+  };
+  const errors = [];
+  const sandbox = {
+    PROJECTS: { ...P, GRAD_2027_REVISION: { ...REV, guides: [P.guideHash(OLD_GUIDE)] } },
+    FLOW, JSON, String, Set, Map, Error, console: { log() {}, error() {} },
+    shopToday: () => today,
+    pool: { connect: async () => client },
+    reportError: async (...a) => { errors.push(a); },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(lift('syncGradFunnel') + ';this.f = syncGradFunnel;', sandbox);
+  return { f: sandbox.f, sql, client, errors, of: (pid) => sql.filter(([, a]) => Array.isArray(a) && a.includes(pid)) };
+}
+
+test('both old projects get the pass once: claimed, reworded, merged step out, new steps placed by day, guides updated', async () => {
+  const r = run();
+  assert.strictEqual(await r.f(), 2);
+  const q = r.sql.map(([s]) => s);
+  assert.strictEqual(q.filter((s) => s === 'BEGIN').length, 2);
+  assert.strictEqual(q.filter((s) => s === 'COMMIT').length, 2);
+  assert.strictEqual(r.client.releases, 2);
+  assert.match(q[1], /WHERE auto_ref = \$1 AND archived_at IS NULL FOR UPDATE/);
+  const claims = r.sql.filter(([s]) => /INSERT INTO once_fixes/.test(s)).map(([s, a]) => [s, a[0]]);
+  assert.deepStrictEqual(claims.map(([, n]) => n), ['grad2027-funnel:4', 'grad2027-funnel:5']);
+  assert.match(claims[0][0], /ON CONFLICT DO NOTHING RETURNING 1/);
+  // Only untouched steps are written, and only in their own project.
+  const upd = r.sql.filter(([s]) => /UPDATE staff_tasks SET description/.test(s));
+  assert.ok(upd.every(([s]) => /WHERE id = \$1 AND project_id = \$2 AND started_at IS NULL AND done_at IS NULL/.test(s)));
+  assert.strictEqual(upd.filter(([, a]) => a[1] === 4).length, 20);
+  assert.strictEqual(upd.filter(([, a]) => a[1] === 5).length, 28);
+  assert.ok(upd.every(([, a]) => JSON.parse(a[4]).why), 'with the full brief');
+  const moved = upd.filter(([, a]) => a[5]);
+  assert.deepStrictEqual(moved.map(([, a]) => [a[0], a[5], a[6]]), [[ELY_OLD.findIndex(([t]) => t === PICTURES) + 1, '2027-03-15', '2027-03-15']]);
+  // The merged step: deleted only if still untouched, in her project.
+  const [del, dargs] = r.sql.find(([s]) => /DELETE FROM staff_tasks/.test(s));
+  assert.match(del, /t\.project_id = \$2 AND t\.started_at IS NULL AND t\.done_at IS NULL AND t\.files = '\[\]'::jsonb AND NOT EXISTS \(SELECT 1 FROM mail_threads/);
+  assert.strictEqual(JSON.stringify(dargs), JSON.stringify([[100 + MYRA_OLD.findIndex(([t]) => t === MERGED) + 1], 5]));
+  // The new steps, with their days, the assignee and the full brief.
+  const ins = r.sql.filter(([s]) => /INSERT INTO staff_tasks/.test(s));
+  assert.deepStrictEqual(ins.map(([, a]) => [a[0], a[1], a[5], a[7]]), [[LAUNCH_KIT, 7, 4, '2027-01-26'], [FUNNEL_TEST, 9, 5, '2027-01-28']]);
+  assert.ok(ins.every(([, a]) => JSON.parse(a[4]).done.length));
+  // Each project ends in the new preset's order, numbered 1..n.
+  const order = r.sql.filter(([s]) => /UPDATE staff_tasks t SET step_no = v\.n/.test(s));
+  assert.strictEqual(order.length, 2);
+  const titleOf = (pid) => {
+    const m = new Map((pid === 4 ? rows(ELY_OLD) : rows(MYRA_OLD).map((x) => ({ ...x, id: x.id + 100 }))).map((x) => [x.id, x.title]));
+    ins.forEach(([, a], i) => m.set(1000 + i, a[0]));
+    return m;
+  };
+  for (const [pid, preset] of [[4, ELY], [5, MYRA]]) {
+    const [, [ids, nums, p]] = order.find(([, a]) => a[2] === pid);
+    assert.strictEqual(JSON.stringify(ids.map((id) => titleOf(pid).get(id))), JSON.stringify(preset.steps.map((s) => s.title)), preset.key);
+    assert.strictEqual(JSON.stringify(nums), JSON.stringify(preset.steps.map((_, i) => i + 1)));
+    assert.strictEqual(p, pid);
+  }
+  const guides = r.sql.filter(([s]) => /UPDATE task_projects SET guide/.test(s));
+  assert.deepStrictEqual(guides.map(([, a]) => [a[0], a[1] === ELY.guide && a[1] === MYRA.guide]), [[4, true], [5, true]]);
+  assert.strictEqual(r.errors.length, 0);
+});
+
+test('left alone: no project, already done once, or made from the new steps (claimed, nothing changed)', async () => {
+  const none = run({ projects: {} });
+  assert.strictEqual(await none.f(), 0);
+  assert.ok(!none.sql.some(([s]) => /once_fixes|UPDATE staff|UPDATE task|DELETE|INSERT INTO staff_tasks/.test(s)));
+  assert.strictEqual(none.sql.filter(([s]) => s === 'ROLLBACK').length, 2);
+
+  const twice = run({ claimed: ['grad2027-funnel:4', 'grad2027-funnel:5'] });
+  assert.strictEqual(await twice.f(), 0);
+  assert.ok(!twice.sql.some(([s]) => /UPDATE staff|UPDATE task|DELETE|INSERT INTO staff_tasks|FROM staff_tasks/.test(s)));
+  assert.strictEqual(twice.sql.filter(([s]) => s === 'ROLLBACK').length, 2);
+
+  const fresh = run({
+    projects: { 'mcal:graduation:2027:sales': { id: 5, assigned_to: 9, created_by: null, guide: MYRA.guide } },
+    steps: { 5: rows(MYRA.steps.map((s) => [s.title === FUNNEL_TEST ? 'Renamed by June' : s.title, s.on])) },
+  });
+  assert.strictEqual(await fresh.f(), 0);
+  assert.ok(fresh.sql.some(([s, a]) => /INSERT INTO once_fixes/.test(s) && a[0] === 'grad2027-funnel:5'), 'claimed, so never looked at again');
+  assert.ok(!fresh.sql.some(([s]) => /UPDATE staff|UPDATE task|DELETE|INSERT INTO staff_tasks/.test(s)), 'nothing changed, nothing re-added');
+  assert.deepStrictEqual(fresh.sql.filter(([s]) => s === 'COMMIT').length, 1);
+});
+
+test('a guide the owner rewrote is kept; the steps still get the pass', async () => {
+  const r = run({ projects: { 'mcal:graduation:2027:sales': { id: 5, assigned_to: 9, created_by: null, guide: 'June wrote her own.' } } });
+  assert.strictEqual(await r.f(), 1);
+  assert.ok(!r.sql.some(([s]) => /UPDATE task_projects SET guide/.test(s)));
+  assert.ok(r.sql.some(([s]) => /DELETE FROM staff_tasks/.test(s)), 'the old steps still told it apart');
+});
+
+test('no room: nothing changed and it is reported; a failure rolls back and is thrown', async () => {
+  const full = rows([...MYRA_OLD, ...Array.from({ length: 2 }, (_, i) => [`June's step ${i}`, '2027-07-08'])]);
+  const r = run({ projects: { 'mcal:graduation:2027:sales': { id: 5, assigned_to: 9, created_by: null, guide: OLD_GUIDE } }, steps: { 5: full } });
+  assert.strictEqual(full.length, 31);
+  // 31 - 1 + 1 = 31 > 30.
+  assert.strictEqual(await r.f(), 0);
+  assert.ok(!r.sql.some(([s]) => /UPDATE staff|UPDATE task|DELETE|INSERT INTO staff_tasks/.test(s)));
+  assert.strictEqual(r.errors.length, 1);
+  assert.match(r.errors[0][1].message, /project 5 would have 31 steps after the funnel pass \(30 at most\)/);
+  assert.strictEqual(r.sql[r.sql.length - 1][0], 'ROLLBACK', 'the claim goes with it, so it tries again once there is room');
+
+  const broken = run({ failAt: 'DELETE FROM staff_tasks' });
+  await assert.rejects(broken.f(), /db down/);
+  assert.strictEqual(broken.sql[broken.sql.length - 1][0], 'ROLLBACK');
+  assert.strictEqual(broken.client.releases, 2, 'the first lane committed; the second rolled back and was released');
+});
+
+test('it runs at boot after the Challenge sync, and a failure is reported, not fatal', () => {
+  const boot = src.slice(src.indexOf('await initStaffTables();'), src.indexOf("console.log('Database ready.');"));
+  assert.ok(boot.indexOf('await syncGradSalesSteps()') < boot.indexOf('await syncGradFunnel()'));
+  assert.match(boot, /await syncGradFunnel\(\)\.catch\(\(e\) => \{[\s\S]*reportError\('grad-funnel-sync', e\)/);
+  // once_fixes is made in initStaffTables, which runs first.
+  const staff = lift('initStaffTables');
+  assert.match(staff, /CREATE TABLE IF NOT EXISTS once_fixes/);
+});

@@ -1315,6 +1315,11 @@ async function initDB() {
     console.error('grad sales steps sync failed:', e.message);
     reportError('grad-sales-sync', e).catch(() => {});
   });
+  /* After the Challenges, so a project made before both gets both. */
+  await syncGradFunnel().catch((e) => {
+    console.error('grad funnel sync failed:', e.message);
+    reportError('grad-funnel-sync', e).catch(() => {});
+  });
 
   console.log('Database ready.');
 }
@@ -39988,6 +39993,111 @@ async function syncGradSalesSteps() {
   } finally {
     client.release();
   }
+}
+
+/* The grad funnel pass (owner, 2026-11-30: "make sure tasks align with our
+   funnel ... add relevant tasks and remove redundant tasks"): a Grad Era
+   project made before it gets the same changes (PROJECTS.GRAD_2027_REVISION,
+   worked out by PROJECTS.reviseSteps). Only steps nobody has touched change:
+   not started, not done, no files and no mailbox conversation on them. Each
+   such step of the preset gets the new words, matched by title (a step the
+   owner renamed is hers and stays as she has it); the merged step is taken
+   out; the new steps go in by their day (PROJECTS.placeSteps: nobody's order
+   changes, nothing goes ahead of started or done work); a moved step takes
+   its new day only while it still has the old one. The guide is replaced
+   only while it is the one the project was made with. Once per project
+   (once_fixes, claimed in the same transaction), so nothing changed on the
+   project afterwards is undone at the next boot; a project with no room for
+   the new steps is reported and left as it is. */
+async function syncGradFunnel() {
+  const rev = PROJECTS.GRAD_2027_REVISION;
+  const lanes = [
+    { ref: 'mcal:graduation:2027', preset: PROJECTS.GRAD_2027_DESIGN, change: rev.design },
+    { ref: 'mcal:graduation:2027:sales', preset: PROJECTS.GRAD_2027_SALES, change: rev.sales },
+  ];
+  let changed = 0;
+  for (const lane of lanes) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const { rows: [p] } = await client.query(
+        `SELECT id, assigned_to, created_by, guide FROM task_projects
+          WHERE auto_ref = $1 AND archived_at IS NULL FOR UPDATE`, [lane.ref]);
+      const { rows: claim } = p ? await client.query(
+        'INSERT INTO once_fixes (name) VALUES ($1) ON CONFLICT DO NOTHING RETURNING 1', [`${rev.name}:${p.id}`]) : { rows: [] };
+      if (!claim.length) {
+        await client.query('ROLLBACK');
+        continue;
+      }
+      const { rows: have } = await client.query(
+        `SELECT t.id, t.title, t.step_no, to_char(t.starts_on, 'YYYY-MM-DD') AS starts_on,
+                t.started_at IS NOT NULL AS started, t.done_at IS NOT NULL AS done,
+                (t.started_at IS NOT NULL OR t.done_at IS NOT NULL OR t.files <> '[]'::jsonb
+                 OR EXISTS (SELECT 1 FROM mail_threads m WHERE m.task_id = t.id)) AS touched
+           FROM staff_tasks t WHERE t.project_id = $1`, [p.id]);
+      const plan = PROJECTS.reviseSteps(have, lane.preset, lane.change, { today: PROJECTS.workdayOnOrAfter(shopToday()) });
+      const oldGuide = rev.guides.includes(PROJECTS.guideHash(p.guide));
+      /* Made from the new steps (nothing of the old version left): claimed,
+         so it is never looked at again, and left exactly as it is. */
+      if (!plan.stale && !oldGuide) {
+        await client.query('COMMIT');
+        continue;
+      }
+      const size = have.length - plan.remove.length + plan.add.length;
+      if (size > PROJECTS.STEP_MAX) {
+        await client.query('ROLLBACK');
+        reportError('grad-funnel-sync', new Error(`Grad Era project ${p.id} would have ${size} steps after the funnel pass (${PROJECTS.STEP_MAX} at most): left as it is`))
+          .catch(() => {});
+        continue;
+      }
+      for (const u of plan.update) {
+        await client.query(
+          `UPDATE staff_tasks SET description = $3, how_to = $4, brief = $5::jsonb,
+                  starts_on = COALESCE($6::date, starts_on), due_on = COALESCE($7::date, due_on)
+            WHERE id = $1 AND project_id = $2 AND started_at IS NULL AND done_at IS NULL`,
+          [u.id, p.id, u.description || null, u.how_to || null, u.brief ? JSON.stringify(FLOW.shapeBrief(u.brief)) : null,
+            u.starts_on || null, u.due_on || null]);
+      }
+      const { rows: gone } = plan.remove.length ? await client.query(
+        `DELETE FROM staff_tasks t WHERE t.id = ANY($1::int[]) AND t.project_id = $2
+            AND t.started_at IS NULL AND t.done_at IS NULL AND t.files = '[]'::jsonb
+            AND NOT EXISTS (SELECT 1 FROM mail_threads m WHERE m.task_id = t.id)
+         RETURNING t.id`, [plan.remove, p.id]) : { rows: [] };
+      const added = [];
+      for (const st of plan.add) {
+        const { rows: [row] } = await client.query(
+          `INSERT INTO staff_tasks (title, assigned_to, business, description, how_to, goal, brief, project_id, step_no, starts_on, due_on, created_by)
+           VALUES ($1, $2, 'jtees', $3, $4, 'sales', $5::jsonb, $6, $7, $8::date, $9::date, $10) RETURNING id`,
+          [st.title, p.assigned_to, st.description || null, st.how_to || null, st.brief ? JSON.stringify(FLOW.shapeBrief(st.brief)) : null,
+            p.id, 100 + added.length, st.starts_on, st.due_on, p.created_by]);
+        added.push({ id: row.id, starts_on: st.starts_on });
+      }
+      /* The steps left, with any new day, then the new ones placed among them. */
+      const goneIds = new Set(gone.map((r) => r.id));
+      const days = new Map(plan.update.filter((u) => u.starts_on).map((u) => [u.id, u.starts_on]));
+      const order = PROJECTS.placeSteps(
+        have.filter((r) => !goneIds.has(r.id)).map((r) => ({ ...r, starts_on: days.get(r.id) || r.starts_on })), added);
+      await client.query(
+        `UPDATE staff_tasks t SET step_no = v.n
+           FROM unnest($1::int[], $2::int[]) AS v(id, n)
+          WHERE t.id = v.id AND t.project_id = $3 AND t.step_no IS DISTINCT FROM v.n`,
+        [order, order.map((_, i) => i + 1), p.id]);
+      const newGuide = oldGuide && lane.preset.guide;
+      if (newGuide) {
+        await client.query('UPDATE task_projects SET guide = $2 WHERE id = $1', [p.id, String(newGuide).slice(0, PROJECTS.GUIDE_MAX)]);
+      }
+      await client.query('COMMIT');
+      changed++;
+      console.log(`grad project ${p.id}: funnel pass, ${plan.update.length} steps reworded, ${goneIds.size} taken out, ${added.length} added`
+        + `${plan.kept.length ? `, ${plan.kept.length} started step${plan.kept.length === 1 ? '' : 's'} kept` : ''}${newGuide ? ', guide updated' : ''}`);
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+  return changed;
 }
 
 /** Work the shop makes by itself: the marketing calendar's coming seasons go

@@ -12,6 +12,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { escHtml } = require('./html-escape');
 
 const DAY = 86400000;
@@ -223,7 +224,7 @@ const CHRISTMAS_2026 = {
 
 /* Grad Era 2027 (owner, 2026-11-28): one project for the designer, who leads
    it, and one for the sales helper, with shared steps on the same days. */
-const { GRAD_2027_DESIGN, GRAD_2027_SALES } = require('./grad-2027-projects')({ step, res, R, RULES_DONE, workDaysBetween });
+const { GRAD_2027_DESIGN, GRAD_2027_SALES, GRAD_2027_REVISION } = require('./grad-2027-projects')({ step, res, R, RULES_DONE, workDaysBetween });
 
 /* The hand-written projects that stand in for a season's generic steps: the
    designer's (the calendar makes it from the season's prep date, ahead of
@@ -346,6 +347,58 @@ function placeSteps(existing, added) {
     list.splice(at, 0, { id: n.id, starts_on: n.starts_on || null, touched: false, isNew: true });
   }
   return list.map((s) => s.id);
+}
+
+/** A written project's new version, worked out for a project made from an
+ *  earlier one (Grad Era 2027's funnel pass). `have`: the project's steps,
+ *  [{ id, title, starts_on ('YYYY-MM-DD' or null), touched }], touched meaning
+ *  started, done, or with files or a conversation on it. `rev`: { added,
+ *  removed, moved } (grad-2027-projects.js). Steps are matched by title only,
+ *  so a step the owner renamed, and one she added herself, are never changed.
+ *  A touched step is never changed or removed. An untouched step of the
+ *  preset gets the preset's words, and its new day only while it still has
+ *  the day it was moved from. Added steps not already there come dated, a
+ *  past day moving to `today`. Returns { update: [{ id, description, how_to,
+ *  brief, starts_on?, due_on? }], remove: [ids], kept: [touched ids the new
+ *  version leaves out], add: [dated steps], stale }. `stale`: the project
+ *  still shows the earlier version (a removed step, or a moved step on its
+ *  old day); with the guide it was made with, that is how the caller tells a
+ *  project made before the change from one made after it, whose steps the
+ *  owner may already have renamed. */
+function reviseSteps(have, preset, rev, { today }) {
+  if (!validDate(today)) throw new Error('reviseSteps needs today as YYYY-MM-DD');
+  const byTitle = new Map(preset.steps.map((s) => [s.title, s]));
+  const removed = new Set(rev.removed || []);
+  const moved = rev.moved || {};
+  const out = { update: [], remove: [], kept: [], add: [], stale: false };
+  for (const r of have) {
+    const mvFrom = Object.hasOwn(moved, r.title) ? moved[r.title].from : null;
+    if (removed.has(r.title) || (mvFrom && r.starts_on === mvFrom)) out.stale = true;
+    if (removed.has(r.title)) {
+      (r.touched ? out.kept : out.remove).push(r.id);
+      continue;
+    }
+    const s = byTitle.get(r.title);
+    if (!s || r.touched) continue;
+    const u = { id: r.id, description: s.description, how_to: s.how_to, brief: s.brief };
+    const mv = Object.hasOwn(moved, r.title) ? moved[r.title] : null;
+    if (mv && r.starts_on === mv.from && validDate(s.on)) {
+      u.starts_on = workdayOnOrAfter(s.on > today ? s.on : today);
+      u.due_on = u.starts_on;
+    }
+    out.update.push(u);
+  }
+  const titles = new Set(have.map((r) => r.title));
+  const wanted = new Set(rev.added || []);
+  out.add = dateSteps(preset.steps.filter((s) => wanted.has(s.title) && !titles.has(s.title)), today);
+  return out;
+}
+
+/** A guide's fingerprint, to tell the guide a project was made with from one
+ *  the owner rewrote: SHA-256 of the text with line ends made \n and the ends
+ *  trimmed (saving the guide on the project page trims it). */
+function guideHash(text) {
+  return crypto.createHash('sha256').update(String(text == null ? '' : text).replace(/\r\n?/g, '\n').trim()).digest('hex');
 }
 
 /* ── Where each step stands ───────────────────────────────────────────────── */
@@ -521,6 +574,6 @@ function ymdOf(v) {
 }
 
 module.exports = {
-  RULES, RULES_DONE, CHRISTMAS_2026, GRAD_2027_DESIGN, GRAD_2027_SALES, SEASON_PRESETS, SALES_PRESETS, STEP_MAX, TITLE_MAX, GUIDE_MAX, guideHtml,
-  addWorkDays, workDaysBetween, workdayOnOrAfter, validDate, seasonSteps, seasonProject, dateSteps, placeSteps, stepStates, canStart, shapeStepEdit, timelineSvg, ymdOf, withDay,
+  RULES, RULES_DONE, CHRISTMAS_2026, GRAD_2027_DESIGN, GRAD_2027_SALES, GRAD_2027_REVISION, SEASON_PRESETS, SALES_PRESETS, STEP_MAX, TITLE_MAX, GUIDE_MAX, guideHtml,
+  addWorkDays, workDaysBetween, workdayOnOrAfter, validDate, seasonSteps, seasonProject, dateSteps, placeSteps, reviseSteps, guideHash, stepStates, canStart, shapeStepEdit, timelineSvg, ymdOf, withDay,
 };
