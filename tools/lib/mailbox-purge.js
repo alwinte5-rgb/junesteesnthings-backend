@@ -211,7 +211,6 @@ async function purgeBatch({ db, n, due, fileSource, destroy, onFileError }) {
       /* Could not tell: keep every file and every conversation with one. */
       for (const it of items) { for (const t of it.threads) failed.add(t); }
       out.fileErrors += items.length;
-      /* One fault (the check), one alert, naming how many files it held back. */
       if (items.length) {
         /* One fault (the check), one alert, always marked as the check's so
            it never reads as that file's own delete failing, with how many
