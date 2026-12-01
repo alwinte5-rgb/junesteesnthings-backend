@@ -383,5 +383,5 @@ test('it runs at boot after the Challenge sync, and a failure is reported, not f
   assert.match(boot, /await syncGradFunnel\(\)\.catch\(\(e\) => \{[\s\S]*reportError\('grad-funnel-sync', e\)/);
   // once_fixes is made in initStaffTables, which runs first.
   const staff = lift('initStaffTables');
-  assert.match(staff, /CREATE TABLE IF NOT EXISTS once_fixes/);
+  assert.ok(staff.includes('once_fixes (name TEXT PRIMARY KEY'), 'once_fixes is there before the sync runs');
 });
