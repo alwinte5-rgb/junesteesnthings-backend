@@ -251,6 +251,28 @@ function bannerHtml(b, from) {
     style: 'display:block;max-width:1400px;margin:0 auto', imgStyle: 'display:block;width:100%;height:auto' });
 }
 
+/* An event page's own buttons (owner, 2026-12-02, Grad Era: "fix it").
+   `design` sends "Design Your Own" to the occasion's designs in the online
+   designer instead of the whole catalog. `text` adds a "Text GRAD" button
+   whose message is the keyword alone, so the server's keyword reply answers
+   it (tools/lib/grad-keyword.js); the site's "Text Us" link fills in a
+   sentence, which the reply rightly ignores. Both are checked here, so a typo
+   fails the build instead of shipping a dead button. */
+const DESIGNER = /^https:\/\/design\.jtees\.net\/[a-z]+\.php(\?[a-z_]+=[a-z0-9-]+)?$/;
+function designHref(page) {
+  if (page.design === undefined) return 'https://design.jtees.net/products.php';
+  if (!DESIGNER.test(String(page.design))) throw new Error(`${page.path}: "design" must be a design.jtees.net page, got ${JSON.stringify(page.design)}`);
+  return page.design;
+}
+function textButton(page, from) {
+  if (page.text === undefined) return '';
+  const GK = require('./lib/grad-keyword');
+  if (!/^[A-Z0-9]{2,12}$/.test(String(page.text)) || !GK.isKeyword(page.text)) {
+    throw new Error(`${page.path}: "text" must be a keyword the server answers (tools/lib/grad-keyword.js), got ${JSON.stringify(page.text)}`);
+  }
+  return `<a href="sms:+17739004592?&amp;body=${page.text}" class="btn btn-outline-white" data-from="${from}">💬 Text ${page.text} to (773) 900-4592</a>`;
+}
+
 function render(page, style, business, now) {
   const url = `${SITE}/${page.path}`;
   const print = page.kind === 'print';
@@ -316,7 +338,7 @@ ${page.banner ? bannerHtml(page.banner, require('./page-blocks').fromTag(page.pa
     <p>${esc(page.pitch)}</p>
     <div class="hero-btns">${print
       ? `<a href="#get-quote" class="btn btn-gold">Get a Free Quote &rarr;</a><a href="#prices" class="btn btn-outline-white">See Prices</a>`
-      : `<a href="https://design.jtees.net/products.php" class="btn btn-gold">🎨 Design Your Own &rarr;</a><a href="/contact" class="btn btn-outline-white">Request a Quote</a>`}<a href="tel:+17739004592" class="btn btn-outline-white">📞 Call Us</a></div>
+      : `<a href="${esc(designHref(page))}" class="btn btn-gold">🎨 Design Your Own &rarr;</a>${textButton(page, 'hero_text')}<a href="/contact" class="btn btn-outline-white">Request a Quote</a>`}<a href="tel:+17739004592" class="btn btn-outline-white">📞 Call Us</a></div>
     <div class="hero-badges">${print ? `<span class="hero-badge">From ${money(sum.low.each)} each at ${lowAt(sum.low)}${sum.low.estimate ? ' (estimate)' : ''}</span>` : ''}${page.badges.map((b) => `<span class="hero-badge">${b}</span>`).join('')}</div>
   ${/* the blank line is where page-blocks.js puts the main photo; it keeps the same shape on every run */ ''}
 </div>
@@ -336,7 +358,7 @@ ${print ? pricesSection(page, fams, sum) + '\n' : ''}${sections}
     <div class="section-tag">Ready to order?</div>
     <h2>${esc(page.cta.h2)}</h2>
     <p>${esc(page.cta.p)} We reply within one business day.</p>
-    <div class="hero-btns" style="justify-content:center"><a href="${print ? '#get-quote' : '/contact'}" class="btn btn-gold">Get a Quote</a><a href="tel:+17739004592" class="btn btn-outline-white">📞 Call Now</a></div>
+    <div class="hero-btns" style="justify-content:center"><a href="${print ? '#get-quote' : '/contact'}" class="btn btn-gold">Get a Quote</a>${print ? '' : textButton(page, 'cta_text')}<a href="tel:+17739004592" class="btn btn-outline-white">📞 Call Now</a></div>
   </div>
 </section>
 <section style="background:#fff;padding:3rem 0;border-top:1px solid #E5E7EB;">
