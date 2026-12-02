@@ -111,9 +111,11 @@ test('the endpoint needs the internal key, and reports a failed send', () => {
    `refunded` alongside `paid` (what was received). */
 
 globalThis.__balanceBoardSTAFF = require('../tools/lib/staff');
+globalThis.__balanceBoardRUSHFLAG = require('../tools/lib/rush-flag');
 const board = vm.runInThisContext(`(() => {
   /* Remove is drawn only for someone the route lets in; here, the owner. */
   const STAFF = globalThis.__balanceBoardSTAFF;
+  const RUSHFLAG = globalThis.__balanceBoardRUSHFLAG;
   const OWNER_ACTOR = { kind: 'owner', id: null, perms: null };
   const currentActor = () => null;
   const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
