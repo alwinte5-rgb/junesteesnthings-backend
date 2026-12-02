@@ -117,6 +117,12 @@ function client({ env = process.env, fetcher = fetch } = {}) {
       /* Their price page capitalizes the speed; their order page does not. */
       Items: items.map((i) => ({ Quantity: i.qty, SKU: i.sku, ShipType: shipType[0].toUpperCase() + shipType.slice(1) })),
       Payment: { CurrencyCode: 'USD', PartnerBillingKey: billing } } }),
+    /** Gooten's shipping options for items to one address, with its delivery
+     *  days (gooten.com/api-documentation/shipping-options-for-a-cart/, read
+     *  2026-12-01; not yet seen live). shipDays() reads the answer. */
+    shipOptions: (items, to) => read('POST', `${V5}shippingprices/`, { key: true, body: {
+      ShipToPostalCode: to.zip, ShipToCountry: 'US', ShipToState: to.state, CurrencyCode: 'USD',
+      Items: items.map((i) => ({ SKU: i.sku, Quantity: i.qty })) } }),
     /** The blank and its print areas for one SKU (Gooten's "product templates"). */
     templates: (sku) => read('GET', `${V5}producttemplates/`, { query: { sku: String(sku) } }),
     order: (id) => read('GET', `${V5}orders/`, { query: { id: String(id) } }),
@@ -229,6 +235,28 @@ function estimate(p) {
   const shipping = amount(p && p.ShippingPrice && p.ShippingPrice.ShippingTotal);
   if (items === null || shipping === null || !(items > 0)) return null;
   return { items, shipping, total: round2(items + shipping) };
+}
+
+/** Business days from Gooten's shipping options answer (shipOptions):
+ *  { std, fast, make } — the most days a standard or expedited parcel takes
+ *  on the road, and the most days Gooten takes to make the items — each null
+ *  when the answer does not give it. Over several result groups (items made
+ *  in different places) the slowest counts: the order arrives when its last
+ *  parcel does. A figure outside 1-60 days is no figure. */
+function shipDays(json) {
+  const days = (v) => (Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= 60 ? Number(v) : null);
+  const groups = isObj(json) && Array.isArray(json.Result) ? json.Result.filter(isObj) : [];
+  const most = (list) => (list.length && list.every((n) => n != null) ? Math.max(...list) : null);
+  const speed = (re) => most(groups.map((g) => {
+    const o = (Array.isArray(g.ShipOptions) ? g.ShipOptions : []).find((x) => isObj(x) && re.test(String(x.MethodType || '')));
+    return o ? days(o.MaxDays != null ? o.MaxDays : o.EstBusinessDaysTilDelivery) : null;
+  }));
+  const make = most(groups.map((g) => {
+    const p = (Array.isArray(g.ProductionTimesOptions) ? g.ProductionTimesOptions : []).filter(isObj);
+    return most(p.map((x) => days(x.MaxDays)));
+  }));
+  if (!groups.length) return { std: null, fast: null, make: null };
+  return { std: speed(/^\s*standard\s*$/i), fast: speed(/^\s*expedited\s*$/i), make };
 }
 
 /** What Gooten actually charged, from its billing record, or null. */
@@ -363,6 +391,6 @@ function variantExport(product, rows, fields = []) {
 module.exports = {
   templateOptions, imageUrl, variantExport, variantFields, SKU_RE,
   CATALOG_URL, SHIP_TYPES, MAX_LINES, MAX_QTY, PRINT_EXTS, GootenError, keys, configured, live, client, errorText,
-  submitOutcome, isDuplicate, artworkChoices, parseLines, splitName, orderPayload, sourceId, estimate, billed,
+  submitOutcome, isDuplicate, artworkChoices, parseLines, splitName, orderPayload, sourceId, estimate, billed, shipDays,
   standing, trackingLine, findBySource, catalogProducts, variantRows,
 };

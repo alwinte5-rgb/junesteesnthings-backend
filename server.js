@@ -8834,8 +8834,15 @@ const CART_EMAIL_DEDUP_MS = 6 * 60 * 60 * 1000;
  * the shop actually edits, and the designer reads it. A copy in the designer
  * would be correct on the day it was written and wrong at the next change,
  * which is exactly how the two drifted in the first place. */
-app.get('/api/pricing-rules', requireInternalKey, (_req, res) => {
+app.get('/api/pricing-rules', requireInternalKey, async (_req, res) => {
   res.set('Cache-Control', 'no-store');
+  /* Gooten sizes the owner approved (tools/lib/gooten-prices.js saleTable).
+     Unreadable, they are left out and the designer sells no Gooten item; the
+     rest of the rules still go out. */
+  const gooten = await require('./tools/lib/gooten-prices').saleTable(pool).catch((e) => {
+    console.error('pricing-rules gooten:', e.message);
+    return null;
+  });
   res.json({
     blank_tiers: BLANK_TIERS,
     blank_discount_min_qty: BLANK_DISCOUNT_MIN_QTY,
@@ -8868,6 +8875,7 @@ app.get('/api/pricing-rules', requireInternalKey, (_req, res) => {
        as a sign family, shipping inside each price, each with its minimum and
        the date SinaLite's (sale) prices were read. */
     sinalite: SINALITE.table(),
+    gooten,
     generated: new Date().toISOString(),
   });
 });

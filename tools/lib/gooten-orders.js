@@ -607,7 +607,7 @@ function registerGooten(app, d) {
             all.slice(0, 200).map((v) => `<tr><td style="padding:6px"><code>${esc(v.sku)}</code></td><td style="padding:6px">${esc(v.options)}</td><td style="padding:6px">${v.cost != null ? money(v.cost) : 'not given'}</td><td style="padding:6px">${v.images || ''}</td><td style="padding:6px">${G.SKU_RE.test(v.sku) ? `<a href="/admin/gooten?sku=${encodeURIComponent(v.sku)}">View</a>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
         return res.send(adminPage('Gooten', `${head}<p><a href="/admin/gooten">All products</a></p>${search}
           <div class="card"><h2 class="card-title">${esc(p ? p.name : `Product ${pid}`)}</h2>
-          ${mayUse('POST', '/admin/gooten/designer') ? `<form method="post" action="/admin/gooten/designer" class="row" style="gap:8px;margin-bottom:8px" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Adding… (up to a minute)'"><input type="hidden" name="product" value="${pid}"><button type="submit">Add blank to the designer</button><span class="muted">Hidden from the shop; opens by its link to view and design on. Re-adding refreshes it.</span></form>` : ''}
+          ${mayUse('POST', '/admin/gooten/designer') ? `<form method="post" action="/admin/gooten/designer" class="row" style="gap:8px;margin-bottom:8px" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Adding… (up to a minute)'"><input type="hidden" name="product" value="${pid}"><button type="submit">Add blank to the designer</button><span class="muted">Every size and color. Hidden from the shop; opens by its link. Sizes with an approved price can be ordered there. Re-adding refreshes it.</span></form>` : ''}
           ${options}</div>${firm}`, 'gooten'));
       }
       const list = await products();
@@ -790,6 +790,12 @@ function registerGooten(app, d) {
         }
         const f = P.firmPrice(q);
         if (!f) throw new G.GootenError('Gooten’s figures could not make a safe price.', 'refused');
+        /* Gooten's delivery days for the priced colour, at the dearest
+           address: they decide whether faster shipping is an upgrade the
+           designer may offer, and the date it tells a customer. No answer
+           prices the size anyway (P.shipDaysFor), and says so below. */
+        if (pricePauseMs) await new Promise((r) => setTimeout(r, pricePauseMs));
+        const days = await P.shipDaysFor(g, sku, { probe: P.PROBES.find((x) => `${x.city}, ${x.state}` === q.dearest) || P.PROBES[0], stopped: () => !live() });
         /* Faster shipping Gooten did not clearly price or refuse (it priced
            some addresses only, or its no did not name the speed) never wipes a
            faster price already stored: the size's standard figures are still
@@ -840,6 +846,9 @@ function registerGooten(app, d) {
           q.fastOff.length && `Faster shipping is not sold to ${q.fastOff.join(', ')}, so a customer there can have standard only.`,
           !keepFast && q.fast == null && q.fastFirmNo && q.fastMixed && 'Gooten says it does not sell faster shipping to every address, so none is offered.',
           !keepFast && q.fast == null && q.fastUnsure && 'Gooten gave no clear faster answer for some addresses, so none is offered for now.',
+          !days && 'Check: Gooten gave no delivery days, so the designer offers standard shipping only and shows its own delivery estimate. Press again later.',
+          days && (keepFast ? prev.fast_adds : f.fastAdds) != null && !P.fasterProven({ std_days: days.std, fast_days: days.fast })
+            && `Gooten does not say its faster shipping arrives sooner (${days.fast == null ? 'no expedited days given' : `${days.fast} business days, standard ${days.std == null ? 'not given' : days.std}`}), so the designer offers standard only.`,
           /* An approval a run removed stays said on the size until it is
              approved again, from whichever of its rows holds the line: the size
              may have moved colour again since. */
@@ -852,14 +861,16 @@ function registerGooten(app, d) {
            parameter Postgres must read as two types refuses the whole query. */
         await pool.query(
           `INSERT INTO gooten_prices (product_id, sku, product_name, label, item_cost, ship_std, ship_fast, price, fast_adds, dearest, notes, checked_at,
-             fast_checked_at, size_key)
-           VALUES ($1, $2, COALESCE($3::text, $12::text), $4, $5, $6, $7, $8, $9, $10, $11, NOW(), COALESCE($13::timestamptz, NOW()), $14::text)
+             fast_checked_at, size_key, std_days, fast_days, make_days)
+           VALUES ($1, $2, COALESCE($3::text, $12::text), $4, $5, $6, $7, $8, $9, $10, $11, NOW(), COALESCE($13::timestamptz, NOW()), $14::text,
+             $15::int, $16::int, $17::int)
            ON CONFLICT (product_id, sku) DO UPDATE SET product_name = COALESCE($3::text, gooten_prices.product_name), label = EXCLUDED.label,
              item_cost = EXCLUDED.item_cost, ship_std = EXCLUDED.ship_std, ship_fast = EXCLUDED.ship_fast, price = EXCLUDED.price,
              fast_adds = EXCLUDED.fast_adds, dearest = EXCLUDED.dearest, notes = EXCLUDED.notes, checked_at = NOW(),
-             fast_checked_at = EXCLUDED.fast_checked_at, size_key = EXCLUDED.size_key, missing_since = NULL`,
+             fast_checked_at = EXCLUDED.fast_checked_at, size_key = EXCLUDED.size_key, missing_since = NULL,
+             std_days = EXCLUDED.std_days, fast_days = EXCLUDED.fast_days, make_days = EXCLUDED.make_days`,
           [pid, sku, p ? p.name : null, grp.label, q.item, q.std, keepFast ? prev.ship_fast : q.fast, f.price, keepFast ? prev.fast_adds : f.fastAdds,
-            q.dearest, notes, `Gooten product ${pid}`, fastAt, grp.key || '']);
+            q.dearest, notes, `Gooten product ${pid}`, fastAt, grp.key || '', days ? days.std : null, days ? days.fast : null, days ? days.make : null]);
         wrote = true;
         state.priced++;
         /* The size now has its new price, so a row for another of its
@@ -1012,7 +1023,17 @@ function registerGooten(app, d) {
         ? `<div class="warn" style="font-size:12px;margin-top:4px">${esc(x)}</div>` : `<div class="muted" style="font-size:12px">${esc(x)}</div>`)).join('');
       /* Marked by the two-check clean-up (workOutPrices): said on the row itself. */
       const missing = r.missing_since ? `<div class="warn" style="font-size:12px;margin-top:4px">Gooten’s list left this SKU out on ${esc(when(r.missing_since))}. It is removed if a check an hour or more after that still leaves it out.</div>` : '';
-      return `<tr><td style="padding:6px">${esc(r.label)}<div class="muted" style="font-size:12px"><code>${esc(r.sku)}</code> · checked ${esc(when(r.checked_at))}</div>${missing}${notes}</td>
+      /* Gooten's delivery days, and what the designer sells right now (P.forSale). */
+      const d = (v) => (v == null ? 'not given' : `up to ${Number(v)} business day${Number(v) === 1 ? '' : 's'}`);
+      const days = r.std_days == null && r.fast_days == null && r.make_days == null
+        ? '<div class="muted" style="font-size:12px">Delivery days: Gooten gave none.</div>'
+        : `<div class="muted" style="font-size:12px">Made in ${d(r.make_days)}; standard shipping ${d(r.std_days)}; faster ${d(r.fast_days)}.</div>`;
+      const sale = P.forSale(r);
+      const selling = r.approved_price == null ? ''
+        : !sale ? `<div class="warn" style="font-size:12px;margin-top:4px">Not on sale in the designer${r.missing_since ? ': Gooten’s last list left this SKU out' : ': approve the new price to sell it again'}.</div>`
+        : `<div class="muted" style="font-size:12px">On sale in the designer at ${m(sale.price)}${sale.fast != null ? `, faster +${m(sale.fast)}`
+          : r.approved_fast != null ? '; faster shipping not offered (Gooten’s days do not show it arrives sooner, or its cost rose)' : ''}.</div>`;
+      return `<tr><td style="padding:6px">${esc(r.label)}<div class="muted" style="font-size:12px"><code>${esc(r.sku)}</code> · checked ${esc(when(r.checked_at))}</div>${days}${missing}${notes}${selling}</td>
         <td style="padding:6px;white-space:nowrap">2 × ${m(r.item_cost)} + ${m(r.ship_std)} = <b>${m(r.price)}</b>
           <div class="muted" style="font-size:12px">shipping to ${esc(r.dearest || 'the dearest address')}</div></td>
         <td style="padding:6px;white-space:nowrap">${r.fast_adds == null ? '<span class="muted">none</span>' : `+${m(r.fast_adds)}<div class="muted" style="font-size:12px">${fastMath(r)}</div>`}</td>
@@ -1020,7 +1041,8 @@ function registerGooten(app, d) {
     };
     return `<div class="card" id="prices"><h2 class="card-title">Firm prices for customers</h2>${said}
       <p class="muted">Price = 2 × Gooten’s item cost + Gooten’s standard shipping at cost, to the dearest of ${P.PROBES.length} addresses across the lower 48.
-        Faster shipping adds Gooten’s difference, at cost, and shows only when Gooten charges more for it. Its delivery days are not read yet, so it is not offered to customers until they show it arrives sooner. The prices cover the lower 48 only (Alaska, Hawaii and Puerto Rico customers contact the shop). Approving a price does not put anything on sale yet.</p>
+        Faster shipping adds Gooten’s difference, at cost, and shows only when Gooten charges more for it; customers are offered it only where Gooten’s delivery days show it arrives sooner. The prices cover the lower 48 only (Alaska, Hawaii and Puerto Rico customers contact the shop).
+        An approved size goes on sale in the designer within about 10 minutes, in every color, once the product has been added there with its colors (the “Add blank to the designer” button; press it again for a product added before colors could be picked).</p>
       ${hung}${busy ? `<div class="muted">Working out the sizes${st.total ? `: ${st.tried} of ${st.total} done` : ''}… reload in a minute.</div>`
         : !canRun ? '<p class="muted">Gooten is not set up on the server, so prices cannot be checked now. Approving and withdrawing still work.</p>'
         : `<form method="post" action="/admin/gooten/prices" style="margin:8px 0" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Starting…'">
@@ -1122,58 +1144,55 @@ function registerGooten(app, d) {
       const p = list && list.find((x) => x.id === pid);
       const { total, picked } = GD.pickSkus(G.variantRows(await api().variants(pid)));
       if (!picked.length) return page(`${backLink}<div class="warn">Gooten lists no SKUs for this product.</div>`, 404);
-      /* One template per picked SKU, a few at a time; a SKU whose template
-         cannot be read is named, never quietly left out. */
-      const results = [];
-      for (let i = 0; i < picked.length; i += 3) {
-        results.push(...await Promise.all(picked.slice(i, i + 3).map(async (g) => {
-          /* The size's other colours are tried before it is given up. */
-          let last = 'no blank picture or print area';
-          for (const sku of g.skus) {
-            try {
-              const sides = GD.sidesOf(G.templateOptions(await api().templates(sku)) || []);
-              if (sides.length) return { g: { ...g, sku }, sides };
-            } catch (e) { last = e instanceof G.GootenError ? e.message : 'could not be read'; }
-          }
-          return { g, error: last };
+      /* Every colour of every size, each read for its own picture. The reads
+         are capped (GD.MAX_READS), the colours per size cut evenly, so one
+         Add stays well inside Cloudflare's 100 seconds; what the cap left out
+         is said. A colour whose template cannot be read is named, never
+         quietly left out; a size with none readable is left out. */
+      const per = Math.max(1, Math.min(GD.MAX_COLOURS, Math.floor(GD.MAX_READS / picked.length)));
+      const plan = picked.map((g) => ({ g, ...GD.coloursOf(g, per) }));
+      const jobs = plan.flatMap((pl, si) => pl.colours.map((c) => ({ si, c })));
+      const read = [];
+      for (let i = 0; i < jobs.length; i += 4) {
+        read.push(...await Promise.all(jobs.slice(i, i + 4).map(async (j) => {
+          try {
+            const sides = GD.sidesOf(G.templateOptions(await api().templates(j.c.sku)) || []);
+            return sides.length ? { ...j, sides } : { ...j, error: 'no blank picture or print area' };
+          } catch (e) { return { ...j, error: e instanceof G.GootenError ? e.message : 'could not be read' }; }
         })));
       }
-      const usable = new Map();
-      const skipped = [];
-      for (const r of results) {
-        if (r.error || !r.sides.length) { skipped.push(`${r.g.label} (${r.g.sku}): ${r.error || 'no blank picture or print area'}`); continue; }
-        const k = GD.sideKey(r.sides);
-        /* Sizes that share a canvas share a choice, named for all of them. */
-        if (!usable.has(k)) usable.set(k, { ...r, g: { ...r.g } });
-        else usable.get(k).g.label = `${usable.get(k).g.label} / ${r.g.label}`.slice(0, 80);
-      }
-      if (!usable.size) return page(`${backLink}<div class="warn">None of this product’s templates had a blank picture and a print area, so nothing was added.</div><ul>${skipped.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`, 422);
+      const skipped = read.filter((r) => r.error).map((r) => `${plan[r.si].g.label}, ${r.c.label} (${r.c.sku}): ${r.error}`);
+      const ok = read.filter((r) => !r.error);
+      if (!ok.length) return page(`${backLink}<div class="warn">None of this product’s templates had a blank picture and a print area, so nothing was added.</div><ul>${skipped.slice(0, 20).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`, 422);
       /* The pictures: each side's blank with its colour overlays flattened on,
-         copied to Cloudinary once (a stable name, so re-adding reuses it). */
-      const pics = new Map();
+         copied to Cloudinary once (a stable name, so re-adding reuses it; the
+         plain blank is shared by the colours of a size). */
+      const pics = new Map(), blanks = new Map();
       const picture = async (side) => {
         const id = GD.pictureId(pid, side.bg, side.overlays);
-        if (!pics.has(id)) pics.set(id, designer.picture(id, side));
+        if (!pics.has(id)) pics.set(id, designer.picture(id, side, blanks));
         return pics.get(id);
       };
-      /* A few choices at a time, each side's pictures together. */
-      const all = [...usable.values()], choices = [];
-      for (let i = 0; i < all.length; i += 3) {
-        choices.push(...await Promise.all(all.slice(i, i + 3).map(async (r) =>
-          ({ label: r.g.label, stages: GD.stagesOf(r.sides, await Promise.all(r.sides.map(picture))) }))));
+      for (let i = 0; i < ok.length; i += 6) {
+        await Promise.all(ok.slice(i, i + 6).map(async (r) => { r.stages = GD.stagesOf(r.sides, await Promise.all(r.sides.map(picture))); }));
       }
+      const sizes = plan.map((pl, si) => ({ label: pl.g.label, key: pl.g.key,
+        colours: pl.colours.map((c) => ({ ...c, stages: (ok.find((r) => r.si === si && r.c.sku === c.sku) || {}).stages })) }));
       const name = p ? p.name : `Gooten product ${pid}`;
-      const cols = GD.productColumns({ name, choices });
+      const cols = GD.productColumns({ name, sizes });
       const keepName = !p;
-      const thumb = choices[0].stages.front.image;
-      const description = `Gooten print-on-demand blank (Gooten product ${pid}), here to view and design on. Not sold online: ask the shop for a quote.`;
+      /* The first size's first colour, as the designer opens it. */
+      const thumb = sizes.flatMap((sz) => sz.colours).find((c) => c.stages).stages.front.image;
+      const description = 'Made to order by our print partner. Pick the size and color, then design it.';
       const id = await designer.save(pid, cols, { thumb, description, keepName });
       const editor = `https://design.jtees.net/editor.php?product_base=${id}`;
+      const capped = plan.reduce((n, pl) => n + pl.more, 0);
       return page(`${backLink}<div class="card"><h2 class="card-title">${esc(keepName ? `Gooten product ${pid}` : cols.name)} is in the designer</h2>
-        <p>Designer product #${id}, hidden from the shop and the quote form. ${choices.length} template${choices.length === 1 ? '' : 's'}${choices.length > 1 ? ' (pick one under “Template”)' : ''}; colors are not separate choices.</p>
+        <p>Designer product #${id}, hidden from the shop and the quote form: ${cols.sizes} size${cols.sizes === 1 ? '' : 's'} and ${cols.colours} size-and-color choice${cols.colours === 1 ? '' : 's'}, each with its own picture. Sizes with an approved price (the product’s Firm prices card) can be ordered there.</p>
         <p><a href="${esc(editor)}" target="_blank" rel="noopener noreferrer">Open it in the designer</a></p>
         ${total > picked.length ? `<p class="muted">Gooten has ${total} sizes/shapes for this product; the first ${picked.length} were read.</p>` : ''}
-        ${skipped.length ? `<p class="muted">Left out:</p><ul>${skipped.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}</div>`);
+        ${capped ? `<p class="muted">${capped} more color${capped === 1 ? ' was' : 's were'} left out to keep this under a minute (${per} per size).</p>` : ''}
+        ${skipped.length ? `<p class="muted">Left out:</p><ul>${skipped.slice(0, 20).map((x) => `<li>${esc(x)}</li>`).join('')}${skipped.length > 20 ? `<li>…and ${skipped.length - 20} more</li>` : ''}</ul>` : ''}</div>`);
       /* Failures below answer 500, never 502: Cloudflare puts its own "Bad
          gateway" page in place of an origin 502, and this page's words are lost. */
     } catch (e) {

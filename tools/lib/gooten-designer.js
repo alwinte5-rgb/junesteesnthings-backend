@@ -1,12 +1,16 @@
 'use strict';
 
 /* GOOTEN BLANKS IN THE DESIGNER (owner, 2026-11-26: "I just want the blank
- * templates in the designer for viewing and designing").
+ * templates in the designer for viewing and designing"; 2026-11-28: customers
+ * order them themselves at one all-in price; 2026-12-01: they pick the color,
+ * and the picture shows it).
  *
  * One Gooten product becomes ONE designer product, tagged supplier='gooten',
- * active=0: off the shop and the quote form, opened by its link. The designer
- * lets it be designed on and refuses it at cart and checkout (designer #278);
- * Gooten orders still go through the job page's Send to Gooten button.
+ * active=0: off the shop and the quote form, opened by its link. A size the
+ * owner approved a price for can be ordered there (the designer reads the
+ * price from /api/pricing-rules, gooten-prices.js forSale); any other size is
+ * designed on and refused at cart and checkout. Gooten orders still go
+ * through the job page's Send to Gooten button.
  *
  * What comes from Gooten (GET producttemplates, checked against a live answer
  * 2026-11-26): per SKU a template whose every print space is a canvas
@@ -21,15 +25,23 @@
  * the print box.
  *
  * SKUs differ by colour (the same canvas, another rim) and by size or shape
- * (another canvas). Colour is left out: one SKU per size/shape, up to
- * MAX_TEMPLATES, and SKUs whose canvases come out the same are one choice. */
+ * (another canvas). Each size/shape is a "Size" choice, up to MAX_TEMPLATES,
+ * never merged with another even when the canvases match (each has its own
+ * price); each colour of it is a "Color" choice with its own picture. Every
+ * (size, colour) is a designer variation carrying its Gooten SKU (`sku`) and
+ * its size's key (`gooten_size`: pickSkus key = gooten_prices.size_key). */
 
 const crypto = require('crypto');
 const { enjson, sq } = require('./db');
+const { SKU_RE, MAX_QTY } = require('./gooten');
 
 const SUPPLIER = 'gooten';
 const MAX_TEMPLATES = 12;
 const FALLBACKS = 2;
+/* Colours offered per size, and templates read in one Add (Cloudflare cuts a
+   page off at 100s; each read is a Gooten call and a picture to build). */
+const MAX_COLOURS = 24;
+const MAX_READS = 48;
 const PRODUCT_WIDTH = 500;
 /* Option names that only change colour or how it is printed, not the canvas. */
 /* A mask is told by its own folder or file name, never the product's folder
@@ -74,6 +86,27 @@ function pickSkus(rows, max = MAX_TEMPLATES) {
       label: (varies.length ? g.shape.filter(([n]) => varies.includes(n)) : g.shape).map(([n, v]) => (varies.length === 1 ? v : `${n}: ${v}`)).join(', ').slice(0, 80) || 'Standard',
     })),
   };
+}
+
+/** A colour's name for the customer: its cosmetic options' values ("Red",
+ *  "White, Sublimation"), or "Standard" when it has none. */
+const colourName = (looks) => (looks || []).map(([, v]) => String(v).trim()).filter(Boolean).join(', ').slice(0, 60) || 'Standard';
+
+/** The colours of one size (a pickSkus group) a customer can pick: one SKU per
+ *  colour name, plain white first, then Gooten's order, only SKUs the shop can
+ *  order (gooten.js SKU_RE), up to `max`. { colours: [{ sku, label }], more:
+ *  how many the cap left out }. */
+function coloursOf(g, max = MAX_COLOURS) {
+  const rows = ((g && g.costs) || []).filter((c) => c && SKU_RE.test(String(c.sku)));
+  const white = (c) => (c.looks || []).some(([n, v]) => /colou?r/i.test(n) && /^\s*white\s*$/i.test(v));
+  const seen = new Set(), out = [];
+  for (const c of [...rows.filter(white), ...rows.filter((c) => !white(c))]) {
+    const label = colourName(c.looks);
+    if (seen.has(label)) continue;
+    seen.add(label);
+    out.push({ sku: c.sku, label });
+  }
+  return { colours: out.slice(0, max), more: Math.max(0, out.length - max) };
 }
 
 /** The template's sides that can be designed: [{ name, W, H, bg, overlays: [{ url, box }], print }],
@@ -124,25 +157,45 @@ function stagesOf(sides, images) {
   return st;
 }
 
-/** The product's columns. `choices` = [{ label, stages }] (one per distinct
- *  canvas). Two or more become a "Template" option whose variations swap the
- *  stages; colour and price stay out of it (preview only, nothing is sold). */
-function productColumns({ name, choices }) {
-  if (!choices.length) throw new Error('no usable template');
-  const attributes = {};
-  let variations = '';
-  if (choices.length > 1) {
-    attributes.GTPL = { id: 'GTPL', name: 'Template', type: 'select', required: true, use_variation: false,
-      values: { options: choices.map((c, i) => ({ value: `t${i + 1}`, title: c.label, price: '', default: i === 0 })) } };
-    const vs = {};
-    choices.forEach((c, i) => {
-      vs[String(i + 1)] = { id: String(i + 1), conditions: { GTPL: `t${i + 1}` }, price: '', sku: '', minqty: '', maxqty: '', description: '',
-        cfgstages: true, cfgprinting: false, stages: c.stages, printings: null };
-    });
-    variations = enjson({ default: { GTPL: 't1' }, attrs: ['GTPL'], variations: vs });
+/** The product's columns. `sizes` = [{ label, key, colours: [{ label, sku,
+ *  stages }] }]; a colour without stages (its template could not be read) is
+ *  left out, and a size left with none. Attributes: "Size" (GTPL, t1...),
+ *  "Color" (GCOL, c1..., only when there is more than one colour name) and
+ *  "Quantity" (QTY). One variation per (size, colour) swaps in that colour's
+ *  pictures and carries its SKU and size key; its price stays empty (the
+ *  designer prices it from /api/pricing-rules, never from this row). A size
+ *  missing a colour the others have has no variation for it, and the
+ *  designer says that colour is not made in that size. */
+function productColumns({ name, sizes }) {
+  const usable = (sizes || []).map((s) => ({ ...s, colours: (s.colours || []).filter((c) => c && c.stages) })).filter((s) => s.colours.length);
+  if (!usable.length) throw new Error('no usable template');
+  const names = [...new Set(usable.flatMap((s) => s.colours.map((c) => c.label)))];
+  const many = names.length > 1;
+  const cid = (label) => `c${names.indexOf(label) + 1}`;
+  const first = usable[0].colours[0];
+  const attributes = {
+    GTPL: { id: 'GTPL', name: 'Size', type: 'select', required: true, use_variation: false,
+      values: { options: usable.map((s, i) => ({ value: `t${i + 1}`, title: s.label, price: '', default: i === 0 })) } },
+  };
+  if (many) {
+    attributes.GCOL = { id: 'GCOL', name: 'Color', type: 'select', required: true, use_variation: false,
+      values: { options: names.map((n) => ({ value: cid(n), title: n, price: '', default: n === first.label })) } };
   }
+  attributes.QTY = { id: 'QTY', name: 'Quantity', type: 'quantity', required: true,
+    values: { type: 'standard', min_qty: '1', max_qty: String(MAX_QTY) } };
+  const vs = {};
+  let n = 0;
+  usable.forEach((s, i) => s.colours.forEach((c) => {
+    n += 1;
+    vs[String(n)] = { id: String(n), conditions: { GTPL: `t${i + 1}`, ...(many ? { GCOL: cid(c.label) } : {}) },
+      price: '', sku: c.sku, gooten_size: String(s.key || ''), minqty: '', maxqty: '', description: '',
+      cfgstages: true, cfgprinting: false, stages: c.stages, printings: null };
+  }));
+  const variations = enjson({ default: { GTPL: 't1', ...(many ? { GCOL: cid(first.label) } : {}) },
+    attrs: many ? ['GTPL', 'GCOL'] : ['GTPL'], variations: vs });
   /* Cut by characters, not UTF-16 units: half an emoji is not storable. */
-  return { name: Array.from(`${name} (Gooten blank)`).slice(0, 200).join(''), stages: enjson(choices[0].stages), attributes: enjson(attributes), variations };
+  return { name: Array.from(String(name)).slice(0, 200).join(''), stages: enjson(first.stages), attributes: enjson(attributes), variations,
+    sizes: usable.length, colours: n };
 }
 
 /** Insert or update by Gooten product id, in one transaction under a named
@@ -199,10 +252,14 @@ function designerStore({ cloudinary, mysql, url, cloudReady, client = true }) {
    *  sidesOf() side: the blank, its canvas size W x H, and overlays with boxes
    *  on that canvas. The blank is uploaded plain first, to learn its real pixel
    *  size; each overlay is then scaled into its box at that size. */
-  async function picture(publicId, side) {
+  async function picture(publicId, side, memo = new Map()) {
     const { bg, overlays = [], W } = side;
     for (const u of [bg, ...overlays.map((o) => o.url)]) if (!gootenPicture(u)) throw new Error('a template picture is not on a Gooten host');
-    let r = await cloudinary.uploader.upload(bg, { public_id: `${publicId}-bg`, overwrite: false, resource_type: 'image' });
+    /* The plain blank is shared by every colour of a size: copied once, named
+       for the blank alone, and asked for once per Add (`memo`). */
+    const bgId = `${publicId.replace(/-[0-9a-f]{20}$/, '')}-bg-${crypto.createHash('sha256').update(String(bg)).digest('hex').slice(0, 20)}`;
+    if (!memo.has(bgId)) memo.set(bgId, cloudinary.uploader.upload(bg, { public_id: bgId, overwrite: false, resource_type: 'image' }));
+    let r = await memo.get(bgId);
     if (overlays.length) {
       const k = Number(r && r.width) / W;
       if (!(k > 0)) throw new Error('Cloudinary gave no picture size');
@@ -247,4 +304,5 @@ function designerStore({ cloudinary, mysql, url, cloudReady, client = true }) {
   return { ready, picture, save };
 }
 
-module.exports = { gootenPicture, designerStore, SUPPLIER, MAX_TEMPLATES, FALLBACKS, isMask, PRODUCT_WIDTH, optionPairs, pickSkus, sidesOf, sideKey, stageOf, stagesOf, productColumns, upsertSql, pictureId };
+module.exports = { gootenPicture, designerStore, SUPPLIER, MAX_TEMPLATES, FALLBACKS, MAX_COLOURS, MAX_READS, isMask, PRODUCT_WIDTH, optionPairs, pickSkus,
+  colourName, coloursOf, sidesOf, sideKey, stageOf, stagesOf, productColumns, upsertSql, pictureId };
