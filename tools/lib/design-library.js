@@ -110,14 +110,17 @@ function libraryPageScript() {
   function picked() { return Array.prototype.slice.call(document.querySelectorAll('.lib-pick:checked')).map(function (c) { return c.value; }); }
   /* "Select all that match": every design the filters match, on every page
      (the server lists them in #lib-match-keys). Unticking any box drops it. */
-  var match = null, onBtn = document.getElementById('lib-on'), offBtn = document.getElementById('lib-off'), matchBtn = document.getElementById('lib-match');
+  var match = null, switching = false, onBtn = document.getElementById('lib-on'), offBtn = document.getElementById('lib-off'), matchBtn = document.getElementById('lib-match');
   var KEY = /^(?:template|readymade)-[1-9]\d{0,8}$/;
   function switchKeys() { return (match || picked()).filter(function (k) { return KEY.test(k); }); }
   function count() {
+    /* While a switch runs, nothing else in the bar can start (code review 2026-12-02). */
+    if (switching) { [bulk, onBtn, offBtn, matchBtn].forEach(function (b) { if (b) b.disabled = true; }); return; }
+    if (matchBtn) matchBtn.disabled = false;
     var n = picked().length; clearTimeout(bulk.timer); bulk.disabled = !n; bulk.dataset.sure = '';
     bulk.textContent = n ? 'Delete selected' + (match ? ' on this page' : '') + ' (' + n + ')' : 'Delete selected';
     var k = switchKeys().length;
-    [[onBtn, 'Switch on'], [offBtn, 'Switch off']].forEach(function (x) { if (!x[0] || x[0].dataset.busy) return; clearTimeout(x[0].timer); x[0].dataset.sure = ''; x[0].disabled = !k; x[0].textContent = k ? x[1] + ' (' + k + ')' : x[1]; });
+    [[onBtn, 'Switch on'], [offBtn, 'Switch off']].forEach(function (x) { if (!x[0]) return; clearTimeout(x[0].timer); x[0].dataset.sure = ''; x[0].disabled = !k; x[0].textContent = k ? x[1] + ' (' + k + ')' : x[1]; });
   }
   function nameOf(k) { var c = document.getElementById(k), h = c && c.querySelector('h2'); return h ? h.textContent : k; }
   /* One answer per design, on its own card when it is on this page. */
@@ -145,8 +148,7 @@ function libraryPageScript() {
       post('/admin/design-library/live', body).then(function (r) {
         r.done.forEach(function (k) { ok++; mark(k, on ? 'live' : 'draft', on ? 'Switched on.' : 'Switched off.', false); });
         r.failed.forEach(function (f) { bad.push({ name: nameOf(f.item), error: f.error }); mark(f.item, null, f.error, true); });
-        next(b + 1);
-      }, function (err) { finish(err.message); });
+      }).then(function () { next(b + 1); }, function (err) { finish(err && err.message ? err.message : 'The answer could not be read.'); });
     })(0);
   }
   function remove(keys, out, done) {
@@ -154,6 +156,7 @@ function libraryPageScript() {
     var body = new URLSearchParams(); body.append('items', JSON.stringify(keys));
     post('/admin/design-library/delete', body).then(function (b) {
       b.done.forEach(function (k) { var c = document.getElementById(k); if (c) c.remove(); });
+      if (match) match = match.filter(function (k) { return b.done.indexOf(k) === -1; });
       say(msg, 'Deleted ' + b.done.length + '. You can put ' + (b.done.length === 1 ? 'it' : 'them') + ' back under Deleted.' + (b.failed.length ? ' ' + b.failed.length + ' could not be deleted: ' + b.failed[0].error : ''), b.failed.length > 0);
     }).catch(function (err) { say(out, err.message, true); }).then(function () { done(); count(); });
   }
@@ -167,9 +170,10 @@ function libraryPageScript() {
     sure(b, 'Press again to delete', function () { remove([b.dataset.key], b.closest('.library-card').querySelector('.lib-result'), function () { b.disabled = false; }); });
   });
   if (bulk) {
-    document.addEventListener('change', function (e) { if (e.target.classList && e.target.classList.contains('lib-pick')) { if (!e.target.checked) match = null; count(); } });
+    document.addEventListener('change', function (e) { if (e.target.classList && e.target.classList.contains('lib-pick')) { if (switching) { e.target.checked = !e.target.checked; return; } if (!e.target.checked) match = null; count(); } });
     all.addEventListener('change', function () { if (!all.checked) match = null; document.querySelectorAll('.lib-pick').forEach(function (c) { c.checked = all.checked; }); count(); });
     if (matchBtn) matchBtn.addEventListener('click', function () {
+      if (switching) return;
       var list = []; try { list = JSON.parse(document.getElementById('lib-match-keys').textContent); } catch (e) { list = []; }
       match = Array.isArray(list) ? list.filter(function (k) { return typeof k === 'string' && KEY.test(k); }) : [];
       all.checked = true; document.querySelectorAll('.lib-pick').forEach(function (c) { c.checked = true; }); count();
@@ -180,8 +184,8 @@ function libraryPageScript() {
       b.addEventListener('click', function () {
         var keys = switchKeys(); if (!keys.length) return;
         sure(b, 'Press again to switch ' + (on ? 'on ' : 'off ') + keys.length, function () {
-          b.dataset.busy = '1'; [onBtn, offBtn].forEach(function (o) { if (o) o.disabled = true; });
-          switchAll(keys, on, function () { delete b.dataset.busy; count(); });
+          switching = true; count();
+          switchAll(keys, on, function () { switching = false; count(); });
         });
       });
     });
@@ -335,13 +339,18 @@ function registerDesignLibrary(app, d) {
     try {
       const r = await studioFetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ action: 'live', on: b.on, items: JSON.stringify(items) }).toString(), timeoutMs: 60000 });
-      const out = await r.json();
+      /* The studio was reached, so something may have changed even if its
+         answer cannot be read: the cached shop is dropped first. */
       cache = null; at = 0; invalidate();
+      const out = await r.json();
       /* All failed is still an answer per design: show each one. */
       if (!out || !Array.isArray(out.done) || !Array.isArray(out.failed)) return res.status(r.ok ? 503 : 400).json({ error: (out && out.error) || 'Nothing was changed. Try again.' });
       const asked = new Set(items);
       const done = out.done.map(String).filter(k => asked.has(k));
       const failed = out.failed.map(f => ({ item: String(f && f.item), error: String((f && f.error) || 'Could not be changed.').slice(0, 200) })).filter(f => asked.has(f.item));
+      /* A design the studio did not answer for is said as that, never left out. */
+      const answered = new Set([...done, ...failed.map(f => f.item)]);
+      for (const k of items) if (!answered.has(k)) failed.push({ item: k, error: 'No answer for this design. Reload to check it.' });
       if (b.on === '1') for (const key of done) await settled(key).catch(e => console.error('library live clean-up:', e.message));
       res.json({ ok: true, done, failed });
     } catch (e) { console.error('library live:', e.message); res.status(503).json({ error: 'Could not confirm this. Reload the library to check before trying again.' }); }

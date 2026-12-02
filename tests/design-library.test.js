@@ -40,11 +40,11 @@ test('Affinity master routes accept valid files and reject bad names before forw
 const {libraryPage}=require('../tools/lib/design-library');
 function liveSetup(answer,owner=true){
   const routes=new Map(),app={get(p,...h){routes.set('GET '+p,h);},post(p,...h){routes.set('POST '+p,h);}};
-  const sent=[],settledQ=[];
+  const sent=[],settledQ=[],inv={n:0};
   registerDesignLibrary(app,{requireAdmin:()=>{},requireInternalKey:()=>{},rawBody:()=>()=>{},isOwner:()=>owner,
-    studioFetch:async(url,o)=>{sent.push({url,o});if(answer instanceof Error)throw answer;return{ok:answer.status===200,status:answer.status,json:async()=>answer.body};},
-    adminPage:(_,body)=>body,pageHeader:()=>'',esc:String,getCatalog:async()=>({products:[]}),pool:{query:async(q,p)=>{settledQ.push(p);return{rows:[]};}},notifyAdd:async()=>{},invalidate:()=>{}});
-  return{h:routes.get('POST /admin/design-library/live'),sent,settledQ};
+    studioFetch:async(url,o)=>{sent.push({url,o});if(answer instanceof Error)throw answer;return{ok:answer.status===200,status:answer.status,json:async()=>{if(answer.body instanceof Error)throw answer.body;return answer.body;}};},
+    adminPage:(_,body)=>body,pageHeader:()=>'',esc:String,getCatalog:async()=>({products:[]}),pool:{query:async(q,p)=>{settledQ.push(p);return{rows:[]};}},notifyAdd:async()=>{},invalidate:()=>{inv.n++;}});
+  return{h:routes.get('POST /admin/design-library/live'),sent,settledQ,inv};
 }
 test('bulk Live: owner only, checked before the studio is asked',async()=>{
   const s=liveSetup({status:200,body:{ok:true,done:[],failed:[]}},false),r=res();
@@ -131,4 +131,21 @@ test('page script: a batch that cannot be confirmed stops the rest and says so',
   p.els['lib-match'].fire('click');p.els['lib-off'].fire('click');p.els['lib-off'].fire('click');for(let i=0;i<10;i++)await p.settle();
   assert.equal(p.posts.length,2);assert.equal(p.posts[0].on,'0');
   assert.match(p.els['lib-bulk-msg'].textContent,/^Switched off 100\. Stopped: Could not confirm this/);
+});
+
+test('bulk Live: a design the studio did not answer for is reported; an unreadable answer still drops the cached shop',async()=>{
+  let s=liveSetup({status:200,body:{ok:true,done:['template-4'],failed:[]}}),r=res();
+  await s.h[1]({body:{items:'["template-4","template-5"]',on:'1'}},r);
+  assert.deepEqual(r.body.failed,[{item:'template-5',error:'No answer for this design. Reload to check it.'}]);
+  s=liveSetup({status:502,body:new SyntaxError('Unexpected token <')});r=res();
+  await s.h[1]({body:{items:'["template-4"]',on:'1'}},r);assert.equal(r.code,503);assert.equal(s.inv.n,1,'the studio was reached: the cache is dropped');
+});
+test('page script: while a switch runs, ticks and the other buttons do nothing',async()=>{
+  const keys=Array.from({length:120},(_,i)=>'template-'+(i+1));let release;
+  const gate=new Promise(r=>{release=r;});
+  const p=fakePage(keys,(n,items)=>({body:{ok:true,done:items,failed:[]}}));
+  const orig=p.els['lib-on'];p.els['lib-match'].fire('click');orig.fire('click');orig.fire('click');
+  assert.equal(p.els['lib-off'].disabled,true,'Switch off is off while Switch on runs');assert.equal(p.els['lib-match'].disabled,true);
+  for(let i=0;i<10;i++)await p.settle();
+  assert.equal(p.els['lib-off'].disabled,false,'and back once it has finished');assert.match(p.els['lib-bulk-msg'].textContent,/^Switched on 120\.$/);
 });
