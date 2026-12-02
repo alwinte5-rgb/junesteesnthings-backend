@@ -276,6 +276,7 @@ function textButton(page, from) {
 function render(page, style, business, now) {
   const url = `${SITE}/${page.path}`;
   const print = page.kind === 'print';
+  if (print && (page.design !== undefined || page.text !== undefined)) throw new Error(`${page.path}: "design" and "text" are for event pages; a print page has no Design Your Own or Text button`);
   const fams = print ? printFamilies(page) : null;
   const sum = print ? printSummary(fams) : null;
   const ogImage = page.hero ? `${SITE}/assets/images/work/${esc(page.hero)}.jpg` : esc((print && photoUrl(page)) || `${SITE}/assets/images/social-share.jpg`);

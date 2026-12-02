@@ -227,6 +227,10 @@ function labSection(from) {
 </section>`;
 }
 
+/* The phone's sticky "Design yours" opens the page's own designs when the
+   page names them (occasion-pages.json "design", checked by
+   tools/occasion-pages.js; owner, 2026-12-02: the grad page's design buttons
+   go to the grad designs), else the whole catalog. */
 function productsBlock(data, page, rel) {
   /* A printed-product page (calendars, pouches: tools/occasion-pages.js kind
      "print") is about one item the Design Studio does not sell; apparel
@@ -247,7 +251,7 @@ ${featuredBlock(data, rel, from)}
     <p class="pb-note">Pick a product, add your text, photo or logo, and see the price as you go. Prefer help? <a href="/contact">Send us your idea</a>, call <a href="tel:${PHONE.tel}">${PHONE.display}</a> or email <!--email_off--><a href="mailto:${EMAIL}">${EMAIL}</a><!--/email_off-->.</p>
   </div>
 </section>
-<div class="pb-sticky" aria-label="Quick actions"><a href="${STUDIO}" class="pb-sticky-go" data-from="${from}_sticky">Design yours</a><a href="tel:${PHONE.tel}" class="pb-sticky-call" aria-label="Call ${PHONE.display}">📞</a></div>
+<div class="pb-sticky" aria-label="Quick actions"><a href="${esc(page.studio || STUDIO)}" class="pb-sticky-go" data-from="${from}_sticky">Design yours</a><a href="tel:${PHONE.tel}" class="pb-sticky-call" aria-label="Call ${PHONE.display}">📞</a></div>
 ${e}`;
 }
 
@@ -493,7 +497,7 @@ function load() {
   const data = JSON.parse(fs.readFileSync(DATA, 'utf8'));
   if (fs.existsSync(OCCASION_DATA)) {
     for (const o of JSON.parse(fs.readFileSync(OCCASION_DATA, 'utf8')).pages) {
-      data.pages[o.path] = { heading: o.heading, products: o.products, hero: o.hero, work: o.work, ...(o.short_gallery ? { short_gallery: o.short_gallery } : {}), ...(o.kind === 'print' ? { print: true } : {}) };
+      data.pages[o.path] = { heading: o.heading, products: o.products, hero: o.hero, work: o.work, ...(o.short_gallery ? { short_gallery: o.short_gallery } : {}), ...(o.design ? { studio: o.design } : {}), ...(o.kind === 'print' ? { print: true } : {}) };
     }
   }
   return { data, reviews: JSON.parse(fs.readFileSync(REVIEWS, 'utf8')) };
