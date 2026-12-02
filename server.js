@@ -122,6 +122,7 @@ const TRAINING_GUIDE = require('./tools/lib/training-guidance');
 const TOUR = require('./tools/lib/tour');
 const QEXAM = require('./tools/lib/quote-exam');
 const RUSH = require('./tools/lib/rush');
+const RUSHFLAG = require('./tools/lib/rush-flag');
 const CONTRACTS = require('./tools/lib/contracts');
 const CHAN = require('./tools/lib/team-channels');
 const MB = require('./tools/lib/mailbox');
@@ -12136,6 +12137,7 @@ form:has(>.step-row){display:block}
 .kcard{background:#fff;border:1px solid #e3e8f2;border-radius:10px;padding:9px;margin-bottom:8px;
   box-shadow:0 1px 2px rgba(12,28,60,.05)}
 .kcard-risk{border-color:#f5c6c0;background:#fffaf9}
+${RUSHFLAG.RUSH_CSS}
 .kcard-top{display:flex;justify-content:space-between;gap:6px;align-items:baseline}
 .kcard-name{font-weight:700;font-size:13px;color:#0B1F4B;text-decoration:none}
 .kcard-name:hover{color:#1848B8;text-decoration:underline}
@@ -24331,16 +24333,89 @@ app.get('/admin/find', requireAdmin, async (req, res) => {
 });
 
 app.get('/admin/customer', requireAdmin, async (req, res) => {
-  const q = String(req.query.q || '').trim();
+  const q = String(Array.isArray(req.query.q) ? '' : req.query.q || '').trim().slice(0, 254);
   if (!q) return res.redirect('/admin/quotes');
   try {
-    const h = await customerHistory(q);
-    if (!h) {
+    const found = await customerHistory(q);
+    /* Their studio orders (design.jtees.net) belong on the same profile: a
+       customer who only ordered online had no page at all, and one who did
+       both saw only their quotes (owner, 2026-12-01). Found by email; for a
+       phone search, by the email on their quotes, else by the phone on the
+       studio's recent orders. */
+    const email = q.includes('@') ? q.toLowerCase() : String((found && found.email) || '').trim().toLowerCase();
+    /* Studio orders only for someone allowed to see them (orders.view, the
+       permission behind /admin/orders): a helper who may see customers but
+       not studio orders gets the quotes alone, as before. */
+    const seeStudio = STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'GET', '/admin/orders');
+    let studio = { orders: [], error: null };
+    /* A phone search also matches the phone on the studio's recent orders
+       (the main feed: newest 100 plus unshipped paid), so an order placed
+       under another email still shows; older ones are found by email only,
+       and the page says so when no email was known. */
+    let recentOnly = false;
+    if (seeStudio) {
+      const digits = q.includes('@') ? '' : q.replace(/\D/g, '').slice(-10);
+      const [byEmail, feed] = await Promise.all([
+        email ? fetchStudioOrdersFor(email) : Promise.resolve({ orders: [], error: null }),
+        digits.length === 10 ? fetchStudioOrders().catch((e) => ({ orders: [], error: e.message })) : Promise.resolve(null),
+      ]);
+      const tel = (o) => String(o.phone || (o.ship_to && o.ship_to.phone) || '').replace(/\D/g, '').slice(-10);
+      const seen = new Set();
+      const orders = [...byEmail.orders, ...(feed ? (feed.orders || []).filter((o) => tel(o) === digits) : [])]
+        .filter((o) => !seen.has(Number(o.id)) && seen.add(Number(o.id)))
+        .sort((a, b) => Number(b.id) - Number(a.id));
+      studio = { orders, error: byEmail.error || (feed && feed.error) || null };
+      recentOnly = !email && !!feed;
+    }
+    const sOrders = studio.orders;
+    const studioWarn = studio.error && studio.error !== 'JT_INTERNAL_KEY not set';
+    if (!found && !sOrders.length) {
       return res.send(quotePage('Not found', `
         <div class="card"><h1>No history for that customer</h1>
         <p class="muted" style="margin-top:8px">${escEmail(q)}</p>
+        ${studioWarn ? '<p class="muted" style="margin-top:8px">No quotes. Their studio orders could not be checked right now, so try again in a minute.</p>' : ''}
         <p style="margin-top:12px"><a class="btn btn-ghost" href="/admin/quotes">All quotes</a></p></div>`));
     }
+    const first = sOrders[0] || {};
+    const h = found || { name: first.name || '', email: first.email || '', phone: (first.ship_to && first.ship_to.phone) || '',
+      quotes: [], count: 0, accepted: 0, quoted: 0, spent: 0, byYear: {} };
+    if (!h.name && first.name) h.name = first.name;
+    if (!h.phone && first.ship_to && first.ship_to.phone) h.phone = first.ship_to.phone;
+    /* Studio money joins the totals the way the Customers list counts it:
+       an order's total as quoted, and what was paid less refunds as spent. */
+    const studioNet = (o) => round2(Number(o.paid || 0) - Number(o.refunded || 0));
+    const studioQuoted = round2(sOrders.reduce((a, o) => a + Number(o.total || 0), 0));
+    const studioSpent = round2(sOrders.reduce((a, o) => a + studioNet(o), 0));
+    for (const o of sOrders) {
+      const y = String(o.created || '').slice(0, 4);
+      if (!/^\d{4}$/.test(y)) continue;
+      h.byYear[y] = h.byYear[y] || { quoted: 0, spent: 0, count: 0 };
+      h.byYear[y].quoted += Number(o.total || 0);
+      h.byYear[y].spent += studioNet(o);
+      h.byYear[y].count++;
+    }
+    const allQuoted = round2(h.quoted + studioQuoted);
+    const allSpent = round2(h.spent + studioSpent);
+    const studioPaid = sOrders.filter((o) => Number(o.paid || 0) > 0).length;
+    const studioRows = sOrders.map((o) => {
+      const id = Number(o.id);
+      const paid = round2(Number(o.paid || 0));
+      const owed = round2(Math.max(0, Number(o.total || 0) - paid));
+      const state = studioFullyRefunded(o) ? `refunded ${money(o.refunded)}`
+        : !(paid > 0) ? 'not paid'
+        : owed > 0 ? `paid ${money(paid)}, ${money(owed)} due` : 'paid in full';
+      const items = (Array.isArray(o.items) ? o.items : []).slice(0, 3)
+        .map((l) => `${Number(l.qty) || 1} &times; ${escEmail(String(l.name || '').slice(0, 60))}`).join(', ');
+      return `
+        <tr>
+          <td><a href="${STUDIO_BASE}/admin.php?lumise-page=order&order_id=${encodeURIComponent(id)}" target="_blank" rel="noopener">#${id}</a>
+            ${RUSHFLAG.rushChip(RUSHFLAG.rushOfStudio(o))}
+            <div class="muted" style="font-size:12px">${items || 'no items listed'}</div></td>
+          <td class="num">${fmtDate(o.created)}</td>
+          <td class="num">${money(o.total)}</td>
+          <td class="num" style="font-size:12.5px;color:${paid > 0 ? '#166534' : '#6b7280'}">${escEmail(studioStage(o.status, o.paid).label)} &middot; ${state}</td>
+        </tr>`;
+    }).join('');
 
     const years = Object.keys(h.byYear).sort().reverse();
     const maxY = Math.max(...years.map(y => h.byYear[y].quoted), 1);
@@ -24411,14 +24486,19 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
           <div class="muted" style="font-size:12px">${h.accepted} accepted</div>
         </div>
         <div class="card" style="flex:1 1 150px;margin:0;text-align:center">
+          <div class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em">Studio orders</div>
+          <div class="tot" style="font-size:22px">${sOrders.length}</div>
+          <div class="muted" style="font-size:12px">${studioPaid} paid</div>
+        </div>
+        <div class="card" style="flex:1 1 150px;margin:0;text-align:center">
           <div class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em">Quoted</div>
-          <div class="tot" style="font-size:22px">${money(h.quoted)}</div>
-          <div class="muted" style="font-size:12px">lifetime</div>
+          <div class="tot" style="font-size:22px">${money(allQuoted)}</div>
+          <div class="muted" style="font-size:12px">lifetime, quotes and studio orders</div>
         </div>
         <div class="card" style="flex:1 1 150px;margin:0;text-align:center;border-color:#b7e0c4;background:#f6fbf7">
           <div class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em">Spent</div>
-          <div class="tot" style="font-size:22px;color:#166534">${money(h.spent)}</div>
-          <div class="muted" style="font-size:12px">${h.quoted > 0 ? Math.round(h.spent / h.quoted * 100) : 0}% of quoted</div>
+          <div class="tot" style="font-size:22px;color:#166534">${money(allSpent)}</div>
+          <div class="muted" style="font-size:12px">${allQuoted > 0 ? Math.round(allSpent / allQuoted * 100) : 0}% of quoted</div>
         </div>
       </div>
 
@@ -24469,13 +24549,26 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
         </table>
       </div>` : ''}
 
+      ${studioWarn ? `<div class="warn" style="margin-bottom:10px">Their studio orders could not be loaded right now, so some may be missing here. (${escEmail(studio.error)})</div>` : ''}
+      ${sOrders.length ? `
+      <div class="card" id="studio-orders">
+        <b style="color:#0B1F4B">Studio orders</b>
+        <div class="muted" style="font-size:12px;margin-bottom:6px">Placed online at design.jtees.net. Each opens in the studio.${
+          recentOnly ? ' Found by phone among recent orders: search their email to see every order.' : ''}</div>
+        <table class="items" style="margin-top:8px">
+          <thead><tr><th>Order</th><th class="num">Date</th><th class="num">Total</th><th class="num">Status</th></tr></thead>
+          <tbody>${studioRows}</tbody>
+        </table>
+      </div>` : ''}
+
+      ${h.count ? `
       <div class="card">
         <b style="color:#0B1F4B">Quote history</b>
         <table class="items" style="margin-top:8px">
           <thead><tr><th>Quote</th><th class="num">Date</th><th class="num">Total</th><th class="num">Status</th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
-      </div>
+      </div>` : ''}
 
       <p><a class="btn btn-ghost" href="/admin/quotes">← All quotes</a>
          <a class="btn btn-ghost" href="/admin/quote/new?customer=${encodeURIComponent(q)}">New quote for them</a></p>
@@ -24803,6 +24896,33 @@ async function fetchStudioOrders() {
   }
 }
 
+/** Every studio order of one customer, for their profile (orders_feed.php
+ *  ?email=, since 2026-12-01). The main feed holds only the newest 100 orders
+ *  plus unshipped paid ones, so a profile read from it would leave older
+ *  orders out. Filtered by email here too: a studio still running the older
+ *  feed ignores ?email= and answers with everyone's orders, and those must
+ *  never land on this person's page. A failure says so (`error`), so the
+ *  profile never shows "no studio orders" for orders it could not read. */
+async function fetchStudioOrdersFor(email) {
+  const want = String(email || '').trim().toLowerCase();
+  /* The studio's own check (orders_feed.php): one @, no spaces or control
+     characters, 254 at most. Anything else is not looked up, so it never
+     reads as the studio being down. */
+  if (!want || want.length > 254 || !/^[^@\s\x00-\x1f\x7f]+@[^@\s\x00-\x1f\x7f]+$/.test(want)) return { orders: [], error: null };
+  if (!process.env.JT_INTERNAL_KEY) return { orders: [], error: 'JT_INTERNAL_KEY not set' };
+  try {
+    const r = await studioFetch(`${STUDIO_BASE}/orders_feed.php?email=${encodeURIComponent(want)}`);
+    if (!r.ok) throw new Error(`feed answered ${r.status}`);
+    const d = await r.json();
+    const orders = (Array.isArray(d.orders) ? d.orders : [])
+      .filter((o) => o && String(o.email || '').trim().toLowerCase() === want);
+    return { orders, error: null };
+  } catch (e) {
+    console.error('studio orders for a customer failed:', e.message);
+    return { orders: [], error: e.message };
+  }
+}
+
 /** Map an order's single status onto the board's vocabulary. Deliberately
  *  coarse: the designer has no per-step checklist, so pretending it does would
  *  invent progress nobody recorded. */
@@ -24902,6 +25022,7 @@ function studioBoardNote(query) {
 function studioCard(o, disputes) {
   const lane = studioLane(o);
   const id = Number(o.id);
+  const rush = RUSHFLAG.rushOfStudio(o);
   const owed = round2(Math.max(0, Number(o.total || 0) - Number(o.paid || 0)));
   const refunded = round2(Number(o.refunded || 0));
   const next = lane === 0
@@ -24909,7 +25030,7 @@ function studioCard(o, disputes) {
     : `<form method="POST" action="/admin/studio/${id}/delivered" class="knext"
         onsubmit="var b=this.querySelector('button');if(b.disabled)return false;b.disabled=true;b.textContent='Marking…';return true;">
         <button type="submit" class="kbtn kbtn-next" title="In their hands">✓ Delivered</button></form>`;
-  return `<article class="kcard" id="studio-card-${id}">
+  return `<article class="kcard${rush ? ' kcard-rush' : ''}" id="studio-card-${id}">
     <div class="kcard-top">
       <a href="${STUDIO_BASE}/admin.php?lumise-page=order&order_id=${encodeURIComponent(id)}" target="_blank" rel="noopener"
          class="kcard-name">${escEmail(o.name || `Order #${id}`)}</a>
@@ -24917,12 +25038,14 @@ function studioCard(o, disputes) {
     </div>
     <div class="kcard-sub">#${id} · ${money(o.total)}${owed > 0 ? ` · <span style="color:#b45309">${money(owed)} due</span>` : ''}</div>
     <div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">
+      ${RUSHFLAG.rushChip(rush)}
       ${refunded > 0 ? `<span class="chip" style="background:#fff8ed;color:#8a5a00">${money(refunded)} refunded</span>` : ''}
       ${disputes ? disputeChip(disputes.byOrder.get(String(o.id))) : ''}
       ${studioExemptChip(o)}
     </div>
     ${next}
-    <div class="kmove"><span></span>
+    <div class="kmove">${o.email && STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'GET', '/admin/customer') ? `<a class="kbtn kbtn-link" href="/admin/customer?q=${encodeURIComponent(String(o.email))}"
+         title="Their customer profile: every quote and studio order">Customer</a>` : '<span></span>'}
       <a class="kbtn kbtn-link" href="${STUDIO_BASE}/admin.php?lumise-page=order&order_id=${encodeURIComponent(id)}"
          target="_blank" rel="noopener" title="Design previews, print files and the packing slip">Open in studio</a></div>
   </article>`;
@@ -24955,6 +25078,7 @@ function studioOrdersSection(feed, { heading = true, disputes = null, unpaidOnly
      for someone the route lets in (ROUTES: leads.dismiss), so nobody is shown
      a button that answers "not allowed". */
   const canRemove = STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'POST', '/admin/studio/hide');
+  const canProfile = STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'GET', '/admin/customer');
   const removeBtn = (kind, id) => !canRemove ? '' : `<form method="POST" action="/admin/studio/hide" style="display:inline;margin-left:8px"
       onsubmit="var b=this.querySelector('button');if(b.disabled)return false;b.disabled=true;return true;">
       <input type="hidden" name="kind" value="${kind}"><input type="hidden" name="id" value="${Number(id)}">
@@ -24970,11 +25094,14 @@ function studioOrdersSection(feed, { heading = true, disputes = null, unpaidOnly
        received, so a refund never shows up as money the customer owes. */
     const refunded = round2(Number(o.refunded || 0));
     const fullRefund = studioFullyRefunded(o);
-    return `<div class="card" style="padding:12px 14px">
+    const rush = RUSHFLAG.rushOfStudio(o);
+    return `<div class="card${rush ? ' row-rush' : ''}" style="padding:12px 14px">
       <div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap">
         <span class="chip" style="background:#eef1f8;color:#46505f">Studio</span>
+        ${RUSHFLAG.rushChip(rush)}
         <b>Order #${escEmail(String(o.id))}</b>
-        <span class="muted">${escEmail(o.name || 'no name')}${o.email ? ' &middot; ' + escEmail(o.email) : ''}${
+        <span class="muted">${escEmail(o.name || 'no name')}${!o.email ? '' : canProfile ? ` &middot; <a href="/admin/customer?q=${
+          encodeURIComponent(String(o.email))}" title="Their customer profile">${escEmail(o.email)}</a>` : ' &middot; ' + escEmail(o.email)}${
           unpaidOnly && (o.phone || (o.ship_to && o.ship_to.phone)) ? ' &middot; ' + escEmail(o.phone || o.ship_to.phone) : ''}</span>
         <span style="margin-left:auto;white-space:nowrap">${money(o.total)}${
           owed > 0 ? ` <span style="color:#b91c1c">&middot; ${money(owed)} due</span>` : ''}${
@@ -25988,13 +26115,15 @@ async function renderBoard(VIEW, req, res) {
                  holds a finished job until it actually arrives. */
               const act = JOB_STAGES[c.i].cols.every(col => q[col])
                 ? JOB_STAGES[c.i + 1] : JOB_STAGES[c.i];
-              return `<article class="kcard${risk ? ' kcard-risk' : ''}">
+              const rush = RUSHFLAG.rushOfQuote(q);
+              return `<article class="kcard${risk ? ' kcard-risk' : ''}${rush ? ' kcard-rush' : ''}">
                 <div class="kcard-top">
                   <a href="/admin/production/${q.code}" class="kcard-name">${escEmail(q.name || q.code)}</a>
                   ${due ? `<span class="kcard-due">${due}</span>` : ''}
                 </div>
                 <div class="kcard-sub">${escEmail(q.code)} · ${money(q.total)}${
                   Number(q.paid_amount||0) < Number(q.total||0) ? ` · <span style="color:#b45309">${money(round2(q.total - (q.paid_amount||0)))} due</span>` : ''}</div>
+                ${rush ? `<div style="margin-top:4px">${RUSHFLAG.rushChip(rush)}</div>` : ''}
                 ${risk ? `<div class="kcard-risk-note">⚠ ${escEmail(q._sched.risks[0].label)} was due ${dayShort(q._sched.risks[0].by)}</div>` : ''}
                 ${awaitingDeposit(q) ? `<div class="kcard-deposit">💳 Awaiting deposit${
                   !q.deposit_nudged_at ? '' : reminderSkipped(q, 'deposit-reminder') ? ' · reminder skipped'
@@ -26284,6 +26413,8 @@ app.get('/admin/production/:code', requireAdmin, async (req, res) => {
             q.emailed_at ? ` <span class="muted">(last emailed ${escEmail(new Date(q.emailed_at).toLocaleString('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))})</span>` : ''}` : ''}${
           textLink ? ` · ${textLink}` : ''}</div>
       ${flash(req.query)}
+      ${RUSHFLAG.rushOfQuote(q) ? `<div class="card row-rush" style="padding:10px 14px">${RUSHFLAG.rushChip(RUSHFLAG.rushOfQuote(q))}
+        <span style="margin-left:6px;color:${RUSHFLAG.RUSH_RED};font-weight:700">Rush job: it goes ahead of other work.</span></div>` : ''}
       ${quoteIsExpired(q) ? `
       <div class="card" style="border-color:#e5e7eb;background:#f9fafb"><b>This quote expired${q.valid_until ? ' on ' + dayShort(q.valid_until) : ''}.</b>
         <span class="muted">Reinstate it to give them 14 more days at the same prices.</span>
@@ -30452,9 +30583,23 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
   const toStart = jobs.filter((q) => jobStageIndex(q) === 0 && Number(q.paid_amount || 0) > 0);
   const studioToStart = (studioFeed.orders || []).filter((o) => studioLane(o) === 0 && !hidden.has(`order:${Number(o.id)}`));
   const leftCheckouts = (studioFeed.abandoned || []).filter((a) => Number(a.id) > 0 && !hidden.has(`checkout:${Number(a.id)}`));
+  /* Every rush order still to go out, soonest needed first, in red at the
+     top: a paid rush order sat on the board looking like any other (owner,
+     2026-12-01). A studio order counts once it is paid. */
+  const rushNow = [
+    ...jobs.map((q) => ({ r: RUSHFLAG.rushOfQuote(q), name: q.name || q.code, ref: q.code,
+      href: `/admin/production/${encodeURIComponent(q.code)}` })),
+    ...(studioFeed.orders || []).filter((o) => Number(o.paid) > 0 && !hidden.has(`order:${Number(o.id)}`))
+      .map((o) => ({ r: RUSHFLAG.rushOfStudio(o), name: o.name || `Order #${Number(o.id)}`, ref: `studio order #${Number(o.id)}`,
+        href: `/admin/production#studio-card-${Number(o.id)}` })),
+  ].filter((x) => x.r).sort((a, b) => RUSHFLAG.byRushDate(a.r, b.r));
 
   /* The one next thing, loudest first. */
   const attention = [
+    ...rushNow.map((x) => ({ tone: 'red', icon: 'clock', cls: 'row-rush',
+      title: `${RUSHFLAG.rushChip(x.r)} ${escEmail(x.name)}`,
+      sub: `${escEmail(x.ref)} &middot; a rush, so it goes ahead of other work`,
+      href: x.href })),
     /* A customer wrote and nobody has answered (2026-10-06). */
     ...replies.map((r) => ({ tone: Date.now() - new Date(r.last_in) > 24 * 3600 * 1000 ? 'red' : 'amber', icon: 'mail',
       title: `${escEmail(r.name || r.code)} is waiting for a reply`,
@@ -30519,7 +30664,8 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
   const row = (x) => {
     const inner = `<span class="ico ico-${x.tone}">${icon(x.icon)}</span>
       <span class="row-main"><b>${x.title}</b><div class="row-sub">${x.sub}</div></span>`;
-    return x.href ? `<a class="row-i" href="${x.href}">${inner}</a>` : `<div class="row-i">${inner}</div>`;
+    const cls = `row-i${x.cls ? ` ${x.cls}` : ''}`;
+    return x.href ? `<a class="${cls}" href="${x.href}">${inner}</a>` : `<div class="${cls}">${inner}</div>`;
   };
   const [lastSrc] = lastLead ? (LEAD_SOURCES[lastLead.source] || LEAD_SOURCES.form) : [''];
 
