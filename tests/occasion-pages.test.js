@@ -87,3 +87,41 @@ test('the short grad addresses lead to the graduation page', () => {
   assert.ok(pages.some((p) => `/${p.path}` === m[2]), `${m[2]} is an occasion page`);
   assert.strictEqual(CAL.OCCASIONS.find((o) => o.id === 'graduation').page, m[2], 'the calendar points at the same page');
 });
+
+/* Owner, 2026-12-02 ("fix it"): every grad ad, flyer and post says "Text GRAD"
+   and sends people to this page, so the page itself must offer a text whose
+   message is the keyword alone (the site's "Text Us" fills in a sentence the
+   GRAD reply ignores), and "Design Your Own" must open the grad designs. */
+test('the graduation page texts GRAD and opens the grad designs', () => {
+  const GK = require('../tools/lib/grad-keyword');
+  const p = pages.find((x) => x.calendar === 'graduation');
+  const html = read(p.path);
+  const part = (open) => {
+    const a = html.indexOf(open);
+    assert.ok(a !== -1, `${open} is on the page`);
+    return html.slice(a, html.indexOf('</section>', a));
+  };
+  const hero = part('<section class="hero">');
+  const cta = part('<section class="cta-band">');
+  for (const [name, part] of [['hero', hero], ['bottom', cta]]) {
+    const bodies = [...part.matchAll(/href="sms:\+17739004592\?&amp;body=([^"]*)"/g)].map((m) => decodeURIComponent(m[1]));
+    assert.strictEqual(bodies.length, 1, `${name}: one Text GRAD button`);
+    assert.ok(GK.isKeyword(bodies[0]), `${name}: "${bodies[0]}" gets the GRAD reply`);
+  }
+  assert.match(hero, /<a href="https:\/\/design\.jtees\.net\/collection\.php\?c=graduation" class="btn btn-gold">🎨 Design Your Own/);
+  assert.match(html, /<div class="pb-sticky"[^>]*><a href="https:\/\/design\.jtees\.net\/collection\.php\?c=graduation" class="pb-sticky-go"/, 'the phone sticky Design yours too');
+});
+
+test('a page button that cannot work fails the build', () => {
+  const p = pages.find((x) => x.calendar === 'graduation');
+  assert.throws(() => O.render({ ...p, text: 'GRAD SHIRTS' }, '<style></style>', '', new Date()), /keyword the server answers/);
+  assert.throws(() => O.render({ ...p, text: 'HELLO' }, '<style></style>', '', new Date()), /keyword the server answers/);
+  assert.throws(() => O.render({ ...p, design: 'https://evil.example/x.php' }, '<style></style>', '', new Date()), /design\.jtees\.net/);
+  const printPage = pages.find((x) => x.kind === 'print');
+  assert.throws(() => O.render({ ...printPage, text: 'GRAD' }, '<style></style>', '', new Date()), /for event pages/);
+  const other = pages.find((x) => x.kind === 'event' && x.calendar !== 'graduation');
+  const html = O.render(other, '<style></style>', '', new Date());
+  assert.ok(html.includes('<a href="https://design.jtees.net/products.php" class="btn btn-gold">'), 'other pages keep the whole catalog');
+  assert.doesNotMatch(html, /body=GRAD/, 'other pages get no GRAD button');
+  assert.ok(read(other.path).includes('<a href="https://design.jtees.net/products.php" class="pb-sticky-go"'), 'other pages keep the catalog on the sticky bar');
+});
