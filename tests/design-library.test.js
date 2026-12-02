@@ -35,3 +35,100 @@ test('Affinity master routes accept valid files and reject bad names before forw
   const valid=res();await h[2]({query:{kind:'template',id:'7',name:'Family.afdesign'},body:Buffer.from('bytes')},valid);
   assert.equal(s.calls(),1,'valid file reaches the authenticated studio proxy');assert.equal(valid.code,503,'an upstream failure cannot report a successful upload');
 });
+
+/* ── The one Live switch, many at once (plan PR 2, owner 2026-11-29) ── */
+const {libraryPage}=require('../tools/lib/design-library');
+function liveSetup(answer,owner=true){
+  const routes=new Map(),app={get(p,...h){routes.set('GET '+p,h);},post(p,...h){routes.set('POST '+p,h);}};
+  const sent=[],settledQ=[];
+  registerDesignLibrary(app,{requireAdmin:()=>{},requireInternalKey:()=>{},rawBody:()=>()=>{},isOwner:()=>owner,
+    studioFetch:async(url,o)=>{sent.push({url,o});if(answer instanceof Error)throw answer;return{ok:answer.status===200,status:answer.status,json:async()=>answer.body};},
+    adminPage:(_,body)=>body,pageHeader:()=>'',esc:String,getCatalog:async()=>({products:[]}),pool:{query:async(q,p)=>{settledQ.push(p);return{rows:[]};}},notifyAdd:async()=>{},invalidate:()=>{}});
+  return{h:routes.get('POST /admin/design-library/live'),sent,settledQ};
+}
+test('bulk Live: owner only, checked before the studio is asked',async()=>{
+  const s=liveSetup({status:200,body:{ok:true,done:[],failed:[]}},false),r=res();
+  await s.h[1]({body:{items:'["template-4"]',on:'1'}},r);assert.equal(r.code,403);assert.equal(s.sent.length,0);
+});
+test('bulk Live: 1 to 100 design keys, on or off, nothing else; refused before the studio',async()=>{
+  const s=liveSetup({status:200,body:{ok:true,done:[],failed:[]}});
+  const many=JSON.stringify(Array.from({length:101},(_,i)=>'template-'+(i+1)));
+  for(const body of [{items:'["template-4"]'},{items:'["template-4"]',on:'yes'},{items:'[]',on:'1'},{items:many,on:'1'},{items:'["clipart-4"]',on:'1'},
+    {items:'["template-04"]',on:'1'},{items:'["template-4","template-4"]',on:'1'},{items:'not json',on:'1'},{items:'["template-4"]',on:'1',price_12:'5'}]){
+    const r=res();await s.h[1]({body},r);assert.equal(r.code,400,JSON.stringify(body));
+  }
+  assert.equal(s.sent.length,0);
+});
+test('bulk Live: forwards the batch and answers each design',async()=>{
+  const s=liveSetup({status:200,body:{ok:true,done:['template-4','readymade-9'],failed:[{item:'template-5',error:'Generate the artwork preview first'},{item:'template-77',error:'not asked'}]}}),r=res();
+  await s.h[1]({body:{items:'["template-4","readymade-9","template-5"]',on:'1'}},r);
+  assert.equal(r.code,200);assert.deepEqual(r.body.done,['template-4','readymade-9']);
+  assert.deepEqual(r.body.failed,[{item:'template-5',error:'Generate the artwork preview first'}],'only designs it asked about are reported');
+  const sent=new URLSearchParams(s.sent[0].o.body);assert.equal(sent.get('action'),'live');assert.equal(sent.get('on'),'1');assert.deepEqual(JSON.parse(sent.get('items')),['template-4','readymade-9','template-5']);
+  assert.ok(s.settledQ.some(p=>p&&p[0]==='template-4:%'),'switched on = decided: its approval alert is read');
+});
+test('bulk Live: every design failing is still one answer each; a broken answer is an error',async()=>{
+  let s=liveSetup({status:400,body:{ok:false,done:[],failed:[{item:'template-5',error:'That design is withdrawn, so it cannot go live.'}],error:'x'}}),r=res();
+  await s.h[1]({body:{items:'["template-5"]',on:'1'}},r);assert.equal(r.code,200);assert.equal(r.body.failed[0].error,'That design is withdrawn, so it cannot go live.');
+  s=liveSetup({status:400,body:{error:'Unknown fields'}});r=res();await s.h[1]({body:{items:'["template-5"]',on:'0'}},r);assert.equal(r.code,400);assert.equal(r.body.error,'Unknown fields');
+  s=liveSetup(new Error('offline'));r=res();await s.h[1]({body:{items:'["template-5"]',on:'0'}},r);assert.equal(r.code,503);assert.match(r.body.error,/Reload/);
+});
+test('Shown filter: live, hidden and new imports; select-all-that-match spans every page',()=>{
+  const items=[];for(let i=1;i<=130;i++)items.push({id:i,kind:'template',name:'T'+i,status:'draft',settings:{}});
+  items.push({id:500,kind:'template',name:'Live one',status:'live',settings:{status:'live',history:[{action:'publish'}]}});
+  items.push({id:501,kind:'readymade',name:'Hidden before',status:'draft',settings:{status:'draft',history:[{action:'hide'}]}});
+  items.push({id:502,kind:'template',name:'Withdrawn',status:'draft',withdrawn:true,settings:{}});
+  items.push({id:503,kind:'clipart',name:'Clip',status:'draft',settings:{}});
+  const neu=libraryPage(items,{shown:'new'});
+  assert.equal(neu.total,130);assert.equal(neu.items.length,60);assert.equal(neu.switchable.length,130,'all 130 new imports, not just this page');
+  assert.ok(!neu.switchable.includes('template-502')&&!neu.switchable.includes('readymade-501'));
+  assert.deepEqual(libraryPage(items,{shown:'live'}).switchable,['template-500']);
+  assert.equal(libraryPage(items,{shown:'hidden'}).total,132,'hidden: every switchable design that is not live');
+  assert.ok(!libraryPage(items,{}).switchable.includes('clipart-503'),'clipart has no Live switch');
+  assert.equal(libraryPage(items,{shown:'bogus'}).shown,'');
+});
+test('the save route takes no prices and no "sell": every design is the regular price',async()=>{
+  const s=setup(),h=s.routes.get('POST /admin/design-library')[1];
+  for(const body of [{kind:'template',id:'7',action:'sell'},{kind:'template',id:'7',action:'save',price_12:'5.00'}]){const r=res();await h({body},r);assert.equal(r.code,400);}
+  assert.equal(s.calls(),0);
+  const src=require('fs').readFileSync(require('path').join(__dirname,'..','tools','lib','design-library.js'),'utf8');
+  assert.ok(!/name="price_/.test(src)&&!/value="sell"/.test(src),'no price inputs and no individual-pricing button on the page');
+  assert.match(require('../tools/lib/staff').permForRoute('POST','/admin/design-library/live'),/^owner$/);
+});
+
+/* The page's own script, run on a small fake page: "Select all that match"
+   sends 230 designs as 100 + 100 + 30, after a second press. */
+function fakePage(keys, answer){
+  const els={},listeners={doc:{}},posts=[];
+  function el(id,extra){const e=Object.assign({id,textContent:'',style:{},dataset:{},disabled:false,checked:false,classList:{contains:c=>(e.className||'').split(' ').includes(c)},
+    _l:{},addEventListener(t,f){(this._l[t]=this._l[t]||[]).push(f);},fire(t){(this._l[t]||[]).forEach(f=>f({target:this}));},querySelector:()=>null},extra||{});if(id)els[id]=e;return e;}
+  ['lib-del-all','lib-all','lib-bulk-msg','lib-on','lib-off','lib-match'].forEach(id=>el(id));
+  el('lib-match-keys',{textContent:JSON.stringify(keys)});
+  const picks=keys.slice(0,3).map(k=>el(null,{className:'lib-pick',value:k}));
+  const card=el('template-1',{dataset:{status:'draft'}});const parts={'.lib-result':el(null),'.lib-status':el(null,{textContent:'draft'}),'h2':el(null,{textContent:'Grad stole 1'})};card.querySelector=s=>parts[s]||null;
+  const document={getElementById:id=>els[id]||null,querySelectorAll:s=>s==='.lib-pick:checked'?picks.filter(p=>p.checked):s==='.lib-pick'?picks:[],
+    addEventListener(t,f){(listeners.doc[t]=listeners.doc[t]||[]).push(f);}};
+  const fetch=async(url,o)=>{const b=new URLSearchParams(o.body);posts.push({url,items:JSON.parse(b.get('items')),on:b.get('on')});
+    const r=answer(posts.length,JSON.parse(b.get('items')));return{ok:r.ok!==false,json:async()=>r.body};};
+  const ctx={document,fetch,URLSearchParams,FormData:class{},setTimeout:()=>0,clearTimeout:()=>{},JSON,Array,Math};
+  require('vm').runInNewContext('('+require('../tools/lib/design-library').libraryPageScript.toString()+')()',ctx);
+  return{els,posts,parts,settle:()=>new Promise(r=>setImmediate(r))};
+}
+test('page script: select all that match, two presses, batches of 100, each card answered',async()=>{
+  const keys=Array.from({length:230},(_,i)=>'template-'+(i+1));
+  const p=fakePage(keys,(n,items)=>({body:{ok:true,done:items.filter(k=>k!=='template-150'),failed:items.includes('template-150')?[{item:'template-150',error:'Generate the artwork preview first'}]:[]}}));
+  p.els['lib-match'].fire('click');
+  assert.equal(p.els['lib-on'].disabled,false);assert.equal(p.els['lib-on'].textContent,'Switch on (230)');
+  p.els['lib-on'].fire('click');assert.equal(p.posts.length,0,'the first press only asks');assert.match(p.els['lib-on'].textContent,/Press again to switch on 230/);
+  p.els['lib-on'].fire('click');for(let i=0;i<10;i++)await p.settle();
+  assert.deepEqual(p.posts.map(x=>x.items.length),[100,100,30]);assert.ok(p.posts.every(x=>x.on==='1'));
+  assert.match(p.els['lib-bulk-msg'].textContent,/^Switched on 229\. 1 could not be: template-150: Generate the artwork preview first/);
+  assert.equal(p.parts['.lib-status'].textContent,'live');assert.equal(p.parts['.lib-result'].textContent,'Switched on.');
+});
+test('page script: a batch that cannot be confirmed stops the rest and says so',async()=>{
+  const keys=Array.from({length:150},(_,i)=>'template-'+(i+1));
+  const p=fakePage(keys,n=>n===1?{body:{ok:true,done:keys.slice(0,100),failed:[]}}:{ok:false,body:{error:'Could not confirm this. Reload the library to check before trying again.'}});
+  p.els['lib-match'].fire('click');p.els['lib-off'].fire('click');p.els['lib-off'].fire('click');for(let i=0;i<10;i++)await p.settle();
+  assert.equal(p.posts.length,2);assert.equal(p.posts[0].on,'0');
+  assert.match(p.els['lib-bulk-msg'].textContent,/^Switched off 100\. Stopped: Could not confirm this/);
+});
