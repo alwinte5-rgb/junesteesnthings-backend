@@ -406,7 +406,7 @@ test('the product page shows the math for each size, and Withdraw posts its own 
   assert.doesNotMatch(html, /<b>Approved/, 'faster shipping that is gone is never shown as approved');
 
   /* Gooten's delivery days, and what the designer sells now (P.forSale). */
-  const dated = { ...row, std_days: 6, fast_days: 3, make_days: 4, missing_since: null };
+  const dated = { ...row, size_key: 'K11', std_days: 6, fast_days: 3, make_days: 4, missing_since: null };
   html = await harness({ rows: [dated] }).page({ product: '186' });
   assert.match(html, /Made in up to 4 business days; standard shipping up to 6 business days; faster up to 3 business days\./);
   assert.match(html, /On sale in the designer at \$21\.29, faster \+\$6\.00\./);
@@ -420,6 +420,12 @@ test('the product page shows the math for each size, and Withdraw posts its own 
   assert.match(html, /Not on sale in the designer: Gooten’s last list left this SKU out\./);
   html = await harness({ rows: [{ ...dated, approved_price: null, approved_fast: null }] }).page({ product: '186' });
   assert.doesNotMatch(html, /On sale in the designer at|Not on sale in the designer/, 'nothing is said about a size’s sale before an approval');
+  /* The card says what the designer sells, by size: an approved colour beside one that is not stops its size. */
+  html = await harness({ rows: [dated, { ...dated, sku: 'MUG-11-R', approved_price: null, approved_fast: null }] }).page({ product: '186' });
+  assert.match(html, /Not on sale in the designer: another color of this size needs its price approved first\./);
+  assert.doesNotMatch(html, /On sale in the designer at/);
+  html = await harness({ rows: [row] }).page({ product: '186' });
+  assert.match(html, /Not on sale in the designer: it was priced before sizes were told apart; check the prices again\./);
 
   html = await harness({ rows: [row] }).page({ product: '186', prices_started: '1' });
   assert.doesNotMatch(html, /class="ok"/, 'the start of a run is no message once it is over');

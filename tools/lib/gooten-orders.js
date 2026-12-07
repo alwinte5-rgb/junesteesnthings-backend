@@ -1004,6 +1004,7 @@ function registerGooten(app, d) {
         ${label === 'Withdraw' ? '<input type="hidden" name="withdraw" value="1">' : ''}
         <button type="submit"${label === 'Withdraw' ? ' class="btn-ghost"' : ''}>${label}</button></form>`;
     const m = (v) => money(Number(v));   // NUMERIC columns arrive as text
+    const onSale = P.saleSizes(rows.map((r) => ({ ...r, product_id: pid })))[String(pid)] || {};
     /* Faster figures kept from an earlier check (its standard figure has moved
        since) no longer subtract to the upcharge, so they are not shown as if they did. */
     const fastMath = (r) => (r.ship_fast != null && Math.abs(Number(r.ship_fast) - Number(r.ship_std) - Number(r.fast_adds)) < 0.011
@@ -1035,9 +1036,14 @@ function registerGooten(app, d) {
       const days = r.std_days == null && r.fast_days == null && r.make_days == null
         ? '<div class="muted" style="font-size:12px">Delivery days: Gooten gave none.</div>'
         : `<div class="muted" style="font-size:12px">Made in ${d(r.make_days)}; standard shipping ${d(r.std_days)}; faster ${d(r.fast_days)}.</div>`;
-      const sale = P.forSale(r);
+      /* By size, as /api/pricing-rules publishes it (P.saleSizes): one color
+         that may not sell stops its whole size. */
+      const sale = r.size_key ? onSale[r.size_key] : null;
+      const stop = r.missing_since ? ': Gooten’s last list left this SKU out'
+        : !r.size_key ? ': it was priced before sizes were told apart; check the prices again'
+          : P.forSale(r) ? ': another color of this size needs its price approved first' : ': approve the new price to sell it again';
       const selling = r.approved_price == null ? ''
-        : !sale ? `<div class="warn" style="font-size:12px;margin-top:4px">Not on sale in the designer${r.missing_since ? ': Gooten’s last list left this SKU out' : ': approve the new price to sell it again'}.</div>`
+        : !sale ? `<div class="warn" style="font-size:12px;margin-top:4px">Not on sale in the designer${stop}.</div>`
         : `<div class="muted" style="font-size:12px">On sale in the designer at ${m(sale.price)}${sale.fast != null ? `, faster +${m(sale.fast)}`
           : r.approved_fast != null ? '; faster shipping not offered (Gooten’s days do not show it arrives sooner, or its cost rose)' : ''}.</div>`;
       return `<tr><td style="padding:6px">${esc(r.label)}<div class="muted" style="font-size:12px"><code>${esc(r.sku)}</code> · checked ${esc(when(r.checked_at))}</div>${days}${missing}${notes}${selling}</td>

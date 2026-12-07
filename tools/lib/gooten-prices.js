@@ -300,9 +300,16 @@ function forSale(row) {
 async function saleTable(pool) {
   const { rows } = await pool.query(`SELECT product_id, size_key, price, approved_price, fast_adds, approved_fast, missing_since,
       std_days, fast_days, make_days FROM gooten_prices WHERE size_key <> ''`);
+  return { products: saleSizes(rows), lower48: [...LOWER_48].sort() };
+}
+
+/** saleTable's products from gooten_prices rows: { <product id>: { <size
+ *  key>: { price, fast, std_days, fast_days, make_days } } }, by the rule
+ *  above. The price card reads it too, so it says what the designer sells. */
+function saleSizes(rows) {
   const sizes = new Map();
-  for (const r of rows) {
-    if (r.missing_since != null) continue;
+  for (const r of rows || []) {
+    if (r.missing_since != null || !r.size_key) continue;
     const k = `${r.product_id}\n${r.size_key}`;
     if (!sizes.has(k)) sizes.set(k, { pid: String(r.product_id), key: r.size_key, list: [], stopped: false });
     const sale = forSale(r);
@@ -321,7 +328,7 @@ async function saleTable(pool) {
       make_days: most(list.map((x) => x.make)),
     };
   }
-  return { products, lower48: [...LOWER_48].sort() };
+  return products;
 }
 
 async function ensureTable(pool) {
@@ -396,4 +403,4 @@ function standing(row) {
 }
 
 module.exports = { PROBES, SPEEDS, LOWER_48, shipsTo, upCent, firmPrice, dearestSku, saidNo, SPEED_NO, PLACE_NO, ITEM_NO, itemGone, itemCost, quoteSku,
-  shipDaysFor, fasterProven, forSale, saleTable, ensureTable, changes, standing };
+  shipDaysFor, fasterProven, forSale, saleTable, saleSizes, ensureTable, changes, standing };
