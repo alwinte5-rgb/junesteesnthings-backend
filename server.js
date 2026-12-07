@@ -8837,6 +8837,13 @@ app.post('/api/brevo-event', requireInternalKey, capPerRecipient('brevo-event', 
 // sweeps or retries must not double-email a customer.
 const recentCartEmails = new Map(); // "email|stage" -> timestamp
 const CART_EMAIL_DEDUP_MS = 6 * 60 * 60 * 1000;
+/* Gooten sizes the owner approved, for /api/pricing-rules (tools/lib/
+   gooten-prices.js saleTable). Unreadable, they are left out and the designer
+   sells no Gooten item; the rest of the rules still go out. */
+const gootenForSale = () => require('./tools/lib/gooten-prices').saleTable(pool).catch((e) => {
+  console.error('pricing-rules gooten:', e.message);
+  return null;
+});
 /* The pricing rules the designer needs to charge what a quote would.
  *
  * The garment volume curve lived only in server.js, so the same 250 shirts cost
@@ -8849,13 +8856,7 @@ const CART_EMAIL_DEDUP_MS = 6 * 60 * 60 * 1000;
  * which is exactly how the two drifted in the first place. */
 app.get('/api/pricing-rules', requireInternalKey, async (_req, res) => {
   res.set('Cache-Control', 'no-store');
-  /* Gooten sizes the owner approved (tools/lib/gooten-prices.js saleTable).
-     Unreadable, they are left out and the designer sells no Gooten item; the
-     rest of the rules still go out. */
-  const gooten = await require('./tools/lib/gooten-prices').saleTable(pool).catch((e) => {
-    console.error('pricing-rules gooten:', e.message);
-    return null;
-  });
+  const gooten = await gootenForSale();
   res.json({
     blank_tiers: BLANK_TIERS,
     blank_discount_min_qty: BLANK_DISCOUNT_MIN_QTY,
