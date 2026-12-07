@@ -112,6 +112,11 @@ test('the too-soon page for a helper renders, with a Go back link to the form (2
   const vm = require('node:vm');
   const start = src.indexOf("quotePage('That date is too soon', `");
   assert.ok(start > 0, 'the too-soon page exists');
+  /* And the name it uses is declared at the top of the save route, above it:
+     the page alone cannot show that, since the run below supplies the name. */
+  const route = src.indexOf("app.post(['/admin/api/quotes', '/admin/api/quotes/:code']");
+  const decl = src.indexOf('\n    const backToForm = ', route);
+  assert.ok(route > 0 && decl > route && decl < start, 'backToForm is declared in the save route before the too-soon page');
   const end = src.indexOf('</div>`)', start);
   const expr = src.slice(start, end + '</div>`)'.length);
   const run = (rushKind) => vm.runInNewContext(expr, {

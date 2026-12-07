@@ -13760,10 +13760,11 @@ function productGroupOf(name) {
          pass (recalculate). Done here, not on page load: rebuilding a list is a
          change to #lines, which the recovery would save as unfinished work. */
       function pcatEach(label){
+        /* dataset.for is left alone, so the calc() that follows still moves a
+           box that disagrees with its restored product (pcatSyncAll). */
         Array.prototype.forEach.call(document.querySelectorAll('#lines .line select.p'), function(sel){
           var box = sel.previousElementSibling;
           if (!box || !box.classList.contains('pcat')) return;
-          box.dataset.for = sel.value;
           pcatApply(sel, label === undefined ? box.value : label);
         });
       }
