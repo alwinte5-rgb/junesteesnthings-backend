@@ -188,9 +188,15 @@ test('the quote never tells the customer the supplier delivery inside a price', 
   assert.doesNotMatch(SERVER, /supplier delivery<\/div>/);
 });
 
-test('the category box is re-synced from code-set products and filtered sections are disabled for phones', () => {
+test('the category box is re-synced from code-set products, and other sections leave the list for phones', () => {
   assert.match(SERVER, /function calc\(\)\{\s*pcatSyncAll\(\);/);
-  assert.match(SERVER, /g\.disabled = off;/);
+  /* Phones ignore hidden or disabled sections in a native picker (owner,
+     2026-12-07), so they are taken out and rebuilt from the page's master. */
+  assert.match(SERVER, /<template id="pmaster">\$\{prodOpts\(null, null\)\}<\/template>/);
+  assert.match(SERVER, /if \(g !== keep\) g\.parentNode\.removeChild\(g\);/);
+  assert.doesNotMatch(SERVER, /g\.disabled = off;/);
+  /* Narrowed only after the unfinished-quote recovery has refilled products. */
+  assert.match(SERVER, /if \(document\.readyState === 'loading'\) document\.addEventListener\('DOMContentLoaded', pcatSettle\);/);
 });
 
 test('a tier with no usable shipping is reported, not priced with $0 freight', () => {

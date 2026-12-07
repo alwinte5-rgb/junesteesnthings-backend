@@ -103,3 +103,23 @@ test('code review, 2026-11-16: cutouts do not count toward 50, a beanie is not a
   const d = D.shopDateAfter(2, at, 900, 'America/Chicago');
   assert.strictEqual(D.shopDaysUntil(d, at, 900, 'America/Chicago'), 2, 'the exam date counts as its own days, after 3pm too');
 });
+
+test('the too-soon page for a helper renders, with a Go back link to the form (2026-12-03: it threw "backTo is not defined")', () => {
+  /* The page is built from names in scope at that point of the save route.
+     It named backTo, which only exists inside the empty-quote block above it,
+     so every helper who picked a too-soon date got a crash instead of the page.
+     Run the real template with only what the route has there. */
+  const vm = require('node:vm');
+  const start = src.indexOf("quotePage('That date is too soon', `");
+  assert.ok(start > 0, 'the too-soon page exists');
+  const end = src.indexOf('</div>`)', start);
+  const expr = src.slice(start, end + '</div>`)'.length);
+  const run = (rushKind) => vm.runInNewContext(expr, {
+    quotePage: (title, body) => title + body, rushKind, backToForm: '/admin/quote/ABCD123/edit',
+  });
+  for (const kind of ['', 'large']) {
+    const html = run(kind);
+    assert.match(html, /That date is too soon/);
+    assert.match(html, /<a class="btn" href="\/admin\/quote\/ABCD123\/edit">Go back<\/a>/);
+  }
+});
