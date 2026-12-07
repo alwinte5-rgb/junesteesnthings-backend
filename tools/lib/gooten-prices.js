@@ -24,13 +24,14 @@ const G = require('./gooten');
    price and said so on the row (quoteSku `skipped`), since one vendor's gap
    there must not make the whole product unpriceable.
 
-   For the customer checkout (plan step 2), still to do there:
-   - faster shipping may be offered only once Gooten's delivery days show it
-     arrives sooner (AGENTS.md: a paid upgrade must be verified to be one).
-     Gooten's price answer read here carries amounts only, so nothing on this
-     page proves it; an approved faster price is not yet an offer.
-   - a customer's own shipping figure above the one built into the price is
-     refused rather than absorbed. */
+   For the customer checkout (plan step 2):
+   - faster shipping is offered only where Gooten's own delivery days show it
+     arrives sooner (shipDaysFor, fasterProven: AGENTS.md, a paid upgrade
+     must be verified to be one). Its price answer carries amounts only.
+   - still not done: a customer's own address costing Gooten more shipping
+     than the figure built into the price is not checked at checkout (the
+     sample above includes three remote towns; the x2 on the item absorbs a
+     small surcharge). */
 const PROBES = [
   { name: 'Washington State Capitol', street1: '416 Sid Snyder Ave SW', city: 'Olympia', state: 'WA', zip: '98504' },
   { name: 'California State Capitol', street1: '1315 10th St', city: 'Sacramento', state: 'CA', zip: '95814' },
@@ -47,9 +48,9 @@ const PROBES = [
 /** The speeds a customer can choose, and Gooten's name for each. */
 const SPEEDS = { std: 'standard', fast: 'expedited' };
 
-/** Gooten products ship only here (no AK, HI, PR or the territories). For the
- *  customer checkout (plan step 2): nothing on this branch enforces it yet, so
- *  the price card says only that the prices cover the lower 48. */
+/** Gooten products ship only here (no AK, HI, PR or the territories). The
+ *  designer's checkout refuses a Gooten item shipped anywhere else (saleTable
+ *  publishes the list). */
 const LOWER_48 = new Set(('AL AZ AR CA CO CT DE DC FL GA ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND '
   + 'OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY').split(' '));
 const shipsTo = (state) => LOWER_48.has(String(state || '').trim().toUpperCase());
@@ -244,6 +245,92 @@ async function itemCost(api, sku, { probe = PROBES[0], stopped = () => false } =
   return est.items;
 }
 
+/** Gooten's delivery days for one SKU to one address: { std, fast, make }
+ *  (gooten.js shipDays), or null when Gooten gave no usable answer. Never
+ *  throws for Gooten's sake: the days only decide whether faster shipping is
+ *  offered and what date a customer is told, so a size is still priced
+ *  without them. A run a newer press replaced still stops here. */
+async function shipDaysFor(api, sku, { probe = PROBES[0], stopped = () => false } = {}) {
+  if (stopped()) throw new G.GootenError('This check was replaced by a newer one.', 'unknown');
+  try {
+    const d = G.shipDays(await api.shipOptions([{ sku, qty: 1 }], probe));
+    return d.std == null && d.fast == null && d.make == null ? null : d;
+  } catch (e) {
+    if (!(e instanceof G.GootenError)) throw e;
+    return null;
+  }
+}
+
+/** Faster shipping is an upgrade only when Gooten's own days say it arrives
+ *  sooner (AGENTS.md: a paid upgrade must be verified to be one). */
+const fasterProven = (row) => row.std_days != null && row.fast_days != null && Number(row.fast_days) < Number(row.std_days);
+
+/** What the designer may sell a size at (plan step 2, /api/pricing-rules):
+ *  { price, fast } or null. Only an approved price, and only while Gooten's
+ *  price now is no more than the one approved (a dearer Gooten stops the size
+ *  until the owner approves again; a cheaper one keeps the approved price). A
+ *  SKU Gooten's last check did not list is not sold. Faster shipping only
+ *  when it was approved too, still costs no more than approved, and is proven
+ *  faster; otherwise standard only (fast null). */
+function forSale(row) {
+  const n = (v) => (v == null ? null : Number(v));
+  const approved = n(row.approved_price);
+  if (approved == null || !(approved > 0) || row.missing_since != null) return null;
+  if (n(row.price) == null || !(n(row.price) <= approved)) return null;
+  const af = n(row.approved_fast), fa = n(row.fast_adds);
+  const fast = af != null && af > 0 && fa != null && fa <= af && fasterProven(row) ? af : null;
+  return { price: approved, fast };
+}
+
+/** The approved prices the designer sells at (/api/pricing-rules `gooten`):
+ *  { products: { <Gooten product id>: { <size key>: { price, fast, std_days,
+ *  fast_days, make_days } } }, lower48: [states] }. Only sizes forSale() lets
+ *  through, keyed as the designer product's variations are (gooten-designer.js
+ *  gooten_size). A size a run left with more than one row (a colour kept
+ *  because it may be dearer) sells only while EVERY one of them may (each
+ *  approved, none dearer at Gooten now than approved): the designer sells
+ *  every colour of the size at one price, so one colour stopped stops the
+ *  size, never leaving it at a cheaper colour's price. It then sells at the
+ *  highest of their approved prices, with faster shipping only if every one
+ *  of them offers it, and the slowest of their days. A row Gooten's last list
+ *  left out (missing_since) neither sells nor stops its size. A row from
+ *  before sizes were keyed cannot be matched, so it is not sold. A database
+ *  error is thrown: the designer then has no Gooten prices and sells none
+ *  (never a guessed one). */
+async function saleTable(pool) {
+  const { rows } = await pool.query(`SELECT product_id, size_key, price, approved_price, fast_adds, approved_fast, missing_since,
+      std_days, fast_days, make_days FROM gooten_prices WHERE size_key <> ''`);
+  return { products: saleSizes(rows), lower48: [...LOWER_48].sort() };
+}
+
+/** saleTable's products from gooten_prices rows: { <product id>: { <size
+ *  key>: { price, fast, std_days, fast_days, make_days } } }, by the rule
+ *  above. The price card reads it too, so it says what the designer sells. */
+function saleSizes(rows) {
+  const sizes = new Map();
+  for (const r of rows || []) {
+    if (r.missing_since != null || !r.size_key) continue;
+    const k = `${r.product_id}\n${r.size_key}`;
+    if (!sizes.has(k)) sizes.set(k, { pid: String(r.product_id), key: r.size_key, list: [], stopped: false });
+    const sale = forSale(r);
+    if (!sale) { sizes.get(k).stopped = true; continue; }
+    sizes.get(k).list.push({ ...sale, std: r.std_days, fastDays: r.fast_days, make: r.make_days });
+  }
+  const most = (vals) => (vals.every((v) => v != null) ? Math.max(...vals.map(Number)) : null);
+  const products = {};
+  for (const { pid, key, list, stopped } of sizes.values()) {
+    if (stopped || !list.length) continue;
+    (products[pid] || (products[pid] = {}))[key] = {
+      price: Math.max(...list.map((x) => x.price)),
+      fast: list.every((x) => x.fast != null) ? Math.max(...list.map((x) => x.fast)) : null,
+      std_days: most(list.map((x) => x.std)),
+      fast_days: most(list.map((x) => x.fastDays)),
+      make_days: most(list.map((x) => x.make)),
+    };
+  }
+  return products;
+}
+
 async function ensureTable(pool) {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS gooten_prices (
@@ -274,6 +361,12 @@ async function ensureTable(pool) {
       /* pickSkus's key for the size (its canvas options), steadier than the
          label shown, which is rebuilt each check and cut to 80 characters. */
       size_key        TEXT NOT NULL DEFAULT '',
+      /* Gooten's delivery days for the priced SKU (shipDaysFor): the most
+         business days a standard and an expedited parcel take on the road,
+         and the most days Gooten takes to make it. NULL: not given. */
+      std_days        INT,
+      fast_days       INT,
+      make_days       INT,
       /* One product's price per SKU: a SKU Gooten lists under two products
          is priced, and approved, for each on its own. */
       PRIMARY KEY (product_id, sku)
@@ -281,7 +374,8 @@ async function ensureTable(pool) {
   /* Columns that came after the first version of this table. */
   await pool.query(`ALTER TABLE gooten_prices ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS fast_checked_at TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS missing_since TIMESTAMPTZ,
-    ADD COLUMN IF NOT EXISTS size_key TEXT NOT NULL DEFAULT ''`);
+    ADD COLUMN IF NOT EXISTS size_key TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS std_days INT, ADD COLUMN IF NOT EXISTS fast_days INT, ADD COLUMN IF NOT EXISTS make_days INT`);
 }
 
 /** What has changed since the owner approved a row:
@@ -308,4 +402,5 @@ function standing(row) {
   return c.price || c.fast ? 'changed' : 'ok';
 }
 
-module.exports = { PROBES, SPEEDS, LOWER_48, shipsTo, upCent, firmPrice, dearestSku, saidNo, SPEED_NO, PLACE_NO, ITEM_NO, itemGone, itemCost, quoteSku, ensureTable, changes, standing };
+module.exports = { PROBES, SPEEDS, LOWER_48, shipsTo, upCent, firmPrice, dearestSku, saidNo, SPEED_NO, PLACE_NO, ITEM_NO, itemGone, itemCost, quoteSku,
+  shipDaysFor, fasterProven, forSale, saleTable, saleSizes, ensureTable, changes, standing };

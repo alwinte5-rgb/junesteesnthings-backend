@@ -158,6 +158,93 @@ test('an approval stands only while it still covers what Gooten sells and charge
   }
 });
 
+test('delivery days: the most days each speed and the making take; anything unclear is no figure', () => {
+  const opt = (m, max, est) => ({ MethodType: m, MaxDays: max, EstBusinessDaysTilDelivery: est });
+  assert.deepStrictEqual(G.shipDays({ Result: [{ ShipOptions: [opt('Standard', 8, 5), opt('Expedited', 3, 3), opt('Overnight', 2, 2)],
+    ProductionTimesOptions: [{ MinDays: 2, MaxDays: 4 }] }] }), { std: 8, fast: 3, make: 4 }, 'MaxDays, not the average');
+  assert.deepStrictEqual(G.shipDays({ Result: [{ ShipOptions: [opt('Standard', null, 6)] }] }), { std: 6, fast: null, make: null }, 'the estimate when no maximum is given');
+  assert.deepStrictEqual(G.shipDays({ Result: [
+    { ShipOptions: [opt('Standard', 5), opt('Expedited', 2)], ProductionTimesOptions: [{ MaxDays: 3 }] },
+    { ShipOptions: [opt('Standard', 7)], ProductionTimesOptions: [{ MaxDays: 5 }] }] }), { std: 7, fast: null, make: 5 },
+  'items made in two places: the slowest decides, and faster only if every parcel has it');
+  for (const bad of [null, {}, { Result: [] }, { Result: 'x' }]) assert.deepStrictEqual(G.shipDays(bad), { std: null, fast: null, make: null });
+  for (const v of [0, -1, 61, 2.5, '7x', null, true, [5], '', ' ']) assert.strictEqual(G.shipDays({ Result: [{ ShipOptions: [opt('Standard', v)] }] }).std, null, `${JSON.stringify(v)} days`);
+  assert.strictEqual(G.shipDays({ Result: [{ ShipOptions: [opt('Standard', ' 6 ')] }] }).std, 6, 'a plain number as text');
+  assert.strictEqual(G.shipDays({ Result: [{ ShipOptions: [opt('Standard', 0, 4)] }] }).std, 4, 'a MaxDays that is no figure falls back to the estimate');
+  /* Gooten's own documented example answer, as its page shows it. */
+  const doc = { Result: [{ SKUs: ['Apparel-DTG-TShirt-Bella-6400-M-BlackHeather-Womens-CFCB'], ShipOptions: [
+    { CarrierName: 'Standard', MethodType: 'Standard', Name: 'Standard', Price: { Price: 0, CurrencyCode: 'USD' }, Id: 1, EstBusinessDaysTilDelivery: 5, MethodId: 3, MinDays: 5, MaxDays: 8 },
+    { CarrierName: 'Expedited', MethodType: 'Expedited', Name: 'Expedited', Price: { Price: 0, CurrencyCode: 'USD' }, Id: 2, EstBusinessDaysTilDelivery: 3, MethodId: 5, MinDays: 2, MaxDays: 3 },
+    { CarrierName: 'Overnight', MethodType: 'Overnight', Name: 'Overnight', Price: { Price: 0, CurrencyCode: 'USD' }, Id: 3, EstBusinessDaysTilDelivery: 2, MethodId: 7, MinDays: 1, MaxDays: 2 }],
+  ProductionTimesOptions: [{ MinDays: 4, MaxDays: 4, AverageDays: 4, TopRangePercent: 0 }] }], StandardSurcharge: 0, ExpeditedSurcharge: 0, OvernightSurcharge: 0 };
+  assert.deepStrictEqual(G.shipDays(doc), { std: 8, fast: 3, make: 4 }, 'Gooten’s documented answer reads as it should');
+});
+
+test('/api/pricing-rules publishes Gooten’s approved sizes from a synchronous route', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'server.js'), 'utf8');
+  assert.match(src, /app\.get\('\/api\/pricing-rules', requireInternalKey, gootenForSale, \(req, res\) => \{/,
+    'behind the internal key, and not async: Express 4 answers a throw in a plain handler with a 500');
+  assert.match(src, /gooten: req\.gootenForSale,/);
+  assert.match(src, /const gootenForSale = \(req, _res, next\) => \{\s*require\('\.\/tools\/lib\/gooten-prices'\)\.saleTable\(pool\)/);
+});
+
+test('delivery days are read through the client, and no answer is null, never a failed size', async () => {
+  const seen = [];
+  const api = G.client({ env: ENV, fetcher: async (u, o) => { seen.push([String(u), JSON.parse(o.body)]); return { status: 200, json: async () => shipOpts({ std: 7, fast: 2, make: 3 }) }; } });
+  assert.deepStrictEqual(await P.shipDaysFor(api, 'MUG-11', { probe: P.PROBES[4] }), { std: 7, fast: 2, make: 3 });
+  assert.match(seen[0][0], /\/api\/v\/5\/source\/api\/shippingprices\/\?recipeid=/);
+  assert.deepStrictEqual(seen[0][1], { ShipToPostalCode: '33133', ShipToCountry: 'US', ShipToState: 'FL', CurrencyCode: 'USD', Items: [{ SKU: 'MUG-11', Quantity: 1 }] });
+  for (const reply of [{ status: 429, json: async () => ({}) }, { status: 200, json: async () => ({ HadError: true }) }, { status: 200, json: async () => ({}) }]) {
+    const a = G.client({ env: ENV, fetcher: async () => reply });
+    assert.strictEqual(await P.shipDaysFor(a, 'MUG-11'), null);
+  }
+  await assert.rejects(P.shipDaysFor(api, 'MUG-11', { stopped: () => true }), /replaced/);
+  await assert.rejects(P.shipDaysFor({ shipOptions: async () => { throw new TypeError('bug'); } }, 'MUG-11'), TypeError, 'a bug is not hidden');
+});
+
+test('what the designer may sell: approved, Gooten no dearer, still listed; faster only approved, no dearer and proven sooner', () => {
+  const ok = { price: '21.29', approved_price: '21.29', fast_adds: '6.00', approved_fast: '6.00', std_days: 6, fast_days: 3, missing_since: null };
+  assert.deepStrictEqual(P.forSale(ok), { price: 21.29, fast: 6 });
+  assert.deepStrictEqual(P.forSale({ ...ok, price: '19.00' }), { price: 21.29, fast: 6 }, 'a cheaper Gooten keeps the approved price');
+  assert.strictEqual(P.forSale({ ...ok, price: '22.00' }), null, 'a dearer Gooten stops the size until approved again');
+  assert.strictEqual(P.forSale({ ...ok, approved_price: null }), null);
+  assert.strictEqual(P.forSale({ ...ok, missing_since: new Date() }), null, 'a SKU Gooten’s last list left out');
+  assert.strictEqual(P.forSale({ ...ok, approved_price: '0' }), null);
+  assert.strictEqual(P.forSale({ ...ok, price: null }), null, 'no price from Gooten on the row: not sold');
+  for (const [why, row] of [['never approved', { approved_fast: null }], ['Gooten no longer sells it', { fast_adds: null }], ['dearer now', { fast_adds: '6.50' }],
+    ['no days', { std_days: null }], ['no faster days', { fast_days: null }], ['not sooner', { fast_days: 6 }], ['slower', { fast_days: 7 }]]) {
+    assert.deepStrictEqual(P.forSale({ ...ok, ...row }), { price: 21.29, fast: null }, why);
+  }
+  assert.strictEqual(P.fasterProven({ std_days: '6', fast_days: '3' }), true);
+});
+
+test('the designer’s table: approved sizes by product and size key, the dearest of a size’s rows, never a guessed one', async () => {
+  const row = (o) => ({ product_id: 186, size_key: 'K11', price: '21.29', approved_price: '21.29', fast_adds: '6.00', approved_fast: '6.00',
+    missing_since: null, std_days: 6, fast_days: 3, make_days: 4, ...o });
+  let q = '';
+  const pool = (rows) => ({ query: async (sql) => { q = sql; return { rows }; } });
+  const t = await P.saleTable(pool([row(), row({ size_key: 'K15', approved_price: '24.00', price: '23.00', fast_adds: null, approved_fast: null }),
+    row({ sku: 'other', approved_price: '22.50', price: '22.50', fast_days: 2, make_days: null }),
+    row({ product_id: 7, size_key: 'K', price: '30.00', approved_price: '25.00' }),
+    /* A size with one colour fine and another dearer at Gooten than approved, or never approved. */
+    row({ size_key: 'K20', approved_price: '20.00', price: '20.00' }), row({ sku: 'dark', size_key: 'K20', approved_price: '22.00', price: '25.00' }),
+    row({ size_key: 'K30', approved_price: '20.00', price: '20.00' }), row({ sku: 'new', size_key: 'K30', approved_price: null, price: '21.00' }),
+    /* A colour Gooten's last list left out neither sells nor stops its size. */
+    row({ size_key: 'K40', approved_price: '30.00', price: '30.00' }), row({ sku: 'gone', size_key: 'K40', approved_price: null, price: '35.00', missing_since: new Date() })]));
+  assert.match(q, /WHERE size_key <> ''/, 'a row from before sizes were keyed cannot be matched, so it is not sold');
+  assert.doesNotMatch(q, /approved_price IS NOT NULL/, 'every row of a size is read, approved or not');
+  assert.deepStrictEqual(t.products, {
+    186: {
+      K11: { price: 22.5, fast: 6, std_days: 6, fast_days: 3, make_days: null },
+      K15: { price: 24, fast: null, std_days: 6, fast_days: 3, make_days: 4 },
+      K40: { price: 30, fast: 6, std_days: 6, fast_days: 3, make_days: 4 },
+    },
+  }, 'two rows of one size: the higher price, faster only if both offer it, the slowest days (unknown if any is); a dearer Gooten is not sold; '
+    + 'one colour dearer than approved or not approved stops its whole size, never leaving it at the cheaper colour’s price');
+  assert.ok(t.lower48.includes('IL') && !t.lower48.includes('AK') && !t.lower48.includes('HI') && !t.lower48.includes('PR'));
+  await assert.rejects(P.saleTable({ query: async () => { throw new Error('down'); } }), /down/, 'the route leaves Gooten out on an error');
+});
+
 test('helpers can never work out or approve prices, even with Send to Gooten on', () => {
   const STAFF = require('../tools/lib/staff');
   const helper = (perms) => ({ kind: 'staff', id: 1, perms });
@@ -170,11 +257,19 @@ test('helpers can never work out or approve prices, even with Send to Gooten on'
 
 const catalog = { 'product-catalog': [{ name: 'Drinkware', items: [{ type: 'product', product_id: 186, name: 'Accent Mugs' }] }] };
 const answer = (json, status = 200) => ({ status, ok: status < 300, json: async () => json });
-/** A fake Gooten: the catalog, these variants, and `price(sku, to, speed)` for each price call. */
-const fakeGooten = (variants, price = () => ({})) => async (u, opts) => {
+/** Gooten's shipping options answer (gooten.js shipOptions): standard up to
+ *  `std` business days, expedited up to `fast`, made in up to `make`. */
+const shipOpts = ({ std = 6, fast = 3, make = 4 } = {}) => ({ Result: [{ SKUs: ['X'],
+  ShipOptions: [{ MethodType: 'Standard', MinDays: std - 1, MaxDays: std, EstBusinessDaysTilDelivery: std, Price: { Price: 5 } },
+    ...(fast == null ? [] : [{ MethodType: 'Expedited', MinDays: fast - 1, MaxDays: fast, EstBusinessDaysTilDelivery: fast, Price: { Price: 9 } }])],
+  ProductionTimesOptions: [{ MinDays: make, MaxDays: make }] }] });
+/** A fake Gooten: the catalog, these variants, `price(sku, to, speed)` for each
+ *  price call, and `days(sku, body)` for each shipping options call. */
+const fakeGooten = (variants, price = () => ({}), days = () => answer(shipOpts())) => async (u, opts) => {
   const url = String(u);
   if (url.includes('catalog.json')) return answer(catalog);
   if (url.includes('productvariants')) return answer({ ProductVariants: variants });
+  if (url.includes('shippingprices')) { const b = JSON.parse(opts.body); return days(b.Items[0].SKU, b); }
   const body = JSON.parse(opts.body);
   return price(body.Items[0].SKU, body.ShipToAddress, body.Items[0].ShipType);
 };
@@ -183,7 +278,7 @@ const MUG = [{ Sku: 'MUG-11', PriceInfo: { Price: 7.9 }, Options: [{ Name: 'Size
 /* superseded: rows a size's own clean-up removes (other colours of it);
    deleted: the rows the end-of-run clean-up removes (SKUs Gooten no longer lists);
    lookup: the row an approve or withdraw that changed nothing finds;
-   stored: the rows already stored for the product ({ sku, checked_at, ship_fast, fast_adds, fast_checked_at, approved_price, notes });
+   stored: the rows already stored for the product ({ sku, checked_at, ship_fast, fast_adds, fast_checked_at, approved_price, notes, std_days, fast_days, make_days });
    marked: the rows the two-check clean-up marks as left out of Gooten's list this time;
    cleanupFails: the size's own clean-up hits a database error. */
 function harness({ rows = [], may = true, updateCount = 1, deleted = [], superseded = [], marked = [], lookup = null, stored = [],
@@ -195,7 +290,7 @@ function harness({ rows = [], may = true, updateCount = 1, deleted = [], superse
     sql.push({ q, params });
     if (/^\s*SELECT \* FROM gooten_prices/.test(q)) return { rows };
     if (/^\s*SELECT price, fast_adds, approved_price FROM gooten_prices/.test(q)) return { rows: lookup ? [lookup] : [] };
-    if (/^\s*SELECT sku, checked_at, ship_fast, fast_adds, fast_checked_at, approved_price, notes FROM gooten_prices/.test(q)) return { rows: stored };
+    if (/^\s*SELECT sku, checked_at, ship_fast, fast_adds, fast_checked_at, approved_price, notes, std_days, fast_days, make_days FROM gooten_prices/.test(q)) return { rows: stored };
     if (/^\s*UPDATE gooten_prices SET missing_since = NOW\(\)/.test(q)) return { rows: marked, rowCount: marked.length };
     if (/^\s*UPDATE gooten_prices/.test(q)) return { rows: [], rowCount: updateCount };
     if (/^\s*DELETE FROM gooten_prices WHERE product_id = \$1 AND sku <> \$2/.test(q)) {
@@ -310,6 +405,28 @@ test('the product page shows the math for each size, and Withdraw posts its own 
   assert.match(html, /Gooten no longer offers faster shipping to every address \(approved \+\$6\.00\)/);
   assert.doesNotMatch(html, /<b>Approved/, 'faster shipping that is gone is never shown as approved');
 
+  /* Gooten's delivery days, and what the designer sells now (P.forSale). */
+  const dated = { ...row, size_key: 'K11', std_days: 6, fast_days: 3, make_days: 4, missing_since: null };
+  html = await harness({ rows: [dated] }).page({ product: '186' });
+  assert.match(html, /Made in up to 4 business days; standard shipping up to 6 business days; faster up to 3 business days\./);
+  assert.match(html, /On sale in the designer at \$21\.29, faster \+\$6\.00\./);
+  html = await harness({ rows: [{ ...dated, fast_days: 6 }] }).page({ product: '186' });
+  assert.match(html, /On sale in the designer at \$21\.29; faster shipping not offered/, 'faster that is not sooner is not sold');
+  html = await harness({ rows: [row] }).page({ product: '186' });
+  assert.match(html, /Delivery days: Gooten gave none\./);
+  html = await harness({ rows: [{ ...dated, price: '23.00' }] }).page({ product: '186' });
+  assert.match(html, /Not on sale in the designer: approve the new price to sell it again\./, 'a dearer Gooten stops the size, and the card says so');
+  html = await harness({ rows: [{ ...dated, missing_since: new Date('2026-11-29T01:30:00Z') }] }).page({ product: '186' });
+  assert.match(html, /Not on sale in the designer: Gooten’s last list left this SKU out\./);
+  html = await harness({ rows: [{ ...dated, approved_price: null, approved_fast: null }] }).page({ product: '186' });
+  assert.doesNotMatch(html, /On sale in the designer at|Not on sale in the designer/, 'nothing is said about a size’s sale before an approval');
+  /* The card says what the designer sells, by size: an approved colour beside one that is not stops its size. */
+  html = await harness({ rows: [dated, { ...dated, sku: 'MUG-11-R', approved_price: null, approved_fast: null }] }).page({ product: '186' });
+  assert.match(html, /Not on sale in the designer: another color of this size needs its price approved first\./);
+  assert.doesNotMatch(html, /On sale in the designer at/);
+  html = await harness({ rows: [row] }).page({ product: '186' });
+  assert.match(html, /Not on sale in the designer: it was priced before sizes were told apart; check the prices again\./);
+
   html = await harness({ rows: [row] }).page({ product: '186', prices_started: '1' });
   assert.doesNotMatch(html, /class="ok"/, 'the start of a run is no message once it is over');
 
@@ -387,6 +504,40 @@ test('a run stops starting sizes after 20 minutes; a hung one stops locking afte
   for (let i = 0; i < 20; i++) await new Promise((x) => setTimeout(x, 5));
   assert.strictEqual(ran(hung, /INSERT INTO gooten_prices/).length, 1, 'only run B writes: the replaced run stops');
   assert.strictEqual(listCleanup(hung).length, 1);
+});
+
+test('a run stores Gooten’s delivery days with the price, and a size is priced without them', async () => {
+  const at = [];
+  let h = harness({ fetcher: fakeGooten(MUG, (sku, to, speed) => answer(est(7.9, speed === 'Standard' ? 5.49 : 9.49)),
+    (sku, b) => { at.push(b.ShipToPostalCode); return answer(shipOpts({ std: 7, fast: 2, make: 3 })); }) });
+  await h.post('/admin/gooten/prices', { product: '186' });
+  await h.settled();
+  let [ins] = ran(h, /INSERT INTO gooten_prices/);
+  assert.match(ins.q, /std_days = EXCLUDED\.std_days, fast_days = EXCLUDED\.fast_days, make_days = EXCLUDED\.make_days/);
+  assert.deepStrictEqual(ins.params.slice(14), [7, 2, 3]);
+  assert.strictEqual(at.length, 1, 'asked once per size');
+  assert.strictEqual(ins.params[10], '', 'no note when the days prove faster shipping arrives sooner');
+  for (const [why, days, note] of [
+    ['no answer', () => answer({}, 503), /Check: Gooten gave no delivery days, so the designer offers standard shipping only/],
+    ['not sooner', () => answer(shipOpts({ std: 5, fast: 5 })), /Gooten does not say its faster shipping arrives sooner \(5 business days, standard 5\), so the designer offers standard only\./],
+    ['no expedited days', () => answer(shipOpts({ std: 5, fast: null })), /\(no expedited days given\)/]]) {
+    h = harness({ fetcher: fakeGooten(MUG, (sku, to, speed) => answer(est(7.9, speed === 'Standard' ? 5.49 : 9.49)), days) });
+    await h.post('/admin/gooten/prices', { product: '186' });
+    await h.settled();
+    [ins] = ran(h, /INSERT INTO gooten_prices/);
+    assert.ok(ins, `${why}: the size is still priced`);
+    assert.match(ins.params[10], note, why);
+  }
+  /* A hiccup on a size that has days already: they are kept, and said. */
+  h = harness({ stored: [{ sku: 'MUG-11', checked_at: new Date(), ship_fast: '9.49', fast_adds: '4.00', fast_checked_at: new Date(), approved_price: '21.29',
+    notes: '', std_days: 7, fast_days: 2, make_days: 3 }],
+  fetcher: fakeGooten(MUG, (sku, to, speed) => answer(est(7.9, speed === 'Standard' ? 5.49 : 9.49)), () => answer({}, 503)) });
+  await h.post('/admin/gooten/prices', { product: '186' });
+  await h.settled();
+  [ins] = ran(h, /INSERT INTO gooten_prices/);
+  assert.deepStrictEqual(ins.params.slice(14), [7, 2, 3], 'one bad answer never takes the days, and so faster shipping, off the designer');
+  assert.match(ins.params[10], /Check: Gooten gave no delivery days this time, so the ones read before are kept/);
+  assert.doesNotMatch(ins.params[10], /offers standard shipping only/);
 });
 
 test('no price is stored from a missing answer, and an empty product says so', async () => {

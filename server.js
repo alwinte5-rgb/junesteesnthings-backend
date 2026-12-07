@@ -8837,6 +8837,17 @@ app.post('/api/brevo-event', requireInternalKey, capPerRecipient('brevo-event', 
 // sweeps or retries must not double-email a customer.
 const recentCartEmails = new Map(); // "email|stage" -> timestamp
 const CART_EMAIL_DEDUP_MS = 6 * 60 * 60 * 1000;
+/* Gooten sizes the owner approved, for /api/pricing-rules (tools/lib/
+   gooten-prices.js saleTable), read before the route so the route stays
+   synchronous: Express 4 answers 500 for a throw there, but would leave a
+   rejected async handler hanging. Unreadable, they are left out and the
+   designer sells no Gooten item; the rest of the rules still go out. */
+const gootenForSale = (req, _res, next) => {
+  require('./tools/lib/gooten-prices').saleTable(pool).then((t) => t, (e) => {
+    console.error('pricing-rules gooten:', e.message);
+    return null;
+  }).then((t) => { req.gootenForSale = t; next(); }, next);
+};
 /* The pricing rules the designer needs to charge what a quote would.
  *
  * The garment volume curve lived only in server.js, so the same 250 shirts cost
@@ -8847,7 +8858,7 @@ const CART_EMAIL_DEDUP_MS = 6 * 60 * 60 * 1000;
  * the shop actually edits, and the designer reads it. A copy in the designer
  * would be correct on the day it was written and wrong at the next change,
  * which is exactly how the two drifted in the first place. */
-app.get('/api/pricing-rules', requireInternalKey, (_req, res) => {
+app.get('/api/pricing-rules', requireInternalKey, gootenForSale, (req, res) => {
   res.set('Cache-Control', 'no-store');
   res.json({
     blank_tiers: BLANK_TIERS,
@@ -8881,6 +8892,7 @@ app.get('/api/pricing-rules', requireInternalKey, (_req, res) => {
        as a sign family, shipping inside each price, each with its minimum and
        the date SinaLite's (sale) prices were read. */
     sinalite: SINALITE.table(),
+    gooten: req.gootenForSale,
     generated: new Date().toISOString(),
   });
 });
