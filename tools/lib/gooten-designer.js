@@ -42,6 +42,11 @@ const FALLBACKS = 2;
    page off at 100s; each read is a Gooten call and a picture to build). */
 const MAX_COLOURS = 24;
 const MAX_READS = 48;
+/* Time one Add may spend, from its start: reading templates stops starting new
+   batches after READ_BUDGET_MS, making pictures after ADD_BUDGET_MS (the first
+   batch of pictures always runs), and what that left out is said. */
+const READ_BUDGET_MS = 45000;
+const ADD_BUDGET_MS = 75000;
 const PRODUCT_WIDTH = 500;
 /* Option names that only change colour or how it is printed, not the canvas. */
 /* A mask is told by its own folder or file name, never the product's folder
@@ -87,6 +92,23 @@ function pickSkus(rows, max = MAX_TEMPLATES) {
     })),
   };
 }
+
+/** How many colours of each size one Add reads, given each size's colour
+ *  count: one per size in turn until `max` are given out or none are left, so
+ *  a size with one colour leaves its share to a size with many. */
+function shareReads(counts, max = MAX_READS) {
+  const take = counts.map(() => 0);
+  let left = max, gave = true;
+  while (left > 0 && gave) {
+    gave = false;
+    for (let i = 0; i < counts.length && left > 0; i++) if (take[i] < counts[i]) { take[i]++; left--; gave = true; }
+  }
+  return take;
+}
+
+/** A Size or Color choice's value, from what it names: `prefix` + 10 hex of
+ *  its SHA-256 (the size key, or the colour name). */
+const choiceValue = (prefix, text) => `${prefix}${crypto.createHash('sha256').update(String(text)).digest('hex').slice(0, 10)}`;
 
 /** A colour's name for the customer: its cosmetic options' values ("Red",
  *  "White, Sublimation"), or "Standard" when it has none. */
@@ -160,8 +182,11 @@ function stagesOf(sides, images) {
 /** The product's columns. `sizes` = [{ label, key, colours: [{ label, sku,
  *  stages }] }]; a colour without stages (its template could not be read) is
  *  left out, and a size left with none. Attributes: "Size" (GTPL, t1...),
- *  "Color" (GCOL, c1..., only when there is more than one colour name) and
- *  "Quantity" (QTY). One variation per (size, colour) swaps in that colour's
+ *  "Color" (GCOL, only when there is more than one colour name) and
+ *  "Quantity" (QTY); each choice's value comes from what it names (choiceValue),
+ *  never its place in the list, so a size or colour that cannot be read on a
+ *  later Add never shifts the others under a cart or saved design made before
+ *  it. One variation per (size, colour) swaps in that colour's
  *  pictures and carries its SKU and size key; its price stays empty (the
  *  designer prices it from /api/pricing-rules, never from this row). A size
  *  missing a colour the others have has no variation for it, and the
@@ -171,11 +196,14 @@ function productColumns({ name, sizes }) {
   if (!usable.length) throw new Error('no usable template');
   const names = [...new Set(usable.flatMap((s) => s.colours.map((c) => c.label)))];
   const many = names.length > 1;
-  const cid = (label) => `c${names.indexOf(label) + 1}`;
+  const cid = (label) => choiceValue('c', label);
+  /* Size keys are distinct (pickSkus groups by them); a size with none is told by its label. */
+  const tids = usable.map((s) => choiceValue('t', s.key || s.label));
+  const tid = (i) => (tids.indexOf(tids[i]) === i ? tids[i] : `${tids[i]}-${i + 1}`);
   const first = usable[0].colours[0];
   const attributes = {
     GTPL: { id: 'GTPL', name: 'Size', type: 'select', required: true, use_variation: false,
-      values: { options: usable.map((s, i) => ({ value: `t${i + 1}`, title: s.label, price: '', default: i === 0 })) } },
+      values: { options: usable.map((s, i) => ({ value: tid(i), title: s.label, price: '', default: i === 0 })) } },
   };
   if (many) {
     attributes.GCOL = { id: 'GCOL', name: 'Color', type: 'select', required: true, use_variation: false,
@@ -187,11 +215,11 @@ function productColumns({ name, sizes }) {
   let n = 0;
   usable.forEach((s, i) => s.colours.forEach((c) => {
     n += 1;
-    vs[String(n)] = { id: String(n), conditions: { GTPL: `t${i + 1}`, ...(many ? { GCOL: cid(c.label) } : {}) },
+    vs[String(n)] = { id: String(n), conditions: { GTPL: tid(i), ...(many ? { GCOL: cid(c.label) } : {}) },
       price: '', sku: c.sku, gooten_size: String(s.key || ''), minqty: '', maxqty: '', description: '',
       cfgstages: true, cfgprinting: false, stages: c.stages, printings: null };
   }));
-  const variations = enjson({ default: { GTPL: 't1', ...(many ? { GCOL: cid(first.label) } : {}) },
+  const variations = enjson({ default: { GTPL: tid(0), ...(many ? { GCOL: cid(first.label) } : {}) },
     attrs: many ? ['GTPL', 'GCOL'] : ['GTPL'], variations: vs });
   /* Cut by characters, not UTF-16 units: half an emoji is not storable. */
   return { name: Array.from(String(name)).slice(0, 200).join(''), stages: enjson(first.stages), attributes: enjson(attributes), variations,
@@ -258,7 +286,11 @@ function designerStore({ cloudinary, mysql, url, cloudReady, client = true }) {
     /* The plain blank is shared by every colour of a size: copied once, named
        for the blank alone, and asked for once per Add (`memo`). */
     const bgId = `${publicId.replace(/-[0-9a-f]{20}$/, '')}-bg-${crypto.createHash('sha256').update(String(bg)).digest('hex').slice(0, 20)}`;
-    if (!memo.has(bgId)) memo.set(bgId, cloudinary.uploader.upload(bg, { public_id: bgId, overwrite: false, resource_type: 'image' }));
+    /* A failed copy is forgotten, so the next colour of the size tries again. */
+    if (!memo.has(bgId)) {
+      memo.set(bgId, cloudinary.uploader.upload(bg, { public_id: bgId, overwrite: false, resource_type: 'image' })
+        .catch((e) => { memo.delete(bgId); throw e; }));
+    }
     let r = await memo.get(bgId);
     if (overlays.length) {
       const k = Number(r && r.width) / W;
@@ -304,5 +336,5 @@ function designerStore({ cloudinary, mysql, url, cloudReady, client = true }) {
   return { ready, picture, save };
 }
 
-module.exports = { gootenPicture, designerStore, SUPPLIER, MAX_TEMPLATES, FALLBACKS, MAX_COLOURS, MAX_READS, isMask, PRODUCT_WIDTH, optionPairs, pickSkus,
-  colourName, coloursOf, sidesOf, sideKey, stageOf, stagesOf, productColumns, upsertSql, pictureId };
+module.exports = { gootenPicture, designerStore, SUPPLIER, MAX_TEMPLATES, FALLBACKS, MAX_COLOURS, MAX_READS, READ_BUDGET_MS, ADD_BUDGET_MS, shareReads, isMask, PRODUCT_WIDTH, optionPairs, pickSkus,
+  colourName, coloursOf, choiceValue, sidesOf, sideKey, stageOf, stagesOf, productColumns, upsertSql, pictureId };

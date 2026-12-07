@@ -242,14 +242,23 @@ function estimate(p) {
  *  on the road, and the most days Gooten takes to make the items — each null
  *  when the answer does not give it. Over several result groups (items made
  *  in different places) the slowest counts: the order arrives when its last
- *  parcel does. A figure outside 1-60 days is no figure. */
+ *  parcel does. A figure outside 1-60 days, or not a plain number, is no
+ *  figure; a speed whose MaxDays is no figure falls back to its
+ *  EstBusinessDaysTilDelivery. Field names as Gooten's documented example
+ *  (gooten.com/api-documentation/shipping-options-for-a-cart/, re-read
+ *  2026-12-07): MethodType "Standard" / "Expedited" / "Overnight". */
 function shipDays(json) {
-  const days = (v) => (Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= 60 ? Number(v) : null);
+  const days = (v) => {
+    const n = typeof v === 'number' ? v : typeof v === 'string' && /^\s*\d+\s*$/.test(v) ? Number(v) : NaN;
+    return Number.isInteger(n) && n >= 1 && n <= 60 ? n : null;
+  };
   const groups = isObj(json) && Array.isArray(json.Result) ? json.Result.filter(isObj) : [];
   const most = (list) => (list.length && list.every((n) => n != null) ? Math.max(...list) : null);
   const speed = (re) => most(groups.map((g) => {
     const o = (Array.isArray(g.ShipOptions) ? g.ShipOptions : []).find((x) => isObj(x) && re.test(String(x.MethodType || '')));
-    return o ? days(o.MaxDays != null ? o.MaxDays : o.EstBusinessDaysTilDelivery) : null;
+    if (!o) return null;
+    const max = days(o.MaxDays);
+    return max != null ? max : days(o.EstBusinessDaysTilDelivery);
   }));
   const make = most(groups.map((g) => {
     const p = (Array.isArray(g.ProductionTimesOptions) ? g.ProductionTimesOptions : []).filter(isObj);

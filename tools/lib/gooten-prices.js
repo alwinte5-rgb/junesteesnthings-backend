@@ -276,7 +276,7 @@ function forSale(row) {
   const n = (v) => (v == null ? null : Number(v));
   const approved = n(row.approved_price);
   if (approved == null || !(approved > 0) || row.missing_since != null) return null;
-  if (!(n(row.price) <= approved)) return null;
+  if (n(row.price) == null || !(n(row.price) <= approved)) return null;
   const af = n(row.approved_fast), fa = n(row.fast_adds);
   const fast = af != null && af > 0 && fa != null && fa <= af && fasterProven(row) ? af : null;
   return { price: approved, fast };
@@ -287,25 +287,32 @@ function forSale(row) {
  *  fast_days, make_days } } }, lower48: [states] }. Only sizes forSale() lets
  *  through, keyed as the designer product's variations are (gooten-designer.js
  *  gooten_size). A size a run left with more than one row (a colour kept
- *  because it may be dearer) sells at the highest of their approved prices,
- *  with faster shipping only if every one of them offers it, and the slowest
- *  of their days. A row from before sizes were keyed cannot be matched, so it
- *  is not sold. A database error is thrown: the designer then has no Gooten
- *  prices and sells none (never a guessed one). */
+ *  because it may be dearer) sells only while EVERY one of them may (each
+ *  approved, none dearer at Gooten now than approved): the designer sells
+ *  every colour of the size at one price, so one colour stopped stops the
+ *  size, never leaving it at a cheaper colour's price. It then sells at the
+ *  highest of their approved prices, with faster shipping only if every one
+ *  of them offers it, and the slowest of their days. A row Gooten's last list
+ *  left out (missing_since) neither sells nor stops its size. A row from
+ *  before sizes were keyed cannot be matched, so it is not sold. A database
+ *  error is thrown: the designer then has no Gooten prices and sells none
+ *  (never a guessed one). */
 async function saleTable(pool) {
   const { rows } = await pool.query(`SELECT product_id, size_key, price, approved_price, fast_adds, approved_fast, missing_since,
-      std_days, fast_days, make_days FROM gooten_prices WHERE approved_price IS NOT NULL AND size_key <> ''`);
+      std_days, fast_days, make_days FROM gooten_prices WHERE size_key <> ''`);
   const sizes = new Map();
   for (const r of rows) {
-    const sale = forSale(r);
-    if (!sale) continue;
+    if (r.missing_since != null) continue;
     const k = `${r.product_id}\n${r.size_key}`;
-    if (!sizes.has(k)) sizes.set(k, { pid: String(r.product_id), key: r.size_key, list: [] });
+    if (!sizes.has(k)) sizes.set(k, { pid: String(r.product_id), key: r.size_key, list: [], stopped: false });
+    const sale = forSale(r);
+    if (!sale) { sizes.get(k).stopped = true; continue; }
     sizes.get(k).list.push({ ...sale, std: r.std_days, fastDays: r.fast_days, make: r.make_days });
   }
   const most = (vals) => (vals.every((v) => v != null) ? Math.max(...vals.map(Number)) : null);
   const products = {};
-  for (const { pid, key, list } of sizes.values()) {
+  for (const { pid, key, list, stopped } of sizes.values()) {
+    if (stopped || !list.length) continue;
     (products[pid] || (products[pid] = {}))[key] = {
       price: Math.max(...list.map((x) => x.price)),
       fast: list.every((x) => x.fast != null) ? Math.max(...list.map((x) => x.fast)) : null,

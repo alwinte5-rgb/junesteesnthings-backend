@@ -668,7 +668,7 @@ function registerGooten(app, d) {
        past PRICE_MAX or after Gooten reorders its list; and a tie, a colour
        with no catalog cost, or a faster answer that was not clear is settled
        against what the size is stored under. */
-    const { rows: had } = await pool.query('SELECT sku, checked_at, ship_fast, fast_adds, fast_checked_at, approved_price, notes FROM gooten_prices WHERE product_id = $1', [pid]);
+    const { rows: had } = await pool.query('SELECT sku, checked_at, ship_fast, fast_adds, fast_checked_at, approved_price, notes, std_days, fast_days, make_days FROM gooten_prices WHERE product_id = $1', [pid]);
     const stored = new Map(had.map((r) => [r.sku, r]));
     const age = (grp) => {
       const t = (grp.costs || []).map((c) => stored.get(c.sku)).filter(Boolean).map((r) => new Date(r.checked_at).getTime()).filter(Number.isFinite);
@@ -819,6 +819,12 @@ function registerGooten(app, d) {
         const them = (list) => (list.length === 1 ? 'it' : 'them');
         const few = (list) => `${list.slice(0, 3).join(', ')}${list.length > 3 ? '…' : ''}`;
         const prevOwn = stored.get(sku);
+        /* No days from Gooten this time (shipDaysFor swallows a hiccup): the
+           ones this colour last read are kept and said on the row, so one bad
+           answer never takes faster shipping or the dates off the designer. */
+        const keptDays = !days && prevOwn && (prevOwn.std_days != null || prevOwn.fast_days != null || prevOwn.make_days != null)
+          ? { std: prevOwn.std_days, fast: prevOwn.fast_days, make: prevOwn.make_days } : null;
+        const useDays = days || keptDays;
         const looks = looksOf(grp, sku);
         /* Options other than colour (decoration technique, underbase) that the
            one price also covers: the cheaper ones pay the dearest's price. */
@@ -846,9 +852,10 @@ function registerGooten(app, d) {
           q.fastOff.length && `Faster shipping is not sold to ${q.fastOff.join(', ')}, so a customer there can have standard only.`,
           !keepFast && q.fast == null && q.fastFirmNo && q.fastMixed && 'Gooten says it does not sell faster shipping to every address, so none is offered.',
           !keepFast && q.fast == null && q.fastUnsure && 'Gooten gave no clear faster answer for some addresses, so none is offered for now.',
-          !days && 'Check: Gooten gave no delivery days, so the designer offers standard shipping only and shows its own delivery estimate. Press again later.',
-          days && (keepFast ? prev.fast_adds : f.fastAdds) != null && !P.fasterProven({ std_days: days.std, fast_days: days.fast })
-            && `Gooten does not say its faster shipping arrives sooner (${days.fast == null ? 'no expedited days given' : `${days.fast} business days, standard ${days.std == null ? 'not given' : days.std}`}), so the designer offers standard only.`,
+          !useDays && 'Check: Gooten gave no delivery days, so the designer offers standard shipping only and shows its own delivery estimate. Press again later.',
+          keptDays && 'Check: Gooten gave no delivery days this time, so the ones read before are kept. Press again later.',
+          useDays && (keepFast ? prev.fast_adds : f.fastAdds) != null && !P.fasterProven({ std_days: useDays.std, fast_days: useDays.fast })
+            && `Gooten does not say its faster shipping arrives sooner (${useDays.fast == null ? 'no expedited days given' : `${useDays.fast} business days, standard ${useDays.std == null ? 'not given' : useDays.std}`}), so the designer offers standard only.`,
           /* An approval a run removed stays said on the size until it is
              approved again, from whichever of its rows holds the line: the size
              may have moved colour again since. */
@@ -870,7 +877,7 @@ function registerGooten(app, d) {
              fast_checked_at = EXCLUDED.fast_checked_at, size_key = EXCLUDED.size_key, missing_since = NULL,
              std_days = EXCLUDED.std_days, fast_days = EXCLUDED.fast_days, make_days = EXCLUDED.make_days`,
           [pid, sku, p ? p.name : null, grp.label, q.item, q.std, keepFast ? prev.ship_fast : q.fast, f.price, keepFast ? prev.fast_adds : f.fastAdds,
-            q.dearest, notes, `Gooten product ${pid}`, fastAt, grp.key || '', days ? days.std : null, days ? days.fast : null, days ? days.make : null]);
+            q.dearest, notes, `Gooten product ${pid}`, fastAt, grp.key || '', useDays ? useDays.std : null, useDays ? useDays.fast : null, useDays ? useDays.make : null]);
         wrote = true;
         state.priced++;
         /* The size now has its new price, so a row for another of its
@@ -1138,6 +1145,7 @@ function registerGooten(app, d) {
     if (!designer || !designer.ready()) return page(`${backLink}<div class="warn">The designer’s database or picture storage is not reachable from here, so nothing was added.</div>`, 503);
     if (adding.has(pid)) return page(`${backLink}<div class="warn">This product is already being added. Give it a minute, then open the product again.</div>`, 409);
     adding.add(pid);
+    const t0 = Date.now();
     try {
       /* The catalog only names it; when it cannot be read, an existing row keeps its name. */
       const list = await products().catch(() => null);
@@ -1145,15 +1153,19 @@ function registerGooten(app, d) {
       const { total, picked } = GD.pickSkus(G.variantRows(await api().variants(pid)));
       if (!picked.length) return page(`${backLink}<div class="warn">Gooten lists no SKUs for this product.</div>`, 404);
       /* Every colour of every size, each read for its own picture. The reads
-         are capped (GD.MAX_READS), the colours per size cut evenly, so one
-         Add stays well inside Cloudflare's 100 seconds; what the cap left out
-         is said. A colour whose template cannot be read is named, never
-         quietly left out; a size with none readable is left out. */
-      const per = Math.max(1, Math.min(GD.MAX_COLOURS, Math.floor(GD.MAX_READS / picked.length)));
-      const plan = picked.map((g) => ({ g, ...GD.coloursOf(g, per) }));
+         are capped (GD.MAX_READS, shared out a size at a time) and timed
+         (GD.READ_BUDGET_MS, GD.ADD_BUDGET_MS), so one Add stays well inside
+         Cloudflare's 100 seconds; what the cap or the clock left out is said.
+         A colour whose template cannot be read is named, never quietly left
+         out; a size with none readable is left out. */
+      const all = picked.map((g) => GD.coloursOf(g, GD.MAX_COLOURS));
+      const take = GD.shareReads(all.map((a) => a.colours.length), GD.MAX_READS);
+      const plan = picked.map((g, i) => ({ g, colours: all[i].colours.slice(0, take[i]), more: all[i].colours.length - take[i] + all[i].more }));
       const jobs = plan.flatMap((pl, si) => pl.colours.map((c) => ({ si, c })));
       const read = [];
+      let late = 0;
       for (let i = 0; i < jobs.length; i += 4) {
+        if (Date.now() - t0 > GD.READ_BUDGET_MS) { late += jobs.length - i; break; }
         read.push(...await Promise.all(jobs.slice(i, i + 4).map(async (j) => {
           try {
             const sides = GD.sidesOf(G.templateOptions(await api().templates(j.c.sku)) || []);
@@ -1174,6 +1186,7 @@ function registerGooten(app, d) {
         return pics.get(id);
       };
       for (let i = 0; i < ok.length; i += 6) {
+        if (i && Date.now() - t0 > GD.ADD_BUDGET_MS) { late += ok.length - i; break; }
         await Promise.all(ok.slice(i, i + 6).map(async (r) => { r.stages = GD.stagesOf(r.sides, await Promise.all(r.sides.map(picture))); }));
       }
       const sizes = plan.map((pl, si) => ({ label: pl.g.label, key: pl.g.key,
@@ -1186,12 +1199,12 @@ function registerGooten(app, d) {
       const description = 'Made to order by our print partner. Pick the size and color, then design it.';
       const id = await designer.save(pid, cols, { thumb, description, keepName });
       const editor = `https://design.jtees.net/editor.php?product_base=${id}`;
-      const capped = plan.reduce((n, pl) => n + pl.more, 0);
+      const capped = plan.reduce((n, pl) => n + pl.more, 0) + late;
       return page(`${backLink}<div class="card"><h2 class="card-title">${esc(keepName ? `Gooten product ${pid}` : cols.name)} is in the designer</h2>
         <p>Designer product #${id}, hidden from the shop and the quote form: ${cols.sizes} size${cols.sizes === 1 ? '' : 's'} and ${cols.colours} size-and-color choice${cols.colours === 1 ? '' : 's'}, each with its own picture. Sizes with an approved price (the product’s Firm prices card) can be ordered there.</p>
         <p><a href="${esc(editor)}" target="_blank" rel="noopener noreferrer">Open it in the designer</a></p>
         ${total > picked.length ? `<p class="muted">Gooten has ${total} sizes/shapes for this product; the first ${picked.length} were read.</p>` : ''}
-        ${capped ? `<p class="muted">${capped} more color${capped === 1 ? ' was' : 's were'} left out to keep this under a minute (${per} per size).</p>` : ''}
+        ${capped ? `<p class="muted">${capped} more color${capped === 1 ? ' was' : 's were'} left out to keep this under a minute${late ? '; press Add again to read more (pictures already made are reused)' : ''}.</p>` : ''}
         ${skipped.length ? `<p class="muted">Left out:</p><ul>${skipped.slice(0, 20).map((x) => `<li>${esc(x)}</li>`).join('')}${skipped.length > 20 ? `<li>…and ${skipped.length - 20} more</li>` : ''}</ul>` : ''}</div>`);
       /* Failures below answer 500, never 502: Cloudflare puts its own "Bad
          gateway" page in place of an origin 502, and this page's words are lost. */
