@@ -195,8 +195,12 @@ test('the category box is re-synced from code-set products, and other sections l
   assert.match(SERVER, /<template id="pmaster">\$\{prodOpts\(null, null\)\}<\/template>/);
   assert.match(SERVER, /if \(g !== keep\) g\.parentNode\.removeChild\(g\);/);
   assert.doesNotMatch(SERVER, /g\.disabled = off;/);
-  /* Narrowed only after the unfinished-quote recovery has refilled products. */
-  assert.match(SERVER, /if \(document\.readyState === 'loading'\) document\.addEventListener\('DOMContentLoaded', pcatSettle\);/);
+  /* Opened up while the unfinished-quote recovery refills products, narrowed
+     after; never rebuilt on load, which the recovery would save as a change. */
+  assert.match(SERVER, /beforeFill: function\(\)\{ pcatEach\(''\); \},\s+recalculate: function\(\)\{ pcatEach\(\); calc\(\);/);
+  assert.doesNotMatch(SERVER, /DOMContentLoaded', pcatSettle/);
+  const REC = fs.readFileSync(path.join(__dirname, '..', 'public', 'assets', 'js', 'quote-recovery.js'), 'utf8');
+  assert.match(REC, /options\.addLine\(\);\s+\/\*[^*]*\*\/\s+if \(options\.beforeFill\) options\.beforeFill\(\);\s+\/\* Product\/decoration/);
 });
 
 test('a tier with no usable shipping is reported, not priced with $0 freight', () => {

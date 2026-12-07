@@ -13751,18 +13751,20 @@ function productGroupOf(name) {
         }
         box.value = pcatGroupOf(sel);
         box.dataset.for = sel.value;
+        pcatApply(sel, box.value);
       }
-      /* Each line's list is narrowed to its Category only once the page has
-         loaded. The unfinished-quote recovery (quote-recovery.js) refills the
-         boxes and products while it is still loading, and a product can only
-         be put back while its section is in the list; this then follows
-         whatever Category the recovery put back. */
-      function pcatSettle(){
+      /* The unfinished-quote recovery (quote-recovery.js) refills each line's
+         Category box and product. A product can only be put back while its
+         section is in the list, so every list is opened up before it fills
+         (beforeFill) and narrowed again to the Category it put back after each
+         pass (recalculate). Done here, not on page load: rebuilding a list is a
+         change to #lines, which the recovery would save as unfinished work. */
+      function pcatEach(label){
         Array.prototype.forEach.call(document.querySelectorAll('#lines .line select.p'), function(sel){
           var box = sel.previousElementSibling;
           if (!box || !box.classList.contains('pcat')) return;
           box.dataset.for = sel.value;
-          pcatApply(sel, box.value);
+          pcatApply(sel, label === undefined ? box.value : label);
         });
       }
       document.addEventListener('change', function(e){
@@ -13790,8 +13792,6 @@ function productGroupOf(name) {
         }
       });
       Array.prototype.forEach.call(document.querySelectorAll('#lines .line select.p'), pcatEnsure);
-      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', pcatSettle);
-      else pcatSettle();
       function signKindOf(prod){ return prod ? (SIGN_KIND[String(prod.id)] || null) : null; }
       /* ── Upsell ideas (the owner, 2026-10-06) ─────────────────────────────
          Worked out from the same priceLine() the totals use, on every calc():
@@ -15514,11 +15514,12 @@ ${uploadStatusScript()}
       document.forms[0].phone.addEventListener('input', lookup);
       document.forms[0].email.addEventListener('input', lookup);
     </script>
-    ${exam ? '' : `<script src="/assets/js/quote-recovery.js?v=20261110"></script>
+    ${exam ? '' : `<script src="/assets/js/quote-recovery.js?v=20261207"></script>
     <script>JTQuoteRecovery({
       scope: ${JSON.stringify((currentActor() || OWNER_ACTOR).kind + ':' + ((currentActor() || OWNER_ACTOR).id || 'owner') + ':' + (isEdit ? existing.code : 'new:' + (lead ? lead.id : reorderOf ? reorderOf.code : cartEmail || '')))},
       addLine: addLine, reindex: reindex, bind: bind,
-      recalculate: function(){ calc(); rushSync(false); }
+      beforeFill: function(){ pcatEach(''); },
+      recalculate: function(){ pcatEach(); calc(); rushSync(false); }
     }); lookup();</script>`}
 
   `));
