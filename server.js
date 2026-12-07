@@ -122,6 +122,7 @@ const TRAINING_GUIDE = require('./tools/lib/training-guidance');
 const TOUR = require('./tools/lib/tour');
 const QEXAM = require('./tools/lib/quote-exam');
 const RUSH = require('./tools/lib/rush');
+const RUSHFLAG = require('./tools/lib/rush-flag');
 const CONTRACTS = require('./tools/lib/contracts');
 const CHAN = require('./tools/lib/team-channels');
 const MB = require('./tools/lib/mailbox');
@@ -154,7 +155,7 @@ const crypto     = require('crypto');
 /* Runs the shared pricing source (quotePricingSource) so the server prices a
    line with the same characters the browser does. See that function. */
 const vm         = require('vm');
-const { Pool }   = require('pg');
+const { Pool, Client } = require('pg');
 const { Resend } = require('resend');
 const axios      = require('axios');
 const cloudinary = require('cloudinary').v2;
@@ -442,11 +443,15 @@ app.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
    month, and expired quotes hours before the shop's day ended. TIMESTAMPTZ
    values themselves are absolute and unaffected; only calendar grouping moves.
    Same zone the app already uses for business days (JT_TIMEZONE). */
-const pool = new Pool({
+const PG_CONFIG = {
   connectionString: process.env.DATABASE_URL,
   ssl: { rejectUnauthorized: false },
   options: `-c TimeZone=${(process.env.JT_TIMEZONE || 'America/Chicago').replace(/[^A-Za-z0-9_/+-]/g, '')}`,
-});
+};
+/* PG_CONFIG is also used by the one job that needs a connection of its own
+   (ensureMailMentionIndex), so both connect with the same settings; that
+   job adds a connect time limit of its own. */
+const pool = new Pool(PG_CONFIG);
 /* Every delivery booking is made, moved and freed through this one store,
    whichever checkout asked (tools/lib/delivery-store.js). */
 const DELIVERY = createDeliveryStore(pool);
@@ -1315,6 +1320,11 @@ async function initDB() {
     console.error('grad sales steps sync failed:', e.message);
     reportError('grad-sales-sync', e).catch(() => {});
   });
+  /* After the Challenges, so a project made before both gets both. */
+  await syncGradFunnel().catch((e) => {
+    console.error('grad funnel sync failed:', e.message);
+    reportError('grad-funnel-sync', e).catch(() => {});
+  });
 
   console.log('Database ready.');
 }
@@ -1811,6 +1821,8 @@ async function initStaffTables() {
       created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )`);
   await pool.query('CREATE INDEX IF NOT EXISTS mail_messages_thread_idx ON mail_messages (thread_id, id)');
+  /* mail_messages_body_trgm_idx is made after listening, not here
+     (ensureMailMentionIndex). */
   await pool.query(`
     CREATE TABLE IF NOT EXISTS mail_seen (
       message_id  BIGINT NOT NULL,
@@ -3087,16 +3099,15 @@ async function brevoCanSend(apiKey) {
   }
 }
 
-/* The text sign-up offer on every customer email for the rest of 2026
-   (owner, 2026-10-05; "we'll start fresh in the new year"). Never to the
-   shop, the owner or staff, never to someone already signed up, and never
-   allowed to stop an email going out. Callers that must stay plain (sign-in
-   codes, the code email itself, delivery partners) pass promo: false. */
-const TEXTS_INVITE_UNTIL = new Date('2027-01-01T06:00:00Z');   // midnight in Chicago
-async function withTextsInvite(to, html, now = new Date()) {
+/* The text sign-up offer at the bottom of every customer email, with no end
+   date (owner, 2026-11-27, replacing the Jan 1 2027 stop set 2026-10-05).
+   Never to the shop, the owner or staff, never to someone already signed up,
+   and never allowed to stop an email going out. Callers that must stay plain
+   (sign-in codes, the code email itself, delivery partners) pass promo: false. */
+async function withTextsInvite(to, html) {
   try {
     const email = String(to || '').trim().toLowerCase();
-    if (now >= TEXTS_INVITE_UNTIL || !email || !html) return html;
+    if (!email || !html) return html;
     const shop = [NOTIFY_EMAIL, SHOP_EMAIL, ...String(process.env.OWNER_EMAILS || '').split(',')]
       .map((e) => String(e || '').trim().toLowerCase()).filter(Boolean);
     if (shop.includes(email) || email.endsWith('@jtees.net')) return html;
@@ -4342,7 +4353,9 @@ function logMutationOnFinish(req, res, actor) {
       : params.id ? { type: 'record', id: params.id } : {};
     const detail = { status: res.statusCode };
     const loc = res.get('Location');
-    if (loc) detail.location = String(loc).slice(0, 200);
+    /* An address into the Mailbox without the text that can name a
+       conversation (MB.logLocation). */
+    if (loc) detail.location = MB.logLocation(loc).slice(0, 200);
     for (const k of ['step', 'stage', 'channel', 'decision', 'outcome', 'kind']) {
       if (req.body && typeof req.body[k] === 'string') detail[k] = req.body[k].slice(0, 60);
     }
@@ -12131,6 +12144,7 @@ form:has(>.step-row){display:block}
 .kcard{background:#fff;border:1px solid #e3e8f2;border-radius:10px;padding:9px;margin-bottom:8px;
   box-shadow:0 1px 2px rgba(12,28,60,.05)}
 .kcard-risk{border-color:#f5c6c0;background:#fffaf9}
+${RUSHFLAG.RUSH_CSS}
 .kcard-top{display:flex;justify-content:space-between;gap:6px;align-items:baseline}
 .kcard-name{font-weight:700;font-size:13px;color:#0B1F4B;text-decoration:none}
 .kcard-name:hover{color:#1848B8;text-decoration:underline}
@@ -24326,16 +24340,89 @@ app.get('/admin/find', requireAdmin, async (req, res) => {
 });
 
 app.get('/admin/customer', requireAdmin, async (req, res) => {
-  const q = String(req.query.q || '').trim();
+  const q = String(Array.isArray(req.query.q) ? '' : req.query.q || '').trim().slice(0, 254);
   if (!q) return res.redirect('/admin/quotes');
   try {
-    const h = await customerHistory(q);
-    if (!h) {
+    const found = await customerHistory(q);
+    /* Their studio orders (design.jtees.net) belong on the same profile: a
+       customer who only ordered online had no page at all, and one who did
+       both saw only their quotes (owner, 2026-12-01). Found by email; for a
+       phone search, by the email on their quotes, else by the phone on the
+       studio's recent orders. */
+    const email = q.includes('@') ? q.toLowerCase() : String((found && found.email) || '').trim().toLowerCase();
+    /* Studio orders only for someone allowed to see them (orders.view, the
+       permission behind /admin/orders): a helper who may see customers but
+       not studio orders gets the quotes alone, as before. */
+    const seeStudio = STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'GET', '/admin/orders');
+    let studio = { orders: [], error: null };
+    /* A phone search also matches the phone on the studio's recent orders
+       (the main feed: newest 100 plus unshipped paid), so an order placed
+       under another email still shows; older ones are found by email only,
+       and the page says so when no email was known. */
+    let recentOnly = false;
+    if (seeStudio) {
+      const digits = q.includes('@') ? '' : q.replace(/\D/g, '').slice(-10);
+      const [byEmail, feed] = await Promise.all([
+        email ? fetchStudioOrdersFor(email) : Promise.resolve({ orders: [], error: null }),
+        digits.length === 10 ? fetchStudioOrders().catch((e) => ({ orders: [], error: e.message })) : Promise.resolve(null),
+      ]);
+      const tel = (o) => String(o.phone || (o.ship_to && o.ship_to.phone) || '').replace(/\D/g, '').slice(-10);
+      const seen = new Set();
+      const orders = [...byEmail.orders, ...(feed ? (feed.orders || []).filter((o) => tel(o) === digits) : [])]
+        .filter((o) => !seen.has(Number(o.id)) && seen.add(Number(o.id)))
+        .sort((a, b) => Number(b.id) - Number(a.id));
+      studio = { orders, error: byEmail.error || (feed && feed.error) || null };
+      recentOnly = !email && !!feed;
+    }
+    const sOrders = studio.orders;
+    const studioWarn = studio.error && studio.error !== 'JT_INTERNAL_KEY not set';
+    if (!found && !sOrders.length) {
       return res.send(quotePage('Not found', `
         <div class="card"><h1>No history for that customer</h1>
         <p class="muted" style="margin-top:8px">${escEmail(q)}</p>
+        ${studioWarn ? '<p class="muted" style="margin-top:8px">No quotes. Their studio orders could not be checked right now, so try again in a minute.</p>' : ''}
         <p style="margin-top:12px"><a class="btn btn-ghost" href="/admin/quotes">All quotes</a></p></div>`));
     }
+    const first = sOrders[0] || {};
+    const h = found || { name: first.name || '', email: first.email || '', phone: (first.ship_to && first.ship_to.phone) || '',
+      quotes: [], count: 0, accepted: 0, quoted: 0, spent: 0, byYear: {} };
+    if (!h.name && first.name) h.name = first.name;
+    if (!h.phone && first.ship_to && first.ship_to.phone) h.phone = first.ship_to.phone;
+    /* Studio money joins the totals the way the Customers list counts it:
+       an order's total as quoted, and what was paid less refunds as spent. */
+    const studioNet = (o) => round2(Number(o.paid || 0) - Number(o.refunded || 0));
+    const studioQuoted = round2(sOrders.reduce((a, o) => a + Number(o.total || 0), 0));
+    const studioSpent = round2(sOrders.reduce((a, o) => a + studioNet(o), 0));
+    for (const o of sOrders) {
+      const y = String(o.created || '').slice(0, 4);
+      if (!/^\d{4}$/.test(y)) continue;
+      h.byYear[y] = h.byYear[y] || { quoted: 0, spent: 0, count: 0 };
+      h.byYear[y].quoted += Number(o.total || 0);
+      h.byYear[y].spent += studioNet(o);
+      h.byYear[y].count++;
+    }
+    const allQuoted = round2(h.quoted + studioQuoted);
+    const allSpent = round2(h.spent + studioSpent);
+    const studioPaid = sOrders.filter((o) => Number(o.paid || 0) > 0).length;
+    const studioRows = sOrders.map((o) => {
+      const id = Number(o.id);
+      const paid = round2(Number(o.paid || 0));
+      const owed = round2(Math.max(0, Number(o.total || 0) - paid));
+      const state = studioFullyRefunded(o) ? `refunded ${money(o.refunded)}`
+        : !(paid > 0) ? 'not paid'
+        : owed > 0 ? `paid ${money(paid)}, ${money(owed)} due` : 'paid in full';
+      const items = (Array.isArray(o.items) ? o.items : []).slice(0, 3)
+        .map((l) => `${Number(l.qty) || 1} &times; ${escEmail(String(l.name || '').slice(0, 60))}`).join(', ');
+      return `
+        <tr>
+          <td><a href="${STUDIO_BASE}/admin.php?lumise-page=order&order_id=${encodeURIComponent(id)}" target="_blank" rel="noopener">#${id}</a>
+            ${RUSHFLAG.rushChip(RUSHFLAG.rushOfStudio(o))}
+            <div class="muted" style="font-size:12px">${items || 'no items listed'}</div></td>
+          <td class="num">${fmtDate(o.created)}</td>
+          <td class="num">${money(o.total)}</td>
+          <td class="num" style="font-size:12.5px;color:${paid > 0 ? '#166534' : '#6b7280'}">${escEmail(studioStage(o.status, o.paid).label)} &middot; ${state}</td>
+        </tr>`;
+    }).join('');
 
     const years = Object.keys(h.byYear).sort().reverse();
     const maxY = Math.max(...years.map(y => h.byYear[y].quoted), 1);
@@ -24406,14 +24493,19 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
           <div class="muted" style="font-size:12px">${h.accepted} accepted</div>
         </div>
         <div class="card" style="flex:1 1 150px;margin:0;text-align:center">
+          <div class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em">Studio orders</div>
+          <div class="tot" style="font-size:22px">${sOrders.length}</div>
+          <div class="muted" style="font-size:12px">${studioPaid} paid</div>
+        </div>
+        <div class="card" style="flex:1 1 150px;margin:0;text-align:center">
           <div class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em">Quoted</div>
-          <div class="tot" style="font-size:22px">${money(h.quoted)}</div>
-          <div class="muted" style="font-size:12px">lifetime</div>
+          <div class="tot" style="font-size:22px">${money(allQuoted)}</div>
+          <div class="muted" style="font-size:12px">lifetime, quotes and studio orders</div>
         </div>
         <div class="card" style="flex:1 1 150px;margin:0;text-align:center;border-color:#b7e0c4;background:#f6fbf7">
           <div class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em">Spent</div>
-          <div class="tot" style="font-size:22px;color:#166534">${money(h.spent)}</div>
-          <div class="muted" style="font-size:12px">${h.quoted > 0 ? Math.round(h.spent / h.quoted * 100) : 0}% of quoted</div>
+          <div class="tot" style="font-size:22px;color:#166534">${money(allSpent)}</div>
+          <div class="muted" style="font-size:12px">${allQuoted > 0 ? Math.round(allSpent / allQuoted * 100) : 0}% of quoted</div>
         </div>
       </div>
 
@@ -24464,13 +24556,26 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
         </table>
       </div>` : ''}
 
+      ${studioWarn ? `<div class="warn" style="margin-bottom:10px">Their studio orders could not be loaded right now, so some may be missing here. (${escEmail(studio.error)})</div>` : ''}
+      ${sOrders.length ? `
+      <div class="card" id="studio-orders">
+        <b style="color:#0B1F4B">Studio orders</b>
+        <div class="muted" style="font-size:12px;margin-bottom:6px">Placed online at design.jtees.net. Each opens in the studio.${
+          recentOnly ? ' Found by phone among recent orders: search their email to see every order.' : ''}</div>
+        <table class="items" style="margin-top:8px">
+          <thead><tr><th>Order</th><th class="num">Date</th><th class="num">Total</th><th class="num">Status</th></tr></thead>
+          <tbody>${studioRows}</tbody>
+        </table>
+      </div>` : ''}
+
+      ${h.count ? `
       <div class="card">
         <b style="color:#0B1F4B">Quote history</b>
         <table class="items" style="margin-top:8px">
           <thead><tr><th>Quote</th><th class="num">Date</th><th class="num">Total</th><th class="num">Status</th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
-      </div>
+      </div>` : ''}
 
       <p><a class="btn btn-ghost" href="/admin/quotes">← All quotes</a>
          <a class="btn btn-ghost" href="/admin/quote/new?customer=${encodeURIComponent(q)}">New quote for them</a></p>
@@ -24798,6 +24903,33 @@ async function fetchStudioOrders() {
   }
 }
 
+/** Every studio order of one customer, for their profile (orders_feed.php
+ *  ?email=, since 2026-12-01). The main feed holds only the newest 100 orders
+ *  plus unshipped paid ones, so a profile read from it would leave older
+ *  orders out. Filtered by email here too: a studio still running the older
+ *  feed ignores ?email= and answers with everyone's orders, and those must
+ *  never land on this person's page. A failure says so (`error`), so the
+ *  profile never shows "no studio orders" for orders it could not read. */
+async function fetchStudioOrdersFor(email) {
+  const want = String(email || '').trim().toLowerCase();
+  /* The studio's own check (orders_feed.php): one @, no spaces or control
+     characters, 254 at most. Anything else is not looked up, so it never
+     reads as the studio being down. */
+  if (!want || want.length > 254 || !/^[^@\s\x00-\x1f\x7f]+@[^@\s\x00-\x1f\x7f]+$/.test(want)) return { orders: [], error: null };
+  if (!process.env.JT_INTERNAL_KEY) return { orders: [], error: 'JT_INTERNAL_KEY not set' };
+  try {
+    const r = await studioFetch(`${STUDIO_BASE}/orders_feed.php?email=${encodeURIComponent(want)}`);
+    if (!r.ok) throw new Error(`feed answered ${r.status}`);
+    const d = await r.json();
+    const orders = (Array.isArray(d.orders) ? d.orders : [])
+      .filter((o) => o && String(o.email || '').trim().toLowerCase() === want);
+    return { orders, error: null };
+  } catch (e) {
+    console.error('studio orders for a customer failed:', e.message);
+    return { orders: [], error: e.message };
+  }
+}
+
 /** Map an order's single status onto the board's vocabulary. Deliberately
  *  coarse: the designer has no per-step checklist, so pretending it does would
  *  invent progress nobody recorded. */
@@ -24897,6 +25029,7 @@ function studioBoardNote(query) {
 function studioCard(o, disputes) {
   const lane = studioLane(o);
   const id = Number(o.id);
+  const rush = RUSHFLAG.rushOfStudio(o);
   const owed = round2(Math.max(0, Number(o.total || 0) - Number(o.paid || 0)));
   const refunded = round2(Number(o.refunded || 0));
   const next = lane === 0
@@ -24904,7 +25037,7 @@ function studioCard(o, disputes) {
     : `<form method="POST" action="/admin/studio/${id}/delivered" class="knext"
         onsubmit="var b=this.querySelector('button');if(b.disabled)return false;b.disabled=true;b.textContent='Marking…';return true;">
         <button type="submit" class="kbtn kbtn-next" title="In their hands">✓ Delivered</button></form>`;
-  return `<article class="kcard" id="studio-card-${id}">
+  return `<article class="kcard${rush ? ' kcard-rush' : ''}" id="studio-card-${id}">
     <div class="kcard-top">
       <a href="${STUDIO_BASE}/admin.php?lumise-page=order&order_id=${encodeURIComponent(id)}" target="_blank" rel="noopener"
          class="kcard-name">${escEmail(o.name || `Order #${id}`)}</a>
@@ -24912,12 +25045,14 @@ function studioCard(o, disputes) {
     </div>
     <div class="kcard-sub">#${id} · ${money(o.total)}${owed > 0 ? ` · <span style="color:#b45309">${money(owed)} due</span>` : ''}</div>
     <div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">
+      ${RUSHFLAG.rushChip(rush)}
       ${refunded > 0 ? `<span class="chip" style="background:#fff8ed;color:#8a5a00">${money(refunded)} refunded</span>` : ''}
       ${disputes ? disputeChip(disputes.byOrder.get(String(o.id))) : ''}
       ${studioExemptChip(o)}
     </div>
     ${next}
-    <div class="kmove"><span></span>
+    <div class="kmove">${o.email && STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'GET', '/admin/customer') ? `<a class="kbtn kbtn-link" href="/admin/customer?q=${encodeURIComponent(String(o.email))}"
+         title="Their customer profile: every quote and studio order">Customer</a>` : '<span></span>'}
       <a class="kbtn kbtn-link" href="${STUDIO_BASE}/admin.php?lumise-page=order&order_id=${encodeURIComponent(id)}"
          target="_blank" rel="noopener" title="Design previews, print files and the packing slip">Open in studio</a></div>
   </article>`;
@@ -24950,6 +25085,7 @@ function studioOrdersSection(feed, { heading = true, disputes = null, unpaidOnly
      for someone the route lets in (ROUTES: leads.dismiss), so nobody is shown
      a button that answers "not allowed". */
   const canRemove = STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'POST', '/admin/studio/hide');
+  const canProfile = STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'GET', '/admin/customer');
   const removeBtn = (kind, id) => !canRemove ? '' : `<form method="POST" action="/admin/studio/hide" style="display:inline;margin-left:8px"
       onsubmit="var b=this.querySelector('button');if(b.disabled)return false;b.disabled=true;return true;">
       <input type="hidden" name="kind" value="${kind}"><input type="hidden" name="id" value="${Number(id)}">
@@ -24965,11 +25101,14 @@ function studioOrdersSection(feed, { heading = true, disputes = null, unpaidOnly
        received, so a refund never shows up as money the customer owes. */
     const refunded = round2(Number(o.refunded || 0));
     const fullRefund = studioFullyRefunded(o);
-    return `<div class="card" style="padding:12px 14px">
+    const rush = RUSHFLAG.rushOfStudio(o);
+    return `<div class="card${rush ? ' row-rush' : ''}" style="padding:12px 14px">
       <div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap">
         <span class="chip" style="background:#eef1f8;color:#46505f">Studio</span>
+        ${RUSHFLAG.rushChip(rush)}
         <b>Order #${escEmail(String(o.id))}</b>
-        <span class="muted">${escEmail(o.name || 'no name')}${o.email ? ' &middot; ' + escEmail(o.email) : ''}${
+        <span class="muted">${escEmail(o.name || 'no name')}${!o.email ? '' : canProfile ? ` &middot; <a href="/admin/customer?q=${
+          encodeURIComponent(String(o.email))}" title="Their customer profile">${escEmail(o.email)}</a>` : ' &middot; ' + escEmail(o.email)}${
           unpaidOnly && (o.phone || (o.ship_to && o.ship_to.phone)) ? ' &middot; ' + escEmail(o.phone || o.ship_to.phone) : ''}</span>
         <span style="margin-left:auto;white-space:nowrap">${money(o.total)}${
           owed > 0 ? ` <span style="color:#b91c1c">&middot; ${money(owed)} due</span>` : ''}${
@@ -25983,13 +26122,15 @@ async function renderBoard(VIEW, req, res) {
                  holds a finished job until it actually arrives. */
               const act = JOB_STAGES[c.i].cols.every(col => q[col])
                 ? JOB_STAGES[c.i + 1] : JOB_STAGES[c.i];
-              return `<article class="kcard${risk ? ' kcard-risk' : ''}">
+              const rush = RUSHFLAG.rushOfQuote(q);
+              return `<article class="kcard${risk ? ' kcard-risk' : ''}${rush ? ' kcard-rush' : ''}">
                 <div class="kcard-top">
                   <a href="/admin/production/${q.code}" class="kcard-name">${escEmail(q.name || q.code)}</a>
                   ${due ? `<span class="kcard-due">${due}</span>` : ''}
                 </div>
                 <div class="kcard-sub">${escEmail(q.code)} · ${money(q.total)}${
                   Number(q.paid_amount||0) < Number(q.total||0) ? ` · <span style="color:#b45309">${money(round2(q.total - (q.paid_amount||0)))} due</span>` : ''}</div>
+                ${rush ? `<div style="margin-top:4px">${RUSHFLAG.rushChip(rush)}</div>` : ''}
                 ${risk ? `<div class="kcard-risk-note">⚠ ${escEmail(q._sched.risks[0].label)} was due ${dayShort(q._sched.risks[0].by)}</div>` : ''}
                 ${awaitingDeposit(q) ? `<div class="kcard-deposit">💳 Awaiting deposit${
                   !q.deposit_nudged_at ? '' : reminderSkipped(q, 'deposit-reminder') ? ' · reminder skipped'
@@ -26279,6 +26420,8 @@ app.get('/admin/production/:code', requireAdmin, async (req, res) => {
             q.emailed_at ? ` <span class="muted">(last emailed ${escEmail(new Date(q.emailed_at).toLocaleString('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))})</span>` : ''}` : ''}${
           textLink ? ` · ${textLink}` : ''}</div>
       ${flash(req.query)}
+      ${RUSHFLAG.rushOfQuote(q) ? `<div class="card row-rush" style="padding:10px 14px">${RUSHFLAG.rushChip(RUSHFLAG.rushOfQuote(q))}
+        <span style="margin-left:6px;color:${RUSHFLAG.RUSH_RED};font-weight:700">Rush job: it goes ahead of other work.</span></div>` : ''}
       ${quoteIsExpired(q) ? `
       <div class="card" style="border-color:#e5e7eb;background:#f9fafb"><b>This quote expired${q.valid_until ? ' on ' + dayShort(q.valid_until) : ''}.</b>
         <span class="muted">Reinstate it to give them 14 more days at the same prices.</span>
@@ -30447,9 +30590,23 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
   const toStart = jobs.filter((q) => jobStageIndex(q) === 0 && Number(q.paid_amount || 0) > 0);
   const studioToStart = (studioFeed.orders || []).filter((o) => studioLane(o) === 0 && !hidden.has(`order:${Number(o.id)}`));
   const leftCheckouts = (studioFeed.abandoned || []).filter((a) => Number(a.id) > 0 && !hidden.has(`checkout:${Number(a.id)}`));
+  /* Every rush order still to go out, soonest needed first, in red at the
+     top: a paid rush order sat on the board looking like any other (owner,
+     2026-12-01). A studio order counts once it is paid. */
+  const rushNow = [
+    ...jobs.map((q) => ({ r: RUSHFLAG.rushOfQuote(q), name: q.name || q.code, ref: q.code,
+      href: `/admin/production/${encodeURIComponent(q.code)}` })),
+    ...(studioFeed.orders || []).filter((o) => Number(o.paid) > 0 && !hidden.has(`order:${Number(o.id)}`))
+      .map((o) => ({ r: RUSHFLAG.rushOfStudio(o), name: o.name || `Order #${Number(o.id)}`, ref: `studio order #${Number(o.id)}`,
+        href: `/admin/production#studio-card-${Number(o.id)}` })),
+  ].filter((x) => x.r).sort((a, b) => RUSHFLAG.byRushDate(a.r, b.r));
 
   /* The one next thing, loudest first. */
   const attention = [
+    ...rushNow.map((x) => ({ tone: 'red', icon: 'clock', cls: 'row-rush',
+      title: `${RUSHFLAG.rushChip(x.r)} ${escEmail(x.name)}`,
+      sub: `${escEmail(x.ref)} &middot; a rush, so it goes ahead of other work`,
+      href: x.href })),
     /* A customer wrote and nobody has answered (2026-10-06). */
     ...replies.map((r) => ({ tone: Date.now() - new Date(r.last_in) > 24 * 3600 * 1000 ? 'red' : 'amber', icon: 'mail',
       title: `${escEmail(r.name || r.code)} is waiting for a reply`,
@@ -30514,7 +30671,8 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
   const row = (x) => {
     const inner = `<span class="ico ico-${x.tone}">${icon(x.icon)}</span>
       <span class="row-main"><b>${x.title}</b><div class="row-sub">${x.sub}</div></span>`;
-    return x.href ? `<a class="row-i" href="${x.href}">${inner}</a>` : `<div class="row-i">${inner}</div>`;
+    const cls = `row-i${x.cls ? ` ${x.cls}` : ''}`;
+    return x.href ? `<a class="${cls}" href="${x.href}">${inner}</a>` : `<div class="${cls}">${inner}</div>`;
   };
   const [lastSrc] = lastLead ? (LEAD_SOURCES[lastLead.source] || LEAD_SOURCES.form) : [''];
 
@@ -39998,6 +40156,119 @@ async function syncGradSalesSteps() {
   }
 }
 
+/* The grad funnel pass (owner, 2026-11-30: "make sure tasks align with our
+   funnel ... add relevant tasks and remove redundant tasks"): a Grad Era
+   project made before it gets the same changes (PROJECTS.GRAD_2027_REVISION,
+   worked out by PROJECTS.reviseSteps). Only steps nobody has touched change:
+   not started, not done, no files and no mailbox conversation on them. Each
+   such step of the preset gets the new words, matched by title (a step the
+   owner renamed is hers and stays as she has it); the merged step is taken
+   out; the new steps go in by their day (PROJECTS.placeSteps: nobody's order
+   changes, nothing goes ahead of started or done work); a moved step takes
+   its new day only while it still has the old one. The guide is replaced
+   only while it is the one the project was made with. A project made from
+   the new steps is left exactly as it is. Once per project (once_fixes,
+   claimed in the same transaction), so nothing changed on the project
+   afterwards is undone at the next boot; a project with no room for the new
+   steps keeps its steps and is reported, once. */
+async function syncGradFunnel() {
+  const rev = PROJECTS.GRAD_2027_REVISION;
+  const lanes = [
+    { ref: 'mcal:graduation:2027', preset: PROJECTS.GRAD_2027_DESIGN, change: rev.design },
+    { ref: 'mcal:graduation:2027:sales', preset: PROJECTS.GRAD_2027_SALES, change: rev.sales },
+  ];
+  let changed = 0;
+  for (const lane of lanes) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const { rows: [p] } = await client.query(
+        `SELECT id, assigned_to, created_by, guide FROM task_projects
+          WHERE auto_ref = $1 AND archived_at IS NULL FOR UPDATE`, [lane.ref]);
+      const { rows: claim } = p ? await client.query(
+        'INSERT INTO once_fixes (name) VALUES ($1) ON CONFLICT DO NOTHING RETURNING 1', [`${rev.name}:${p.id}`]) : { rows: [] };
+      if (!claim.length) {
+        await client.query('ROLLBACK');
+        continue;
+      }
+      /* Untouched: not started, not done, no files and no mailbox
+         conversation. Every write below checks it again, row by row. */
+      const UNTOUCHED = `t.started_at IS NULL AND t.done_at IS NULL AND t.files = '[]'::jsonb
+                         AND NOT EXISTS (SELECT 1 FROM mail_threads m WHERE m.task_id = t.id)`;
+      const { rows: have } = await client.query(
+        `SELECT t.id, t.title, t.step_no, t.how_to, to_char(t.starts_on, 'YYYY-MM-DD') AS starts_on,
+                t.started_at IS NOT NULL AS started, t.done_at IS NOT NULL AS done, NOT (${UNTOUCHED}) AS touched
+           FROM staff_tasks t WHERE t.project_id = $1`, [p.id]);
+      const plan = PROJECTS.reviseSteps(have, lane.preset, lane.change, { today: PROJECTS.workdayOnOrAfter(shopToday()) });
+      const oldGuide = rev.guides.includes(PROJECTS.guideHash(p.guide));
+      const size = have.length - plan.remove.length + plan.add.length;
+      /* The steps change only on a project made from the old steps (plan.stale:
+         old words, the merged step, or the moved step on its old day), and
+         only if the new ones fit; the guide only while it is the old one. */
+      const steps = plan.stale && size <= PROJECTS.STEP_MAX;
+      if (plan.stale && !steps) {
+        reportError('grad-funnel-sync', new Error(`Grad Era project ${p.id} would have ${size} steps after the funnel pass (${PROJECTS.STEP_MAX} at most): its steps are left as they are`))
+          .catch(() => {});
+      }
+      let reworded = 0, goneIds = new Set();
+      const added = [];
+      if (steps) {
+        for (const u of plan.update) {
+          const { rowCount } = await client.query(
+            `UPDATE staff_tasks t SET description = $3, how_to = $4, brief = $5::jsonb,
+                    starts_on = COALESCE($6::date, t.starts_on), due_on = COALESCE($7::date, t.due_on)
+              WHERE t.id = $1 AND t.project_id = $2 AND ${UNTOUCHED}`,
+            [u.id, p.id, u.description || null, u.how_to || null, u.brief ? JSON.stringify(FLOW.shapeBrief(u.brief)) : null,
+              u.starts_on || null, u.due_on || null]);
+          reworded += rowCount;
+        }
+        const { rows: gone } = plan.remove.length ? await client.query(
+          `DELETE FROM staff_tasks t WHERE t.id = ANY($1::int[]) AND t.project_id = $2 AND ${UNTOUCHED} RETURNING t.id`,
+          [plan.remove, p.id]) : { rows: [] };
+        goneIds = new Set(gone.map((r) => r.id));
+        for (const st of plan.add) {
+          const { rows: [row] } = await client.query(
+            `INSERT INTO staff_tasks (title, assigned_to, business, description, how_to, goal, brief, project_id, step_no, starts_on, due_on, created_by)
+             VALUES ($1, $2, 'jtees', $3, $4, 'sales', $5::jsonb, $6, $7, $8::date, $9::date, $10) RETURNING id`,
+            [st.title, p.assigned_to, st.description || null, st.how_to || null, st.brief ? JSON.stringify(FLOW.shapeBrief(st.brief)) : null,
+              p.id, 100 + added.length, st.starts_on, st.due_on, p.created_by]);
+          added.push({ id: row.id, starts_on: st.starts_on });
+        }
+        /* Placed among the steps as they are now, after the writes (a step
+           started meanwhile is not jumped), then numbered 1..n. */
+        const newIds = added.map((a) => a.id);
+        const { rows: now } = await client.query(
+          `SELECT id, step_no, to_char(starts_on, 'YYYY-MM-DD') AS starts_on,
+                  started_at IS NOT NULL AS started, done_at IS NOT NULL AS done
+             FROM staff_tasks WHERE project_id = $1 AND NOT (id = ANY($2::int[]))`, [p.id, newIds]);
+        const order = PROJECTS.placeSteps(now, added);
+        await client.query(
+          `UPDATE staff_tasks t SET step_no = v.n
+             FROM unnest($1::int[], $2::int[]) AS v(id, n)
+            WHERE t.id = v.id AND t.project_id = $3 AND t.step_no IS DISTINCT FROM v.n`,
+          [order, order.map((_, i) => i + 1), p.id]);
+      }
+      const newGuide = oldGuide && lane.preset.guide;
+      if (newGuide) {
+        await client.query('UPDATE task_projects SET guide = $2 WHERE id = $1', [p.id, String(newGuide).slice(0, PROJECTS.GUIDE_MAX)]);
+      }
+      /* Claimed even when nothing changed (made from the new steps) or the
+         steps did not fit (reported once): it is looked at once. */
+      await client.query('COMMIT');
+      if (!steps && !newGuide) continue;
+      changed++;
+      console.log(`grad project ${p.id}: funnel pass, ${reworded} steps reworded, ${goneIds.size} taken out, ${added.length} added`
+        + `${plan.kept.length ? `, ${plan.kept.length} started step${plan.kept.length === 1 ? '' : 's'} kept` : ''}${newGuide ? ', guide updated' : ''}`);
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+  return changed;
+}
+
 /** Work the shop makes by itself: the marketing calendar's coming seasons go
  *  to the designer (the first active one on the design role) as a project of
  *  about seven two-hour steps, replacing the old single "Asset kit" task
@@ -42921,10 +43192,56 @@ async function mailForOrder(code, actor) {
   return rows;
 }
 
+/* The trigram index that answers MAIL_MENTION_IDS_SQL's ILIKE pre-check:
+   without it, finding the messages that mention an order reads every message
+   (owner OK'd the index, 2026-11-30). Made after listening and CONCURRENTLY
+   (code review, 2026-11-30): a plain CREATE INDEX blocks every new message
+   while it builds, and in initDB it held the deploy back from listening. A
+   build cut off part way (a deploy, a restart) leaves an invalid index that
+   IF NOT EXISTS would skip for ever, so that one is dropped and made again.
+   The search works without it, only slower, so a failure (no pg_trgm on the
+   database) is logged, never fatal. Returns what it did.
+   On a connection of its own (code review, 2026-11-30):
+   - an advisory lock, so a second copy starting during a build (an
+     overlapping deploy) leaves it alone instead of reading the half-made
+     index as a broken one and dropping it;
+   - time limits, so a transaction left open somewhere makes this a logged
+     failure that the next start tries again, not a wait for ever;
+   - a Client of its own, not one of the pool's, so the app keeps every
+     pool connection while a build waits or runs (code review, 2026-11-30);
+     closed afterwards, which lets go of the lock and the limits with it. */
+async function ensureMailMentionIndex() {
+  /* A connect that stalls would otherwise wait for ever, with nothing logged
+     or reported (code review, 2026-12-01); the pool's settings are left as
+     they are. */
+  const client = new Client({ ...PG_CONFIG, connectionTimeoutMillis: 30000 });
+  /* An open Client with no listener takes the process down when the
+     database drops the connection. */
+  client.on('error', (e) => console.error('mailbox mention index connection:', e.message));
+  try {
+    await client.connect();
+    await client.query("SET lock_timeout = '5min'");
+    await client.query("SET statement_timeout = '30min'");
+    const { rows: [{ got }] } = await client.query(`SELECT pg_try_advisory_lock(hashtext('mail_messages_body_trgm_idx')) AS got`);
+    if (!got) return 'being made by another copy';
+    await client.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');
+    const { rows: [ix] } = await client.query(
+      `SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('mail_messages_body_trgm_idx')`);
+    if (ix && ix.indisvalid) return 'there';
+    if (ix) await client.query('DROP INDEX CONCURRENTLY IF EXISTS mail_messages_body_trgm_idx');
+    await client.query('CREATE INDEX CONCURRENTLY IF NOT EXISTS mail_messages_body_trgm_idx ON mail_messages USING gin (body gin_trgm_ops)');
+    return ix ? 'made again' : 'made';
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
 /* The conversations with a message that mentions an order: $3 the word
    match (MB.orderMentionSql), $4 the plain-text pre-check that rules out
    most messages cheaply (MB.mentionLike), $5 MAIL_NOTE_SUBJECT_RE. One pass
-   over the messages, not one per conversation (code review, 2026-11-28). */
+   over the messages, not one per conversation (code review, 2026-11-28).
+   The ILIKE is what mail_messages_body_trgm_idx answers, so keep it: the
+   regular expression alone would read every message again. */
 const MAIL_MENTION_IDS_SQL = `SELECT m.thread_id FROM mail_messages m JOIN mail_threads n ON n.id = m.thread_id
    WHERE m.body ILIKE $4 AND m.body ~ $3
      AND NOT (${mailNoteThreadSql('$5')} AND NOT EXISTS (SELECT 1 FROM mail_messages e WHERE e.thread_id = m.thread_id AND e.id < m.id))`;
@@ -43676,19 +43993,62 @@ app.get('/admin/mailbox/file/:id', requireAdmin, async (req, res) => {
    sweep, and once soon after a deploy, since on a day of deploys the hourly
    sweep may never come round. */
 async function purgeDeletedMail() {
-  const r = await MAILPURGE.purgeDeleted({
-    db: pool, days: MB.PURGE_AFTER_DAYS,
-    fileSource: (url) => CHATFILES.downloadSource(url, QPHOTOS.cloudName()),
-    destroy: (src) => cloudinary.uploader.destroy(src.publicId, { resource_type: src.resourceType, invalidate: true })
-      .then((x) => { if (x && x.result && !['ok', 'not found'].includes(x.result)) throw new Error(`Cloudinary said ${x.result}`); }),
-    onFileError: (e, url) => reportError('mailbox-purge:file', e, url).catch(() => {}),
-  });
-  if (r.gaveUp) {
-    reportError('mailbox-purge:gave-up', new Error(`${r.gaveUp} deleted conversation(s) erased after ${MAILPURGE.GIVE_UP_DAYS} days of failed file removals; their files may still be on Cloudinary`)).catch(() => {});
+  let r;
+  try {
+    r = await MAILPURGE.purgeDeleted({
+      db: pool, days: MB.PURGE_AFTER_DAYS,
+      fileSource: (url) => CHATFILES.downloadSource(url, QPHOTOS.cloudName()),
+      destroy: (src) => cloudinary.uploader.destroy(src.publicId, { resource_type: src.resourceType, invalidate: true })
+        .then((x) => { if (x && x.result && !['ok', 'not found'].includes(x.result)) throw new Error(`Cloudinary said ${x.result}`); }),
+      /* Its failures are caught and logged by the purge (tellFileError). */
+      onFileError: (e, url) => reportError('mailbox-purge:file', e, url),
+    });
+  } catch (e) {
+    /* A batch failed: what was erased before it still gets its alerts and
+       its log line (code review, 2026-12-01), then the sweep reports the
+       failure itself (code review, 2026-11-30). */
+    if (e && e.partial) {
+      /* The log line first and on its own, so an alert that fails never
+         takes it away; a clean-up failure stays in it too: with the
+         database down, the console is the one record left. Caught, so the
+         batch's own failure is always the one passed on. */
+      try {
+        const did = mailPurgeSummary(e.partial);
+        if (did) console.log(`mailbox purge before it failed: ${did}`);
+      } catch (x) { console.error('mailbox purge: logging a failed run:', x && x.message); }
+      mailPurgeAlerts(e.partial);
+    }
+    throw e;
   }
-  const parts = [r.threads ? `${r.threads} erased (${r.messages} messages, ${r.files} files)` : '',
-    r.waiting ? `${r.waiting} waiting on a file that did not go` : '', r.fileErrors ? `${r.fileErrors} files failed` : ''].filter(Boolean);
-  return parts.join(', ');
+  mailPurgeAlerts(r);
+  return mailPurgeSummary(r);
+}
+
+/** What a purge run did, as one line for the sweep's log. */
+function mailPurgeSummary(r) {
+  return [r.threads ? `${r.threads} erased (${r.messages} messages, ${r.files} files)` : '',
+    r.waiting ? `${r.waiting} waiting on a file that did not go` : '', r.fileErrors ? `${r.fileErrors} files failed` : '',
+    r.scrubbed ? `${r.scrubbed} activity line(s) cleaned` : '',
+    r.scrubError ? `activity log clean-up failed: ${r.scrubError.message}` : ''].filter(Boolean).join(', ');
+}
+
+/** The purge's alerts for the owner's error digest: a log clean-up that
+ *  failed, and conversations erased with files that never went. A clean-up
+ *  failure is always its own alert, even when a batch failed too: matching
+ *  the two by their wording could hide one that failed for its own reason
+ *  (code review, 2026-12-01). Never throws: an alert that fails must not
+ *  turn a purge that worked into a failed one, or replace a batch's own
+ *  failure (code review, 2026-12-01). */
+function mailPurgeAlerts(r) {
+  const send = (kind, make) => {
+    try { Promise.resolve(reportError(kind, make())).catch(() => {}); } catch (x) { console.error(`${kind}: alert not sent:`, x && x.message); }
+  };
+  let scrubError, gaveUp;
+  try { ({ scrubError, gaveUp } = r); } catch (x) { console.error('mailbox purge: alerting:', x && x.message); return; }
+  if (scrubError) send('mailbox-purge:activity-log', () => scrubError);
+  if (gaveUp) {
+    send('mailbox-purge:gave-up', () => new Error(`${gaveUp} deleted conversation(s) erased after ${MAILPURGE.GIVE_UP_DAYS} days of failed file removals; their files may still be on Cloudinary`));
+  }
 }
 
 /* ── end Mailbox ─────────────────────────────────────────────────────────── */
@@ -49282,6 +49642,14 @@ initDB()
     /* After listening, so it never holds up a deploy. */
     anchorUndatedPaidJobs().catch((e) => console.error('working dates from deposits:', e.message));
     archiveSettledHelpers().catch((e) => console.error('archiving settled helpers:', e.message));
+    ensureMailMentionIndex()
+      .then((did) => { if (did !== 'there') console.log(`mailbox mention index ${did}`); })
+      .catch((e) => {
+        console.error('mailbox mention index not made (order mentions read every message):', e.message);
+        /* To the owner's error digest too: the search still works, only
+           slower, so nothing else would ever say (code review, 2026-11-30). */
+        reportError('mailbox-mention-index', e).catch(() => {});
+      });
   }))
   .catch(err => {
     console.error('DB init failed, exiting:', err.message);

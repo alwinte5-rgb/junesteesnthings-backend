@@ -7,6 +7,8 @@ The campaign is **Grad Era 2027: Their Moment. Your Pride.** It sells graduation
 | December | Research and practice: products, school dates, past customers, scripts | Myra |
 | Jan 4 | Kickoff together | Ely and Myra |
 | January | Designs, signs, flyer, photos, page check | Ely (Myra writes the flyer words) |
+| Jan 26 | Launch kit for June: ads, Instagram bio, the Instagram GRAD answer | Ely |
+| Jan 28 | Test every way in: the page, a GRAD text, the quote form, an Instagram DM | Myra |
 | Mon, Feb 1 | Launch: posts start, schools and groups get emailed | Both |
 | February | Schools, teams, churches, past customers | Myra leads, Ely posts |
 | March to April | Families and prom send-offs | Both |
@@ -14,7 +16,7 @@ The campaign is **Grad Era 2027: Their Moment. Your Pride.** It sells graduation
 | Wed, June 16 | Last day to order for a June 30 ceremony | |
 | Wed, July 7 | Wrap-up together | Ely and Myra |
 
-Each school has its own ceremony date. Tell families to order **3 weeks before their ceremony**. Never promise a date June has not confirmed.
+Each school has its own ceremony date. The **last day to order is 2 weeks before the ceremony** (June 16 for a June 30 ceremony). Ask everyone to order **a month ahead** if they can, as the page says; a group of 20 or more should, because larger orders take 7 to 14 business days after the order (or the approved proof, when we design it). Never promise a date June has not confirmed.
 
 ## Who does what
 
@@ -40,7 +42,19 @@ Only products we sell. More grad products are coming; June adds them and sets th
 
 - **Get your grad quote**: jtees.net/graduation (it opens the graduation page) or the quote form at jtees.net/contact
 - **Design it online**: the graduation designs, the stole and big heads in the online designer
-- **DM or text us "GRAD"**: Instagram @jtees228, or text (773) 900-4592. A GRAD text gets the grad questions back by itself, once a season: at once from 9am to 6pm, and soon after 9am for a text sent in the evening or overnight, unless one of us has texted them first. Instagram DMs are answered by hand.
+- **DM or text us "GRAD"**: Instagram @jtees228, or text (773) 900-4592. A GRAD text gets the grad questions back by itself, once a season: at once from 9am to 6pm, and soon after 9am for a text sent in the evening or overnight, unless one of us has texted them first. Instagram DMs are answered by hand until June switches on the Instagram GRAD answer (below).
+
+Flyers, posts and emails lead with **"Text GRAD to (773) 900-4592"** and jtees.net/graduation: a GRAD text is the one way in that answers a family at once, any time of day.
+
+**The Instagram GRAD answer** (June pastes it into Meta Business Suite's automatic replies for the word GRAD):
+"Congrats to your grad! Send us the grad's name, school colors, ceremony date and what you need (family shirts, stole, yard sign, big heads) and we'll get you a quote. Or start online at jtees.net/graduation, or text GRAD to (773) 900-4592."
+
+## Leads you find, and partners
+
+- A school, group or business that may buy from us: add it on **Leads** as **"I found this customer"** before you first write to them, with their email or contact page. It is then your lead, and every email you send is logged on it.
+- The shop's automatic lead follow-ups never go to a lead you found (they never asked us for anything). You follow those up yourself.
+- Past customers are already the shop's: Leads will not take them as found. Log your note on their old quote.
+- Partners who share our flyer (party rentals, photographers, bakeries) go on your partner sheet, not on Leads: they are not buying from us.
 
 ## Links
 
@@ -66,7 +80,7 @@ Every shift, the first 20 minutes:
 - [ ] Leads page: clear **Answer these** first. Reply to every grad lead with your scripts.
 - [ ] A lead that says "You texted: June's Tees: Congrats to your grad!" already has the grad questions. Answer what they send back; do not ask again.
 - [ ] Ask only for what is missing of the 8 questions (below). Start the quote as soon as you have them.
-- [ ] Grad quotes not accepted after 3 days: one personal note. The system sends its own reminders too.
+- [ ] Grad quotes not accepted: the system sends one reminder 3 days after the quote. No answer 2 work days after that: your one personal note, with their last day to order.
 - [ ] Log every message you send.
 
 **The 8 questions for every grad quote:** the grad's name; school and colors; ceremony date; what they want (shirts, stole, signs, big heads); how many people and their sizes; the grad's photo, if needed; pickup or shipping; their email or phone.
@@ -86,7 +100,7 @@ Leads, quotes sent, paid orders, money in, and ad spend once ads are on. One cha
 **DM or chat reply**
 "Congrats to your grad! We would love to help. What is the grad's name, school colors and ceremony date? And what are you thinking: family shirts, a stole, a yard sign, big heads? Send me those and I will get you a quote."
 
-**Quote follow-up (3 days after sending)**
+**Quote follow-up (2 work days after the system's own reminder)**
 "Hi [name], just checking you got your quote for [grad]'s shirts. To have them for the [date] ceremony, please accept by [order-by date]. Want me to change anything?"
 
 **School or group email**

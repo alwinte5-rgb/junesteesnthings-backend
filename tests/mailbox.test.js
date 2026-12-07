@@ -121,6 +121,264 @@ test('a Delete only hides; rows are erased only by the purge; Archive is a list,
   assert.strictEqual(MB.PURGE_AFTER_DAYS, 45, 'owner, 2026-11-29: "they delete permanently after 45 days"');
 });
 
+test('the log keeps no subject: a Mailbox address loses its search and message, nothing else (owner, 2026-11-30)', () => {
+  /* What put a subject there: a single Mark Done's message, a bulk change
+     made from a subject search. */
+  assert.match(src, /back\(res, '\/admin\/mailbox', 'ok', `"\$\{t\.subject\}" is Done\./);
+  assert.match(src, /const to = mailListHref\(folder, text\(b\.q, 80\)\);/);
+  assert.strictEqual(MB.logLocation('/admin/mailbox?ok=%22Ana%20raise%22%20is%20Done.'), '/admin/mailbox?ok=');
+  assert.strictEqual(MB.logLocation('/admin/mailbox?folder=done&q=Ana%20raise&ok=1%20conversation%20is%20Done'),
+    '/admin/mailbox?folder=done&q=&ok=');
+  assert.strictEqual(MB.logLocation('/admin/mailbox?q=Ana&err=Tick%20at%20least%20one'), '/admin/mailbox?q=&err=Tick%20at%20least%20one',
+    'err= stays: the Activity page says "with an error" from it, and it is always the app\'s own wording');
+  assert.strictEqual(MB.logLocation('/admin/mailbox/12?ok=x#reply'), '/admin/mailbox/12?ok=#reply');
+  assert.strictEqual(MB.logLocation('/admin/mailbox'), '/admin/mailbox');
+  for (const other of ['/admin/production/AB12?ok=Saved', '/admin/mailboxes?q=x', '/admin/leads?q=Ana', 'https://x.test/admin/mailbox?q=a']) {
+    assert.strictEqual(MB.logLocation(other), other, `${other} is not the Mailbox's and is kept as it is`);
+  }
+  assert.strictEqual(MB.logLocation(null), '');
+  /* Every redirect goes through it before it is logged. */
+  const logger = src.slice(src.indexOf('function logMutationOnFinish('), src.indexOf('function wantsHtml('));
+  assert.match(logger, /if \(loc\) detail\.location = MB\.logLocation\(loc\)\.slice\(0, 200\);/);
+  assert.doesNotMatch(logger, /String\(loc\)/);
+});
+
+test('the log cleaner and the purge use the same patterns, so a line the log wrote clean is clean to the purge too', () => {
+  /* The purge's Postgres patterns, run here as JavaScript: they must find
+     exactly the lines logLocation would change. */
+  const pathRe = new RegExp(MB.LOG_PATH_SQL);
+  const filled = new RegExp(MB.LOG_FILLED_SQL);
+  const pgReplace = (s) => s.replace(new RegExp(MB.LOG_TEXT_SQL, 'g'), '$1$2=');
+  for (const loc of ['/admin/mailbox?ok=%22A%22%20is%20Done.', '/admin/mailbox?folder=deleted&q=raise&ok=x', '/admin/mailbox/9?ok=y',
+    '/admin/mailbox?q=&ok=', '/admin/mailbox?err=z', '/admin/production/AB12?ok=Saved']) {
+    const dirty = pathRe.test(loc) && filled.test(loc);
+    assert.strictEqual(dirty, MB.logLocation(loc) !== loc, loc);
+    if (dirty) assert.strictEqual(pgReplace(loc), MB.logLocation(loc), loc);
+    assert.ok(!(pathRe.test(MB.logLocation(loc)) && filled.test(MB.logLocation(loc))), `${loc}: once cleaned, the purge leaves it`);
+  }
+});
+
+test('the purge takes subjects out of the activity log and keeps the lines (owner, 2026-11-30)', () => {
+  const purge = fs.readFileSync(path.join(__dirname, '..', 'tools', 'lib', 'mailbox-purge.js'), 'utf8');
+  /* The line that started a conversation: in the erase's own transaction, so
+     it cannot be missed, read from the oldest one's creation on the
+     created_at index, not the whole log (code review, 2026-11-30). */
+  const tx = purge.slice(purge.indexOf("await client.query('BEGIN')"), purge.indexOf("await client.query('COMMIT')"));
+  assert.match(tx, /UPDATE staff_activity SET detail = detail - 'subject'\s+WHERE created_at >= \(SELECT MIN\(created_at\) FROM mail_threads WHERE id = ANY\(\$1::int\[\]\)\)\s+AND action = 'mailbox started' AND subject_id = ANY\(\$1::int\[\]::text\[\]\) AND detail \? 'subject'`, \[locked\]\);\s+await client\.query\('DELETE FROM mail_threads/,
+    'before its conversation row goes, which the created_at bound reads');
+  /* That is where the subject is on a started line, written after the
+     conversation is saved. */
+  assert.match(src, /logActivity\(actor, 'mailbox started', \{ type: 'mail', id: threadId \}, \{ subject,/);
+  /* Addresses: the whole log once, then the last week only. */
+  const scrub = purge.slice(purge.indexOf('async function scrubAddresses('), purge.indexOf('async function purgeBatch('));
+  assert.match(scrub, /WITH claim AS \(INSERT INTO once_fixes \(name\) VALUES \('mailbox-log-addresses'\) ON CONFLICT DO NOTHING RETURNING 1\)\s+UPDATE staff_activity SET \$\{set\} WHERE EXISTS \(SELECT 1 FROM claim\) AND \$\{dirty\}/);
+  assert.match(scrub, /WHERE created_at > NOW\(\) - interval '\$\{RECENT_DAYS\} days' AND \$\{dirty\}/);
+  assert.match(purge, /const RECENT_DAYS = 7;/);
+  assert.match(scrub, /regexp_replace\(detail->>'location', \$2, \$4, 'g'\)/);
+  assert.match(scrub, /const args = \[MB\.LOG_PATH_SQL, MB\.LOG_TEXT_SQL, MB\.LOG_FILLED_SQL, '\\\\1\\\\2='\];/);
+  assert.doesNotMatch(purge.slice(purge.indexOf('async function purgeDeleted(')), /DELETE FROM staff_activity/, 'the lines stay, as the record of who did what');
+  /* A failed clean-up never costs the rest of the result, the gave-up alert
+     included; the caller reports it (code review, 2026-11-30). */
+  const run = purge.slice(purge.indexOf('async function purgeDeleted('), purge.indexOf('const RECENT_DAYS'));
+  assert.match(run, /\} catch \(e\) \{ failed = true; batchError = e; \}[\s\S]*try \{ out\.scrubbed \+= await scrubAddresses\(db\); \}/,
+    'the clean-up runs even when a batch failed (code review, 2026-11-30)');
+  assert.ok(run.indexOf('scrubAddresses(db)') < run.indexOf('throw batchError'), 'and before the failure is passed on');
+  const caller = src.slice(src.indexOf('async function purgeDeletedMail('), src.indexOf('/* ── end Mailbox'));
+  assert.match(caller, /send\('mailbox-purge:activity-log'/);
+  assert.match(caller, /send\('mailbox-purge:gave-up'/);
+  assert.match(caller, /activity line\(s\) cleaned/, 'not "lost a subject": an address clean-up counts too');
+});
+
+test('a batch that fails with an error that cannot carry the result still hands it on (code review, 2026-12-01)', async () => {
+  const MAILPURGE = require('../tools/lib/mailbox-purge');
+  const frozen = new Error('db gone');
+  frozen.code = '57P01';
+  frozen.detail = 'terminating connection due to administrator command';
+  Object.freeze(frozen);
+  const inner = new Error('socket hang up');
+  const chained = Object.freeze(Object.assign(new Error('db gone'), { cause: inner, code: 'E' }));
+  const readOnly = new Error('db gone');
+  Object.defineProperty(readOnly, 'partial', { value: null, writable: false });
+  const cases = [[frozen, 'db gone'], ['db gone', 'db gone'], [Object.freeze({ message: 'db gone' }), 'db gone'], [readOnly, 'db gone'],
+    [undefined, 'mailbox purge: a batch failed'], [null, 'mailbox purge: a batch failed'], [Object.freeze({ message: 123 }), 'mailbox purge: a batch failed'], [chained, 'db gone'],
+    [new Error(''), 'mailbox purge: a batch failed'], [{ message: '' }, 'mailbox purge: a batch failed'], [{ message: 'db gone' }, 'db gone']];
+  for (const [thrown, message] of cases) {
+    let scrubs = 0;
+    const db = { query: async (sql) => {
+      if (/SELECT id, deleted_at/.test(sql)) throw thrown;
+      if (/UPDATE staff_activity/.test(sql)) { scrubs++; return { rowCount: 1, rows: [] }; }
+      return { rowCount: 0, rows: [] };
+    } };
+    const err = await MAILPURGE.purgeDeleted({ db, days: 45 }).then(() => null, (e) => e);
+    assert.ok(err instanceof Error, `${String(thrown)}: rejects with an Error, never as a run that worked`);
+    assert.strictEqual(err.message, message);
+    assert.ok(err === thrown || (Object.prototype.hasOwnProperty.call(err, 'cause') && err.cause === thrown),
+      'the real failure is kept, as the cause when wrapped, even when it had a cause of its own');
+    if (err !== thrown) assert.strictEqual(Object.getOwnPropertyDescriptor(err, 'cause').enumerable, false, 'set as new Error(m, { cause }) sets it');
+    if (thrown === frozen) {
+      assert.strictEqual(err.code, '57P01', 'with its code');
+      assert.strictEqual(err.detail, frozen.detail, 'and its other fields');
+      assert.strictEqual(err.stack, frozen.stack, 'and its stack, pointing where it failed');
+    }
+    assert.ok(err.partial, 'with what the run did');
+    assert.strictEqual(err.partial.scrubbed, 2, 'the log clean-up still ran');
+    assert.strictEqual(scrubs, 2);
+  }
+  /* A clean-up that throws something other than an Error still counts as
+     failed, with an Error the alert and the log can read. */
+  const driverStyle = { message: 'permission denied for table staff_activity', code: '42501' };
+  for (const thrown of [undefined, null, '', 'denied', driverStyle, new Error(''), { message: '' }]) {
+    const db = { query: async (sql) => {
+      if (/UPDATE staff_activity/.test(sql)) throw thrown;
+      return { rowCount: 0, rows: [] };
+    } };
+    const r = await MAILPURGE.purgeDeleted({ db, days: 45 });
+    assert.ok(r.scrubError instanceof Error, `${String(thrown)}: the clean-up's failure is recorded`);
+    assert.strictEqual(r.scrubError.message, thrown === 'denied' ? 'denied' : thrown === driverStyle ? driverStyle.message : 'activity log clean-up failed');
+    if (thrown === driverStyle) assert.strictEqual(r.scrubError.code, '42501', 'with its code');
+  }
+  /* A file-error callback that throws, or rejects, never fails a batch;
+     the file stays counted and its conversation waits (code review,
+     2026-12-01). A failed in-use check is one alert naming how many files. */
+  const fileDb = (...a) => {
+    const failCheck = a.length > 0;
+    const [inUse, files = 2] = a;
+    let picks = 0;
+    return { query: async (sql) => {
+      if (/SELECT id, deleted_at/.test(sql)) return { rows: picks++ ? [] : [{ id: 7, give_up: false }, { id: 8, give_up: false }].slice(0, files) };
+      if (/SELECT thread_id, file_url/.test(sql)) return { rows: [{ thread_id: 7, file_url: 'https://x/a.png' }, { thread_id: 8, file_url: 'https://x/b.png' }].slice(0, files) };
+      if (/SELECT file_url FROM mail_messages/.test(sql)) { if (failCheck) throw inUse; return { rows: [] }; }
+      return { rowCount: 0, rows: [] };
+    } };
+  };
+  const fileSource = (u) => ({ resourceType: 'image', publicId: u.slice(-5, -4) });
+  const quietErr = console.error;
+  console.error = () => {};
+  try {
+    for (const onFileError of [() => { throw new Error('reporter broke'); }, async () => { throw new Error('reporter broke'); }]) {
+      const r = await MAILPURGE.purgeDeleted({ db: fileDb(), days: 45, fileSource, destroy: async () => { throw new Error('cloudinary down'); }, onFileError });
+      assert.strictEqual(r.fileErrors, 2);
+      assert.strictEqual(r.waiting, 2);
+    }
+    const lookup = new Error('lookup failed');
+    for (const [thrown, files, message] of [
+      [lookup, 2, 'lookup failed (in-use check; 2 files held back, the first shown)'],
+      [lookup, 1, 'lookup failed (in-use check; 1 file held back)'],
+      ['refused', 1, 'refused (in-use check; 1 file held back)'],
+      [undefined, 1, 'the in-use check failed (in-use check; 1 file held back)']]) {
+      const told = [];
+      const r = await MAILPURGE.purgeDeleted({ db: fileDb(thrown, files), days: 45, fileSource, destroy: async () => {}, onFileError: (e, url) => told.push([e, url]) });
+      assert.strictEqual(r.fileErrors, files);
+      assert.strictEqual(told.length, 1, 'one fault, one alert');
+      assert.strictEqual(told[0][1], 'https://x/a.png', 'a real address');
+      assert.strictEqual(told[0][0].message, message, 'always marked as the check\'s, even for one file');
+      assert.strictEqual(told[0][0].cause, thrown, 'the original is its cause');
+    }
+    /* A callback that rejects while the console itself throws: still no
+       failed batch and no stray rejection. */
+    console.error = () => { throw new Error('console broke'); };
+    const r = await MAILPURGE.purgeDeleted({ db: fileDb(), days: 45, fileSource, destroy: async () => { throw new Error('cloudinary down'); }, onFileError: async () => { throw new Error('reporter broke'); } });
+    assert.strictEqual(r.fileErrors, 2);
+    await new Promise((done) => setImmediate(done));
+  } finally { console.error = quietErr; }
+  /* One that can carry it is passed on as it is. */
+  const plain = new Error('db gone');
+  const db = { query: async (sql) => { if (/SELECT id, deleted_at/.test(sql)) throw plain; return { rowCount: 0, rows: [] }; } };
+  const err = await MAILPURGE.purgeDeleted({ db, days: 45 }).then(() => null, (e) => e);
+  assert.strictEqual(err, plain);
+  assert.ok(err.partial);
+});
+
+test('a failed purge: a clean-up failure is always its own alert, and what it erased is still logged (code review, 2026-12-01)', () => {
+  const lift = (name) => src.slice(src.indexOf(`function ${name}(`), src.indexOf('\n}\n', src.indexOf(`function ${name}(`)) + 2);
+  const sent = [];
+  const reportError = (kind, e) => { sent.push([kind, e.message]); return Promise.resolve(); };
+  const make = new Function('reportError', 'MAILPURGE', `${lift('mailPurgeAlerts')}\n${lift('mailPurgeSummary')}\nreturn { mailPurgeAlerts, mailPurgeSummary };`);
+  const { mailPurgeAlerts, mailPurgeSummary } = make(reportError, { GIVE_UP_DAYS: 7 });
+  mailPurgeAlerts({ scrubError: new Error('Connection terminated unexpectedly'), gaveUp: 0 });
+  assert.deepStrictEqual(sent, [['mailbox-purge:activity-log', 'Connection terminated unexpectedly']],
+    'never matched to the batch\'s failure by its wording: the same words can be two faults');
+  sent.length = 0;
+  mailPurgeAlerts({ scrubError: new Error('x'), gaveUp: 2 });
+  assert.deepStrictEqual(sent.map((s) => s[0]), ['mailbox-purge:activity-log', 'mailbox-purge:gave-up']);
+  assert.strictEqual(mailPurgeSummary({ threads: 100, messages: 900, files: 3, waiting: 0, fileErrors: 0, scrubbed: 0 }),
+    '100 erased (900 messages, 3 files)');
+  assert.strictEqual(mailPurgeSummary({ threads: 0, messages: 0, files: 0, waiting: 0, fileErrors: 0, scrubbed: 0, scrubError: null }), '',
+    'a failed run with nothing erased logs no line of its own');
+});
+
+test('a purge run that fails part way alerts on and logs what it erased, then fails the sweep step (code review, 2026-12-01)', async () => {
+  const lift = (head) => { const i = src.indexOf(head); return src.slice(i, src.indexOf('\n}\n', i) + 2); };
+  const sent = [], logged = [];
+  let reportImpl = (kind, e) => { sent.push([kind, e.message]); return Promise.resolve(); };
+  const reportError = (kind, e) => reportImpl(kind, e);
+  const quiet = { log: (s) => logged.push(s), error() {}, warn() {} };
+  const MAILPURGE = { GIVE_UP_DAYS: 7 };
+  const make = new Function('MAILPURGE', 'MB', 'pool', 'CHATFILES', 'QPHOTOS', 'cloudinary', 'reportError', 'console',
+    `${lift('async function purgeDeletedMail(')}\n${lift('function mailPurgeSummary(')}\n${lift('function mailPurgeAlerts(')}\nreturn purgeDeletedMail;`);
+  const run = make(MAILPURGE, { PURGE_AFTER_DAYS: 45 }, {}, {}, {}, {}, reportError, quiet);
+  const partial = { threads: 100, messages: 900, files: 3, fileErrors: 0, waiting: 0, gaveUp: 1, scrubbed: 0, scrubError: new Error('permission denied') };
+  const failure = Object.assign(new Error('db gone'), { partial });
+  MAILPURGE.purgeDeleted = async () => { throw failure; };
+  await assert.rejects(run(), (e) => e === failure, 'the sweep step still fails, and reports the batch');
+  assert.deepStrictEqual(sent.map((x) => x[0]).sort(), ['mailbox-purge:activity-log', 'mailbox-purge:gave-up'], 'what was erased before it is alerted on');
+  assert.strictEqual(logged.length, 1);
+  assert.match(logged[0], /100 erased \(900 messages, 3 files\)/, 'and logged');
+  assert.match(logged[0], /activity log clean-up failed: permission denied/, 'the console keeps the clean-up failure, whatever the digest can record');
+  /* Reporting it can never replace the batch's own failure. */
+  const odd = Object.assign(new Error('db gone'), { partial: { get scrubError() { throw new Error('boom'); } } });
+  MAILPURGE.purgeDeleted = async () => { throw odd; };
+  await assert.rejects(run(), (e) => e === odd);
+  sent.length = 0; logged.length = 0;
+  MAILPURGE.purgeDeleted = async () => ({ threads: 2, messages: 5, files: 0, fileErrors: 0, waiting: 0, gaveUp: 0, scrubbed: 1 });
+  assert.strictEqual(await run(), '2 erased (5 messages, 0 files), 1 activity line(s) cleaned');
+  assert.deepStrictEqual(sent, []);
+
+  /* An alert that throws on the spot: the log line still comes first, the
+     other alert is still tried, the batch's failure is still the one passed
+     on, and a run that worked still worked (code review, 2026-12-01). */
+  const tried = [];
+  reportImpl = (kind) => { tried.push(kind); throw new Error('sentry down'); };
+  logged.length = 0;
+  MAILPURGE.purgeDeleted = async () => { throw failure; };
+  await assert.rejects(run(), (e) => e === failure);
+  assert.strictEqual(logged.length, 1, 'what was erased is logged');
+  assert.deepStrictEqual(tried.sort(), ['mailbox-purge:activity-log', 'mailbox-purge:gave-up'], 'each alert on its own');
+  MAILPURGE.purgeDeleted = async () => ({ threads: 1, messages: 1, files: 0, fileErrors: 0, waiting: 0, gaveUp: 1, scrubbed: 0 });
+  assert.strictEqual(await run(), '1 erased (1 messages, 0 files)', 'not turned into a failed run');
+});
+
+test('order mentions: a trigram index, built after listening without blocking writes; a database without pg_trgm still runs', () => {
+  const init = src.slice(src.indexOf('async function initStaffTables('), src.indexOf('CREATE TABLE IF NOT EXISTS mail_seen'));
+  assert.doesNotMatch(init, /gin_trgm_ops|pg_trgm/, 'not in initDB: it held the deploy back (code review, 2026-11-30)');
+  const fn = src.slice(src.indexOf('async function ensureMailMentionIndex('), src.indexOf('\n}\n', src.indexOf('async function ensureMailMentionIndex(')));
+  assert.match(fn, /CREATE EXTENSION IF NOT EXISTS pg_trgm/);
+  assert.match(fn, /CREATE INDEX CONCURRENTLY IF NOT EXISTS mail_messages_body_trgm_idx ON mail_messages USING gin \(body gin_trgm_ops\)/);
+  assert.match(fn, /indisvalid[\s\S]*DROP INDEX CONCURRENTLY IF EXISTS mail_messages_body_trgm_idx/, 'a build cut off part way is made again');
+  /* Its own connection: one copy builds at a time, a stuck transaction is a
+     logged failure, and the lock and limits go with the connection (code
+     review, 2026-11-30). */
+  assert.match(fn, /const client = new Client\(\{ \.\.\.PG_CONFIG, connectionTimeoutMillis: 30000 \}\);/,
+    'not one of the pool\'s: the app keeps all of them during a build; a stalled connect fails and is reported (code review, 2026-12-01)');
+  assert.doesNotMatch(fn, /pool\.(query|connect)/);
+  assert.match(fn, /client\.on\('error', /, 'a dropped connection is logged, not a crash');
+  assert.match(src, /const \{ Pool, Client \} = require\('pg'\);/);
+  assert.match(fn, /SET lock_timeout = '5min'[\s\S]*SET statement_timeout = '30min'[\s\S]*pg_try_advisory_lock\(hashtext\('mail_messages_body_trgm_idx'\)\)[\s\S]*if \(!got\) return/);
+  assert.ok(fn.indexOf('pg_try_advisory_lock') < fn.indexOf('indisvalid'), 'the lock is held before an invalid index is judged broken');
+  assert.match(fn, /\} finally \{\s+await client\.end\(\)\.catch\(\(\) => \{\}\);/);
+
+  /* The startup block, found by the comment that opens its after-listening
+     work (the shortest unique text). */
+  const after = src.indexOf('/* After listening, so it never holds up a deploy. */');
+  assert.ok(after > 0, 'the after-listening block is found');
+  const listen = src.slice(after, src.indexOf('.catch(err => {', after));
+  assert.match(listen, /ensureMailMentionIndex\(\)[\s\S]*\.catch\(\(e\) => \{\s+console\.error\(/, 'after listening; logged, not fatal');
+  assert.match(listen, /reportError\('mailbox-mention-index', e\)/, 'and in the error digest, since a slow search says nothing (code review, 2026-11-30)');
+  const comment = src.slice(src.indexOf('/* The conversations with a message that mentions an order'), src.indexOf('const MAIL_MENTION_IDS_SQL = '));
+  assert.doesNotMatch(comment, /async function/, 'the mention query\'s comment sits on the mention query');
+  assert.match(src, /WHERE m\.body ILIKE \$4 AND m\.body ~ \$3/, 'the pre-check the index answers stays in the mention query');
+});
+
 test('deleted: in no list, card, badge or alert, because every one is built on MAIL_MINE_SQL', () => {
   const mine = src.match(/const MAIL_MINE_SQL = `([^`]+)`/);
   assert.ok(mine);
