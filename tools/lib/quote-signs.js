@@ -169,7 +169,8 @@ function priceSign(kind, spec, qty, takeFreight, opts = {}) {
        better buy: say so, so the shop offers that instead (owner,
        2026-10-15: "if it'll jump that much just recommend the 2500 not
        3000"). */
-    const hint = fam.supplier === 'sinalite' && !fam.any_qty ? runHint(offered, q, upEach) : null;
+    const hint = fam.supplier === 'sinalite' && !fam.any_qty ? runHint(offered, q, upEach)
+      : kind === 'yard_sign' ? singlesHint(ladder, q, upEach) : null;
     return { ok: true, piece, freight, oversized: oversized != null, each: ceil2(piece + freight / q), text, spec: outSpec, ...(hint ? { hint } : {}) };
   }
 
@@ -188,6 +189,23 @@ function priceSign(kind, spec, qty, takeFreight, opts = {}) {
 }
 
 const money2 = (n) => '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/** Yard signs bought one at a time (owner, 2026-12-07) cost no more than
+ *  ten (sign-families.js withSingles), so from the point where ten cost the
+ *  same, say so: the customer can have ten for the money. Only below the
+ *  sheet minimum; { qty, options: [{ qty, each, total }], text } or null. */
+function singlesHint(ladder, q, upEach = 0) {
+  if (!Array.isArray(ladder) || q >= SG.YARD_SIGN_MIN_QTY) return null;
+  const sheet = ladder.find(([rq]) => rq === SG.YARD_SIGN_MIN_QTY);
+  const here = ladderPrice(ladder, q);
+  if (!sheet || !(here > 0)) return null;
+  const thisTotal = round2((here + upEach) * q);
+  const ten = { qty: sheet[0], each: round2(sheet[1] + upEach), total: round2((sheet[1] + upEach) * sheet[0]) };
+  /* Within 10 cents: the shared-out bands are rounded down to the cent. */
+  if (ten.total > thisTotal + 0.1) return null;
+  return { qty: ten.qty, options: [ten],
+    text: `${q} yard signs cost ${money2(thisTotal)}, and ${ten.qty} cost ${money2(ten.total)} (${money2(ten.each)} each): offer ${ten.qty} for the same money.` };
+}
 
 /** For a quantity between set runs: the run below when this quantity costs
  *  over 10% more per piece than it, and the run above when that costs no more

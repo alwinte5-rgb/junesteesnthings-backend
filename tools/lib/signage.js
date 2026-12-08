@@ -234,6 +234,25 @@ const LABOUR = {
    ten, the same way the 24in cutout carries its own sheet minimum. */
 const YARD_SIGN_MIN_QTY = 10;
 
+/* ...EXCEPT ONE AT A TIME, on the in-house route (owner, 2026-12-07): "yard
+   signs can be sold as one, similar price to the 18in big heads but they dont
+   have the cutting fee", then, with the time to put the sticker on counted
+   ("it's still probably a five minutes of time in that"): "lets do 25 & 30".
+   A Signs365 GF sticker on an Amazon 4mm blank, 5 minutes to apply it:
+
+       18x12  sticker $4.98 (2 billable sqft) + blank $4.50 + 5 min $4.17 = $13.65   x2 $27.30   sold at $25
+       24x18  sticker $9.96 (4 billable sqft) + blank $4.50 + 5 min $4.17 = $18.63   x2 $37.26   sold at $30
+
+   Both are the owner's prices, under x2 by her choice. The 18x12 blank is
+   costed at the 24x18 blank's $4.50, the only blank price on file. Stakes are
+   NOT included ("they do not come with stakes we have to add them
+   separately"): the step-stake upgrade adds one a sign. One side on 4mm only,
+   with no sheet upgrades (gloss and grommets are Signs365 sheet options).
+   Below YARD_SIGN_MIN_QTY only: from ten the sheet ladder takes over, and a
+   run of singles never costs more than ten would (sign-families.js). */
+const YARD_SIGN_SINGLE = { '18x12': 25, '24x18': 30 };
+const YARD_SIGN_SINGLE_MINUTES = 5;
+
 /* CUTTING. Signs365 cuts rectangles out of the sheet as part of the sheet price:
    the coro order screen (2026-09-22) charges only gloss, grommets and stakes,
    and rounded corners are free, so a rectangle has no cut line. Contour cutting
@@ -731,7 +750,7 @@ module.exports = {
   BLANK_BOARD, STANDEE_PRINT_SQFT, STANDEE_MINUTES, STANDEE_BACKING,
   fullBodyCutoutCost, standeeLadder, evenUp,
   SHOP_RATE, LABOUR, labourCost, PAPER_MARKUP, PAPER_MARKUP_LARGE, paperMarkupFor,
-  YARD_SIGN_MIN_QTY,
+  YARD_SIGN_MIN_QTY, YARD_SIGN_SINGLE, YARD_SIGN_SINGLE_MINUTES,
   BANNER_GROMMETS, BANNER_GROMMET_SPACING_FT, grommetPositions, BANNER_TURNAROUND_DAYS,
   BANNER_FINISH, BANNER_HANGING, BANNER_STOCK_SIZES, stockBannerAddons, windSlitsAllowed, bannerFinishCost, bannerFinishPrice,
   BANNER_SQFT_RATE, BANNER_RATES, BANNER_MATERIALS, BANNER_MAX_FT, bannerPrice, bannerTable,

@@ -31,7 +31,10 @@ test('a banner prices from the designer\'s own table, delivery once', () => {
 });
 
 test('stock signs use the quantity ladder and keep their minimum', () => {
-  assert.match(QS.priceSign('yard_sign', { size: '24x18', mat: '4s' }, 2, true).error, /minimum of 10/);
+  /* Two-sided and 10mm stay sheet work, minimum 10 (owner's singles are 4mm one side). */
+  assert.match(QS.priceSign('yard_sign', { size: '24x18', mat: '4d' }, 2, true).error, /minimum of 10/);
+  assert.match(QS.priceSign('yard_sign', { size: '24x18', mat: '10s' }, 2, true).error, /minimum of 10/);
+  assert.match(QS.priceSign('yard_sign', { size: '24x18', mat: '4s', up: ['gloss'] }, 2, true).error, /minimum of 10/);
   const ten = QS.priceSign('yard_sign', { size: '24x18', mat: '4s' }, 10, false);
   const hundred = QS.priceSign('yard_sign', { size: '24x18', mat: '4s' }, 100, false);
   assert.ok(ten.ok && hundred.ok && hundred.piece <= ten.piece, 'never dearer each at volume');
@@ -39,6 +42,39 @@ test('stock signs use the quantity ladder and keep their minimum', () => {
   assert.ok(staked.piece > ten.piece);
   const noStakeOn10mm = QS.priceSign('yard_sign', { size: '24x18', mat: '10s', up: ['stake'] }, 10, false);
   assert.deepStrictEqual(noStakeOn10mm.spec.up, [], 'an upgrade not offered on that material is dropped');
+});
+
+test('yard signs sell one at a time at the owner\'s prices, stakes extra, never dearer than ten (owner, 2026-12-07)', () => {
+  /* "lets do 25 & 30": 18x12 $25, 24x18 $30, 4mm one side. */
+  const one18 = QS.priceSign('yard_sign', { size: '18x12', mat: '4s' }, 1, false);
+  const one24 = QS.priceSign('yard_sign', { size: '24x18', mat: '4s' }, 1, false);
+  assert.ok(one18.ok && one24.ok);
+  assert.strictEqual(one18.each, 25);
+  assert.strictEqual(one24.each, 30);
+  /* Delivery is the order's $10, on the first sign, like every Signs365 item. */
+  assert.strictEqual(QS.priceSign('yard_sign', { size: '24x18', mat: '4s' }, 1, true).each, 40);
+  /* "they do not come with stakes": a stake is the $2.50 step-stake upgrade. */
+  const staked = QS.priceSign('yard_sign', { size: '18x12', mat: '4s', up: ['stake'] }, 1, false);
+  assert.strictEqual(staked.each, 27.5);
+  assert.deepStrictEqual(staked.spec.up, ['stake']);
+  /* 2-5 at the single price; from where ten cost no more, never dearer than ten. */
+  assert.strictEqual(QS.priceSign('yard_sign', { size: '18x12', mat: '4s' }, 5, false).each, 25);
+  for (const [size, tenTotal] of [['18x12', 130], ['24x18', 200]]) {
+    for (let q = 1; q <= 9; q++) {
+      const r = QS.priceSign('yard_sign', { size, mat: '4s' }, q, false);
+      assert.ok(r.ok, `${size} x${q} sells`);
+      assert.ok(r.each * q <= tenTotal, `${size} x${q} costs no more than ten`);
+    }
+    assert.strictEqual(QS.priceSign('yard_sign', { size, mat: '4s' }, 10, false).each * 10, tenTotal, 'ten keep today\'s sheet price');
+  }
+  /* Staff are told when ten cost the same. */
+  const six = QS.priceSign('yard_sign', { size: '18x12', mat: '4s' }, 6, false);
+  assert.strictEqual(six.each, 21.66);
+  assert.strictEqual(six.hint.qty, 10);
+  assert.match(six.hint.text, /6 yard signs cost \$129\.96, and 10 cost \$130\.00/);
+  assert.strictEqual(QS.priceSign('yard_sign', { size: '18x12', mat: '4s' }, 5, false).hint, undefined, 'no hint while singles are cheaper');
+  /* With stakes, ten cost more (a stake each), so no hint. */
+  assert.strictEqual(QS.priceSign('yard_sign', { size: '18x12', mat: '4s', up: ['stake'] }, 6, false).hint, undefined);
 });
 
 test('area signs price by inches and refuse sizes outside the limits', () => {

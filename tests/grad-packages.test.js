@@ -56,6 +56,7 @@ const CATALOG = {
     method(901, 'All-in — Graduation Stole', { 1000: '45.00' }),
     method(5, 'DTF Printing', { 1: '20.75', 5: '18.00', 1000: '12.00' }),
     method(7, 'Big Head Cutout — 18in, singles', { 1: '30.00', 5: '25.00', 1000: '20.00' }),
+    method(9, 'Big Head Cutout — 12in, singles', { 1000: '18.00' }),
     method(8, '3in Button — Personalised (every button different)', { 1: '6.00', 5: '5.50', 1000: '2.75' }),
   ],
 };
@@ -113,7 +114,7 @@ test('the preview shows all three blocks, escaped, with nothing written into pub
   assert.match(html, /That&#39;s My GRAD!!|That&#x27;s My GRAD!!/);
   assert.match(html, /<li>1 graduation stole<\/li>/);
   assert.match(html, /<li>4 photo buttons, 3 in<\/li>/);
-  assert.match(html, /<li>1 yard sign, 18 x 12 in<\/li>/);
+  assert.match(html, /<li>1 yard sign with stake, 18 x 12 in<\/li>/);
   assert.match(html, /data-gp="thats-my-grad">Price on your quote</);
   assert.match(html, /href="\/contact\?for=graduation&amp;package=thats-my-grad"/);
   assert.match(html, /href="\/print\/x-frame-banners\.html" class="gx-link">See it/);
@@ -139,6 +140,18 @@ test('a package costs what the quote form charges for its items, by the quote fo
   assert.strictEqual(tee.total, tees.lineTotal);
 });
 
+test('one yard sign prices, with its stake; a paddle fan is the 12in big head (owner, 2026-12-07)', () => {
+  const p = one([['stole', 1], ['yard_sign', 1]]);
+  assert.strictEqual(p.complete, true);
+  assert.strictEqual(p.lines[1].each, 37.5);                     // $25 sign + $2.50 stake + $10 delivery
+  assert.match(p.lines[1].how, /step stake/);
+  assert.strictEqual(one([['yard_sign_24', 1]], CATALOG).lines[0].each, 42.5);  // $30 + $2.50 + $10
+  const fans = one([['paddle_fans', 10]]);
+  assert.strictEqual(fans.complete, true);
+  assert.strictEqual(fans.lines[0].total, 190);                  // 10 x $18 + $10 delivery
+  assert.match(fans.lines[0].how, /12in, singles/);
+});
+
 test('Signs365 delivery is charged once a package, as the quote form charges it once an order', () => {
   /* Big heads: $10 on the first line that attaches it, never the second. */
   const heads = one([['big_head', 1], ['big_head', 4]]);
@@ -155,7 +168,9 @@ test('Signs365 delivery is charged once a package, as the quote form charges it 
 });
 
 test('an item the quote form cannot price leaves the package unpriced, named and explained, never $0', () => {
-  const small = one([['stole', 1], ['yard_sign', 1]]);
+  /* A sign the quote form refuses (here: under a minimum) names its reason. */
+  const refuse = { ...env(), priceSign: () => ({ ok: false, min: 10, error: '18" x 12" yard signs have a minimum of 10.' }) };
+  const small = GP.priceAll([pkg([['stole', 1], ['yard_sign', 1]])], refuse)[0];
   assert.strictEqual(small.complete, false);
   assert.strictEqual(small.total, null);
   assert.match(small.lines[1].why, /minimum of 10/);
@@ -196,7 +211,7 @@ test('the owner page is owner-only and the price feed is a 404 while the package
   assert.strictEqual(r.code, 200);
   assert.match(r.body, /OFF/);
   assert.match(r.body, /That&#39;s My GRAD!!|That&#x27;s My GRAD!!/);
-  assert.match(r.body, /minimum of 10/, 'the one-yard-sign problem is on the owner page');
+  assert.match(r.body, /Not on the quote form yet/, 'an item not on the quote form is named on the owner page');
   assert.strictEqual(r.headers['Cache-Control'], 'no-store');
   r = res(); await routes['/api/grad-packages'][1]({}, r);
   assert.strictEqual(r.code, 404);

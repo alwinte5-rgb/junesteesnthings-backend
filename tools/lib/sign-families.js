@@ -91,6 +91,10 @@ const FAMILIES = {
        10 minimum, already inside the market, so they keep a step of 1. */
     qty_step_by_size: Object.fromEntries([[18, 12], [24, 18], [36, 24], [48, 36], [96, 48]]
       .map(([w, h]) => { const per = sg.perSheet(w, h); return [`${w}x${h}`, per >= 2 && per < sg.YARD_SIGN_MIN_QTY ? per : 1]; })),
+    /* ...but 18x12 and 24x18 also sell one at a time (owner, 2026-12-07),
+       made in house at the owner's prices (signage.js YARD_SIGN_SINGLE): 4mm
+       one side, no sheet upgrades. stockLadder puts them below the sheet. */
+    singles: { prices: sg.YARD_SIGN_SINGLE, mat: '4s' },
   },
   rigid_sign: {
     label: 'Rigid Signs', sizing: 'stock', target_dpi: 150, labour: 'rigid',
@@ -262,7 +266,26 @@ function stockLadder(famKey, fam, mat, w, h, combo) {
     worst = Math.max(worst, bandWorst);
     out.unshift([lo, evenUp(worst * sg.MARKUP)]);
   }
-  return out;
+  return withSingles(fam, mat, `${w}x${h}`, combo, out);
+}
+
+/* One at a time below the sheet minimum, where a family sells singles
+   (yard_sign.singles): a band at the single price from 1, and a run of
+   singles never costs more than the sheet minimum would. From the quantity
+   where it would, each quantity gets its own band at the minimum's total
+   shared out, rounded DOWN to the cent, so the ladder keeps falling and six
+   18x12 cost no more than ten. */
+function withSingles(fam, mat, size, combo, ladder) {
+  const s = fam.singles;
+  const single = s && combo === '' && mat.key === s.mat ? s.prices[size] : null;
+  if (!single || !ladder.length || ladder[0][0] <= 1) return ladder;
+  const [minQ, minEach] = ladder[0];
+  const capCents = Math.round(minQ * minEach * 100);
+  const pre = [[1, single]];
+  for (let q = 2; q < minQ; q++) {
+    if (q * single * 100 > capCents) pre.push([q, Math.floor(capCents / q) / 100]);
+  }
+  return [...pre, ...ladder];
 }
 
 /** The area formula, the one the designer copies: price per piece or null. */

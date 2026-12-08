@@ -1545,7 +1545,7 @@
       ]
      }
     ],
-    "send": "Upload your photos with your quote request. If a photo is too small to print sharp, we ask for a bigger one before we design anything."
+    "send": "Upload your photos with your quote request. If a photo is too small to print sharp at its size, we enhance it automatically before printing. For the sharpest result, send the biggest original photo you have."
    },
    "work": [
     "grad-denim-top-class-of-skirt",
