@@ -165,16 +165,28 @@ function sidesOf(options) {
  * same picture cannot all be right. */
 const COLOUR_WORDS = new Set(['white', 'black', 'red', 'blue', 'green', 'yellow', 'orange', 'pink', 'purple', 'violet', 'gray', 'brown', 'tan',
   'coral', 'gold', 'silver', 'navy', 'beige', 'cream', 'ivory', 'natural', 'clear', 'maroon', 'teal', 'burgundy', 'charcoal', 'olive',
-  'lavender', 'mint', 'turquoise', 'aqua', 'copper', 'bronze', 'rose', 'magenta', 'khaki', 'sand']);
+  'lavender', 'mint', 'turquoise', 'aqua', 'copper', 'bronze', 'rose', 'magenta', 'khaki', 'sand',
+  /* Seen in the owner's picks' Gooten colour names, 2026-12-08. */
+  'fuchsia', 'tangerine', 'ecru', 'walnut', 'espresso', 'royal',
+  'lime', 'scarlet', 'indigo', 'mustard', 'peach', 'lilac', 'mauve', 'plum', 'emerald', 'cobalt', 'sapphire']);
 /** The colour words in a name or file name ("CambridgeBlue" -> blue; grey -> gray). */
 function colourWords(text) {
   const words = String(text || '').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/);
   return new Set(words.map((w) => (w === 'grey' ? 'gray' : w)).filter((w) => COLOUR_WORDS.has(w)));
 }
-const fileName = (u) => { try { return decodeURIComponent(new URL(u).pathname.split('/').pop() || ''); } catch { return ''; } };
+/** A picture file's colour words, less any its product folder's name holds:
+ *  in ".../product-markacoppertumblerswithstainlesssteelstraw/Background/
+ *  MarkaCopperVacuumTumbler20oz_Background.png" copper is the product's name,
+ *  not its colour (live 2026-12-08: the white tumbler's files). */
+function fileColours(u) {
+  let parts;
+  try { parts = decodeURIComponent(new URL(u).pathname).split('/'); } catch { return []; }
+  const folder = (parts.find((x) => /^product-/i.test(x)) || '').toLowerCase();
+  return [...colourWords(parts.pop() || '')].filter((w) => !folder.includes(w));
+}
 /** The colour words the pictures a side is built from (blank + kept overlays) name. */
 const pictureColours = (sides) => new Set((sides || []).flatMap((s) => [s.bg, ...(s.overlays || []).map((o) => o.url)])
-  .flatMap((u) => [...colourWords(fileName(u))]));
+  .flatMap(fileColours));
 /** Why `sides` cannot show the colour `label` names, or null: its picture
  *  files name colours, and none of the label's. A label or files naming no
  *  colour decide nothing. */
@@ -186,9 +198,11 @@ function wrongColour(label, sides) {
 /** For one size's readable colours [{ label, sides }]: why each is left out,
  *  or null to keep it. A wrong-colour picture is left out; then colours that
  *  would get the same picture as an earlier one (white first, coloursOf's
- *  order) with other colour words are left out too: one picture cannot show
- *  two colours. Choices differing only in something else (decoration
- *  technique) share a picture rightly and are kept. */
+ *  order) with other colour words are left out too: the designer swaps in
+ *  each colour's own pictures and never tints them, so one picture cannot
+ *  show two colours. Choices differing only in something else (decoration
+ *  technique) share a picture rightly and are kept, and so is a label naming
+ *  no colour ("Dye Sublimation", "Walnut"): it decides nothing. */
 function pictureMismatches(entries) {
   const why = entries.map((e) => wrongColour(e.label, e.sides));
   const first = new Map();
@@ -197,7 +211,7 @@ function pictureMismatches(entries) {
     const k = sideKey(e.sides);
     if (!first.has(k)) { first.set(k, i); return; }
     const j = first.get(k), a = [...colourWords(e.label)].sort().join(), b = [...colourWords(entries[j].label)].sort().join();
-    if (a !== b) why[i] = `Gooten gives it the same picture as ${entries[j].label}, so it would not show ${e.label}`;
+    if (a && b && a !== b) why[i] = `Gooten gives it the same picture as ${entries[j].label}, so it would not show ${e.label}`;
   });
   return why;
 }

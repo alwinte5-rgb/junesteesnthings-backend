@@ -330,6 +330,19 @@ test('pictures that match: a colour Gooten gives another colour’s picture is l
   assert.deepStrictEqual(GD.pictureMismatches([{ label: 'White, Dye Sublimation', sides: plain }, { label: 'White, UV', sides: plain }]), [null, null],
     'choices differing only in decoration technique share a picture rightly');
   assert.deepStrictEqual(GD.pictureMismatches([{ label: 'White With Red Accents', sides: side('a/BG.png', 'a/Overlay_Red.png') }, { label: 'White With Blue Accents', sides: blue }]), [null, null]);
+  /* Code review 2026-12-08: a label naming no colour shares a picture rightly. */
+  assert.deepStrictEqual(GD.pictureMismatches([{ label: 'White', sides: plain }, { label: 'Dye Sublimation', sides: plain }]), [null, null]);
+  assert.deepStrictEqual(GD.pictureMismatches([{ label: 'Walnut', sides: plain }, { label: 'Ecru', sides: plain }]).map((x) => !!x), [false, true],
+    'colour names seen in the owner’s picks are colours');
+  /* Live 2026-12-08: the white Marka Copper tumbler's files name the product, not a colour. */
+  const tumbler = side('product-markacoppertumblerswithstainlesssteelstraw/Background/MarkaCopperVacuumTumbler20oz_Background.png',
+    'product-markacoppertumblerswithstainlesssteelstraw/Overlay/MarkaCopperVacuumTumbler20oz_Overlay.png');
+  assert.deepStrictEqual([...GD.pictureColours(tumbler)], []);
+  assert.strictEqual(GD.wrongColour('White', tumbler), null);
+  const black = side('product-markacoppertumblerswithstainlesssteelstraw/Background/MarkaCopperVacuumTumbler20oz_Black_Background.png');
+  assert.strictEqual(GD.wrongColour('Black', black), null);
+  assert.match(GD.wrongColour('White', black), /the black one/, 'a colour still counts when the folder does not hold it');
+  assert.deepStrictEqual([...GD.pictureColours(side('product-x/%E0%A4%A.png'))], [], 'a malformed address names nothing');
 });
 
 test('Add to designer route: a colour whose Gooten picture is another colour’s is left out and named; none left: nothing added', async () => {
@@ -340,11 +353,11 @@ test('Add to designer route: a colour whose Gooten picture is another colour’s
   const tpl = () => { const t = JSON.parse(JSON.stringify(MUG)); const L = t.Options[0].Spaces[0].Layers;
     L[0].BackgroundImageUrl = 'https://az412349.cdn.gooten.com/product-metallicmugs/Backgrounds/MetallicMugs_White_Background.png';
     L[3].OverlayImageUrl = 'https://az412349.cdn.gooten.com/product-metallicmugs/Overlays/MetallicMugs_White_Overlay.png'; return t; };
-  let colours = ['White', 'Gold', 'Pink'];
+  let colours = ['White', 'Gold', 'Pink'], failTemplates = false;
   const fetcher = async (u) => {
     u = String(u);
     if (u.includes('catalog.json')) return { status: 200, ok: true, json: async () => ({ 'product-catalog': [] }) };
-    if (u.includes('producttemplates')) return { status: 200, ok: true, json: async () => tpl() };
+    if (u.includes('producttemplates')) return failTemplates ? { status: 404, ok: false, json: async () => ({}), text: async () => '' } : { status: 200, ok: true, json: async () => tpl() };
     return { status: 200, ok: true, json: async () => ({ ProductVariants: colours.map((c) => ({ Sku: `MetallicMug-${c}-11oz`, Options: [{ Name: 'Size', Value: '11 oz' }, { Name: 'Color', Value: c }] })) }) };
   };
   const saved = [];
@@ -366,5 +379,12 @@ test('Add to designer route: a colour whose Gooten picture is another colour’s
   assert.strictEqual(r.status, 422);
   assert.match(r.html, /None of this product’s colors has a Gooten picture that shows it/);
   assert.match(r.html, /Silver \(MetallicMug-Silver-11oz\): Gooten’s picture for it is the white one/);
+  assert.strictEqual(saved.length, 1, 'nothing written');
+  /* Every template read failing is said as that, not as a picture problem. */
+  failTemplates = true;
+  r = await run();
+  assert.strictEqual(r.status, 422);
+  assert.match(r.html, /None of this product’s templates had a blank picture and a print area/);
+  assert.doesNotMatch(r.html, /colors has a Gooten picture/);
   assert.strictEqual(saved.length, 1, 'nothing written');
 });

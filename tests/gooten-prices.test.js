@@ -1509,6 +1509,17 @@ test('a template page shows what the designer shows: the blank with its color, n
       lay('24394', 'Design', 0, 2700, 1100, { BackgroundImageUrl: CDN + 'product-metallicmugs/Backgrounds/MetallicMugs_White_Background.png' }),
       { Id: '3B40A', Type: 'Image', ZIndex: 1, IncludeInPrint: true, X1: 300, Y1: 100, X2: 2400, Y2: 1000 },
       lay('7F9AE', 'Design', 3, 2700, 1100, { OverlayImageUrl: CDN + 'product-metallicmugs/Overlays/MetallicMugs_White_Overlay.png' })] }] }] },
+    /* The Add reads only the default option: another option's picture is not judged. */
+    'MetallicMug-Pink-11oz': { Options: [{ Name: 'Single', IsDefault: true, Spaces: [{ Id: 'D', Description: 'Default', Layers: [
+      lay('24394', 'Design', 0, 2700, 1100, { BackgroundImageUrl: CDN + 'product-metallicmugs/Backgrounds/MetallicMugs_Pink_Background.png' }),
+      { Id: '3B40A', Type: 'Image', ZIndex: 1, IncludeInPrint: true, X1: 300, Y1: 100, X2: 2400, Y2: 1000 }] }] },
+    { Name: 'Other', IsDefault: false, Spaces: [{ Id: 'D', Description: 'Default', Layers: [
+      lay('24394', 'Design', 0, 2700, 1100, { BackgroundImageUrl: CDN + 'product-metallicmugs/Backgrounds/MetallicMugs_White_Background.png' }),
+      { Id: '3B40A', Type: 'Image', ZIndex: 1, IncludeInPrint: true, X1: 300, Y1: 100, X2: 2400, Y2: 1000 }] }] }] },
+    /* Live 2026-12-08: the white tumbler's files name its product, Marka Copper. */
+    'MarkaCopperTumbler-StainlessSteelStraw-White-20oz': { Options: [{ Name: 'Single', IsDefault: true, Spaces: [{ Id: 'D', Description: 'Default', Layers: [
+      lay('89C83', 'Design', 0, 4180, 4480, { BackgroundImageUrl: CDN + 'product-markacoppertumblerswithstainlesssteelstraw/Background/MarkaCopperVacuumTumbler20oz_Background.png' }),
+      { Id: 'F852E', Type: 'Image', ZIndex: 1, IncludeInPrint: true, X1: 644, Y1: 1813, X2: 3485, Y2: 3715 }] }] }] },
     'OVAL-1': { Options: [{ Name: 'Single', IsDefault: true, ImageUrl: CDN + 'product-framedcanvases/FramedCanvasBlack-Square.png', Spaces: [{ Id: 'C', Description: 'Default', Layers: [
       lay('34E1C', 'Design', 0, 1089, 789), { Id: 'E5284', Type: 'Image', ZIndex: 1, IncludeInPrint: true, X1: 0, Y1: 0, X2: 1089, Y2: 789 }] }] }] },
   };
@@ -1530,8 +1541,12 @@ test('a template page shows what the designer shows: the blank with its color, n
   html = await h.page({ sku: 'MUG-RED' });
   assert.doesNotMatch(html, /does not match this SKU/, 'the red mug’s files are red');
   html = await h.page({ sku: 'MetallicMug-Gold-11oz' });
-  assert.match(html, /This picture does not match this SKU: Gooten’s picture files are the white one, not gold\. “Add blank to the designer” leaves this color out\./,
+  assert.match(html, /This SKU’s name says gold, but Gooten’s picture files for it are the white one, so the designer would show the wrong color\. “Add blank to the designer” leaves a color like this out\./,
     'a gold mug on Gooten’s white picture is said (owner: “The mug colors do not match”)');
+  html = await h.page({ sku: 'MetallicMug-Pink-11oz' });
+  assert.doesNotMatch(html, /SKU’s name says/, 'only the option the Add reads is judged');
+  html = await h.page({ sku: 'MarkaCopperTumbler-StainlessSteelStraw-White-20oz' });
+  assert.doesNotMatch(html, /SKU’s name says/, 'copper is the product’s name, not the white tumbler’s colour');
   html = await h.page({ sku: 'OVAL-1' });
   assert.match(html, /Gooten gives no blank picture or no print area for this side, so the designer leaves it out\./);
   assert.doesNotMatch(html, /What the designer shows/);
