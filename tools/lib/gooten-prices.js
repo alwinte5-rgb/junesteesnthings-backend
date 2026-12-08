@@ -148,7 +148,9 @@ const itemGone = (words) => !PLACE_NO.test(words) && !SPEED_NO.test(words) && !P
  *  `overFirmNo`, `overUnsure`, `overOff`) is all or nothing too: if Gooten
  *  says any probe has none, fast is null; if Gooten did not answer for one,
  *  the SKU fails.
- *  fastFirmNo: a core address Gooten firmly does not sell faster shipping to.
+ *  fastFirmNo: a core address Gooten firmly does not sell faster shipping to
+ *  (overFirmNo, overUnsure: the same for overnight, which alone never fails
+ *  the SKU: an overnight call Gooten did not answer is unsure).
  *  fastUnsure: fast is null, no core address said a firm no, and some answer
  *  was not clear (its words did not name the speed), so a faster price
  *  already stored is kept rather than wiped. One address refusing is never
@@ -176,6 +178,11 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 
       } catch (e) {
         if (j.k === 'std' && j.to.remote && saidNo(e) && PLACE_NO.test(e.message)) return { ...j, est: null, skip: `${at}: ${e.message}` };
         if (j.k !== 'std' && saidNo(e)) return { ...j, est: null, firm: SPEED_NO.test(e.message) };
+        /* Overnight that Gooten did not answer (a throttle, a server error, a
+           time-out) is no answer, never a reason to fail the size: standard
+           and expedited are still priced, and overnight is unsure (a stored
+           figure is kept, none is made from nothing). */
+        if (j.k === 'over' && e instanceof G.GootenError) return { ...j, est: null, firm: false };
         const err = e instanceof G.GootenError && !e.message.includes(at) ? new G.GootenError(`${j.speed} to ${at}: ${e.message}`, e.kind, e.status, e.said) : e;
         /* A remote town's faster call with no answer counts only if the town
            stays in the price: its standard answer (perhaps in another batch)
@@ -188,7 +195,7 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 
     if (bad) throw bad.reason;
     out.push(...settled.map((s) => s.value));
   }
-  /* A remote town Gooten will not ship to is left out of both speeds. */
+  /* A remote town Gooten will not ship to is left out of every speed. */
   const skipped = out.filter((o) => o.skip);
   const gone = new Set(skipped.map((o) => o.to));
   const lost = out.find((o) => o.err && !gone.has(o.to));
@@ -430,14 +437,18 @@ async function ensureTable(pool) {
  *    over: the same for overnight }. */
 function changes(row) {
   const n = (v) => (v == null ? null : Number(v));
-  const moved = (adds, ok) => {
+  /* 'new' only for a speed the designer would sell once approved (its days
+     prove it sooner, as forSale asks): never a prompt to approve an upgrade
+     that is not one. It turns 'new' on the check whose days prove it. */
+  const moved = (adds, ok, proven) => {
     const a = n(adds), o = n(ok);
-    return a == null ? (o == null ? null : 'gone') : o == null ? 'new' : a > o ? 'risen' : null;
+    return a == null ? (o == null ? null : 'gone') : o == null ? (proven ? 'new' : null) : a > o ? 'risen' : null;
   };
+  const sale = forSale(row);
   return {
     price: n(row.price) > n(row.approved_price),
-    fast: moved(row.fast_adds, row.approved_fast),
-    over: moved(row.over_adds, row.approved_over),
+    fast: moved(row.fast_adds, row.approved_fast, fasterProven(row)),
+    over: moved(row.over_adds, row.approved_over, overProven(row, !!sale && sale.fast != null)),
   };
 }
 

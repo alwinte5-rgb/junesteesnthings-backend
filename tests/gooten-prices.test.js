@@ -65,6 +65,20 @@ test('a SKU is priced from the dearest address, and every standard answer is req
   } };
   const qo = await P.quoteSku(noOver, 'MUG-11', NOW);
   assert.deepStrictEqual([qo.fast, qo.over, qo.overFirmNo, qo.overMixed], [9, null, true, true], 'each speed stands on its own: overnight refused at one address takes only overnight away');
+  /* Overnight Gooten did not answer (a server error, a throttle) never fails the size (code review 2026-12-07). */
+  for (const down of [new G.GootenError('Gooten answered 503.', 'refused', 503), new G.GootenError('Gooten answered 429.', 'refused', 429)]) {
+    const overDown = { price: async (items, to, speed) => {
+      if (speed === 'overnight' && to.state === 'WA') throw down;
+      return est(7.9, speed === 'standard' ? 5 : 9);
+    } };
+    const qd = await P.quoteSku(overDown, 'MUG-11', NOW);
+    assert.deepStrictEqual([qd.std, qd.fast, qd.over, qd.overUnsure, qd.overFirmNo], [5, 9, null, true, false], `overnight ${down.status}: standard and expedited still priced, overnight unsure`);
+  }
+  const fastDown = { price: async (items, to, speed) => {
+    if (speed === 'expedited' && to.state === 'WA') throw new G.GootenError('Gooten answered 503.', 'refused', 503);
+    return est(7.9, 5);
+  } };
+  await assert.rejects(P.quoteSku(fastDown, 'MUG-11', NOW), /503/, 'expedited keeps its rule: no answer fails the size');
 
   const empty = { price: async () => ({}) };
   await assert.rejects(P.quoteSku(empty, 'MUG-11', NOW), /no standard price/);
@@ -162,15 +176,22 @@ test('an approval stands only while it still covers what Gooten sells and charge
   assert.strictEqual(P.standing({ ...ok, fast_adds: '5.00' }), 'ok', 'cheaper faster shipping keeps it too');
   assert.deepStrictEqual(P.changes({ ...ok, price: '22.00' }), { price: true, fast: null, over: null });
   assert.deepStrictEqual(P.changes({ ...ok, fast_adds: '7.00' }), { price: false, fast: 'risen', over: null });
-  assert.deepStrictEqual(P.changes({ ...ok, approved_fast: null }), { price: false, fast: 'new', over: null }, 'a faster speed never approved is not approved');
+  /* Gooten's days, proving faster (3 < 6) and overnight (1 < 3) sooner. */
+  const days = { std_days: 6, fast_days: 3, over_days: 1 };
+  assert.deepStrictEqual(P.changes({ ...ok, ...days, approved_fast: null }), { price: false, fast: 'new', over: null }, 'a faster speed never approved is not approved');
+  assert.deepStrictEqual(P.changes({ ...ok, approved_fast: null }), { price: false, fast: null, over: null }, 'one the days do not prove sooner is never asked for (code review 2026-12-07)');
+  assert.deepStrictEqual(P.changes({ ...ok, ...days, over_days: 3, over_adds: '20.00' }), { price: false, fast: null, over: null }, 'overnight no sooner than the expedited sold: not asked for');
+  assert.deepStrictEqual(P.changes({ ...ok, ...days, over_days: 4, over_adds: '20.00', approved_fast: '5.00' }), { price: false, fast: 'risen', over: 'new' },
+    'expedited not sold (its cost rose): overnight is weighed against standard, as forSale does');
   assert.deepStrictEqual(P.changes({ ...ok, fast_adds: null }), { price: false, fast: 'gone', over: null }, 'an approved faster speed Gooten no longer sells');
   const night = { ...ok, over_adds: '20.00', approved_over: '20.00' };
   assert.strictEqual(P.standing(night), 'ok');
   assert.deepStrictEqual(P.changes({ ...night, over_adds: '21.00' }), { price: false, fast: null, over: 'risen' });
-  assert.deepStrictEqual(P.changes({ ...ok, over_adds: '20.00' }), { price: false, fast: null, over: 'new' }, 'overnight Gooten now sells was never approved');
+  assert.deepStrictEqual(P.changes({ ...ok, ...days, over_adds: '20.00' }), { price: false, fast: null, over: 'new' }, 'overnight Gooten now sells was never approved');
   assert.deepStrictEqual(P.changes({ ...night, over_adds: null }), { price: false, fast: null, over: 'gone' });
-  for (const r of [{ ...ok, price: '22.00' }, { ...ok, fast_adds: '7.00' }, { ...ok, approved_fast: null }, { ...ok, fast_adds: null },
-    { ...night, over_adds: '21.00' }, { ...ok, over_adds: '20.00' }, { ...night, over_adds: null }]) {
+  assert.strictEqual(P.standing({ ...ok, over_adds: '20.00' }), 'ok', 'overnight with no days: the approval stands');
+  for (const r of [{ ...ok, price: '22.00' }, { ...ok, fast_adds: '7.00' }, { ...ok, ...days, approved_fast: null }, { ...ok, fast_adds: null },
+    { ...night, over_adds: '21.00' }, { ...ok, ...days, over_adds: '20.00' }, { ...night, over_adds: null }]) {
     assert.strictEqual(P.standing(r), 'changed', JSON.stringify(r));
   }
 });
@@ -465,8 +486,10 @@ test('the product page shows the math for each size, and Withdraw posts its own 
   assert.match(html, /; overnight not offered \(Gooten’s days do not show it arrives sooner than the speed below it, or its cost rose\)/);
   html = await harness({ rows: [{ ...night, over_adds: '21.00' }] }).page({ product: '186' });
   assert.match(html, /overnight shipping now needs \+\$21\.00 \(approved \+\$20\.00\)/);
-  html = await harness({ rows: [{ ...dated, ship_over: '25.49', over_adds: '20.00' }] }).page({ product: '186' });
+  html = await harness({ rows: [{ ...dated, ship_over: '25.49', over_adds: '20.00', over_days: 1 }] }).page({ product: '186' });
   assert.match(html, /Gooten now offers overnight shipping, \+\$20\.00, which was not approved/);
+  html = await harness({ rows: [{ ...dated, ship_over: '25.49', over_adds: '20.00' }] }).page({ product: '186' });
+  assert.doesNotMatch(html, /which was not approved/, 'overnight its days do not prove sooner: no approval asked for');
   html = await harness({ rows: [{ ...dated, fast_days: 6 }] }).page({ product: '186' });
   assert.match(html, /On sale in the designer at \$21\.29; faster shipping not offered/, 'faster that is not sooner is not sold');
   html = await harness({ rows: [row] }).page({ product: '186' });
@@ -581,8 +604,8 @@ test('a run stores Gooten’s delivery days with the price, and a size is priced
     ['not sooner', () => answer(shipOpts({ std: 5, fast: 5 })), /Gooten does not say its faster shipping arrives sooner \(5 business days, standard 5\), so the designer offers standard only\./],
     ['no expedited days', () => answer(shipOpts({ std: 5, fast: null })), /\(no expedited days given\)/],
     ['overnight no sooner than expedited', () => answer(shipOpts({ std: 6, fast: 2, over: 2 })),
-      /Gooten does not say its overnight shipping arrives sooner than expedited \(2 business days, expedited 2\), so the designer does not offer it\./],
-    ['no overnight days', () => answer(shipOpts({ std: 6, fast: 2, over: null })), /overnight shipping arrives sooner than expedited \(no overnight days given\)/],
+      /Gooten’s overnight shipping \(2 business days\) is not sooner than expedited \(2\), so the designer offers it only while expedited is not offered\./],
+    ['no overnight days', () => answer(shipOpts({ std: 6, fast: 2, over: null })), /overnight shipping arrives sooner than standard \(no overnight days given\)/],
     ['overnight against standard when expedited is not sooner', () => answer(shipOpts({ std: 5, fast: 5, over: 5 })),
       /overnight shipping arrives sooner than standard \(5 business days, standard 5\)/]]) {
     h = harness({ fetcher: fakeGooten(MUG, (sku, to, speed) => answer(est(7.9, speed === 'Standard' ? 5.49 : 9.49)), days) });
@@ -592,6 +615,13 @@ test('a run stores Gooten’s delivery days with the price, and a size is priced
     assert.ok(ins, `${why}: the size is still priced`);
     assert.match(ins.params[10], note, why);
   }
+  /* Overnight cheaper than expedited: priced, and the card warns before approval. */
+  h = harness({ fetcher: fakeGooten(MUG, (sku, to, speed) => answer(est(7.9, speed === 'Standard' ? 5.49 : speed === 'Expedited' ? 12.49 : 9.49)),
+    () => answer(shipOpts({ std: 6, fast: 3, over: 1 }))) });
+  await h.post('/admin/gooten/prices', { product: '186' });
+  await h.settled();
+  [ins] = ran(h, /INSERT INTO gooten_prices/);
+  assert.match(ins.params[10], /Check: Gooten charges less for overnight shipping \(\+\$4\.00\) than for expedited \(\+\$7\.00\), so Fastest would cost a customer less than Faster\./);
   /* A hiccup on a size that has days already: they are kept, and said. */
   h = harness({ stored: [{ sku: 'MUG-11', checked_at: new Date(), ship_fast: '9.49', fast_adds: '4.00', fast_checked_at: new Date(), approved_price: '21.29',
     notes: '', std_days: 7, fast_days: 2, over_days: 1, make_days: 3 }],

@@ -832,9 +832,10 @@ function registerGooten(app, d) {
           ? { std: prevOwn.std_days, fast: prevOwn.fast_days, over: prevOwn.over_days, make: prevOwn.make_days } : null;
         const useDays = days || keptDays;
         const fastAdds = keepFast ? prev.fast_adds : f.fastAdds, overAdds = keepOver ? prevOver.over_adds : f.overAdds;
-        /* Overnight is weighed against expedited only where expedited can be offered. */
+        /* Overnight is weighed against expedited only while expedited is sold
+           (forSale): one that beats standard but not expedited is told apart. */
         const dayRow = useDays ? { std_days: useDays.std, fast_days: useDays.fast, over_days: useDays.over } : null;
-        const fastShown = !!dayRow && fastAdds != null && P.fasterProven(dayRow);
+        const fastCan = !!dayRow && fastAdds != null && P.fasterProven(dayRow);
         const looks = looksOf(grp, sku);
         /* Options other than colour (decoration technique, underbase) that the
            one price also covers: the cheaper ones pay the dearest's price. */
@@ -870,9 +871,13 @@ function registerGooten(app, d) {
           q.overOff.length && `Overnight shipping is not sold to ${q.overOff.join(', ')}, so a customer there cannot have it.`,
           !keepOver && q.over == null && q.overFirmNo && q.overMixed && 'Gooten says it does not sell overnight shipping to every address, so none is offered.',
           !keepOver && q.over == null && q.overUnsure && 'Gooten gave no clear overnight answer for some addresses, so none is offered for now.',
-          useDays && overAdds != null && !P.overProven(dayRow, fastShown)
-            && `Gooten does not say its overnight shipping arrives sooner than ${fastShown ? 'expedited' : 'standard'} (${useDays.over == null ? 'no overnight days given'
-              : `${useDays.over} business days, ${fastShown ? `expedited ${useDays.fast}` : `standard ${useDays.std == null ? 'not given' : useDays.std}`}`}), so the designer does not offer it.`,
+          useDays && overAdds != null && !P.overProven(dayRow, false)
+            && `Gooten does not say its overnight shipping arrives sooner than standard (${useDays.over == null ? 'no overnight days given'
+              : `${useDays.over} business days, standard ${useDays.std == null ? 'not given' : useDays.std}`}), so the designer does not offer it.`,
+          useDays && overAdds != null && fastCan && P.overProven(dayRow, false) && !P.overProven(dayRow, true)
+            && `Gooten’s overnight shipping (${useDays.over} business days) is not sooner than expedited (${useDays.fast}), so the designer offers it only while expedited is not offered.`,
+          fastAdds != null && overAdds != null && Number(overAdds) < Number(fastAdds)
+            && `Check: Gooten charges less for overnight shipping (+${money(overAdds)}) than for expedited (+${money(fastAdds)}), so Fastest would cost a customer less than Faster.`,
           /* An approval a run removed stays said on the size until it is
              approved again, from whichever of its rows holds the line: the size
              may have moved colour again since. */
