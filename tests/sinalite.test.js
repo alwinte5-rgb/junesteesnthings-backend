@@ -188,9 +188,19 @@ test('the quote never tells the customer the supplier delivery inside a price', 
   assert.doesNotMatch(SERVER, /supplier delivery<\/div>/);
 });
 
-test('the category box is re-synced from code-set products and filtered sections are disabled for phones', () => {
+test('the category box is re-synced from code-set products, and other sections leave the list for phones', () => {
   assert.match(SERVER, /function calc\(\)\{\s*pcatSyncAll\(\);/);
-  assert.match(SERVER, /g\.disabled = off;/);
+  /* Phones ignore hidden or disabled sections in a native picker (owner,
+     2026-12-07), so they are taken out and rebuilt from the page's master. */
+  assert.match(SERVER, /<template id="pmaster">\$\{prodOpts\(null, null\)\}<\/template>/);
+  assert.match(SERVER, /if \(g !== keep\) g\.parentNode\.removeChild\(g\);/);
+  assert.doesNotMatch(SERVER, /g\.disabled = off;/);
+  /* Opened up while the unfinished-quote recovery refills products, narrowed
+     after; never rebuilt on load, which the recovery would save as a change. */
+  assert.match(SERVER, /beforeFill: function\(\)\{ pcatEach\(''\); \},\s+recalculate: function\(\)\{ pcatEach\(\); calc\(\);/);
+  assert.doesNotMatch(SERVER, /DOMContentLoaded', pcatSettle/);
+  const REC = fs.readFileSync(path.join(__dirname, '..', 'public', 'assets', 'js', 'quote-recovery.js'), 'utf8');
+  assert.match(REC, /options\.addLine\(\);\s+\/\*[^*]*\*\/\s+if \(options\.beforeFill\) options\.beforeFill\(\);\s+\/\* Product\/decoration/);
 });
 
 test('a tier with no usable shipping is reported, not priced with $0 freight', () => {

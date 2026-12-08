@@ -8837,6 +8837,17 @@ app.post('/api/brevo-event', requireInternalKey, capPerRecipient('brevo-event', 
 // sweeps or retries must not double-email a customer.
 const recentCartEmails = new Map(); // "email|stage" -> timestamp
 const CART_EMAIL_DEDUP_MS = 6 * 60 * 60 * 1000;
+/* Gooten sizes the owner approved, for /api/pricing-rules (tools/lib/
+   gooten-prices.js saleTable), read before the route so the route stays
+   synchronous: Express 4 answers 500 for a throw there, but would leave a
+   rejected async handler hanging. Unreadable, they are left out and the
+   designer sells no Gooten item; the rest of the rules still go out. */
+const gootenForSale = (req, _res, next) => {
+  require('./tools/lib/gooten-prices').saleTable(pool).then((t) => t, (e) => {
+    console.error('pricing-rules gooten:', e.message);
+    return null;
+  }).then((t) => { req.gootenForSale = t; next(); }, next);
+};
 /* The pricing rules the designer needs to charge what a quote would.
  *
  * The garment volume curve lived only in server.js, so the same 250 shirts cost
@@ -8847,7 +8858,7 @@ const CART_EMAIL_DEDUP_MS = 6 * 60 * 60 * 1000;
  * the shop actually edits, and the designer reads it. A copy in the designer
  * would be correct on the day it was written and wrong at the next change,
  * which is exactly how the two drifted in the first place. */
-app.get('/api/pricing-rules', requireInternalKey, (_req, res) => {
+app.get('/api/pricing-rules', requireInternalKey, gootenForSale, (req, res) => {
   res.set('Cache-Control', 'no-store');
   res.json({
     blank_tiers: BLANK_TIERS,
@@ -8881,6 +8892,7 @@ app.get('/api/pricing-rules', requireInternalKey, (_req, res) => {
        as a sign family, shipping inside each price, each with its minimum and
        the date SinaLite's (sale) prices were read. */
     sinalite: SINALITE.table(),
+    gooten: req.gootenForSale,
     generated: new Date().toISOString(),
   });
 });
@@ -13490,6 +13502,9 @@ function productGroupOf(name) {
         ${catalogNote}
         ${CP.contractPickHtml}
         <div id="lines">${eItems.map((it, ix) => lineHtml(ix, it)).join('')}</div>
+        <!-- The whole product list, once: an item's Category box rebuilds its
+             list from this (pcatApply). Inert, so never posted or matched. -->
+        <template id="pmaster">${prodOpts(null, null)}</template>
         <button type="button" class="btn btn-ghost" style="padding:9px 18px;font-size:14px" onclick="addLine()">+ Add another item</button>
         <table style="width:100%;margin-top:14px;border-top:1px solid #e3e8f2;padding-top:10px">
           <!-- Screens are a one-time setup cost, not part of the per-piece
@@ -13681,25 +13696,35 @@ function productGroupOf(name) {
 
       /* CATEGORY, THEN PRODUCT (owner, 2026-10-15). The product list is long,
          so each line gets a Category box built from the list's own headed
-         sections (PRODUCT_GROUPS). Picking one hides the other sections; the
-         options stay in the list, so a copied line or a restored quote can
-         still set any product, and "All categories" shows everything again.
+         sections (PRODUCT_GROUPS). Picking one takes the other sections out
+         of that line's list, and "All categories" puts every one back from
+         the page's master copy (#pmaster).
          Delegated, because addLine() clones lines without their listeners. */
       function pcatGroupOf(sel){
         var o = sel.options[sel.selectedIndex];
         return o && o.parentNode && o.parentNode.tagName === 'OPTGROUP' ? o.parentNode.label : '';
       }
       function pcatApply(sel, label){
-        /* hidden + display:none filters the list on desktop; iOS Safari and some
-           Android pickers ignore both inside a native select, so the other
-           sections are also DISABLED there (greyed, not pickable). The
-           selected product's own section is never disabled. */
-        var mine = pcatGroupOf(sel);
-        Array.prototype.forEach.call(sel.querySelectorAll('optgroup'), function(g){
-          var off = !!label && g.label !== label && g.label !== mine;
-          g.hidden = off;
-          g.style.display = off ? 'none' : '';
-          g.disabled = off;
+        /* REMOVED, not hidden (owner, 2026-12-07: "the product list on the
+           quote don't sort on a phone"). iOS Safari and Android pickers ignore
+           hidden and display:none inside a native select, and disabling only
+           greyed the sections out, so a phone still scrolled the whole list.
+           The selected product's own section is kept as it is, so the choice
+           (and a retired item an agreed quote still holds) stays; every other
+           section comes fresh from #pmaster, in the master's order. */
+        var master = document.getElementById('pmaster');
+        if (!sel || !master || !master.content) return;
+        var o = sel.options[sel.selectedIndex];
+        var keep = o && o.parentNode && o.parentNode.tagName === 'OPTGROUP' ? o.parentNode : null;
+        Array.prototype.slice.call(sel.querySelectorAll('optgroup')).forEach(function(g){
+          if (g !== keep) g.parentNode.removeChild(g);
+        });
+        var passed = !keep;
+        Array.prototype.forEach.call(master.content.querySelectorAll('optgroup'), function(g){
+          if (keep && g.label === keep.label) { passed = true; return; }
+          if (label && g.label !== label) return;
+          var c = g.cloneNode(true);
+          if (passed) sel.appendChild(c); else sel.insertBefore(c, keep);
         });
       }
       /* A product set by code (a restored quote, a copied line) fires no change
@@ -13739,6 +13764,21 @@ function productGroupOf(name) {
         box.value = pcatGroupOf(sel);
         box.dataset.for = sel.value;
         pcatApply(sel, box.value);
+      }
+      /* The unfinished-quote recovery (quote-recovery.js) refills each line's
+         Category box and product. A product can only be put back while its
+         section is in the list, so every list is opened up before it fills
+         (beforeFill) and narrowed again to the Category it put back after each
+         pass (recalculate). Done here, not on page load: rebuilding a list is a
+         change to #lines, which the recovery would save as unfinished work. */
+      function pcatEach(label){
+        /* dataset.for is left alone, so the calc() that follows still moves a
+           box that disagrees with its restored product (pcatSyncAll). */
+        Array.prototype.forEach.call(document.querySelectorAll('#lines .line select.p'), function(sel){
+          var box = sel.previousElementSibling;
+          if (!box || !box.classList.contains('pcat')) return;
+          pcatApply(sel, label === undefined ? box.value : label);
+        });
       }
       document.addEventListener('change', function(e){
         var t = e.target;
@@ -14296,6 +14336,8 @@ ${quotePricingSource()}
             else el.value = '';
           });
           only.querySelector('.thumbs').innerHTML = '';
+          /* Its Category box now reads "All categories": so does its list. */
+          pcatApply(only.querySelector('select.p'), '');
           only.querySelectorAll('.pc').forEach(function(pc){ pc.dataset.v = ''; pc.dataset.for = ''; });
           var fr = only.querySelector('.ploc[data-loc="front"] .pon');
           if (fr) fr.checked = true;
@@ -15122,8 +15164,8 @@ ${quotePricingSource()}
            bound" mark would leave the new item's selects with none. */
         tpl.querySelectorAll('[data-qty-bound]').forEach(function(el){ delete el.dataset.qtyBound; });
         /* The copied item's Category filter is cleared above (its box reads
-           "All categories"); show every section of its product list again. */
-        tpl.querySelectorAll('select.p optgroup').forEach(function(g){ g.hidden = false; g.style.display = ''; g.disabled = false; });
+           "All categories"); give it every section of the product list again. */
+        pcatApply(tpl.querySelector('select.p'), '');
         var oh = tpl.querySelector('.opthelp');
         if (oh) oh.open = false;
         tpl.querySelector('.lt').textContent = '—';
@@ -15173,8 +15215,9 @@ ${quotePricingSource()}
         if (!/^[0-9]{1,9}$/.test(want)) return;
         /* Once: a reload must not add the fee again. */
         try { var u = new URL(location.href); u.searchParams.delete('design'); history.replaceState(null, '', u.toString()); } catch (e) {}
-        var first = document.querySelector('#lines .p');
-        if (!first || !first.querySelector('option[value="' + want + '"]')) return;
+        /* Looked up in the whole list: item 1's may be narrowed to its category. */
+        var master = document.getElementById('pmaster');
+        if (!master || !master.content.querySelector('option[value="' + want + '"]')) return;
         addLine();
         var L = document.getElementById('lines').lastElementChild;
         var sel = L.querySelector('.p');
@@ -15484,11 +15527,12 @@ ${uploadStatusScript()}
       document.forms[0].phone.addEventListener('input', lookup);
       document.forms[0].email.addEventListener('input', lookup);
     </script>
-    ${exam ? '' : `<script src="/assets/js/quote-recovery.js?v=20261110"></script>
+    ${exam ? '' : `<script src="/assets/js/quote-recovery.js?v=20261207"></script>
     <script>JTQuoteRecovery({
       scope: ${JSON.stringify((currentActor() || OWNER_ACTOR).kind + ':' + ((currentActor() || OWNER_ACTOR).id || 'owner') + ':' + (isEdit ? existing.code : 'new:' + (lead ? lead.id : reorderOf ? reorderOf.code : cartEmail || '')))},
       addLine: addLine, reindex: reindex, bind: bind,
-      recalculate: function(){ calc(); rushSync(false); }
+      beforeFill: function(){ pcatEach(''); },
+      recalculate: function(){ pcatEach(); calc(); rushSync(false); }
     }); lookup();</script>`}
 
   `));
@@ -16498,7 +16542,7 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
         <div class="card">
           <div class="warn">Nothing was saved — we do not take same-day or next-day orders${rushKind ? ', and embroidery or orders of 50 or more pieces need at least 3 business days' : ''}.</div>
           <p class="muted" style="margin-top:8px">Pick a later needed-by date, or ask June about this one.</p>
-          <p style="margin-top:12px"><a class="btn" href="${backTo}">Go back</a></p>
+          <p style="margin-top:12px"><a class="btn" href="${backToForm}">Go back</a></p>
         </div>`));
         }
         rushPct = (was && wasDate === wantDate && (rushOk || !wasRushOk) && rushKind === wasKind)

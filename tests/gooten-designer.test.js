@@ -54,31 +54,69 @@ test('pickSkus: one per size, white preferred, colour ignored, labels name only 
   assert.deepStrictEqual(GD.pickSkus([{ sku: 'A', options: 'Color: Red' }]).picked.map((g) => g.label), ['Standard']);
 });
 
-test('product columns: one template = plain stages; several = a Template choice whose variations swap stages', () => {
-  const st = (n) => ({ front: { label: 'F' + n } });
-  const one = GD.productColumns({ name: 'Mugs', choices: [{ label: '11 oz', stages: st(1) }] });
-  assert.strictEqual(one.name, 'Mugs (Gooten blank)');
-  assert.deepStrictEqual(dejson(one.stages), st(1)); assert.deepStrictEqual(dejson(one.attributes), {}); assert.strictEqual(one.variations, '');
-  const two = GD.productColumns({ name: 'Mugs', choices: [{ label: '11 oz', stages: st(1) }, { label: '15 oz', stages: st(2) }] });
+test('colours: one per name, white first, only SKUs the shop can order, capped', () => {
+  const g = { costs: [
+    { sku: 'M11-Red', looks: [['Accent Color', 'Red']] },
+    { sku: 'M11-White', looks: [['Color', 'White']] },
+    { sku: 'M11-Red-2', looks: [['Accent Color', 'Red']] },
+    { sku: 'M11#Blue', looks: [['Accent Color', 'Blue']] },
+    { sku: 'M11-Plain', looks: [] }] };
+  assert.deepStrictEqual(GD.coloursOf(g).colours, [{ sku: 'M11-White', label: 'White' }, { sku: 'M11-Red', label: 'Red' }, { sku: 'M11-Plain', label: 'Standard' }]);
+  assert.deepStrictEqual(GD.coloursOf(g, 1), { colours: [{ sku: 'M11-White', label: 'White' }], more: 2 });
+  assert.strictEqual(GD.colourName([['Color', 'White'], ['Decoration Technique', 'Sublimation']]), 'White, Sublimation');
+});
+
+test('one Add’s reads are shared out a size at a time', () => {
+  assert.deepStrictEqual(GD.shareReads([1, 20, 3], 10), [1, 6, 3], 'a size with few colours leaves its share to one with many');
+  assert.deepStrictEqual(GD.shareReads([2, 2], 48), [2, 2]);
+  assert.deepStrictEqual(GD.shareReads([5, 5, 5], 4), [2, 1, 1]);
+  assert.deepStrictEqual(GD.shareReads(Array(12).fill(24)).reduce((a, b) => a + b), GD.MAX_READS);
+  assert.ok(GD.READ_BUDGET_MS < GD.ADD_BUDGET_MS && GD.ADD_BUDGET_MS <= 80000, 'inside Cloudflare’s 100 seconds');
+});
+
+test('product columns: a Size choice per size, a Color choice per colour name, one variation per pair carrying its SKU and size key', () => {
+  const st = (n) => ({ front: { label: 'F' + n, image: `https://res.cloudinary.com/c/image/upload/${n}.png` } });
+  const one = GD.productColumns({ name: 'Blanket', sizes: [{ label: '50x60', key: 'K50', colours: [{ label: 'Standard', sku: 'B50', stages: st(1) }] }] });
+  assert.strictEqual(one.name, 'Blanket', 'the name customers see carries no supplier tag');
+  const a1 = dejson(one.attributes), v1 = dejson(one.variations);
+  assert.deepStrictEqual(Object.keys(a1), ['GTPL', 'QTY'], 'one colour: no Color choice');
+  assert.strictEqual(a1.GTPL.name, 'Size'); assert.strictEqual(a1.QTY.type, 'quantity'); assert.strictEqual(a1.QTY.values.max_qty, String(G.MAX_QTY));
+  assert.deepStrictEqual(v1.attrs, ['GTPL']);
+  const t = (k) => GD.choiceValue('t', k), c = (n) => GD.choiceValue('c', n);
+  assert.deepStrictEqual(v1.variations['1'], { id: '1', conditions: { GTPL: t('K50') }, price: '', sku: 'B50', gooten_size: 'K50', minqty: '', maxqty: '',
+    description: '', cfgstages: true, cfgprinting: false, stages: st(1), printings: null });
+  assert.deepStrictEqual(dejson(one.stages), st(1));
+  const two = GD.productColumns({ name: 'Mugs', sizes: [
+    { label: '11 oz', key: 'K11', colours: [{ label: 'Black', sku: 'M11-K', stages: st(1) }, { label: 'Red', sku: 'M11-R', stages: st(2) }] },
+    { label: '15 oz', key: 'K15', colours: [{ label: 'Red', sku: 'M15-R', stages: st(3) }, { label: 'Pink', sku: 'M15-P' }] },
+    { label: '20 oz', key: 'K20', colours: [{ label: 'Pink', sku: 'M20-P' }] }] });
   const a = dejson(two.attributes), v = dejson(two.variations);
-  assert.deepStrictEqual(a.GTPL.values.options.map((o) => [o.value, o.title, o.default]), [['t1', '11 oz', true], ['t2', '15 oz', false]]);
-  assert.deepStrictEqual(v.default, { GTPL: 't1' });
-  assert.deepStrictEqual(v.variations['2'].conditions, { GTPL: 't2' });
-  assert.deepStrictEqual(v.variations['2'].stages, st(2)); assert.strictEqual(v.variations['2'].cfgstages, true);
-  assert.throws(() => GD.productColumns({ name: 'x', choices: [] }));
+  assert.deepStrictEqual(a.GTPL.values.options.map((o) => [o.value, o.title, o.default]), [[t('K11'), '11 oz', true], [t('K15'), '15 oz', false]], 'a size with no readable colour is left out');
+  assert.deepStrictEqual(a.GCOL.values.options.map((o) => [o.value, o.title, o.default]), [[c('Black'), 'Black', true], [c('Red'), 'Red', false]]);
+  assert.deepStrictEqual(v.default, { GTPL: t('K11'), GCOL: c('Black') }); assert.deepStrictEqual(v.attrs, ['GTPL', 'GCOL']);
+  assert.deepStrictEqual(Object.values(v.variations).map((x) => [x.conditions, x.sku, x.gooten_size, x.stages.front.label]), [
+    [{ GTPL: t('K11'), GCOL: c('Black') }, 'M11-K', 'K11', 'F1'], [{ GTPL: t('K11'), GCOL: c('Red') }, 'M11-R', 'K11', 'F2'], [{ GTPL: t('K15'), GCOL: c('Red') }, 'M15-R', 'K15', 'F3']]);
+  /* An Add that cannot read the 11 oz this time: 15 oz Red keeps its values. */
+  const later = dejson(GD.productColumns({ name: 'Mugs', sizes: [{ label: '15 oz', key: 'K15', colours: [{ label: 'Red', sku: 'M15-R', stages: st(3) }] }] }).variations);
+  assert.deepStrictEqual(Object.values(later.variations)[0].conditions, { GTPL: t('K15') }, 'a size never takes another’s value when one is left out');
+  assert.ok(/^t[0-9a-f]{10}$/.test(t('K11')) && t('K11') !== t('K15') && /^c[0-9a-f]{10}$/.test(c('Red')));
+  assert.strictEqual(two.sizes, 2); assert.strictEqual(two.colours, 3);
+  assert.ok(Object.values(v.variations).every((x) => x.price === ''), 'never a price on the row: the designer reads it from the backend');
+  assert.throws(() => GD.productColumns({ name: 'x', sizes: [] }));
+  assert.throws(() => GD.productColumns({ name: 'x', sizes: [{ label: 'a', key: 'k', colours: [{ label: 'W', sku: 'S' }] }] }));
 });
 
 test('upsert SQL: by Gooten id, hidden, never another supplier, quoted', () => {
-  const cols = GD.productColumns({ name: "Kid's Mug", choices: [{ label: 'x', stages: { front: {} } }] });
+  const cols = GD.productColumns({ name: "Kid's Mug", sizes: [{ label: 'x', key: 'k', colours: [{ label: 'W', sku: 'S', stages: { front: {} } }] }] });
   const sql = GD.upsertSql(42, cols, { thumb: 'https://res.cloudinary.com/c/image/upload/t.png', description: "it's", author: 'a' });
   assert.match(sql, /UPDATE lumise_products SET [^;]* WHERE supplier='gooten' AND supplier_style_id=42;/);
   assert.match(sql, /NOT EXISTS \(SELECT 1 FROM \(SELECT id FROM lumise_products WHERE supplier='gooten' AND supplier_style_id=42\) AS t\);/);
   assert.match(sql, /990, 0, 'a', NOW\(\), NOW\(\), 'gooten', 42, 0/, 'active=0');
-  assert.ok(sql.includes("Kid\\'s Mug (Gooten blank)") && sql.includes("it\\'s"));
+  assert.ok(sql.includes("Kid\\'s Mug'") && sql.includes("it\\'s"));
   assert.throws(() => GD.upsertSql('1; DROP', cols, { thumb: '', description: '', author: '' }));
   const kept = GD.upsertSql(42, cols, { thumb: 't', description: 'd', author: 'a', keepName: true });
   assert.doesNotMatch(kept.split('\n').find((l) => l.startsWith('UPDATE')), /name=/, 'a catalog outage keeps the name');
-  assert.strictEqual(Array.from(GD.productColumns({ name: 'x'.repeat(199) + '😀', choices: [{ label: 'x', stages: {} }] }).name).length, 200);
+  assert.strictEqual(Array.from(GD.productColumns({ name: 'x'.repeat(199) + '😀😀', sizes: [{ label: 'x', key: 'k', colours: [{ label: 'W', sku: 'S', stages: {} }] }] }).name).length, 200);
 });
 
 test('store: only Gooten hosts are fetched; overlays placed in their boxes; the write is read back', async () => {
@@ -90,19 +128,36 @@ test('store: only Gooten hosts are fetched; overlays placed in their boxes; the 
   assert.strictEqual(store.ready(), true);
   assert.strictEqual(GD.designerStore({ cloudinary, mysql, url: '', cloudReady: true }).ready(), false);
   const side = { W: 3660, H: 1200, bg: CDN + 'bg.png', overlays: [{ url: CDN + 'ov.png', box: { x1: 100, y1: 40, x2: 1930, y2: 640 } }] };
-  const out = await store.picture('gooten-blanks/7-abc', side);
-  assert.strictEqual(out, 'https://res.cloudinary.com/c/image/upload/c_limit,w_1600/v1/gooten-blanks/7-abc.png');
+  const memo = new Map();
+  const out = await store.picture('gooten-blanks/7-0123456789abcdef0123', side, memo);
+  assert.strictEqual(out, 'https://res.cloudinary.com/c/image/upload/c_limit,w_1600/v1/gooten-blanks/7-0123456789abcdef0123.png');
+  assert.match(calls[0][1].public_id, /^gooten-blanks\/7-bg-[0-9a-f]{20}$/, 'the plain blank is named for itself');
   /* 2745px file on a 3660 canvas: k = 0.75. */
   assert.deepStrictEqual(calls[2][1].transformation, [
-    { overlay: 'gooten-blanks:7-abc-o1', width: 1373, height: 450, crop: 'scale' },
+    { overlay: 'gooten-blanks:7-0123456789abcdef0123-o1', width: 1373, height: 450, crop: 'scale' },
     { flags: 'layer_apply', gravity: 'north_west', x: 75, y: 30 }]);
   assert.ok(calls.every(([, o]) => o.overwrite === false));
+  /* Another colour of the same blank: the blank is not copied again. */
+  const before = calls.length;
+  await store.picture('gooten-blanks/7-fedcba9876543210fedc', { ...side, overlays: [{ ...side.overlays[0], url: CDN + 'ov2.png' }] }, memo);
+  assert.deepStrictEqual(calls.slice(before).map(([src, o]) => [src, !!o.transformation]), [[CDN + 'ov2.png', false], [side.bg, true]],
+    'the plain blank is asked for once per Add: only its overlay and the flattened picture are new');
+  /* A failed copy of the blank is forgotten: the next colour of the size tries again. */
+  let fail = true;
+  const flaky = GD.designerStore({ cloudinary: { uploader: { upload: async (src, o) => {
+    if (fail && /-bg-/.test(o.public_id)) { fail = false; throw new Error('Cloudinary 503'); }
+    return { public_id: o.public_id, width: 2745, secure_url: `https://res.cloudinary.com/c/image/upload/v1/${o.public_id}.png` };
+  } } }, mysql, url: 'mysql://x', cloudReady: true });
+  const memo2 = new Map();
+  await assert.rejects(flaky.picture('gooten-blanks/7-0123456789abcdef0123', side, memo2), /503/);
+  assert.strictEqual(memo2.size, 0, 'the failed copy is not kept for the rest of the Add');
+  assert.match(await flaky.picture('gooten-blanks/7-fedcba9876543210fedc', side, memo2), /^https:\/\/res\.cloudinary\.com\//);
   const side2 = (u) => ({ W: 10, H: 10, bg: u, overlays: [] });
   await assert.rejects(store.picture('gooten-blanks/7-x', side2('https://evil.example.com/a.png')), /Gooten host/);
   await assert.rejects(store.picture('gooten-blanks/7-x', side2('https://gooten.com.evil.net/a.png')), /Gooten host/);
   await assert.rejects(store.picture('gooten-blanks/7-x', { ...side, overlays: [{ url: 'https://evil.example.com/o.png', box: side.overlays[0].box }] }), /Gooten host/);
   await assert.rejects(store.picture('gooten-blanks/7-x', side2('https://anyone.azureedge.net/a.png')), /Gooten host/);
-  const cols = GD.productColumns({ name: 'Mugs', choices: [{ label: 'x', stages: { front: {} } }] });
+  const cols = GD.productColumns({ name: 'Mugs', sizes: [{ label: 'x', key: 'k', colours: [{ label: 'W', sku: 'S', stages: { front: {} } }] }] });
   const h = cols.stages;
   await assert.rejects(store.save(7, cols, { thumb: 't', description: 'd' }), (e) => /could not be confirmed/.test(e.message) && e.maybeWritten === true);
   rows = [{ id: '501', stages: h }, { id: '502', stages: h }];
@@ -138,21 +193,31 @@ test('picture ids are stable per picture set and per product', () => {
   assert.match(GD.pictureId(7, 'a', []), /^gooten-blanks\/7-[0-9a-f]{20}$/);
 });
 
-test('Add to designer route: reads the templates, copies pictures, writes, links the editor; refuses cleanly', async () => {
+test('Add to designer route: every size and colour read, each its own picture, sizes never merged, a colour that fails named; refuses cleanly', async () => {
   const O = require('../tools/lib/gooten-orders');
   const routes = {};
   const app = { get: () => {}, post: (p, ...h) => { routes[p] = h[h.length - 1]; } };
+  /* Each colour's template is MUG with its own rim overlay; the 15 oz red one cannot be read. */
+  const tpl = (sku) => { const t = JSON.parse(JSON.stringify(MUG)); t.Options[0].Spaces[0].Layers[3].OverlayImageUrl = `${CDN}Overlays/New/${sku}.png`; return t; };
+  const asked = [];
   const fetcher = async (u) => {
     u = String(u);
     if (u.includes('catalog.json')) return { status: 200, ok: true, json: async () => ({ 'product-catalog': [{ name: 'Mugs', items: [{ type: 'product', product_id: 186, name: 'Accent Mugs' }] }] }) };
-    if (u.includes('producttemplates')) return { status: 200, ok: true, json: async () => MUG };
+    if (u.includes('producttemplates')) {
+      const sku = new URL(u).searchParams.get('sku');
+      asked.push(sku);
+      if (sku === 'Mug15oz-Red') return { status: 200, ok: true, json: async () => ({ HadError: true, Errors: [{ ErrorMessage: 'No template' }] }) };
+      return { status: 200, ok: true, json: async () => tpl(sku) };
+    }
     return { status: 200, ok: true, json: async () => ({ ProductVariants: [
-      { Sku: 'Mug11oz-White-BlackAccent', Options: [{ Name: 'Size', Value: '11 oz' }, { Name: 'Color', Value: 'White With Black Accents' }] },
-      { Sku: 'Mug15oz-White-BlackAccent', Options: [{ Name: 'Size', Value: '15 oz' }, { Name: 'Color', Value: 'White With Black Accents' }] }] }) };
+      { Sku: 'Mug11oz-Black', Options: [{ Name: 'Size', Value: '11 oz' }, { Name: 'Accent Color', Value: 'Black' }] },
+      { Sku: 'Mug11oz-Red', Options: [{ Name: 'Size', Value: '11 oz' }, { Name: 'Accent Color', Value: 'Red' }] },
+      { Sku: 'Mug15oz-Black', Options: [{ Name: 'Size', Value: '15 oz' }, { Name: 'Accent Color', Value: 'Black' }] },
+      { Sku: 'Mug15oz-Red', Options: [{ Name: 'Size', Value: '15 oz' }, { Name: 'Accent Color', Value: 'Red' }] }] }) };
   };
-  const saved = [];
+  const saved = [], pics = [];
   let ready = true;
-  const designer = { ready: () => ready, picture: async (id) => `https://res.cloudinary.com/c/image/upload/c_limit,w_1600/${id}.png`,
+  const designer = { ready: () => ready, picture: async (id, side, memo) => { pics.push([id, side, memo]); return `https://res.cloudinary.com/c/image/upload/c_limit,w_1600/${id}.png`; },
     save: async (pid, cols, meta) => { saved.push([pid, cols, meta]); return 777; } };
   O.registerGooten(app, { pool: {}, requireAdmin: () => {}, adminPage: (t, b) => b, pageHeader: () => '', esc: (s) => String(s), money: String,
     quoteCodeRe: /^[A-Z0-9]+$/, SHIP: {}, ART: {}, PHOTOS: {}, shop: {}, mayUse: () => true,
@@ -161,12 +226,24 @@ test('Add to designer route: reads the templates, copies pictures, writes, links
   let r = await run({ product: '186' });
   assert.strictEqual(r.status, 200);
   assert.match(r.html, /editor\.php\?product_base=777/);
-  assert.strictEqual(saved.length, 1); assert.strictEqual(saved[0][0], 186); assert.strictEqual(saved[0][1].name, 'Accent Mugs (Gooten blank)');
+  assert.deepStrictEqual(asked.sort(), ['Mug11oz-Black', 'Mug11oz-Red', 'Mug15oz-Black', 'Mug15oz-Red'], 'every colour of every size is read');
+  assert.strictEqual(saved.length, 1); assert.strictEqual(saved[0][0], 186); assert.strictEqual(saved[0][1].name, 'Accent Mugs');
   assert.strictEqual(saved[0][2].keepName, false);
-  assert.strictEqual(saved[0][1].variations, '', 'the same canvas twice is one choice');
-  assert.match(r.html, /1 template/);
-  const [sd] = GD.sidesOf(G.templateOptions(MUG));
-  assert.strictEqual(dejson(saved[0][1].stages).front.image, `https://res.cloudinary.com/c/image/upload/c_limit,w_1600/${GD.pictureId(186, sd.bg, sd.overlays)}.png`);
+  const a = dejson(saved[0][1].attributes), v = dejson(saved[0][1].variations);
+  assert.deepStrictEqual(a.GTPL.values.options.map((o) => o.title), ['11 oz', '15 oz'], 'two sizes on the same canvas stay two choices: each has its own price');
+  assert.deepStrictEqual(a.GCOL.values.options.map((o) => o.title), ['Black', 'Red']);
+  const { picked } = GD.pickSkus(G.variantRows({ ProductVariants: [
+    { Sku: 'Mug11oz-Black', Options: [{ Name: 'Size', Value: '11 oz' }, { Name: 'Accent Color', Value: 'Black' }] },
+    { Sku: 'Mug15oz-Black', Options: [{ Name: 'Size', Value: '15 oz' }, { Name: 'Accent Color', Value: 'Black' }] }] }));
+  assert.deepStrictEqual(Object.values(v.variations).map((x) => [x.sku, x.gooten_size]),
+    [['Mug11oz-Black', picked[0].key], ['Mug11oz-Red', picked[0].key], ['Mug15oz-Black', picked[1].key]], 'each carries its SKU and the size key prices are stored under');
+  const red = Object.values(v.variations).find((x) => x.sku === 'Mug11oz-Red');
+  assert.match(red.stages.front.image, new RegExp(GD.pictureId(186, MUG.Options[0].Spaces[0].Layers[0].BackgroundImageUrl, [{ url: `${CDN}Overlays/New/Mug11oz-Red.png`, box: { x1: 0, y1: 0, x2: 3660, y2: 1200 } }]).replace('/', '\\/')),
+    'the red colour shows the red rim');
+  assert.ok(pics.every(([, , memo]) => memo === pics[0][2] && memo instanceof Map), 'one blank memo for the whole Add');
+  assert.match(r.html, /2 sizes and 3 size-and-color choices/);
+  assert.match(r.html, /15 oz, Red \(Mug15oz-Red\): No template/, 'a colour that failed is named');
+  assert.strictEqual(saved[0][2].thumb, dejson(saved[0][1].stages).front.image);
   assert.strictEqual((await run({ product: 'x' })).status, 400);
   ready = false;
   r = await run({ product: '186' });
@@ -178,6 +255,43 @@ test('Add to designer route: reads the templates, copies pictures, writes, links
   designer.save = async () => { const e = new Error('boom'); e.maybeWritten = true; throw e; };
   r = await run({ product: '186' });
   assert.match(r.html, /may have been written/);
+});
+
+test('Add to designer route: past its time budget it reads no more, keeps what it has, and says so', async () => {
+  const O = require('../tools/lib/gooten-orders');
+  const routes = {};
+  const app = { get: () => {}, post: (p, ...h) => { routes[p] = h[h.length - 1]; } };
+  const tpl = (sku) => { const t = JSON.parse(JSON.stringify(MUG)); t.Options[0].Spaces[0].Layers[3].OverlayImageUrl = `${CDN}Overlays/New/${sku}.png`; return t; };
+  const colours = ['Black', 'Red', 'Blue', 'Green', 'Pink', 'Gold'];
+  const realNow = Date.now;
+  let skew = 0;
+  const asked = [];
+  const fetcher = async (u) => {
+    u = String(u);
+    if (u.includes('catalog.json')) return { status: 200, ok: true, json: async () => ({ 'product-catalog': [] }) };
+    if (u.includes('producttemplates')) {
+      asked.push(new URL(u).searchParams.get('sku'));
+      skew = GD.READ_BUDGET_MS + 1;                                   // the first batch of reads uses up the time
+      return { status: 200, ok: true, json: async () => tpl(new URL(u).searchParams.get('sku')) };
+    }
+    return { status: 200, ok: true, json: async () => ({ ProductVariants: colours.map((c) => ({ Sku: `Mug11oz-${c}`, Options: [{ Name: 'Size', Value: '11 oz' }, { Name: 'Accent Color', Value: c }] })) }) };
+  };
+  const saved = [];
+  const designer = { ready: () => true, picture: async (id) => `https://res.cloudinary.com/c/image/upload/c_limit,w_1600/${id}.png`,
+    save: async (pid, cols, meta) => { saved.push([pid, cols, meta]); return 778; } };
+  O.registerGooten(app, { pool: {}, requireAdmin: () => {}, adminPage: (t, b) => b, pageHeader: () => '', esc: (s) => String(s), money: String,
+    quoteCodeRe: /^[A-Z0-9]+$/, SHIP: {}, ART: {}, PHOTOS: {}, shop: {}, mayUse: () => true,
+    env: { GOOTEN_RECIPE_ID: 'r', GOOTEN_PARTNER_BILLING_KEY: 'k' }, fetcher, designer });
+  Date.now = () => realNow() + skew;
+  try {
+    const out = {};
+    const res = { status(c) { out.status = c; return res; }, send(b) { out.html = b; return res; } };
+    await routes['/admin/gooten/designer']({ body: { product: '186' } }, res);
+    assert.strictEqual(out.status, 200);
+    assert.strictEqual(asked.length, 4, 'one batch of four reads, then the clock stops the rest');
+    assert.strictEqual(dejson(saved[0][1].attributes).GCOL.values.options.length, 4, 'what was read is added');
+    assert.match(out.html, /2 more colors were left out to keep this under a minute; press Add again to read more/);
+  } finally { Date.now = realNow; }
 });
 
 test('mysqlAsync: a refusal carries the MySQL error line (needs a local client; skipped without one)', { skip: !require('../tools/lib/db').MYSQL }, async () => {

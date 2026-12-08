@@ -36,6 +36,8 @@ test('firm prices on a real Postgres: every query the card runs', { skip }, asyn
       const url = String(u);
       if (url.includes('catalog.json')) return answer(catalog);
       if (url.includes('productvariants')) return answer({ ProductVariants: variants });
+      if (url.includes('shippingprices')) return answer({ Result: [{ ShipOptions: [{ MethodType: 'Standard', MaxDays: 6 }, { MethodType: 'Expedited', MaxDays: 3 }],
+        ProductionTimesOptions: [{ MaxDays: 4 }] }] });
       const body = JSON.parse(opts.body);
       return priceOf(body.Items[0].SKU, body.ShipToAddress, body.Items[0].ShipType);
     };
@@ -74,6 +76,11 @@ test('firm prices on a real Postgres: every query the card runs', { skip }, asyn
 
     /* Approve, a stale price refused, nothing to withdraw, a gone row, an approve with no faster speed. */
     assert.match((await approve('MUG-11-K', '29.90', '4.00')).to, /prices_ok=Approved/);
+    /* What the designer is told it may sell (/api/pricing-rules), read from this real table. */
+    const P = require('../tools/lib/gooten-prices');
+    const key11 = got.find((x) => x.sku === 'MUG-11-K').size_key;
+    assert.deepStrictEqual((await P.saleTable(pool)).products, { 186: { [key11]: { price: 29.9, fast: 4, std_days: 6, fast_days: 3, make_days: 4 } } },
+      'the approved size only, with the days the run stored');
     assert.match((await approve('MUG-15-W', '29.00', '4.00')).to, /prices_err=That price changed since the page loaded/);
     assert.match((await approve('MUG-15-W', '32.90', '4.00', true)).to, /prices_err=There was no approval to withdraw/);
     assert.match((await approve('MUG-NOPE', '1.00', '')).to, /prices_err=That size is no longer on the list/);
