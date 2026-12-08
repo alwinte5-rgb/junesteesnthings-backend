@@ -155,6 +155,67 @@ function sidesOf(options) {
   }).filter(Boolean);
 }
 
+/* PICTURES THAT MATCH (owner, 2026-12-07: "make sure all the products match.
+ * The mug colors do not match either"; ruling: leave out what cannot be
+ * right). Gooten's templates sometimes give a colour another colour's
+ * pictures (Metallic Mugs: gold, pink and silver all get the white mug) or
+ * another product's (Fleece Sherpa 50x60: a coral velveteen blanket). Gooten
+ * names its picture files by colour, so a colour whose files name only OTHER
+ * colours cannot show it; and colours of one size that would get the very
+ * same picture cannot all be right. */
+const COLOUR_WORDS = new Set(['white', 'black', 'red', 'blue', 'green', 'yellow', 'orange', 'pink', 'purple', 'violet', 'gray', 'brown', 'tan',
+  'coral', 'gold', 'silver', 'navy', 'beige', 'cream', 'ivory', 'natural', 'clear', 'maroon', 'teal', 'burgundy', 'charcoal', 'olive',
+  'lavender', 'mint', 'turquoise', 'aqua', 'copper', 'bronze', 'rose', 'magenta', 'khaki', 'sand',
+  /* Seen in the owner's picks' Gooten colour names, 2026-12-08. */
+  'fuchsia', 'tangerine', 'ecru', 'walnut', 'espresso', 'royal',
+  'lime', 'scarlet', 'indigo', 'mustard', 'peach', 'lilac', 'mauve', 'plum', 'emerald', 'cobalt', 'sapphire']);
+/** The colour words in a name or file name ("CambridgeBlue" -> blue; grey -> gray). */
+function colourWords(text) {
+  const words = String(text || '').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/);
+  return new Set(words.map((w) => (w === 'grey' ? 'gray' : w)).filter((w) => COLOUR_WORDS.has(w)));
+}
+/** A picture file's colour words, less any its product folder's name holds:
+ *  in ".../product-markacoppertumblerswithstainlesssteelstraw/Background/
+ *  MarkaCopperVacuumTumbler20oz_Background.png" copper is the product's name,
+ *  not its colour (live 2026-12-08: the white tumbler's files). */
+function fileColours(u) {
+  let parts;
+  try { parts = decodeURIComponent(new URL(u).pathname).split('/'); } catch { return []; }
+  const folder = (parts.find((x) => /^product-/i.test(x)) || '').toLowerCase();
+  return [...colourWords(parts.pop() || '')].filter((w) => !folder.includes(w));
+}
+/** The colour words the pictures a side is built from (blank + kept overlays) name. */
+const pictureColours = (sides) => new Set((sides || []).flatMap((s) => [s.bg, ...(s.overlays || []).map((o) => o.url)])
+  .flatMap(fileColours));
+/** Why `sides` cannot show the colour `label` names, or null: its picture
+ *  files name colours, and none of the label's. A label or files naming no
+ *  colour decide nothing. */
+function wrongColour(label, sides) {
+  const want = colourWords(label), shown = pictureColours(sides);
+  if (!want.size || !shown.size || [...want].some((w) => shown.has(w))) return null;
+  return `Gooten’s picture for it is the ${[...shown].join('/')} one, so it would not show ${label}`;
+}
+/** For one size's readable colours [{ label, sides }]: why each is left out,
+ *  or null to keep it. A wrong-colour picture is left out; then colours that
+ *  would get the same picture as an earlier one (white first, coloursOf's
+ *  order) with other colour words are left out too: the designer swaps in
+ *  each colour's own pictures and never tints them, so one picture cannot
+ *  show two colours. Choices differing only in something else (decoration
+ *  technique) share a picture rightly and are kept, and so is a label naming
+ *  no colour ("Dye Sublimation", "Walnut"): it decides nothing. */
+function pictureMismatches(entries) {
+  const why = entries.map((e) => wrongColour(e.label, e.sides));
+  const first = new Map();
+  entries.forEach((e, i) => {
+    if (why[i]) return;
+    const k = sideKey(e.sides);
+    if (!first.has(k)) { first.set(k, i); return; }
+    const j = first.get(k), a = [...colourWords(e.label)].sort().join(), b = [...colourWords(entries[j].label)].sort().join();
+    if (a && b && a !== b) why[i] = `Gooten gives it the same picture as ${entries[j].label}, so it would not show ${e.label}`;
+  });
+  return why;
+}
+
 /** Same canvas, same pictures, same box: the same designer choice. */
 const sideKey = (sides) => JSON.stringify(sides.map((s) => [s.W, s.H, s.bg, s.overlays, s.print]));
 
@@ -337,4 +398,4 @@ function designerStore({ cloudinary, mysql, url, cloudReady, client = true }) {
 }
 
 module.exports = { gootenPicture, designerStore, SUPPLIER, MAX_TEMPLATES, FALLBACKS, MAX_COLOURS, MAX_READS, READ_BUDGET_MS, ADD_BUDGET_MS, shareReads, isMask, PRODUCT_WIDTH, optionPairs, pickSkus,
-  colourName, coloursOf, choiceValue, sidesOf, sideKey, stageOf, stagesOf, productColumns, upsertSql, pictureId };
+  colourName, coloursOf, choiceValue, sidesOf, sideKey, colourWords, pictureColours, wrongColour, pictureMismatches, stageOf, stagesOf, productColumns, upsertSql, pictureId };

@@ -590,8 +590,15 @@ function registerGooten(app, d) {
             : own.includes(pf) ? `<p class="muted" style="margin:8px 0 4px">Gooten’s sample photo</p>${img(o.preview, 'Gooten’s sample photo')}`
               : own.length && pf ? `<p class="muted">Gooten’s sample photo for this template is of another product (${esc(pf)}), so it is not shown. The designer never uses it.</p>`
                 : '<p class="muted">Gooten gives no blank picture to check its sample photo against, so the photo is not shown. The designer never uses it.</p>';
+          /* The SKU's name says its colour ("MetallicMug-Gold-11oz"): a
+             picture naming only other colours cannot show it. Only the option
+             the Add reads (the default, else the first; GD.sidesOf) is judged,
+             and the Add itself judges by the colour choice's name. */
+          const all = o === (opts.find((x) => x.isDefault) || opts[0]) ? o.spaces.map(sideOf).filter(Boolean) : [];
+          const wrong = GD.wrongColour(sku, all)
+            ? `<div class="warn">This SKU’s name says ${esc([...GD.colourWords(sku)].join('/'))}, but Gooten’s picture files for it are the ${esc([...GD.pictureColours(all)].join('/'))} one, so the designer would show the wrong color. “Add blank to the designer” leaves a color like this out.</div>` : '';
           return `<div class="card"><h2 class="card-title">${esc(o.name || 'Template')}${o.isDefault ? ' <span class="muted">(default)</span>' : ''}</h2>
-          ${photo}${o.spaces.map((sp) => { const side = sideOf(sp); return `<h3>${esc(sp.name || sp.id)}</h3>${side
+          ${wrong}${photo}${o.spaces.map((sp) => { const side = sideOf(sp); return `<h3>${esc(sp.name || sp.id)}</h3>${side
             ? `<p class="muted" style="margin:4px 0">What the designer shows: the blank with its color, under the art; the dashed box is where the art prints.</p>${shown(side)}`
             : '<div class="warn">Gooten gives no blank picture or no print area for this side, so the designer leaves it out.</div>'}<p class="muted">Final size: ${esc(boxText(sp.final))}</p>
           <div style="overflow-x:auto"><table style="width:100%"><thead><tr><th align="left">Layer</th><th align="left">Type</th><th align="left">Box</th><th align="left">In print</th><th align="left">Blank under art</th><th align="left">Over art</th></tr></thead><tbody>${
@@ -1241,9 +1248,19 @@ function registerGooten(app, d) {
           } catch (e) { return { ...j, error: e instanceof G.GootenError ? e.message : 'could not be read' }; }
         })));
       }
+      /* A colour whose Gooten picture cannot show it is left out and said
+         (GD.pictureMismatches; owner, 2026-12-07: leave them out). `read` is
+         in each size's colour order, white first. */
+      plan.forEach((pl, si) => {
+        const mine = read.filter((r) => r.si === si && !r.error);
+        GD.pictureMismatches(mine.map((r) => ({ label: r.c.label, sides: r.sides }))).forEach((why, i) => { if (why) Object.assign(mine[i], { error: why, mismatch: true }); });
+      });
       const skipped = read.filter((r) => r.error).map((r) => `${plan[r.si].g.label}, ${r.c.label} (${r.c.sku}): ${r.error}`);
       const ok = read.filter((r) => !r.error);
-      if (!ok.length) return page(`${backLink}<div class="warn">None of this product’s templates had a blank picture and a print area, so nothing was added.</div><ul>${skipped.slice(0, 20).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`, 422);
+      /* Said as it happened: a Gooten outage that read nothing is not a picture problem. */
+      if (!ok.length) return page(`${backLink}<div class="warn">${read.some((r) => r.mismatch)
+        ? 'None of this product’s colors has a Gooten picture that shows it (a blank picture and a print area, in its own color), so nothing was added.'
+        : 'None of this product’s templates had a blank picture and a print area, so nothing was added.'}</div><ul>${skipped.slice(0, 20).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`, 422);
       /* The pictures: each side's blank with its colour overlays flattened on,
          copied to Cloudinary once (a stable name, so re-adding reuses it; the
          plain blank is shared by the colours of a size). */
