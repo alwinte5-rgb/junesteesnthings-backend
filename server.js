@@ -71,6 +71,7 @@ const QPHOTOS = require('./tools/lib/quote-photos');
 const LEADFILES = require('./tools/lib/lead-files');
 const SHOPDIGEST = require('./tools/lib/shop-digest');
 const QPICKS = require('./tools/lib/quote-picks');
+const GRADPKG = require('./tools/lib/grad-packages');
 const ZIPSTREAM = require('./tools/lib/zip-stream');
 const { Readable, pipeline } = require('node:stream');
 const REVREPLY = require('./tools/lib/review-replies');
@@ -4575,7 +4576,12 @@ app.post('/submit', countFormFailures('quote'), makeRateLimit(4, 60 * 60 * 1000)
   const typed = description == null ? '' : String(description).trim();
   /* A ticked "Need it sooner?" goes first, so a rush is the first thing read. */
   const rush = QPICKS.rushLine(QPICKS.parseRush(req.body));
-  const fullDescription = [rush, QPICKS.picksLine(picks), typed].filter(Boolean).join('\n\n');
+  /* The grad questions (quote-picks.js GRAD_QUESTIONS_ON, off until the owner
+     switches them on): one line after any rush, with a package named from the
+     page data, never from the request. */
+  const grad = QPICKS.gradLine(QPICKS.parseGrad(req.body,
+    { packages: QPICKS.GRAD_QUESTIONS_ON ? GRADPKG.packageNames() : [] }));
+  const fullDescription = [rush, grad, QPICKS.picksLine(picks), typed].filter(Boolean).join('\n\n');
   const s = { name: name.trim(), phone: phone.trim(), email: email.trim().toLowerCase(), description: fullDescription, photo_url,
               first_touch: parseFirstTouch(req.headers.cookie) };
   /* "How did you hear about us?" (optional). Naming a salesperson makes the
@@ -23567,6 +23573,10 @@ const studioFetch = (url, init) => fetch(url, Object.assign({}, init, {
 
 require('./tools/lib/artwork-workspace').registerArtworkWorkspace(app,{requireAdmin,isOwner,actorLevel,adminPage,pageHeader,esc:escEmail,studioFetch,rawBody:express.raw,invalidate:()=>{_shopCache.at=0;}});
 require('./tools/lib/studio-controls').registerStudioControls(app,{requireAdmin,isOwner,adminPage,pageHeader,esc:escEmail,studioFetch,rawBody:express.raw,pool,invalidate:()=>{_catCache.at=0;_shopCache.at=0;}});
+/* Grad packages (owner, 2026-12-07): priced by the quote form's own engine.
+   /admin/grad-packages shows the owner the math now; /api/grad-packages
+   answers only once the graduation page's packages block is switched on. */
+GRADPKG.register(app, { requireAdmin, isOwner, adminPage, pageHeader, getCatalog, priceLine, addonsFor, blankTiers: BLANK_TIERS });
 require('./tools/lib/design-library').registerDesignLibrary(app, {
   requireAdmin, isOwner, adminPage, pageHeader, esc: escEmail, studioFetch, getCatalog,
   requireInternalKey, notifyAdd, sendEmail, NOTIFY_EMAIL, pool, rawBody: express.raw,

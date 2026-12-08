@@ -1,0 +1,284 @@
+'use strict';
+
+/* GRAD PACKAGES (owner, 2026-12-07). The old grad page's bundles, brought back
+ * for the Grad Era page with more added, and priced from the quote form: "I
+ * would like to use our prices we currently have in the quote form to
+ * determine prices." Nothing is switched on yet ("dont activate anything right
+ * now we still have to configure some things and add the products and make
+ * sure they have a place in the designer").
+ *
+ * The packages themselves are page data: the `packages` block of the
+ * graduation page in public/assets/data/occasion-pages.json. Each item in a
+ * package names a key in ITEMS below, which says how the quote form prices it.
+ *
+ * WHAT A PACKAGE COSTS
+ *   The sum of what the quote form charges for each item in it, worked out by
+ *   the quote form's own engine on the live catalogue:
+ *     - a catalogue item (stole, shirt, big head, button, standee, tumbler) by
+ *       priceLine(), the one engine every quote line goes through, with the
+ *       add-ons its decoration attaches by itself (Signs365 delivery, once an
+ *       order, claimed by the first item that needs it, as the quote form does);
+ *     - a sized sign (yard sign, banner, floor graphic) by quote-signs.js
+ *       priceSign(), the save path's own call, with Signs365 delivery on the
+ *       first sign only.
+ *   No discount is taken: a package costs what the same items cost on a
+ *   quote. An item the quote form cannot price (not in the catalogue yet,
+ *   switched off, or under its minimum) leaves the package with NO price, and
+ *   the owner's page names the item and the reason. A missing price never
+ *   reads as $0.
+ *
+ * WHERE THE PRICES SHOW
+ *   /admin/grad-packages (owner only): every package, line by line, with the
+ *   math, so the owner sees it before any price goes live.
+ *   /api/grad-packages: the complete packages' totals, for the graduation
+ *   page's package cards. It answers only once the page's packages block is
+ *   switched on ("live": true); until then it is a 404.
+ */
+
+const fs = require('node:fs');
+const path = require('node:path');
+const QSIGNS = require('./quote-signs');
+const { escHtml: esc } = require('./html-escape');
+
+const DATA = path.join(__dirname, '..', '..', 'public', 'assets', 'data', 'occasion-pages.json');
+const PAGE = 'occasions/graduation-prom-chicago.html';
+
+/* How the quote form prices each item a package can hold.
+ *   product: the catalogue product, by id where the site already links it
+ *            (page-blocks.json p12, p21, p188, p539), else by exact name;
+ *   method:  the decoration it is quoted with, by exact title. Left out for
+ *            an item whose only decoration carries the whole price (the
+ *            stole, the shop's tumbler);
+ *   sign/spec: a sized sign, priced from its size by quote-signs.js.
+ * An item with none of these is not on the quote form yet: the owner adds it
+ * to the designer first (owner, 2026-12-07), then names it here. */
+const ITEMS = {
+  stole:       { one: 'graduation stole', many: 'graduation stoles', product: { id: 539 } },
+  tee:         { one: 'custom tee', many: 'custom tees', product: { id: 12 }, method: 'DTF Printing' },
+  hoodie:      { one: 'custom hoodie', many: 'custom hoodies', product: { id: 21 }, method: 'DTF Printing' },
+  buttons:     { one: 'photo button, 3 in', many: 'photo buttons, 3 in', product: { name: '3in Buttons' },
+                 method: '3in Button — Personalised (every button different)' },
+  tumbler:     { one: 'photo tumbler', many: 'photo tumblers',
+                 product: { name: 'White Skinny Sublimation Tumbler with Straw — 18.5 oz' } },
+  big_head:    { one: 'big head cutout, 18 in', many: 'big head cutouts, 18 in', product: { id: 188 },
+                 method: 'Big Head Cutout — 18in, singles' },
+  standee:     { one: 'life-size standee', many: 'life-size standees', product: { name: 'Full Body Cutouts' },
+                 method: 'Full Body Cutout — single-sided' },
+  yard_sign:   { one: 'yard sign, 18 x 12 in', many: 'yard signs, 18 x 12 in', sign: 'yard_sign', spec: { size: '18x12', mat: '4s' } },
+  yard_sign_24: { one: 'yard sign, 24 x 18 in', many: 'yard signs, 24 x 18 in', sign: 'yard_sign', spec: { size: '24x18', mat: '4s' } },
+  banner_4x2:  { one: 'banner, 4 x 2 ft', many: 'banners, 4 x 2 ft', sign: 'banner', spec: { w: 4, h: 2, mat: '13', hang: 'grommets' } },
+  banner_6x3:  { one: 'banner, 6 x 3 ft', many: 'banners, 6 x 3 ft', sign: 'banner', spec: { w: 6, h: 3, mat: '13', hang: 'grommets' } },
+  floor_decal: { one: 'floor decal, 3 x 3 ft', many: 'floor decals, 3 x 3 ft', sign: 'wall_floor', spec: { w: 36, h: 36, mat: 'footprints' } },
+  /* Not on the quote form yet. */
+  sticker_sheet: { one: 'photo sticker sheet', many: 'photo sticker sheets' },
+  photo_magnets: { one: 'photo magnet', many: 'photo magnets' },
+  arch:        { one: 'grad arch backdrop, 6 ft', many: 'grad arch backdrops, 6 ft' },
+  chip_bags:   { one: 'custom chip bag', many: 'custom chip bags' },
+  gable_boxes: { one: 'custom gable box', many: 'custom gable boxes' },
+  paddle_fans: { one: 'photo paddle fan', many: 'photo paddle fans' },
+  koozies:     { one: 'can koozie', many: 'can koozies' },
+  bottle_wraps: { one: 'water bottle label', many: 'water bottle labels' },
+};
+
+const MAX_PACKAGES = 24;
+const MAX_ITEMS = 12;
+const MAX_QTY = 500;
+const ID_RE = /^[a-z0-9][a-z0-9-]{1,39}$/;
+
+const round2 = (n) => Math.round(n * 100) / 100;
+const money = (n) => '$' + n.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+/** "4 custom tees" / "1 graduation stole". */
+function itemText(key, qty) {
+  const it = ITEMS[key];
+  return `${qty} ${qty === 1 ? it.one : it.many}`;
+}
+
+/** Every problem with a packages block, as readable lines ([] when sound).
+ *  Checked by the page builder on every run, switched on or not, so a typo is
+ *  caught the day it is typed rather than the day the block goes live. */
+function validate(block, where = PAGE) {
+  const bad = [];
+  if (!block || typeof block !== 'object' || Array.isArray(block)) return [`${where}: "packages" must be an object`];
+  if (typeof block.live !== 'boolean') bad.push(`${where}: packages.live must be true or false`);
+  for (const k of ['h2', 'intro']) if (typeof block[k] !== 'string' || !block[k].trim() || block[k].length > 300) bad.push(`${where}: packages.${k} must be 1-300 characters`);
+  if (!Array.isArray(block.list) || !block.list.length || block.list.length > MAX_PACKAGES) {
+    bad.push(`${where}: packages.list must hold 1-${MAX_PACKAGES} packages`);
+    return bad;
+  }
+  const ids = new Set();
+  for (const [i, p] of block.list.entries()) {
+    const at = `${where}: package ${i + 1}`;
+    if (!p || typeof p !== 'object') { bad.push(`${at} is not an object`); continue; }
+    if (!ID_RE.test(String(p.id))) bad.push(`${at}: id ${JSON.stringify(p.id)} must be lower-case letters, digits and dashes`);
+    else if (ids.has(p.id)) bad.push(`${at}: id "${p.id}" is used twice`);
+    else ids.add(p.id);
+    for (const [k, max] of [['name', 60], ['group', 30], ['blurb', 160]]) {
+      if (typeof p[k] !== 'string' || !p[k].trim() || p[k].length > max) bad.push(`${at}: ${k} must be 1-${max} characters`);
+    }
+    if (!Array.isArray(p.items) || !p.items.length || p.items.length > MAX_ITEMS) { bad.push(`${at}: items must hold 1-${MAX_ITEMS} items`); continue; }
+    for (const it of p.items) {
+      const [key, qty] = Array.isArray(it) ? it : [];
+      if (!(typeof key === 'string' && has(ITEMS, key))) bad.push(`${at}: unknown item ${JSON.stringify(key)} (tools/lib/grad-packages.js ITEMS)`);
+      if (!(Number.isInteger(qty) && qty >= 1 && qty <= MAX_QTY)) bad.push(`${at}: quantity ${JSON.stringify(qty)} must be a whole number from 1 to ${MAX_QTY}`);
+    }
+  }
+  return bad;
+}
+
+/** The graduation page's packages block, read fresh from the page data. */
+function block(file = DATA) {
+  const page = JSON.parse(fs.readFileSync(file, 'utf8')).pages.find((p) => p.path === PAGE);
+  return page && page.packages ? page.packages : null;
+}
+
+/** [{ id, name }] of every package, for the quote form's grad questions;
+ *  [] if the page data cannot be read (the enquiry still goes through). */
+function packageNames(file = DATA) {
+  try {
+    const blk = block(file);
+    return blk && Array.isArray(blk.list) ? blk.list.map((p) => ({ id: String(p.id), name: String(p.name) })) : [];
+  } catch (err) {
+    console.error('grad packages: page data unreadable:', err.message);
+    return [];
+  }
+}
+
+/* One item, priced the way the quote form prices it. `state` carries what is
+   charged once an order across the package: Signs365 delivery on the first
+   sign, and each once-an-order add-on on the first line that attaches it. */
+function priceItem(key, qty, env, state) {
+  const it = ITEMS[key];
+  const base = { key, qty, text: itemText(key, qty) };
+  const miss = (why) => ({ ...base, ok: false, why });
+  if (it.sign) {
+    const r = env.priceSign(it.sign, it.spec, qty, !state.signFreight);
+    if (!r || !r.ok) return miss((r && r.error) || 'The quote form cannot price this sign.');
+    if (r.freight && !r.oversized) state.signFreight = true;
+    return { ...base, ok: true, each: r.each, total: round2(r.each * qty), how: r.text,
+      note: r.freight ? `includes ${money(r.freight)} supplier delivery, once an order` : '' };
+  }
+  if (!it.product) return miss('Not on the quote form yet. Add it to the designer, then name it in tools/lib/grad-packages.js.');
+  const cat = env.catalog || {};
+  const products = Array.isArray(cat.products) ? cat.products : [];
+  const methods = Array.isArray(cat.methods) ? cat.methods : [];
+  const prod = it.product.id != null
+    ? products.find((p) => String(p.id) === String(it.product.id))
+    : products.find((p) => p.name === it.product.name);
+  if (!prod) return miss(`Not in the quote form's catalogue (${it.product.id != null ? '#' + it.product.id : it.product.name}).`);
+  let method = null;
+  if (it.method) method = methods.find((m) => m.title === it.method) || null;
+  else if (Array.isArray(prod.printing_ids) && prod.printing_ids.length === 1) {
+    method = methods.find((m) => String(m.id) === String(prod.printing_ids[0])) || null;
+  }
+  if (!method) return miss(it.method ? `The quote form has no "${it.method}" decoration.` : `${prod.name} has no single decoration to price it with.`);
+  if (method.active === false || method.active === 0 || method.use_for_quoting === false || method.use_for_quoting === 0) {
+    return miss(`The "${method.title}" decoration is switched off for quotes.`);
+  }
+  /* A decoration's minimum order (min_order_qty) is the engine's to apply,
+     as it charges it on a quote, so it is not checked again here. */
+  /* The add-ons the decoration attaches by itself (auto: 'method'), once an
+     order where the quote form charges them once. Screens are screen printing
+     only and are not switched on (server.js SCREEN_FEES_LIVE). */
+  const addons = [];
+  for (const a of env.addonsFor(method.title)) {
+    if (a.auto !== 'method' || a.code === 'screens') continue;
+    if (a.orderShared) { if (state.shared.has(a.code)) continue; state.shared.add(a.code); }
+    addons.push({ code: a.code, label: a.label, kind: a.kind, rate: a.rate });
+  }
+  const r = env.priceLine({ product: prod, method, qty, addons, blankTiers: env.blankTiers,
+    prints: [{ loc: 'front', method, colours: '' }] });
+  const total = r ? Number(r.lineTotal) : NaN;
+  if (!(total > 0)) return miss(`The quote form gives ${prod.name} no price at ${qty}.`);
+  const once = addons.filter((a) => a.kind === 'once');
+  return { ...base, ok: true, each: round2(total / qty), total: round2(total), how: `${prod.name} · ${method.title}`,
+    note: once.length ? `includes ${once.map((a) => `${a.label} ${money(Number(a.rate || 0))}`).join(', ')}, once an order` : '' };
+}
+
+/** Every package priced: [{ id, name, group, blurb, lines, total, complete }].
+ *  env: { catalog, priceLine, addonsFor, blankTiers, priceSign? }. */
+function priceAll(list, env) {
+  const e = { priceSign: QSIGNS.priceSign, ...env };
+  return list.map((p) => {
+    const state = { signFreight: false, shared: new Set() };
+    const lines = p.items.map(([key, qty]) => priceItem(key, qty, e, state));
+    const complete = lines.every((l) => l.ok);
+    return { id: p.id, name: p.name, group: p.group, blurb: p.blurb, lines, complete,
+      total: complete ? round2(lines.reduce((s, l) => s + l.total, 0)) : null };
+  });
+}
+
+/** What the graduation page may show: complete packages only, price as money
+ *  text. Nothing at all while the block is switched off. */
+function publicPayload(blk, priced) {
+  if (!blk || blk.live !== true) return null;
+  return { packages: priced.filter((p) => p.complete && p.total > 0).map((p) => ({ id: p.id, price: p.total.toFixed(2) })) };
+}
+
+/* The owner's page: every package, line by line. */
+function sheetHtml(blk, priced, catalogFailed) {
+  const state = blk.live ? '<b style="color:#047857">ON</b>: the graduation page shows these packages and prices.'
+    : '<b>OFF</b>: nothing here shows on the website yet.';
+  const intro = `<p>${state} Each price is what the quote form charges for the same items today, worked out by the quote form's own engine. No discount is taken. A package with an item the quote form cannot price has no price until that item is added.</p>
+    <p>To change a package, edit the <code>packages</code> block of the graduation page in <code>public/assets/data/occasion-pages.json</code>. To change how an item is priced, edit <code>ITEMS</code> in <code>tools/lib/grad-packages.js</code>.</p>`;
+  const warn = catalogFailed ? '<p style="color:#B91C1C"><b>The quote form\'s catalogue could not be loaded just now,</b> so catalogue items show as missing. Reload in a minute.</p>' : '';
+  const cards = priced.map((p) => `<div class="card" style="margin:0 0 16px;padding:14px 16px">
+      <h3 style="margin:0 0 2px">${esc(p.name)} <span style="font-weight:400;color:#6B7280">· ${esc(p.group)}</span></h3>
+      <p style="margin:0 0 8px;color:#4B5563">${esc(p.blurb)}</p>
+      <table style="width:100%;border-collapse:collapse;font-size:14px">
+        <thead><tr><th style="text-align:left">Item</th><th style="text-align:left">How the quote form prices it</th><th style="text-align:right">Each</th><th style="text-align:right">Total</th></tr></thead>
+        <tbody>${p.lines.map((l) => l.ok
+          ? `<tr><td>${esc(l.text)}</td><td>${esc(l.how)}${l.note ? `<br><small>${esc(l.note)}</small>` : ''}</td><td style="text-align:right">${money(l.each)}</td><td style="text-align:right">${money(l.total)}</td></tr>`
+          : `<tr style="background:#FEF2F2"><td>${esc(l.text)}</td><td colspan="3"><b>No price:</b> ${esc(l.why)}</td></tr>`).join('')}</tbody>
+        <tfoot><tr><th colspan="3" style="text-align:right">Package price</th><th style="text-align:right">${p.complete ? money(p.total) : '<span style="color:#B91C1C">not priced yet</span>'}</th></tr></tfoot>
+      </table>
+    </div>`).join('\n');
+  return intro + warn + cards;
+}
+
+/* Routes. deps: { requireAdmin, isOwner, adminPage, pageHeader, getCatalog,
+   priceLine, addonsFor, blankTiers }. */
+function register(app, deps) {
+  const env = async () => {
+    const catalog = await deps.getCatalog();
+    return { catalog, failed: !!(catalog && catalog.failed),
+      env: { catalog, priceLine: deps.priceLine, addonsFor: deps.addonsFor, blankTiers: deps.blankTiers } };
+  };
+
+  app.get('/admin/grad-packages', deps.requireAdmin, async (req, res) => {
+    if (!deps.isOwner()) return res.status(403).send('Only the owner can see package prices.');
+    try {
+      const blk = block();
+      const bad = validate(blk);
+      if (bad.length) throw new Error(bad.join('; '));
+      const { env: e, failed } = await env();
+      const body = deps.pageHeader('Grad packages', 'Priced from the quote form, line by line') + sheetHtml(blk, priceAll(blk.list, e), failed);
+      res.set('Cache-Control', 'no-store').send(deps.adminPage('Grad packages', body));
+    } catch (err) {
+      console.error('grad packages page:', err.message);
+      res.status(500).send('The grad packages could not be priced. The error is in the server log.');
+    }
+  });
+
+  /* The page's cards ask for their prices here. Cached briefly: the
+     catalogue itself is cached for 10 minutes (server.js getCatalog). */
+  let cache = { at: 0, body: null };
+  app.get('/api/grad-packages', async (req, res) => {
+    try {
+      const blk = block();
+      if (!blk || blk.live !== true || validate(blk).length) return res.status(404).json({ error: 'Not found' });
+      if (!cache.body || Date.now() - cache.at > 5 * 60 * 1000) {
+        const { env: e, failed } = await env();
+        if (failed) return res.status(503).json({ error: 'Prices are not available right now.' });
+        cache = { at: Date.now(), body: publicPayload(blk, priceAll(blk.list, e)) };
+      }
+      res.set('Cache-Control', 'public, max-age=300').json(cache.body);
+    } catch (err) {
+      console.error('grad packages api:', err.message);
+      res.status(503).json({ error: 'Prices are not available right now.' });
+    }
+  });
+}
+
+module.exports = { ITEMS, PAGE, MAX_QTY, itemText, validate, block, packageNames, priceItem, priceAll, publicPayload, sheetHtml, register };
