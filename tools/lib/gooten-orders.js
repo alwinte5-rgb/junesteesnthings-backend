@@ -568,10 +568,32 @@ function registerGooten(app, d) {
         if (!opts) return res.status(500).send(adminPage('Gooten', `${head}<p><a href="/admin/gooten">All products</a></p><div class="warn">Gooten answered, but its template for <code>${esc(sku)}</code> could not be read.</div>`, 'gooten'));
         const boxText = (b) => (b ? `${b.x1}, ${b.y1} → ${b.x2}, ${b.y2} (${b.x2 - b.x1} × ${b.y2 - b.y1})` : '—');
         const img = (u, label) => (u ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer"><img src="${esc(u)}" alt="${esc(label)}" loading="lazy" style="max-width:220px;max-height:220px;border:1px solid #ddd;background:#f6f6f6"></a>` : '');
-        const body = opts.length ? opts.map((o) => `<div class="card"><h2 class="card-title">${esc(o.name || 'Template')}${o.isDefault ? ' <span class="muted">(default)</span>' : ''}</h2>
-          ${img(o.preview, 'Preview')}${o.spaces.map((sp) => `<h3>${esc(sp.name || sp.id)}</h3><p class="muted">Final size: ${esc(boxText(sp.final))}</p>
+        /* Gooten's own folder for a picture ("product-accentmugs"). */
+        const folder = (u) => { try { return new URL(u).pathname.split('/')[1] || ''; } catch { return ''; } };
+        const pct = (n, of) => `${Math.round((n / of) * 10000) / 100}%`;
+        /* What the designer shows for one side (gooten-designer.js sidesOf, the
+           same layers the Add flattens): the blank, its colour layers stacked
+           in their boxes, the print area dashed. Gooten's plain blank alone is
+           white for every colour (owner, 2026-12-07: "the mug colors do not match"). */
+        const shown = (side) => `<div style="position:relative;width:100%;max-width:440px;aspect-ratio:${side.W} / ${side.H};background:#fff;border:1px solid #ddd">
+          <img src="${esc(side.bg)}" alt="Blank" loading="lazy" style="position:absolute;inset:0;width:100%;height:100%">${
+          side.overlays.map((ov) => `<img src="${esc(ov.url)}" alt="" loading="lazy" style="position:absolute;left:${pct(ov.box.x1, side.W)};top:${pct(ov.box.y1, side.H)};width:${pct(ov.box.x2 - ov.box.x1, side.W)};height:${pct(ov.box.y2 - ov.box.y1, side.H)}">`).join('')}
+          <div title="Print area" style="position:absolute;left:${pct(side.print.x1, side.W)};top:${pct(side.print.y1, side.H)};width:${pct(side.print.x2 - side.print.x1, side.W)};height:${pct(side.print.y2 - side.print.y1, side.H)};border:2px dashed #2563eb;box-sizing:border-box"></div></div>`;
+        const body = opts.length ? opts.map((o) => {
+          const sideOf = (sp) => GD.sidesOf([{ ...o, isDefault: true, spaces: [sp] }])[0] || null;
+          /* Gooten's sample photo, only when it is of this product: it sends
+             another product's (an accent mug on the acrylic ornaments, a
+             framed canvas on others), which the shop never uses. */
+          const own = o.spaces.map((sp) => sp.layers.find((l) => l.bg)).filter(Boolean).map((l) => folder(l.bg));
+          const photo = !o.preview ? ''
+            : own.length && own.includes(folder(o.preview)) ? `<p class="muted" style="margin:8px 0 4px">Gooten’s sample photo</p>${img(o.preview, 'Gooten’s sample photo')}`
+              : `<p class="muted">Gooten’s sample photo for this template is of another product (${esc(folder(o.preview) || 'unknown')}), so it is not shown. The designer never uses it.</p>`;
+          return `<div class="card"><h2 class="card-title">${esc(o.name || 'Template')}${o.isDefault ? ' <span class="muted">(default)</span>' : ''}</h2>
+          ${photo}${o.spaces.map((sp) => { const side = sideOf(sp); return `<h3>${esc(sp.name || sp.id)}</h3>${side
+            ? `<p class="muted" style="margin:4px 0">What the designer shows: the blank with its color, under the art; the dashed box is where the art prints.</p>${shown(side)}`
+            : '<div class="warn">Gooten gives no blank picture or no print area for this side, so the designer leaves it out.</div>'}<p class="muted">Final size: ${esc(boxText(sp.final))}</p>
           <div style="overflow-x:auto"><table style="width:100%"><thead><tr><th align="left">Layer</th><th align="left">Type</th><th align="left">Box</th><th align="left">In print</th><th align="left">Blank under art</th><th align="left">Over art</th></tr></thead><tbody>${
-            sp.layers.map((l) => `<tr><td style="padding:6px"><code>${esc(l.id)}</code></td><td style="padding:6px">${esc(l.type)}</td><td style="padding:6px">${esc(boxText(l.box))}</td><td style="padding:6px">${l.print ? 'yes' : 'no'}</td><td style="padding:6px">${img(l.bg, 'Blank')}</td><td style="padding:6px">${img(l.overlay, 'Overlay')}</td></tr>`).join('')}</tbody></table></div>`).join('')}</div>`).join('')
+            sp.layers.map((l) => `<tr><td style="padding:6px"><code>${esc(l.id)}</code></td><td style="padding:6px">${esc(l.type)}</td><td style="padding:6px">${esc(boxText(l.box))}</td><td style="padding:6px">${l.print ? 'yes' : 'no'}</td><td style="padding:6px">${img(l.bg, 'Blank')}</td><td style="padding:6px">${img(l.overlay, 'Overlay')}${l.overlay && GD.isMask(l.overlay) ? '<div class="muted" style="font-size:12px">mask: left off</div>' : ''}</td></tr>`).join('')}</tbody></table></div>`; }).join('')}</div>`; }).join('')
           : '<div class="card"><p class="muted">Gooten sent no template for this SKU.</p></div>';
         return res.send(adminPage('Gooten', `${head}<p><a href="/admin/gooten">All products</a></p><h2>Template for <code>${esc(sku)}</code></h2>${body}`, 'gooten'));
       }

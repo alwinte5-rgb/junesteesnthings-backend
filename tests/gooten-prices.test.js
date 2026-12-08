@@ -1478,3 +1478,43 @@ test('a newer press stops a stale run on another product, and the removed-approv
   await moved.settled();
   assert.match(notesOf(moved, 'TEE-M-C'), new RegExp(line.replace(/[.$()]/g, '\\$&')));
 });
+
+test('a template page shows what the designer shows: the blank with its color, never another product’s sample photo', async () => {
+  /* Live answers, 2026-12-07 (trimmed): a red accent mug, and the acrylic heart
+     whose sample photo Gooten gives as a black accent mug (owner: "make sure all
+     the products match. The mug colors do not match either"). */
+  const CDN = 'https://az412349.cdn.gooten.com/';
+  const lay = (id, type, z, x2, y2, more = {}) => ({ Id: id, Type: type, ZIndex: z, X1: 0, Y1: 0, X2: x2, Y2: y2, ...more });
+  const T = {
+    'MUG-RED': { Options: [{ Name: 'Single', IsDefault: true, ImageUrl: CDN + 'product-accentmugs/Preview/Mug_red_PreviewImage.png', Spaces: [{ Id: 'A', Description: 'Default', Layers: [
+      lay('0C6FD', 'Design', 0, 3660, 1200, { BackgroundImageUrl: CDN + 'product-accentmugs/Backgrounds/Accent-Mug_Background.png' }),
+      { Id: '6C9AC', Type: 'Image', ZIndex: 1, IncludeInPrint: true, X1: 548, Y1: 102, X2: 3086, Y2: 1047 },
+      lay('6E61E', 'Design', 2, 3660, 1200, { OverlayImageUrl: CDN + 'product-accentmugs/Masks/Accent_Mugs-Mask.png' }),
+      lay('BB771', 'Design', 3, 3660, 1200, { OverlayImageUrl: CDN + 'product-accentmugs/Overlays/New/Accent-Mugs_Overlay_Red.png' })] }] }] },
+    'HEART-1': { Options: [{ Name: 'Single', IsDefault: true, ImageUrl: CDN + 'product-accentmugs/Preview/Mug_black_PreviewImage.png', Spaces: [{ Id: 'B', Description: 'Default', Layers: [
+      lay('E45CC', 'Design', 0, 975, 975, { BackgroundImageUrl: CDN + 'product-acrylicornaments/Backgrounds/Frosted_Heart_Acrylic_Ornament_Background.png' }),
+      { Id: '2B9D3', Type: 'Image', ZIndex: 1, IncludeInPrint: true, X1: 0, Y1: 0, X2: 975, Y2: 975 },
+      lay('42C5B', 'Design', 2, 975, 975, { OverlayImageUrl: CDN + 'product-acrylicornaments/Masks/Frosted_Heart_Acrylic_Ornament_Mask.png' }),
+      lay('F1535', 'Design', 3, 975, 975, { OverlayImageUrl: CDN + 'product-acrylicornaments/Overlays/Frosted_Heart_Acrylic_Ornament_Overlay.png' })] }] }] },
+    'OVAL-1': { Options: [{ Name: 'Single', IsDefault: true, ImageUrl: CDN + 'product-framedcanvases/FramedCanvasBlack-Square.png', Spaces: [{ Id: 'C', Description: 'Default', Layers: [
+      lay('34E1C', 'Design', 0, 1089, 789), { Id: 'E5284', Type: 'Image', ZIndex: 1, IncludeInPrint: true, X1: 0, Y1: 0, X2: 1089, Y2: 789 }] }] }] },
+  };
+  const fetcher = async (u) => { const sku = new URL(String(u)).searchParams.get('sku'); return answer(T[sku] || {}); };
+  const h = harness({ fetcher });
+  let html = await h.page({ sku: 'MUG-RED' });
+  const designer = html.slice(html.indexOf('What the designer shows'), html.indexOf('Final size'));
+  assert.match(designer, /<img src="https:\/\/az412349\.cdn\.gooten\.com\/product-accentmugs\/Backgrounds\/Accent-Mug_Background\.png"/, 'the blank');
+  assert.match(designer, /Accent-Mugs_Overlay_Red\.png" alt="" loading="lazy" style="position:absolute;left:0%;top:0%;width:100%;height:100%"/, 'its red layer on it, in its box');
+  assert.doesNotMatch(designer, /Mask/, 'never the mask, which would grey the print area');
+  assert.match(designer, /title="Print area" style="position:absolute;left:14\.97%;top:8\.5%;width:69\.34%;height:78\.75%/, 'the print area, where the Add puts it');
+  assert.match(html, /Gooten’s sample photo<\/p><a href="[^"]*Mug_red_PreviewImage\.png"/, 'a sample photo of this product is shown, and named');
+  assert.match(html, /Accent_Mugs-Mask\.png[^<]*<\/a><div class="muted" style="font-size:12px">mask: left off<\/div>/, 'the layer table says the mask is left off');
+  html = await h.page({ sku: 'HEART-1' });
+  assert.doesNotMatch(html, /<img src="[^"]*Mug_black_PreviewImage/, 'never another product’s sample photo');
+  assert.match(html, /sample photo for this template is of another product \(product-accentmugs\), so it is not shown/);
+  assert.match(html.slice(html.indexOf('What the designer shows')), /Frosted_Heart_Acrylic_Ornament_Background\.png[\s\S]*Frosted_Heart_Acrylic_Ornament_Overlay\.png/, 'the heart, as the designer shows it');
+  html = await h.page({ sku: 'OVAL-1' });
+  assert.match(html, /Gooten gives no blank picture or no print area for this side, so the designer leaves it out\./);
+  assert.doesNotMatch(html, /What the designer shows/);
+  assert.doesNotMatch(html, /<img src="[^"]*FramedCanvasBlack/);
+});
