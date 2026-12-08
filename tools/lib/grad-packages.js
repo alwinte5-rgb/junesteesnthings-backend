@@ -64,18 +64,23 @@ const ITEMS = {
                  method: 'Big Head Cutout — 18in, singles' },
   standee:     { one: 'life-size standee', many: 'life-size standees', product: { name: 'Full Body Cutouts' },
                  method: 'Full Body Cutout — single-sided' },
-  yard_sign:   { one: 'yard sign, 18 x 12 in', many: 'yard signs, 18 x 12 in', sign: 'yard_sign', spec: { size: '18x12', mat: '4s' } },
-  yard_sign_24: { one: 'yard sign, 24 x 18 in', many: 'yard signs, 24 x 18 in', sign: 'yard_sign', spec: { size: '24x18', mat: '4s' } },
+  /* A yard sign comes without a stake (owner, 2026-12-07: "they do not come
+     with stakes we have to add them seperately"), so a package's sign has one. */
+  yard_sign:   { one: 'yard sign with stake, 18 x 12 in', many: 'yard signs with stakes, 18 x 12 in', sign: 'yard_sign', spec: { size: '18x12', mat: '4s', up: ['stake'] } },
+  yard_sign_24: { one: 'yard sign with stake, 24 x 18 in', many: 'yard signs with stakes, 24 x 18 in', sign: 'yard_sign', spec: { size: '24x18', mat: '4s', up: ['stake'] } },
   banner_4x2:  { one: 'banner, 4 x 2 ft', many: 'banners, 4 x 2 ft', sign: 'banner', spec: { w: 4, h: 2, mat: '13', hang: 'grommets' } },
   banner_6x3:  { one: 'banner, 6 x 3 ft', many: 'banners, 6 x 3 ft', sign: 'banner', spec: { w: 6, h: 3, mat: '13', hang: 'grommets' } },
   floor_decal: { one: 'floor decal, 3 x 3 ft', many: 'floor decals, 3 x 3 ft', sign: 'wall_floor', spec: { w: 36, h: 36, mat: 'footprints' } },
+  /* A photo paddle fan is the 12in big head, a face on a stick (owner,
+     2026-12-07: "Paddle fans option a"). */
+  paddle_fans: { one: 'photo paddle fan (12 in big head)', many: 'photo paddle fans (12 in big heads)', product: { id: 188 },
+                 method: 'Big Head Cutout — 12in, singles' },
   /* Not on the quote form yet. */
   sticker_sheet: { one: 'photo sticker sheet', many: 'photo sticker sheets' },
   photo_magnets: { one: 'photo magnet', many: 'photo magnets' },
   arch:        { one: 'grad arch backdrop, 6 ft', many: 'grad arch backdrops, 6 ft' },
   chip_bags:   { one: 'custom chip bag', many: 'custom chip bags' },
   gable_boxes: { one: 'custom gable box', many: 'custom gable boxes' },
-  paddle_fans: { one: 'photo paddle fan', many: 'photo paddle fans' },
   koozies:     { one: 'can koozie', many: 'can koozies' },
   bottle_wraps: { one: 'water bottle label', many: 'water bottle labels' },
 };
