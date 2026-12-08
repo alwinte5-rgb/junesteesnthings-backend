@@ -244,6 +244,81 @@
     '.jtrush b{color:#B80D64}' +
     '.jtrush-d{margin-top:.6rem}.jtrush-d label{display:block;font-size:.78rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#4B5563;margin-bottom:.3rem}' +
     '.jtrush-d input{width:100%;max-width:14rem;box-sizing:border-box;border:1px solid #D1D5DB;border-radius:6px;padding:.45rem .55rem;font:inherit}';
+  /* GRAD QUESTIONS (owner, 2026-12-07), OFF until the owner switches them
+     on. GRAD_ON and GRAD_EVENTS must match GRAD_QUESTIONS_ON and GRAD_EVENTS
+     in tools/lib/quote-picks.js — tests/grad-questions.test.js checks it.
+     Asked only on a quote request that came from the graduation page
+     (?for=graduation); /submit reads grad_event, grad_name, grad_school,
+     grad_colors, grad_date, grad_by and grad_package (a package id, named by
+     the server from its own list) and writes them as one line at the top of
+     the enquiry. */
+  var GRAD_ON = false;
+  var GRAD_EVENTS = [
+    ['graduation', 'Graduation'],
+    ['prom', 'Prom'],
+    ['senior_night', 'Senior night']
+  ];
+  var GRAD_STYLE = '' +
+    '.jtgrad{border:0;padding:0;margin:0 0 1rem}' +
+    '.jtgrad legend{display:block;font-size:.78rem;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:#4B5563;margin-bottom:.45rem;padding:0}' +
+    '.jtgrad .g{display:grid;grid-template-columns:1fr 1fr;gap:.5rem .8rem}' +
+    '.jtgrad label{display:block;font-size:.78rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#4B5563;margin:0 0 .3rem}' +
+    '.jtgrad input,.jtgrad select{width:100%;box-sizing:border-box;border:1px solid #D1D5DB;border-radius:6px;padding:.45rem .55rem;font:inherit}' +
+    '@media(max-width:560px){.jtgrad .g{grid-template-columns:1fr}}';
+  function gradBox(form, anchor, id) {
+    if (!GRAD_ON) return null;
+    var q;
+    try { q = new URLSearchParams(location.search); } catch (e) { return null; }
+    if (q.get('for') !== 'graduation') return null;
+    if (!document.getElementById('jtgrad-style')) {
+      var st = document.createElement('style');
+      st.id = 'jtgrad-style';
+      st.textContent = GRAD_STYLE;
+      document.head.appendChild(st);
+    }
+    var box = document.createElement('fieldset');
+    box.className = 'jtgrad';
+    var field = function (key, label, extra) {
+      return '<div><label for="' + id + key + '">' + label + '</label><input id="' + id + key + '" name="' + key + '" ' + extra + '></div>';
+    };
+    /* Static markup only: the labels and events are the constants above. */
+    box.innerHTML = '<legend>About the grad <span style="font-weight:400;text-transform:none;letter-spacing:0">(helps us quote it right)</span></legend>' +
+      '<div class="g">' +
+      '<div><label for="' + id + 'grad_event">What is it for?</label><select id="' + id + 'grad_event" name="grad_event">' +
+      '<option value="">Pick one</option>' + GRAD_EVENTS.map(function (e) { return '<option value="' + e[0] + '">' + e[1] + '</option>'; }).join('') +
+      '</select></div>' +
+      field('grad_name', 'Grad\'s name', 'type="text" maxlength="80" autocomplete="off"') +
+      field('grad_school', 'School', 'type="text" maxlength="100"') +
+      field('grad_colors', 'School colors', 'type="text" maxlength="80" placeholder="e.g. navy and gold"') +
+      field('grad_date', 'Event date', 'type="date"') +
+      field('grad_by', 'Need it by', 'type="date"') +
+      '</div>';
+    var today = new Date(); today.setMinutes(today.getMinutes() - today.getTimezoneOffset());
+    var min = today.toISOString().slice(0, 10);
+    var pkg = q.get('package') || '';
+    if (/^[a-z0-9][a-z0-9-]{1,39}$/.test(pkg)) {
+      var hidden = document.createElement('input');
+      hidden.type = 'hidden';
+      hidden.name = 'grad_package';
+      hidden.setAttribute('value', pkg);
+      box.appendChild(hidden);
+    }
+    anchor.parentNode.insertBefore(box, anchor);
+    var when = form.elements.grad_date, by = form.elements.grad_by;
+    when.min = min; by.min = min;
+    /* The retired grad form's rule: needed two days before the event, unless
+       they say otherwise. */
+    when.addEventListener('change', function () {
+      if (!when.value || by.value) return;
+      var d = new Date(when.value + 'T12:00:00Z');
+      if (isNaN(d.getTime())) return;
+      d.setUTCDate(d.getUTCDate() - 2);
+      var s = d.toISOString().slice(0, 10);
+      if (s >= min) by.value = s;
+    });
+    return { el: box, chosen: function () { return !!form.elements.grad_event.value; } };
+  }
+
   /* Which item this page is about, ticked for them: a data-jt-pick on the
      form or anything around it, or ?pick=<key> in the address. */
   function pagePick(form) {
@@ -272,6 +347,9 @@
           '<span>' + p[1].replace(/&/g, '&amp;') + '</span></label>' +
           '<input type="number" name="pick_' + p[0] + '_qty" min="1" max="100000" step="1" inputmode="numeric" placeholder="Qty" aria-label="How many: ' + p[1].replace(/&/g, '&amp;') + '" hidden></div>';
       }).join('') + '</div>';
+    /* The grad questions first, when they are on and asked for. */
+    var grad = null;
+    try { grad = gradBox(form, anchor, id); } catch (e) { grad = null; }
     anchor.parentNode.insertBefore(box, anchor);
     /* "Need it sooner?" (owner, 2026-10-28): /submit reads rush_needed and
        rush_by (tools/lib/quote-picks.js parseRush) and leads the enquiry with
@@ -300,9 +378,11 @@
       /* The browser's own required check would stop a picks-only enquiry
          before the submit handler runs, so the box is required only while
          nothing is ticked. */
-      if (desc) desc.required = !PICKS.some(function (p) { var cb = form.elements['pick_' + p[0]]; return cb && cb.checked; });
+      if (desc) desc.required = !(PICKS.some(function (p) { var cb = form.elements['pick_' + p[0]]; return cb && cb.checked; }) ||
+        (grad && grad.chosen()));
     };
     box.addEventListener('change', sync);
+    if (grad) grad.el.addEventListener('change', sync);
     var want = pagePick(form);
     if (want && form.elements['pick_' + want]) form.elements['pick_' + want].checked = true;
     sync();

@@ -1207,6 +1207,346 @@
    "hero": "graduation-stacked-word-tee",
    "design": "https://design.jtees.net/collection.php?c=graduation",
    "text": "GRAD",
+   "packages": {
+    "live": false,
+    "h2": "Grad packages",
+    "intro": "Pick a package and we design it for you, with the grad's photo, name, school and colors, and you approve the proof before anything prints. Each package costs what the same items cost on a quote.",
+    "list": [
+     {
+      "id": "thats-my-grad",
+      "name": "That's My GRAD!!",
+      "group": "Family",
+      "blurb": "Everything to celebrate your grad: stole, shirt, yard sign and buttons.",
+      "items": [
+       [
+        "stole",
+        1
+       ],
+       [
+        "tee",
+        1
+       ],
+       [
+        "yard_sign",
+        1
+       ],
+       [
+        "buttons",
+        4
+       ]
+      ]
+     },
+     {
+      "id": "where-my-grad-at",
+      "name": "Where My GRAD At?",
+      "group": "Family",
+      "blurb": "The grad plus four of the family, all matching.",
+      "items": [
+       [
+        "stole",
+        1
+       ],
+       [
+        "hoodie",
+        1
+       ],
+       [
+        "tee",
+        4
+       ],
+       [
+        "yard_sign",
+        1
+       ],
+       [
+        "buttons",
+        6
+       ]
+      ]
+     },
+     {
+      "id": "grads-proudest-family",
+      "name": "GRAD's Proudest Family",
+      "group": "Family",
+      "blurb": "Go all out: the whole family set, with a banner and a photo tumbler.",
+      "items": [
+       [
+        "stole",
+        1
+       ],
+       [
+        "hoodie",
+        1
+       ],
+       [
+        "tee",
+        6
+       ],
+       [
+        "banner_4x2",
+        1
+       ],
+       [
+        "tumbler",
+        1
+       ],
+       [
+        "buttons",
+        10
+       ]
+      ]
+     },
+     {
+      "id": "show-out",
+      "name": "Show OUT!!",
+      "group": "Party",
+      "blurb": "Make a statement at the gate.",
+      "items": [
+       [
+        "big_head",
+        1
+       ],
+       [
+        "yard_sign_24",
+        1
+       ],
+       [
+        "sticker_sheet",
+        1
+       ],
+       [
+        "photo_magnets",
+        6
+       ]
+      ]
+     },
+     {
+      "id": "we-outside",
+      "name": "We OUTSIDE!!",
+      "group": "Party",
+      "blurb": "The full party spread.",
+      "items": [
+       [
+        "standee",
+        1
+       ],
+       [
+        "big_head",
+        5
+       ],
+       [
+        "banner_6x3",
+        1
+       ]
+      ]
+     },
+     {
+      "id": "whole-city-knows",
+      "name": "Whole City KNOWS!!",
+      "group": "Party",
+      "blurb": "Go all out: the full event takeover.",
+      "items": [
+       [
+        "standee",
+        1
+       ],
+       [
+        "big_head",
+        4
+       ],
+       [
+        "banner_6x3",
+        1
+       ],
+       [
+        "arch",
+        1
+       ]
+      ]
+     },
+     {
+      "id": "party-table",
+      "name": "Party Table Ready",
+      "group": "Party",
+      "blurb": "Favors with the grad's photo for every guest at the snack table.",
+      "items": [
+       [
+        "chip_bags",
+        12
+       ],
+       [
+        "gable_boxes",
+        6
+       ],
+       [
+        "bottle_wraps",
+        24
+       ],
+       [
+        "paddle_fans",
+        10
+       ],
+       [
+        "koozies",
+        6
+       ]
+      ]
+     },
+     {
+      "id": "prom-send-off",
+      "name": "Prom Send-Off",
+      "group": "Prom and senior night",
+      "blurb": "Matching shirts for the crew, big heads of the couple, a send-off banner and a floor decal.",
+      "items": [
+       [
+        "tee",
+        6
+       ],
+       [
+        "big_head",
+        2
+       ],
+       [
+        "banner_6x3",
+        1
+       ],
+       [
+        "floor_decal",
+        1
+       ]
+      ]
+     },
+     {
+      "id": "senior-night",
+      "name": "Senior Night",
+      "group": "Prom and senior night",
+      "blurb": "A fence banner, big heads and buttons for one senior's big night.",
+      "items": [
+       [
+        "banner_6x3",
+        1
+       ],
+       [
+        "big_head",
+        2
+       ],
+       [
+        "buttons",
+        6
+       ]
+      ]
+     }
+    ]
+   },
+   "more_products": {
+    "live": false,
+    "h2": "More for the party",
+    "intro": "Everything around the celebration, printed with the grad's photo, name and school colors.",
+    "list": [
+     {
+      "name": "Life-size standees",
+      "text": "A full-body cutout of the grad on rigid board, built onto a backing so it stands on its own."
+     },
+     {
+      "name": "Photo buttons",
+      "text": "3 inch buttons with the grad's photo, one for every guest."
+     },
+     {
+      "name": "Photo tumblers",
+      "text": "Skinny tumblers with a straw, printed with the grad's photo and name."
+     },
+     {
+      "name": "Photo backdrops",
+      "text": "A vinyl backdrop with the grad's name and school for the party's photo spot."
+     },
+     {
+      "name": "Floor decals",
+      "text": "A floor graphic for the entrance or the dance floor."
+     },
+     {
+      "name": "X-frame banner stands",
+      "text": "A standing banner for the party entrance or the ceremony.",
+      "link": "/print/x-frame-banners.html"
+     },
+     {
+      "name": "Senior night fence banners",
+      "text": "A vinyl banner for each senior, with grommets to hang on the stadium fence."
+     },
+     {
+      "name": "All-over print shirts",
+      "text": "Shirts printed edge to edge with the grad's photos and school colors."
+     },
+     {
+      "name": "Custom chip bags",
+      "text": "Chip bags with the grad's photo and class year for the snack table."
+     },
+     {
+      "name": "Gable boxes",
+      "text": "Small gift boxes for favors and treats, printed to match."
+     },
+     {
+      "name": "Photo paddle fans",
+      "text": "Hand fans with the grad's face, for the stands and the party."
+     },
+     {
+      "name": "Koozies",
+      "text": "Can koozies with the grad's name and class year."
+     },
+     {
+      "name": "Water bottle labels",
+      "text": "Labels for the drinks table, with the grad's photo and name."
+     },
+     {
+      "name": "Sticker sheets",
+      "text": "Photo stickers for favors, cards and gift bags."
+     },
+     {
+      "name": "Grad arches",
+      "text": "A standing arch backdrop with the grad's name and class year."
+     }
+    ]
+   },
+   "photo_guide": {
+    "live": false,
+    "h2": "Photo guide: send photos that print sharp",
+    "intro": "Big heads, standees, stoles and photo shirts are only as sharp as the photo you send. The original photo from your phone or camera works best.",
+    "groups": [
+     {
+      "h3": "For big head cutouts",
+      "tips": [
+       "Face the camera, with good light on the face.",
+       "Get the whole head and hair in the shot, with nothing covering the face.",
+       "Send the biggest photo you have."
+      ]
+     },
+     {
+      "h3": "For life-size standees",
+      "tips": [
+       "A full-body photo from head to toe, not cut off at the knees or feet.",
+       "A plain, uncluttered background.",
+       "Good light, with no harsh shadows on the face.",
+       "Cap and gown, a jersey or a uniform all look great."
+      ]
+     },
+     {
+      "h3": "For stoles, shirts, banners and signs",
+      "tips": [
+       "School or team logos as a vector file (SVG, AI, EPS or PDF) or a large PNG with a clear background.",
+       "School colors as hex codes or Pantone numbers, if you know them.",
+       "Headshots and group photos: the original photo, not a copy."
+      ]
+     },
+     {
+      "h3": "What does not print well",
+      "tips": [
+       "Screenshots.",
+       "Photos saved from Instagram, Facebook or a group chat: they are shrunk when they are posted.",
+       "Cropped, filtered or edited copies."
+      ]
+     }
+    ],
+    "send": "Upload your photos with your quote request. If a photo is too small to print sharp, we ask for a bigger one before we design anything."
+   },
    "work": [
     "grad-denim-top-class-of-skirt",
     "prom-squad-prom-mom-shirts",

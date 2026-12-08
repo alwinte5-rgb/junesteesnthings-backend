@@ -45,7 +45,9 @@ test('/submit puts the picks first in the description, inside the length the for
   const at = SRC.indexOf("app.post('/submit',");
   const route = SRC.slice(at, at + 4000);
   assert.match(route, /const picks = QPICKS\.parsePicks\(req\.body\);/);
-  assert.match(route, /const fullDescription = \[rush, QPICKS\.picksLine\(picks\), typed\]\.filter\(Boolean\)\.join\('\\n\\n'\);/);
+  /* The grad questions' line (tests/grad-questions.test.js) sits between the
+     rush and the picks; it is empty while they are switched off. */
+  assert.match(route, /const fullDescription = \[rush, grad, QPICKS\.picksLine\(picks\), typed\]\.filter\(Boolean\)\.join\('\\n\\n'\);/);
   assert.match(route, /description: fullDescription/);
   /* The typed text is still capped at 2,000 before the picks are added; the
      picks line is at most the eleven labels and quantities. */
@@ -55,7 +57,8 @@ test('/submit puts the picks first in the description, inside the length the for
 
 test('the form draws the boxes before the description, and ticking one makes the words optional', () => {
   assert.match(JS, /anchor\.parentNode\.insertBefore\(box, anchor\)/);
-  assert.match(JS, /if \(desc\) desc\.required = !PICKS\.some/);
+  /* A grad answer picked (tests/grad-questions.test.js) counts as a pick. */
+  assert.match(JS, /if \(desc\) desc\.required = !\(PICKS\.some/);
   assert.match(JS, /descField\.required && !descField\.value\.trim\(\) && !\(picks && picks\.any\(\)\)/);
   assert.match(JS, /closest\('\[data-jt-pick\]'\)/, 'a product page can tick its own item');
   assert.match(JS, /get\('pick'\)/, 'and so can ?pick=');
@@ -87,7 +90,7 @@ test('a ticked rush box leads the enquiry with a RUSH line, with the date when i
 
 test('/submit puts the rush line before the picks and the typed message', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
-  assert.match(src, /const rush = QPICKS\.rushLine\(QPICKS\.parseRush\(req\.body\)\);\s*const fullDescription = \[rush, QPICKS\.picksLine\(picks\), typed\]/);
+  assert.match(src, /const rush = QPICKS\.rushLine\(QPICKS\.parseRush\(req\.body\)\);[\s\S]{0,600}?const fullDescription = \[rush, grad, QPICKS\.picksLine\(picks\), typed\]/);
   const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'assets', 'js', 'quote-form.js'), 'utf8');
   assert.match(js, /name="rush_needed" value="1"/);
   assert.match(js, /type="date" id="' \+ id \+ 'rushby" name="rush_by"/);

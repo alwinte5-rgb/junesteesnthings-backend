@@ -17,6 +17,8 @@
  *
  *   node tools/occasion-pages.js --write   write every page
  *   node tools/occasion-pages.js --check   list pages that have drifted (exit 1)
+ *   node tools/occasion-pages.js --preview <path> > page.html
+ *                                           one page with every switched-off block on
  */
 
 const fs = require('node:fs');
@@ -273,10 +275,167 @@ function textButton(page, from) {
   return `<a href="sms:+17739004592?&amp;body=${page.text}" class="btn btn-outline-white" data-from="${from}">💬 Text ${page.text} to (773) 900-4592</a>`;
 }
 
-function render(page, style, business, now) {
+/* GRAD ERA EXTRAS (owner, 2026-12-07: "Lets do 1-4 dont activate anything
+   right now"): packages, more products and a photo guide, brought over from
+   the retired 2026 grad pages. Each block in the page data has its own
+   switch, "live", and renders nothing while it is false. They are checked on
+   every run anyway, so a typo fails the build the day it is typed, not the
+   day the block goes live. `--preview <path>` renders a page with every block
+   on, to look at before switching any of them on. */
+const GP = require('./lib/grad-packages');
+const QPICKS = require('./lib/quote-picks');
+const EXTRAS = ['packages', 'more_products', 'photo_guide'];
+const SITE_LINK = /^\/[a-z0-9][a-z0-9/-]*\.html$/;
+const isText = (v, max) => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
+/* Both copies of the grad questions switch: the server's and the browser's. */
+const gradQuestionsOn = () => QPICKS.GRAD_QUESTIONS_ON === true &&
+  /\n  var GRAD_ON = true;\n/.test(fs.readFileSync(path.join(PUBLIC, 'assets', 'js', 'quote-form.js'), 'utf8'));
+
+function checkExtras(page) {
+  const bad = [];
+  if (page.kind === 'print' && EXTRAS.some((k) => page[k] !== undefined)) bad.push(`${page.path}: packages, more products and the photo guide are for event pages`);
+  if (page.packages !== undefined) {
+    /* The server prices, and the quote form names, the graduation page's
+       packages only (tools/lib/grad-packages.js PAGE). */
+    if (page.path !== GP.PAGE) bad.push(`${page.path}: packages belong on ${GP.PAGE} only`);
+    bad.push(...GP.validate(page.packages, page.path));
+    /* "Get this package" sends the package id through the grad questions;
+       with them off the shop would never learn which package was picked. */
+    if (page.packages && page.packages.live === true && !gradQuestionsOn()) {
+      bad.push(`${page.path}: switch on the grad questions before the packages (GRAD_QUESTIONS_ON in tools/lib/quote-picks.js and GRAD_ON in public/assets/js/quote-form.js)`);
+    }
+  }
+  const mp = page.more_products;
+  if (mp !== undefined) {
+    if (!mp || typeof mp.live !== 'boolean' || !isText(mp.h2, 120) || !isText(mp.intro, 300) || !Array.isArray(mp.list) || !mp.list.length || mp.list.length > 40) {
+      bad.push(`${page.path}: more_products needs live (true/false), h2, intro and a list of 1-40 products`);
+    } else {
+      for (const p of mp.list) {
+        if (!p || !isText(p.name, 60) || !isText(p.text, 200)) bad.push(`${page.path}: each more_products item needs a name (up to 60) and text (up to 200)`);
+        else if (p.link !== undefined && !SITE_LINK.test(String(p.link)) && !DESIGNER.test(String(p.link))) bad.push(`${page.path}: "${p.name}" link must be a jtees.net page or a design.jtees.net page`);
+      }
+    }
+  }
+  const pg = page.photo_guide;
+  if (pg !== undefined) {
+    if (!pg || typeof pg.live !== 'boolean' || !isText(pg.h2, 120) || !isText(pg.intro, 300) || !isText(pg.send, 300) ||
+        !Array.isArray(pg.groups) || !pg.groups.length || pg.groups.length > 8 ||
+        pg.groups.some((g) => !g || !isText(g.h3, 80) || !Array.isArray(g.tips) || !g.tips.length || g.tips.length > 8 || g.tips.some((t) => !isText(t, 200)))) {
+      bad.push(`${page.path}: photo_guide needs live (true/false), h2, intro, send and 1-8 groups of 1-8 tips`);
+    }
+  }
+  if (bad.length) throw new Error(bad.join('\n'));
+}
+
+const shown = (blk, opts) => !!blk && (blk.live === true || !!opts.preview);
+
+/* Where this page's quote buttons go. With the grad questions switched on
+   (tools/lib/quote-picks.js GRAD_QUESTIONS_ON), the graduation page's quote
+   requests say so, and the form asks the grad questions. */
+const quoteHref = (page) => (QPICKS.GRAD_QUESTIONS_ON && page.calendar === 'graduation' ? '/contact?for=graduation' : '/contact');
+
+function packagesSection(page, opts) {
+  const blk = page.packages;
+  if (!shown(blk, opts)) return '';
+  const groups = [];
+  for (const p of blk.list) {
+    let g = groups.find((x) => x.name === p.group);
+    if (!g) groups.push(g = { name: p.group, list: [] });
+    g.list.push(p);
+  }
+  return `<section id="packages">
+  <div class="container">
+    <div class="section-tag">Packages</div>
+    <h2>${esc(blk.h2)}</h2>
+    <p class="lead">${esc(blk.intro)}</p>
+    ${groups.map((g) => `<h3 class="gx-group">${esc(g.name)}</h3>
+    <div class="gx-grid">${g.list.map((p) => `
+      <div class="gx-card">
+        <h4>${esc(p.name)}</h4>
+        <p class="gx-blurb">${esc(p.blurb)}</p>
+        <ul>${p.items.map(([k, q]) => `<li>${esc(GP.itemText(k, q))}</li>`).join('')}</ul>
+        <p class="gx-price" data-gp="${esc(p.id)}">Price on your quote</p>
+        <a href="/contact?for=graduation&amp;package=${esc(p.id)}" class="btn btn-gold" data-from="package_${esc(p.id)}">Get this package</a>
+      </div>`).join('')}
+    </div>`).join('\n    ')}
+  </div>
+</section>
+<script>
+(function () {
+  var els = document.querySelectorAll('[data-gp]');
+  if (!els.length || !window.fetch) return;
+  fetch('/api/grad-packages').then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+    if (!d || !Array.isArray(d.packages)) return;
+    var by = new Map();
+    d.packages.forEach(function (p) { if (p && typeof p.id === 'string') by.set(p.id, p.price); });
+    els.forEach(function (el) {
+      var v = by.get(el.getAttribute('data-gp'));
+      if (typeof v === 'string' && /^\\d{1,6}\\.\\d{2}$/.test(v)) el.textContent = '$' + v;
+    });
+  }).catch(function () {});
+})();
+</script>
+`;
+}
+
+function moreProductsSection(page, opts) {
+  const blk = page.more_products;
+  if (!shown(blk, opts)) return '';
+  return `<section class="alt" id="more-products">
+  <div class="container">
+    <div class="section-tag">More ideas</div>
+    <h2>${esc(blk.h2)}</h2>
+    <p class="lead">${esc(blk.intro)}</p>
+    <div class="gx-grid">${blk.list.map((p) => `
+      <div class="gx-card">
+        <h4>${esc(p.name)}</h4>
+        <p class="gx-blurb">${esc(p.text)}</p>
+        <a href="${esc(p.link || quoteHref(page))}" class="gx-link">${p.link ? 'See it' : 'Ask for a quote'} &rarr;</a>
+      </div>`).join('')}
+    </div>
+  </div>
+</section>
+`;
+}
+
+function photoGuideSection(page, opts) {
+  const blk = page.photo_guide;
+  if (!shown(blk, opts)) return '';
+  return `<section id="photo-guide">
+  <div class="container">
+    <div class="section-tag">Photo guide</div>
+    <h2>${esc(blk.h2)}</h2>
+    <p class="lead">${esc(blk.intro)}</p>
+    <div class="gx-grid">${blk.groups.map((g) => `
+      <div class="gx-card">
+        <h4>${esc(g.h3)}</h4>
+        <ul>${g.tips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>
+      </div>`).join('')}
+    </div>
+    <p class="lead">${esc(blk.send)}</p>
+  </div>
+</section>
+`;
+}
+
+const EXTRAS_STYLE = `<style>
+    .gx-group{font-size:.95rem;font-weight:800;color:var(--navy);text-transform:uppercase;letter-spacing:.05em;margin:1.75rem 0 .5rem;}
+    .gx-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin:1rem 0 1.5rem;}
+    .gx-card{background:#fff;border:1px solid var(--border);border-radius:var(--radius);padding:1.1rem 1.2rem;display:flex;flex-direction:column;}
+    .gx-card h4{margin:0 0 .3rem;font-size:1.1rem;font-weight:800;color:var(--navy);}
+    .gx-blurb{font-size:.9rem;color:var(--muted);margin:0 0 .6rem;}
+    .gx-card ul{margin:0 0 .8rem 1.1rem;padding:0;font-size:.92rem;}
+    .gx-price{font-weight:800;font-size:1.1rem;color:var(--navy);margin:auto 0 .7rem;}
+    .gx-link{margin-top:auto;font-weight:700;color:#0E78B8;}
+  </style>`;
+
+function render(page, style, business, now, opts = {}) {
   const url = `${SITE}/${page.path}`;
   const print = page.kind === 'print';
   if (print && (page.design !== undefined || page.text !== undefined)) throw new Error(`${page.path}: "design" and "text" are for event pages; a print page has no Design Your Own or Text button`);
+  checkExtras(page);
+  const extrasTop = print ? '' : packagesSection(page, opts) + moreProductsSection(page, opts);
+  const extrasGuide = print ? '' : photoGuideSection(page, opts);
   const fams = print ? printFamilies(page) : null;
   const sum = print ? printSummary(fams) : null;
   const ogImage = page.hero ? `${SITE}/assets/images/work/${esc(page.hero)}.jpg` : esc((print && photoUrl(page)) || `${SITE}/assets/images/social-share.jpg`);
@@ -324,7 +483,7 @@ function render(page, style, business, now) {
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet" />
-  ${style}${print ? '\n  ' + PRINT_STYLE : ''}
+  ${style}${print ? '\n  ' + PRINT_STYLE : ''}${extrasTop || extrasGuide ? '\n  ' + EXTRAS_STYLE : ''}
   ${business}
   <script type="application/ld+json">${json(crumbs)}</script>
   <script type="application/ld+json">${json(service)}</script>
@@ -339,12 +498,12 @@ ${page.banner ? bannerHtml(page.banner, require('./page-blocks').fromTag(page.pa
     <p>${esc(page.pitch)}</p>
     <div class="hero-btns">${print
       ? `<a href="#get-quote" class="btn btn-gold">Get a Free Quote &rarr;</a><a href="#prices" class="btn btn-outline-white">See Prices</a>`
-      : `<a href="${esc(designHref(page))}" class="btn btn-gold">🎨 Design Your Own &rarr;</a>${textButton(page, 'hero_text')}<a href="/contact" class="btn btn-outline-white">Request a Quote</a>`}<a href="tel:+17739004592" class="btn btn-outline-white">📞 Call Us</a></div>
+      : `<a href="${esc(designHref(page))}" class="btn btn-gold">🎨 Design Your Own &rarr;</a>${textButton(page, 'hero_text')}<a href="${quoteHref(page)}" class="btn btn-outline-white">Request a Quote</a>`}<a href="tel:+17739004592" class="btn btn-outline-white">📞 Call Us</a></div>
     <div class="hero-badges">${print ? `<span class="hero-badge">From ${money(sum.low.each)} each at ${lowAt(sum.low)}${sum.low.estimate ? ' (estimate)' : ''}</span>` : ''}${page.badges.map((b) => `<span class="hero-badge">${b}</span>`).join('')}</div>
   ${/* the blank line is where page-blocks.js puts the main photo; it keeps the same shape on every run */ ''}
 </div>
 </section>
-${print ? pricesSection(page, fams, sum) + '\n' : ''}${sections}
+${print ? pricesSection(page, fams, sum) + '\n' : ''}${extrasTop}${sections}${extrasGuide ? '\n' + extrasGuide.trimEnd() : ''}
 <section class="alt">
   <div class="container">
     <div class="section-tag">Common questions</div>
@@ -359,7 +518,7 @@ ${print ? pricesSection(page, fams, sum) + '\n' : ''}${sections}
     <div class="section-tag">Ready to order?</div>
     <h2>${esc(page.cta.h2)}</h2>
     <p>${esc(page.cta.p)} We reply within one business day.</p>
-    <div class="hero-btns" style="justify-content:center"><a href="${print ? '#get-quote' : '/contact'}" class="btn btn-gold">Get a Quote</a>${print ? '' : textButton(page, 'cta_text')}<a href="tel:+17739004592" class="btn btn-outline-white">📞 Call Now</a></div>
+    <div class="hero-btns" style="justify-content:center"><a href="${print ? '#get-quote' : quoteHref(page)}" class="btn btn-gold">Get a Quote</a>${print ? '' : textButton(page, 'cta_text')}<a href="tel:+17739004592" class="btn btn-outline-white">📞 Call Now</a></div>
   </div>
 </section>
 <section style="background:#fff;padding:3rem 0;border-top:1px solid #E5E7EB;">
@@ -404,10 +563,10 @@ function context() {
 }
 
 /* The finished page: this file's markup, then the shared blocks, menu and footer. */
-function build(page, now, ctx = context()) {
+function build(page, now, ctx = context(), opts = {}) {
   const PB = require('./page-blocks');
   const NAV = require('./site-nav');
-  let html = render(page, ctx.style, ctx.business, now);
+  let html = render(page, ctx.style, ctx.business, now, opts);
   html = PB.apply(html, page.path, ctx.data, ctx.reviews);
   html = NAV.finish(html, page.path);
   return html;
@@ -428,9 +587,19 @@ function run(mode, now = new Date()) {
   return drifted;
 }
 
-module.exports = { load, render, build, run, printFamilies, printSummary };
+module.exports = { load, render, build, run, preview, printFamilies, printSummary };
 
-if (require.main === module) {
+/** A page with every extra block on, to look at before switching any on.
+ *  Written to stdout, never into public/. */
+function preview(rel, now = new Date()) {
+  const page = load().pages.find((p) => p.path === rel);
+  if (!page) throw new Error(`no occasion page ${JSON.stringify(rel)}`);
+  return build(page, now, context(), { preview: true });
+}
+
+if (require.main === module && process.argv.includes('--preview')) {
+  process.stdout.write(preview(process.argv[process.argv.indexOf('--preview') + 1]));
+} else if (require.main === module) {
   const mode = process.argv.includes('--write') ? 'write' : 'check';
   const changed = run(mode);
   if (mode === 'write') console.log(`occasion pages written: ${changed.length}`);
