@@ -73,6 +73,15 @@ test('yard signs sell one at a time at the owner\'s prices, stakes extra, never 
   assert.strictEqual(six.hint.qty, 10);
   assert.match(six.hint.text, /6 yard signs cost \$129\.96, and 10 cost \$130\.00/);
   assert.strictEqual(QS.priceSign('yard_sign', { size: '18x12', mat: '4s' }, 5, false).hint, undefined, 'no hint while singles are cheaper');
+  /* Never more than 9 cents between ten and the singles they replace. */
+  for (const [size, tenTotal] of [['18x12', 130], ['24x18', 200]]) {
+    for (let q = 2; q <= 9; q++) {
+      const r = QS.priceSign('yard_sign', { size, mat: '4s' }, q, false);
+      if (r.hint) assert.ok(tenTotal - r.each * q < 0.1, `${size} x${q}: ten within cents`);
+    }
+  }
+  /* Only the sizes that sell singly: a 48x36 (sold in pairs) gets no singles hint. */
+  assert.strictEqual(QS.priceSign('yard_sign', { size: '48x36', mat: '4s' }, 8, false).hint, undefined);
   /* With stakes, ten cost more (a stake each), so no hint. */
   assert.strictEqual(QS.priceSign('yard_sign', { size: '18x12', mat: '4s', up: ['stake'] }, 6, false).hint, undefined);
 });

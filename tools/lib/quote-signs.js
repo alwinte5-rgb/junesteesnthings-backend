@@ -170,7 +170,8 @@ function priceSign(kind, spec, qty, takeFreight, opts = {}) {
        2026-10-15: "if it'll jump that much just recommend the 2500 not
        3000"). */
     const hint = fam.supplier === 'sinalite' && !fam.any_qty ? runHint(offered, q, upEach)
-      : kind === 'yard_sign' ? singlesHint(ladder, q, upEach) : null;
+      : famDef && famDef.singles && !combo && mat.key === famDef.singles.mat && famDef.singles.prices[size.key]
+        ? singlesHint(ladder, q, upEach) : null;
     return { ok: true, piece, freight, oversized: oversized != null, each: ceil2(piece + freight / q), text, spec: outSpec, ...(hint ? { hint } : {}) };
   }
 
@@ -194,6 +195,10 @@ const money2 = (n) => '$' + Number(n).toLocaleString('en-US', { minimumFractionD
  *  ten (sign-families.js withSingles), so from the point where ten cost the
  *  same, say so: the customer can have ten for the money. Only below the
  *  sheet minimum; { qty, options: [{ qty, each, total }], text } or null. */
+/* The shared-out singles bands are rounded DOWN to the cent
+   (sign-families.js withSingles), so ten can cost up to 9 cents more than
+   the singles they replace; within this, it is "the same money". */
+const SINGLES_ROUNDING = 0.1;
 function singlesHint(ladder, q, upEach = 0) {
   if (!Array.isArray(ladder) || q >= SG.YARD_SIGN_MIN_QTY) return null;
   const sheet = ladder.find(([rq]) => rq === SG.YARD_SIGN_MIN_QTY);
@@ -201,8 +206,7 @@ function singlesHint(ladder, q, upEach = 0) {
   if (!sheet || !(here > 0)) return null;
   const thisTotal = round2((here + upEach) * q);
   const ten = { qty: sheet[0], each: round2(sheet[1] + upEach), total: round2((sheet[1] + upEach) * sheet[0]) };
-  /* Within 10 cents: the shared-out bands are rounded down to the cent. */
-  if (ten.total > thisTotal + 0.1) return null;
+  if (ten.total > thisTotal + SINGLES_ROUNDING) return null;
   return { qty: ten.qty, options: [ten],
     text: `${q} yard signs cost ${money2(thisTotal)}, and ${ten.qty} cost ${money2(ten.total)} (${money2(ten.each)} each): offer ${ten.qty} for the same money.` };
 }
