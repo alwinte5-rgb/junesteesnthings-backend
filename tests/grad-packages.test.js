@@ -95,6 +95,14 @@ test('a typo fails the build while the blocks are still off', () => {
   const page2 = JSON.parse(JSON.stringify(grad));
   page2.more_products.list[0].link = 'https://evil.example/x.html';
   assert.throws(() => O.render(page2, '', '', new Date()), /link must be/);
+  /* Code review, 2026-12-07: "Get this package" carries the package through
+     the grad questions, so the packages cannot go on while those are off;
+     and the server prices the graduation page's packages only. */
+  const page3 = JSON.parse(JSON.stringify(grad));
+  page3.packages.live = true;
+  assert.throws(() => O.render(page3, '', '', new Date()), /switch on the grad questions before the packages/);
+  const page4 = { ...JSON.parse(JSON.stringify(grad)), path: 'occasions/halloween-shirts-chicago.html' };
+  assert.throws(() => O.render(page4, '', '', new Date()), /packages belong on occasions\/graduation-prom-chicago\.html only/);
 });
 
 test('the preview shows all three blocks, escaped, with nothing written into public/', () => {
@@ -190,12 +198,56 @@ test('the owner page is owner-only and the price feed is a 404 while the package
   assert.match(r.body, /That&#39;s My GRAD!!|That&#x27;s My GRAD!!/);
   assert.match(r.body, /minimum of 10/, 'the one-yard-sign problem is on the owner page');
   assert.strictEqual(r.headers['Cache-Control'], 'no-store');
-  r = res(); await routes['/api/grad-packages'][0]({}, r);
+  r = res(); await routes['/api/grad-packages'][1]({}, r);
   assert.strictEqual(r.code, 404);
 });
 
+/* Code review, 2026-12-07: the feed is public, so it has its own per-IP
+   budget, reads the page data only when the file changes, and prices the
+   packages once for requests that arrive together. */
+test('the price feed, once on: rate limited, priced once for requests that arrive together, re-read when the data changes', async () => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'gp-'));
+  const file = path.join(dir, 'occasion-pages.json');
+  const write = (live, items) => fs.writeFileSync(file, JSON.stringify({ pages: [{ path: GP.PAGE,
+    packages: { live, h2: 'Grad packages', intro: 'Test.', list: [pkg(items)] } }] }));
+  try {
+    write(true, [['stole', 1]]);
+    const routes = {};
+    const app = { get: (p, ...h) => { routes[p] = h; } };
+    const limit = (req, res, next) => next();
+    let calls = 0;
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    GP.register(app, { requireAdmin: (q, s, n) => n(), isOwner: () => true, adminPage: (t, b) => b, pageHeader: (t) => t,
+      getCatalog: async () => { calls += 1; await gate; return CATALOG; }, priceLine: W.priceLine, addonsFor, blankTiers: [],
+      rateLimit: limit, dataFile: file });
+    assert.strictEqual(routes['/api/grad-packages'][0], limit, 'its own per-IP budget runs first');
+    const api = routes['/api/grad-packages'][1];
+    const res = () => { const r = { code: 200, body: null, headers: {} };
+      r.status = (c) => { r.code = c; return r; }; r.json = (b) => { r.body = b; return r; };
+      r.set = (k, v) => { r.headers[k] = v; return r; }; return r; };
+    const rs = [res(), res(), res()];
+    const waiting = rs.map((r) => api({}, r));
+    release();
+    await Promise.all(waiting);
+    assert.strictEqual(calls, 1, 'one pricing for three requests');
+    for (const r of rs) assert.deepStrictEqual(r.body, { packages: [{ id: 'test', price: '45.00' }] });
+    assert.strictEqual(rs[0].headers['Cache-Control'], 'public, max-age=300');
+    /* Switched off again: the next request is a 404 straight away, the
+       cached prices are not served. */
+    write(false, [['stole', 1], ['tee', 1]]);
+    const t = new Date(Date.now() + 5000);
+    fs.utimesSync(file, t, t);
+    const r = res(); await api({}, r);
+    assert.strictEqual(r.code, 404);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('server.js registers the routes with the quote form engine, and the add-on this mirrors is unchanged', () => {
-  assert.match(SERVER, /GRADPKG\.register\(app, \{ requireAdmin, isOwner, adminPage, pageHeader, getCatalog, priceLine, addonsFor, blankTiers: BLANK_TIERS \}\)/);
+  assert.match(SERVER, /GRADPKG\.register\(app, \{ requireAdmin, isOwner, adminPage, pageHeader, getCatalog, priceLine, addonsFor, blankTiers: BLANK_TIERS, rateLimit: gradPriceRateLimit \}\)/);
+  assert.match(SERVER, /const gradPriceRateLimit = makeRateLimit\(120, 60 \* 60 \* 1000\);/);
   assert.match(SERVER, /\{ code: 'cutout_ship', label: 'Supplier delivery to our shop', appliesTo: SIGNS365_FREIGHT_RE,\s*kind: 'once', rate: 10, orderShared: true, inItemPrice: true, auto: 'method',/);
   assert.match(SERVER, /const SIGNS365_FREIGHT_RE = \/\^\(big head cutout\|/);
 });

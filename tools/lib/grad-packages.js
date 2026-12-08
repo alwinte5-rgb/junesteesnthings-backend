@@ -127,10 +127,19 @@ function validate(block, where = PAGE) {
   return bad;
 }
 
-/** The graduation page's packages block, read fresh from the page data. */
+/** The graduation page's packages block. The page data is parsed once and
+ *  kept until the file changes (its time and size), so the public price feed
+ *  and every quote form send cost a stat, not a read and parse of the whole
+ *  file. Callers must not change what it returns. */
+const parsed = new Map();
 function block(file = DATA) {
+  const st = fs.statSync(file);
+  const hit = parsed.get(file);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.blk;
   const page = JSON.parse(fs.readFileSync(file, 'utf8')).pages.find((p) => p.path === PAGE);
-  return page && page.packages ? page.packages : null;
+  const blk = page && page.packages ? page.packages : null;
+  parsed.set(file, { mtimeMs: st.mtimeMs, size: st.size, blk });
+  return blk;
 }
 
 /** [{ id, name }] of every package, for the quote form's grad questions;
@@ -238,8 +247,11 @@ function sheetHtml(blk, priced, catalogFailed) {
 }
 
 /* Routes. deps: { requireAdmin, isOwner, adminPage, pageHeader, getCatalog,
-   priceLine, addonsFor, blankTiers }. */
+   priceLine, addonsFor, blankTiers, rateLimit, dataFile }. rateLimit is the
+   price feed's own per-IP budget; when it is spent the cards keep "Price on
+   your quote". dataFile is for tests; the server reads the page data. */
 function register(app, deps) {
+  const file = deps.dataFile || DATA;
   const env = async () => {
     const catalog = await deps.getCatalog();
     return { catalog, failed: !!(catalog && catalog.failed),
@@ -249,7 +261,7 @@ function register(app, deps) {
   app.get('/admin/grad-packages', deps.requireAdmin, async (req, res) => {
     if (!deps.isOwner()) return res.status(403).send('Only the owner can see package prices.');
     try {
-      const blk = block();
+      const blk = block(file);
       const bad = validate(blk);
       if (bad.length) throw new Error(bad.join('; '));
       const { env: e, failed } = await env();
@@ -262,18 +274,31 @@ function register(app, deps) {
   });
 
   /* The page's cards ask for their prices here. Cached briefly: the
-     catalogue itself is cached for 10 minutes (server.js getCatalog). */
+     catalogue itself is cached for 10 minutes (server.js getCatalog). When
+     the cache runs out, the first request prices the packages and any that
+     arrive meanwhile wait for that one result. */
   let cache = { at: 0, body: null };
-  app.get('/api/grad-packages', async (req, res) => {
+  let pricing = null;
+  const reprice = (blk) => {
+    if (!pricing) {
+      pricing = env().then(({ env: e, failed }) => {
+        if (failed) return null;
+        const body = publicPayload(blk, priceAll(blk.list, e));
+        cache = { at: Date.now(), body };
+        return body;
+      }).finally(() => { pricing = null; });
+    }
+    return pricing;
+  };
+  const limit = deps.rateLimit || ((req, res, next) => next());
+  app.get('/api/grad-packages', limit, async (req, res) => {
     try {
-      const blk = block();
+      const blk = block(file);
       if (!blk || blk.live !== true || validate(blk).length) return res.status(404).json({ error: 'Not found' });
-      if (!cache.body || Date.now() - cache.at > 5 * 60 * 1000) {
-        const { env: e, failed } = await env();
-        if (failed) return res.status(503).json({ error: 'Prices are not available right now.' });
-        cache = { at: Date.now(), body: publicPayload(blk, priceAll(blk.list, e)) };
-      }
-      res.set('Cache-Control', 'public, max-age=300').json(cache.body);
+      let body = cache.body;
+      if (!body || Date.now() - cache.at > 5 * 60 * 1000) body = await reprice(blk);
+      if (!body) return res.status(503).json({ error: 'Prices are not available right now.' });
+      res.set('Cache-Control', 'public, max-age=300').json(body);
     } catch (err) {
       console.error('grad packages api:', err.message);
       res.status(503).json({ error: 'Prices are not available right now.' });

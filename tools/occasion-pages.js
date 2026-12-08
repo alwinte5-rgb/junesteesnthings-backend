@@ -287,11 +287,24 @@ const QPICKS = require('./lib/quote-picks');
 const EXTRAS = ['packages', 'more_products', 'photo_guide'];
 const SITE_LINK = /^\/[a-z0-9][a-z0-9/-]*\.html$/;
 const isText = (v, max) => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
+/* Both copies of the grad questions switch: the server's and the browser's. */
+const gradQuestionsOn = () => QPICKS.GRAD_QUESTIONS_ON === true &&
+  /\n  var GRAD_ON = true;\n/.test(fs.readFileSync(path.join(PUBLIC, 'assets', 'js', 'quote-form.js'), 'utf8'));
 
 function checkExtras(page) {
   const bad = [];
   if (page.kind === 'print' && EXTRAS.some((k) => page[k] !== undefined)) bad.push(`${page.path}: packages, more products and the photo guide are for event pages`);
-  if (page.packages !== undefined) bad.push(...GP.validate(page.packages, page.path));
+  if (page.packages !== undefined) {
+    /* The server prices, and the quote form names, the graduation page's
+       packages only (tools/lib/grad-packages.js PAGE). */
+    if (page.path !== GP.PAGE) bad.push(`${page.path}: packages belong on ${GP.PAGE} only`);
+    bad.push(...GP.validate(page.packages, page.path));
+    /* "Get this package" sends the package id through the grad questions;
+       with them off the shop would never learn which package was picked. */
+    if (page.packages && page.packages.live === true && !gradQuestionsOn()) {
+      bad.push(`${page.path}: switch on the grad questions before the packages (GRAD_QUESTIONS_ON in tools/lib/quote-picks.js and GRAD_ON in public/assets/js/quote-form.js)`);
+    }
+  }
   const mp = page.more_products;
   if (mp !== undefined) {
     if (!mp || typeof mp.live !== 'boolean' || !isText(mp.h2, 120) || !isText(mp.intro, 300) || !Array.isArray(mp.list) || !mp.list.length || mp.list.length > 40) {

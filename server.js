@@ -4467,6 +4467,9 @@ const sizeRateLimit      = makeRateLimit(60, 60 * 60 * 1000);
    size link): their own budget, so tidying a size list cannot use up the
    order limit that Accept and Pay share. */
 const quoteToolRateLimit = makeRateLimit(60, 60 * 60 * 1000);
+/* The grad page's package prices: its own budget, so reading the page never
+   uses up the quote form's limits. The answer is cached for 5 minutes. */
+const gradPriceRateLimit = makeRateLimit(120, 60 * 60 * 1000);
 
 /* One day's distinct rows per kind are capped, so a flood of made-up paths
    cannot grow the table without limit; the count on an existing row still
@@ -23576,7 +23579,7 @@ require('./tools/lib/studio-controls').registerStudioControls(app,{requireAdmin,
 /* Grad packages (owner, 2026-12-07): priced by the quote form's own engine.
    /admin/grad-packages shows the owner the math now; /api/grad-packages
    answers only once the graduation page's packages block is switched on. */
-GRADPKG.register(app, { requireAdmin, isOwner, adminPage, pageHeader, getCatalog, priceLine, addonsFor, blankTiers: BLANK_TIERS });
+GRADPKG.register(app, { requireAdmin, isOwner, adminPage, pageHeader, getCatalog, priceLine, addonsFor, blankTiers: BLANK_TIERS, rateLimit: gradPriceRateLimit });
 require('./tools/lib/design-library').registerDesignLibrary(app, {
   requireAdmin, isOwner, adminPage, pageHeader, esc: escEmail, studioFetch, getCatalog,
   requireInternalKey, notifyAdd, sendEmail, NOTIFY_EMAIL, pool, rawBody: express.raw,
