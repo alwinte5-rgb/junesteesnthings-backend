@@ -238,7 +238,7 @@ function estimate(p) {
 }
 
 /** Business days from Gooten's shipping options answer (shipOptions):
- *  { std, fast, make } — the most days a standard or expedited parcel takes
+ *  { std, fast, over, make } — the most days a standard, expedited or overnight parcel takes
  *  on the road, and the most days Gooten takes to make the items — each null
  *  when the answer does not give it. Over several result groups (items made
  *  in different places) the slowest counts: the order arrives when its last
@@ -264,8 +264,8 @@ function shipDays(json) {
     const p = (Array.isArray(g.ProductionTimesOptions) ? g.ProductionTimesOptions : []).filter(isObj);
     return most(p.map((x) => days(x.MaxDays)));
   }));
-  if (!groups.length) return { std: null, fast: null, make: null };
-  return { std: speed(/^\s*standard\s*$/i), fast: speed(/^\s*expedited\s*$/i), make };
+  if (!groups.length) return { std: null, fast: null, over: null, make: null };
+  return { std: speed(/^\s*standard\s*$/i), fast: speed(/^\s*expedited\s*$/i), over: speed(/^\s*overnight\s*$/i), make };
 }
 
 /** What Gooten actually charged, from its billing record, or null. */

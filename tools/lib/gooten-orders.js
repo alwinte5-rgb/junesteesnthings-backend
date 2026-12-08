@@ -668,7 +668,8 @@ function registerGooten(app, d) {
        past PRICE_MAX or after Gooten reorders its list; and a tie, a colour
        with no catalog cost, or a faster answer that was not clear is settled
        against what the size is stored under. */
-    const { rows: had } = await pool.query('SELECT sku, checked_at, ship_fast, fast_adds, fast_checked_at, approved_price, notes, std_days, fast_days, make_days FROM gooten_prices WHERE product_id = $1', [pid]);
+    const { rows: had } = await pool.query(`SELECT sku, checked_at, ship_fast, fast_adds, fast_checked_at, ship_over, over_adds, over_checked_at, approved_price, notes,
+      std_days, fast_days, over_days, make_days FROM gooten_prices WHERE product_id = $1`, [pid]);
     const stored = new Map(had.map((r) => [r.sku, r]));
     const age = (grp) => {
       const t = (grp.costs || []).map((c) => stored.get(c.sku)).filter(Boolean).map((r) => new Date(r.checked_at).getTime()).filter(Number.isFinite);
@@ -802,11 +803,16 @@ function registerGooten(app, d) {
            written, so a higher cost always reaches the row and its approval
            shows as changed, and the stored faster figures stay, flagged. */
         /* The size's own stored faster figures, from whichever of its colours
-           holds them: the size may have just moved to another colour. */
-        const prev = [sku, ...mine].map((s) => stored.get(s)).find((r) => r && r.fast_adds != null) || null;
+           holds them: the size may have just moved to another colour. The
+           same for overnight, on its own. */
+        const prevOf = (col) => [sku, ...mine].map((s) => stored.get(s)).find((r) => r && r[col] != null) || null;
+        const prev = prevOf('fast_adds');
         const keepFast = q.fast == null && q.fastUnsure && !!prev;
         /* When the kept figures were really read, however many checks kept them since. */
         const fastAt = keepFast ? (prev.fast_checked_at || prev.checked_at) : null;
+        const prevOver = prevOf('over_adds');
+        const keepOver = q.over == null && q.overUnsure && !!prevOver;
+        const overAt = keepOver ? (prevOver.over_checked_at || prevOver.checked_at) : null;
         /* What the owner must know before approving, kept on the row. */
         const listedCost = catalogCost(sku);
         /* Colours with no cost that were not asked (past NOCOST_MAX), gave no
@@ -822,9 +828,13 @@ function registerGooten(app, d) {
         /* No days from Gooten this time (shipDaysFor swallows a hiccup): the
            ones this colour last read are kept and said on the row, so one bad
            answer never takes faster shipping or the dates off the designer. */
-        const keptDays = !days && prevOwn && (prevOwn.std_days != null || prevOwn.fast_days != null || prevOwn.make_days != null)
-          ? { std: prevOwn.std_days, fast: prevOwn.fast_days, make: prevOwn.make_days } : null;
+        const keptDays = !days && prevOwn && (prevOwn.std_days != null || prevOwn.fast_days != null || prevOwn.over_days != null || prevOwn.make_days != null)
+          ? { std: prevOwn.std_days, fast: prevOwn.fast_days, over: prevOwn.over_days, make: prevOwn.make_days } : null;
         const useDays = days || keptDays;
+        const fastAdds = keepFast ? prev.fast_adds : f.fastAdds, overAdds = keepOver ? prevOver.over_adds : f.overAdds;
+        /* Overnight is weighed against expedited only where expedited can be offered. */
+        const dayRow = useDays ? { std_days: useDays.std, fast_days: useDays.fast, over_days: useDays.over } : null;
+        const fastShown = !!dayRow && fastAdds != null && P.fasterProven(dayRow);
         const looks = looksOf(grp, sku);
         /* Options other than colour (decoration technique, underbase) that the
            one price also covers: the cheaper ones pay the dearest's price. */
@@ -854,8 +864,15 @@ function registerGooten(app, d) {
           !keepFast && q.fast == null && q.fastUnsure && 'Gooten gave no clear faster answer for some addresses, so none is offered for now.',
           !useDays && 'Check: Gooten gave no delivery days, so the designer offers standard shipping only and shows its own delivery estimate. Press again later.',
           keptDays && 'Check: Gooten gave no delivery days this time, so the ones read before are kept. Press again later.',
-          useDays && (keepFast ? prev.fast_adds : f.fastAdds) != null && !P.fasterProven({ std_days: useDays.std, fast_days: useDays.fast })
+          useDays && fastAdds != null && !P.fasterProven(dayRow)
             && `Gooten does not say its faster shipping arrives sooner (${useDays.fast == null ? 'no expedited days given' : `${useDays.fast} business days, standard ${useDays.std == null ? 'not given' : useDays.std}`}), so the designer offers standard only.`,
+          keepOver && `Check: overnight shipping was not checked again (Gooten gave no clear answer for some addresses), so its figures are from the check on ${when(overAt)}${prevOver.sku !== sku ? ` of ${prevOver.sku}` : ''}. Press again later.`,
+          q.overOff.length && `Overnight shipping is not sold to ${q.overOff.join(', ')}, so a customer there cannot have it.`,
+          !keepOver && q.over == null && q.overFirmNo && q.overMixed && 'Gooten says it does not sell overnight shipping to every address, so none is offered.',
+          !keepOver && q.over == null && q.overUnsure && 'Gooten gave no clear overnight answer for some addresses, so none is offered for now.',
+          useDays && overAdds != null && !P.overProven(dayRow, fastShown)
+            && `Gooten does not say its overnight shipping arrives sooner than ${fastShown ? 'expedited' : 'standard'} (${useDays.over == null ? 'no overnight days given'
+              : `${useDays.over} business days, ${fastShown ? `expedited ${useDays.fast}` : `standard ${useDays.std == null ? 'not given' : useDays.std}`}`}), so the designer does not offer it.`,
           /* An approval a run removed stays said on the size until it is
              approved again, from whichever of its rows holds the line: the size
              may have moved colour again since. */
@@ -868,16 +885,18 @@ function registerGooten(app, d) {
            parameter Postgres must read as two types refuses the whole query. */
         await pool.query(
           `INSERT INTO gooten_prices (product_id, sku, product_name, label, item_cost, ship_std, ship_fast, price, fast_adds, dearest, notes, checked_at,
-             fast_checked_at, size_key, std_days, fast_days, make_days)
+             fast_checked_at, size_key, std_days, fast_days, make_days, ship_over, over_adds, over_checked_at, over_days)
            VALUES ($1, $2, COALESCE($3::text, $12::text), $4, $5, $6, $7, $8, $9, $10, $11, NOW(), COALESCE($13::timestamptz, NOW()), $14::text,
-             $15::int, $16::int, $17::int)
+             $15::int, $16::int, $17::int, $18::numeric, $19::numeric, COALESCE($20::timestamptz, NOW()), $21::int)
            ON CONFLICT (product_id, sku) DO UPDATE SET product_name = COALESCE($3::text, gooten_prices.product_name), label = EXCLUDED.label,
              item_cost = EXCLUDED.item_cost, ship_std = EXCLUDED.ship_std, ship_fast = EXCLUDED.ship_fast, price = EXCLUDED.price,
              fast_adds = EXCLUDED.fast_adds, dearest = EXCLUDED.dearest, notes = EXCLUDED.notes, checked_at = NOW(),
              fast_checked_at = EXCLUDED.fast_checked_at, size_key = EXCLUDED.size_key, missing_since = NULL,
-             std_days = EXCLUDED.std_days, fast_days = EXCLUDED.fast_days, make_days = EXCLUDED.make_days`,
-          [pid, sku, p ? p.name : null, grp.label, q.item, q.std, keepFast ? prev.ship_fast : q.fast, f.price, keepFast ? prev.fast_adds : f.fastAdds,
-            q.dearest, notes, `Gooten product ${pid}`, fastAt, grp.key || '', useDays ? useDays.std : null, useDays ? useDays.fast : null, useDays ? useDays.make : null]);
+             std_days = EXCLUDED.std_days, fast_days = EXCLUDED.fast_days, make_days = EXCLUDED.make_days,
+             ship_over = EXCLUDED.ship_over, over_adds = EXCLUDED.over_adds, over_checked_at = EXCLUDED.over_checked_at, over_days = EXCLUDED.over_days`,
+          [pid, sku, p ? p.name : null, grp.label, q.item, q.std, keepFast ? prev.ship_fast : q.fast, f.price, fastAdds,
+            q.dearest, notes, `Gooten product ${pid}`, fastAt, grp.key || '', useDays ? useDays.std : null, useDays ? useDays.fast : null, useDays ? useDays.make : null,
+            keepOver ? prevOver.ship_over : q.over, overAdds, overAt, useDays && useDays.over != null ? useDays.over : null]);
         wrote = true;
         state.priced++;
         /* The size now has its new price, so a row for another of its
@@ -1001,14 +1020,17 @@ function registerGooten(app, d) {
         onsubmit="this.querySelector('button').disabled=true"><input type="hidden" name="product" value="${pid}">
         <input type="hidden" name="sku" value="${esc(r.sku)}"><input type="hidden" name="price" value="${esc(String(r.price))}">
         <input type="hidden" name="fast" value="${r.fast_adds == null ? '' : esc(String(r.fast_adds))}">
+        <input type="hidden" name="over" value="${r.over_adds == null ? '' : esc(String(r.over_adds))}">
         ${label === 'Withdraw' ? '<input type="hidden" name="withdraw" value="1">' : ''}
         <button type="submit"${label === 'Withdraw' ? ' class="btn-ghost"' : ''}>${label}</button></form>`;
     const m = (v) => money(Number(v));   // NUMERIC columns arrive as text
     const onSale = P.saleSizes(rows.map((r) => ({ ...r, product_id: pid })))[String(pid)] || {};
     /* Faster figures kept from an earlier check (its standard figure has moved
        since) no longer subtract to the upcharge, so they are not shown as if they did. */
-    const fastMath = (r) => (r.ship_fast != null && Math.abs(Number(r.ship_fast) - Number(r.ship_std) - Number(r.fast_adds)) < 0.011
-      ? `${m(r.ship_fast)} − ${m(r.ship_std)}` : 'from an earlier check');
+    const addMath = (ship, adds, r) => (ship != null && Math.abs(Number(ship) - Number(r.ship_std) - Number(adds)) < 0.011
+      ? `${m(ship)} − ${m(r.ship_std)}` : 'from an earlier check');
+    const addCell = (ship, adds, r) => (adds == null ? '<span class="muted">none</span>'
+      : `+${m(adds)}<div class="muted" style="font-size:12px">${addMath(ship, adds, r)}</div>`);
     /* What changed since the approval, in the owner's words (gooten-prices.js changes). */
     const why = (r) => {
       const c = P.changes(r), out = [];
@@ -1016,6 +1038,9 @@ function registerGooten(app, d) {
       if (c.fast === 'risen') out.push(`faster shipping now needs +${m(r.fast_adds)} (approved +${m(r.approved_fast)})`);
       if (c.fast === 'new') out.push(`Gooten now offers faster shipping, +${m(r.fast_adds)}, which was not approved`);
       if (c.fast === 'gone') out.push(`Gooten no longer offers faster shipping to every address (approved +${m(r.approved_fast)})`);
+      if (c.over === 'risen') out.push(`overnight shipping now needs +${m(r.over_adds)} (approved +${m(r.approved_over)})`);
+      if (c.over === 'new') out.push(`Gooten now offers overnight shipping, +${m(r.over_adds)}, which was not approved`);
+      if (c.over === 'gone') out.push(`Gooten no longer offers overnight shipping to every address (approved +${m(r.approved_over)})`);
       /* Approving takes the price shown, so a lower one is said out loud. */
       if (!c.price && Number(r.price) < Number(r.approved_price)) out.push(`approving also lowers the price to ${m(r.price)} (approved ${m(r.approved_price)})`);
       return out.join('; ');
@@ -1023,7 +1048,8 @@ function registerGooten(app, d) {
     const line = (r) => {
       const s = P.standing(r);
       const status = s === 'ok'
-        ? `<b>Approved ${m(r.approved_price)}</b>${r.approved_fast != null ? ` <span class="muted">(faster +${m(r.approved_fast)})</span>` : ''} ${approve(r, 'Withdraw')}`
+        ? `<b>Approved ${m(r.approved_price)}</b>${r.approved_fast != null || r.approved_over != null ? ` <span class="muted">(${[
+          r.approved_fast != null && `faster +${m(r.approved_fast)}`, r.approved_over != null && `overnight +${m(r.approved_over)}`].filter(Boolean).join(', ')})</span>` : ''} ${approve(r, 'Withdraw')}`
         : s === 'changed'
           ? `<div class="warn">Changed since you approved it: ${why(r)}.</div>${approve(r, 'Approve the new price')} ${approve(r, 'Withdraw')}`
           : `<span class="muted">Not approved</span> ${approve(r, 'Approve')}`;
@@ -1033,9 +1059,9 @@ function registerGooten(app, d) {
       const missing = r.missing_since ? `<div class="warn" style="font-size:12px;margin-top:4px">Gooten’s list left this SKU out on ${esc(when(r.missing_since))}. It is removed if a check an hour or more after that still leaves it out.</div>` : '';
       /* Gooten's delivery days, and what the designer sells right now (P.forSale). */
       const d = (v) => (v == null ? 'not given' : `up to ${Number(v)} business day${Number(v) === 1 ? '' : 's'}`);
-      const days = r.std_days == null && r.fast_days == null && r.make_days == null
+      const days = r.std_days == null && r.fast_days == null && r.over_days == null && r.make_days == null
         ? '<div class="muted" style="font-size:12px">Delivery days: Gooten gave none.</div>'
-        : `<div class="muted" style="font-size:12px">Made in ${d(r.make_days)}; standard shipping ${d(r.std_days)}; faster ${d(r.fast_days)}.</div>`;
+        : `<div class="muted" style="font-size:12px">Made in ${d(r.make_days)}; standard shipping ${d(r.std_days)}; faster ${d(r.fast_days)}; overnight ${d(r.over_days)}.</div>`;
       /* By size, as /api/pricing-rules publishes it (P.saleSizes): one color
          that may not sell stops its whole size. */
       const sale = r.size_key ? onSale[r.size_key] : null;
@@ -1045,23 +1071,26 @@ function registerGooten(app, d) {
       const selling = r.approved_price == null ? ''
         : !sale ? `<div class="warn" style="font-size:12px;margin-top:4px">Not on sale in the designer${stop}.</div>`
         : `<div class="muted" style="font-size:12px">On sale in the designer at ${m(sale.price)}${sale.fast != null ? `, faster +${m(sale.fast)}`
-          : r.approved_fast != null ? '; faster shipping not offered (Gooten’s days do not show it arrives sooner, or its cost rose)' : ''}.</div>`;
+          : r.approved_fast != null ? '; faster shipping not offered (Gooten’s days do not show it arrives sooner, or its cost rose)' : ''}${
+          sale.over != null ? `, overnight +${m(sale.over)}`
+          : r.approved_over != null ? '; overnight not offered (Gooten’s days do not show it arrives sooner than the speed below it, or its cost rose)' : ''}.</div>`;
       return `<tr><td style="padding:6px">${esc(r.label)}<div class="muted" style="font-size:12px"><code>${esc(r.sku)}</code> · checked ${esc(when(r.checked_at))}</div>${days}${missing}${notes}${selling}</td>
         <td style="padding:6px;white-space:nowrap">2 × ${m(r.item_cost)} + ${m(r.ship_std)} = <b>${m(r.price)}</b>
           <div class="muted" style="font-size:12px">shipping to ${esc(r.dearest || 'the dearest address')}</div></td>
-        <td style="padding:6px;white-space:nowrap">${r.fast_adds == null ? '<span class="muted">none</span>' : `+${m(r.fast_adds)}<div class="muted" style="font-size:12px">${fastMath(r)}</div>`}</td>
+        <td style="padding:6px;white-space:nowrap">${addCell(r.ship_fast, r.fast_adds, r)}</td>
+        <td style="padding:6px;white-space:nowrap">${addCell(r.ship_over, r.over_adds, r)}</td>
         <td style="padding:6px">${status}</td></tr>`;
     };
     return `<div class="card" id="prices"><h2 class="card-title">Firm prices for customers</h2>${said}
       <p class="muted">Price = 2 × Gooten’s item cost + Gooten’s standard shipping at cost, to the dearest of ${P.PROBES.length} addresses across the lower 48.
-        Faster shipping adds Gooten’s difference, at cost, and shows only when Gooten charges more for it; customers are offered it only where Gooten’s delivery days show it arrives sooner. The prices cover the lower 48 only (Alaska, Hawaii and Puerto Rico customers contact the shop).
+        Faster (Gooten’s expedited) and overnight shipping each add Gooten’s difference, at cost, and show only when Gooten charges more for them; customers are offered each only where Gooten’s delivery days show it arrives sooner than the speed below it. The prices cover the lower 48 only (Alaska, Hawaii and Puerto Rico customers contact the shop).
         An approved size goes on sale in the designer within about 10 minutes, in every color, once the product has been added there with its colors (the “Add blank to the designer” button; press it again for a product added before colors could be picked).</p>
       ${hung}${busy ? `<div class="muted">Working out the sizes${st.total ? `: ${st.tried} of ${st.total} done` : ''}… reload in a minute.</div>`
         : !canRun ? '<p class="muted">Gooten is not set up on the server, so prices cannot be checked now. Approving and withdrawing still work.</p>'
         : `<form method="post" action="/admin/gooten/prices" style="margin:8px 0" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Starting…'">
             <input type="hidden" name="product" value="${pid}"><button type="submit">${rows.length ? 'Check the prices again' : 'Work out firm prices'}</button></form>`}
       ${run}${lagging}
-      ${rows.length ? `<div style="overflow-x:auto"><table style="width:100%"><thead><tr><th align="left">Size</th><th align="left">Price (all in)</th><th align="left">Faster shipping</th><th align="left">Approval</th></tr></thead>
+      ${rows.length ? `<div style="overflow-x:auto"><table style="width:100%"><thead><tr><th align="left">Size</th><th align="left">Price (all in)</th><th align="left">Faster shipping</th><th align="left">Overnight</th><th align="left">Approval</th></tr></thead>
         <tbody>${rows.map(line).join('')}</tbody></table></div>` : (busy ? '' : '<p class="muted">No prices worked out yet.</p>')}</div>`;
   }
 
@@ -1090,12 +1119,12 @@ function registerGooten(app, d) {
   });
 
   /** Why an approve or withdraw changed no row, from the row itself: never
-   *  the likeliest reason guessed. `posted` is { price, fast } for an approve. */
+   *  the likeliest reason guessed. `posted` is { price, fast, over } for an approve. */
   async function notDone(pid, sku, posted) {
-    const { rows: [r] } = await pool.query('SELECT price, fast_adds, approved_price FROM gooten_prices WHERE product_id = $1 AND sku = $2', [pid, sku]);
+    const { rows: [r] } = await pool.query('SELECT price, fast_adds, over_adds, approved_price FROM gooten_prices WHERE product_id = $1 AND sku = $2', [pid, sku]);
     if (!r) return 'That size is no longer on the list: a newer check replaced or removed it. Reload the page.';
     const n = (v) => (v == null ? null : Number(v));
-    if (posted && (n(r.price) !== n(posted.price) || n(r.fast_adds) !== n(posted.fast))) return 'That price changed since the page loaded. Nothing was approved: read it again.';
+    if (posted && (n(r.price) !== n(posted.price) || n(r.fast_adds) !== n(posted.fast) || n(r.over_adds) !== n(posted.over))) return 'That price changed since the page loaded. Nothing was approved: read it again.';
     if (!posted && r.approved_price == null) return 'There was no approval to withdraw: reload the page.';
     return 'That could not be done. Reload the page and try again.';
   }
@@ -1108,19 +1137,23 @@ function registerGooten(app, d) {
     if (!sku) return pricesBack(res, pid, false, 'That size could not be read. Nothing was changed.');
     try {
       if (b.withdraw === '1') {
-        const { rowCount } = await pool.query(`UPDATE gooten_prices SET approved_price = NULL, approved_fast = NULL, approved_at = NULL
+        const { rowCount } = await pool.query(`UPDATE gooten_prices SET approved_price = NULL, approved_fast = NULL, approved_over = NULL, approved_at = NULL
           WHERE sku = $1 AND product_id = $2 AND approved_price IS NOT NULL`, [sku, pid]);
         return pricesBack(res, pid, !!rowCount, rowCount ? 'Approval withdrawn.' : await notDone(pid, sku, null));
       }
-      const price = priceText(b.price), fast = b.fast === '' ? null : priceText(b.fast);
-      if (!price || (b.fast !== '' && !fast)) return pricesBack(res, pid, false, 'That price could not be read. Nothing was approved.');
+      /* A page from before overnight existed posts no `over`: it showed none,
+         so it approves only a row without one (the WHERE below). */
+      const noOver = b.over == null || b.over === '';
+      const price = priceText(b.price), fast = b.fast === '' ? null : priceText(b.fast), over = noOver ? null : priceText(b.over);
+      if (!price || (b.fast !== '' && !fast) || (!noOver && !over)) return pricesBack(res, pid, false, 'That price could not be read. Nothing was approved.');
       /* What the owner saw is what is approved: a price checked again since
          the page loaded is refused, never approved unseen. */
       const { rowCount } = await pool.query(
-        `UPDATE gooten_prices SET approved_price = price, approved_fast = fast_adds, approved_at = NOW(),
-           notes = ${withoutRemoved(5)}
-         WHERE sku = $1 AND product_id = $2 AND price = $3::numeric AND fast_adds IS NOT DISTINCT FROM $4::numeric`,
-        [sku, pid, price, fast, REMOVED]);
+        `UPDATE gooten_prices SET approved_price = price, approved_fast = fast_adds, approved_over = over_adds, approved_at = NOW(),
+           notes = ${withoutRemoved(6)}
+         WHERE sku = $1 AND product_id = $2 AND price = $3::numeric AND fast_adds IS NOT DISTINCT FROM $4::numeric
+           AND over_adds IS NOT DISTINCT FROM $5::numeric`,
+        [sku, pid, price, fast, over, REMOVED]);
       if (rowCount) {
         /* The size's approval is back, so the removed-approval line goes from
            its other rows too (a run writes it on every row of the size, by its
@@ -1131,7 +1164,7 @@ function registerGooten(app, d) {
             AND size_key = (SELECT size_key FROM gooten_prices WHERE product_id = $1 AND sku = $2::text)`, [pid, sku, REMOVED])
           .catch((e) => console.error('gooten price approve notes:', e.message));
       }
-      return pricesBack(res, pid, !!rowCount, rowCount ? 'Approved.' : await notDone(pid, sku, { price, fast }));
+      return pricesBack(res, pid, !!rowCount, rowCount ? 'Approved.' : await notDone(pid, sku, { price, fast, over }));
     } catch (e) {
       console.error('gooten price approve:', e.message);
       return pricesBack(res, pid, false, 'That did not save. Try again.');

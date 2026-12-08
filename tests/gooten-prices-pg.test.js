@@ -36,13 +36,13 @@ test('firm prices on a real Postgres: every query the card runs', { skip }, asyn
       const url = String(u);
       if (url.includes('catalog.json')) return answer(catalog);
       if (url.includes('productvariants')) return answer({ ProductVariants: variants });
-      if (url.includes('shippingprices')) return answer({ Result: [{ ShipOptions: [{ MethodType: 'Standard', MaxDays: 6 }, { MethodType: 'Expedited', MaxDays: 3 }],
+      if (url.includes('shippingprices')) return answer({ Result: [{ ShipOptions: [{ MethodType: 'Standard', MaxDays: 6 }, { MethodType: 'Expedited', MaxDays: 3 }, { MethodType: 'Overnight', MaxDays: 1 }],
         ProductionTimesOptions: [{ MaxDays: 4 }] }] });
       const body = JSON.parse(opts.body);
       return priceOf(body.Items[0].SKU, body.ShipToAddress, body.Items[0].ShipType);
     };
     const v = (Sku, size, color, price) => ({ Sku, PriceInfo: price == null ? undefined : { Price: price }, Options: [{ Name: 'Size', Value: size }, { Name: 'Color', Value: color }] });
-    const fastAdd = (speed) => (/expedited/i.test(speed) ? 4 : 0);
+    const fastAdd = (speed) => (/expedited/i.test(speed) ? 4 : /overnight/i.test(speed) ? 15 : 0);
 
     const routes = {};
     const app = { get: (p, ...h) => { routes['GET ' + p] = h[h.length - 1]; }, post: (p, ...h) => { routes['POST ' + p] = h[h.length - 1]; } };
@@ -58,8 +58,8 @@ test('firm prices on a real Postgres: every query the card runs', { skip }, asyn
       throw new Error('the run never finished');
     };
     const rows = async (pid = 186) => (await pool.query(`SELECT sku, label, product_name, price::text, ship_std::text, ship_fast::text, fast_adds::text,
-      approved_price::text, notes, dearest, missing_since, size_key FROM gooten_prices WHERE product_id = $1 ORDER BY sku`, [pid])).rows;
-    const approve = (sku, price, fast, withdraw) => post('/admin/gooten/prices/approve', { product: '186', sku, price, fast, ...(withdraw ? { withdraw: '1' } : {}) });
+      over_adds::text, over_days, approved_price::text, notes, dearest, missing_since, size_key FROM gooten_prices WHERE product_id = $1 ORDER BY sku`, [pid])).rows;
+    const approve = (sku, price, fast, withdraw, over = '15.00') => post('/admin/gooten/prices/approve', { product: '186', sku, price, fast, over, ...(withdraw ? { withdraw: '1' } : {}) });
 
     await O.ensureTables(pool);
     await O.ensureTables(pool);   // the boot path runs it every start
@@ -73,15 +73,17 @@ test('firm prices on a real Postgres: every query the card runs', { skip }, asyn
     assert.deepStrictEqual(got.map((x) => [x.sku, x.price, x.fast_adds, x.dearest, x.product_name]),
       [['MUG-11-K', '29.90', '4.00', 'Key West, FL', 'Accent Mugs'], ['MUG-15-W', '32.90', '4.00', 'Key West, FL', 'Accent Mugs']]);
     assert.ok(got.every((x) => x.size_key), 'every row stores its size key');
+    assert.deepStrictEqual(got.map((x) => [x.over_adds, x.over_days]), [['15.00', 1], ['15.00', 1]], 'overnight is stored with its days');
 
     /* Approve, a stale price refused, nothing to withdraw, a gone row, an approve with no faster speed. */
     assert.match((await approve('MUG-11-K', '29.90', '4.00')).to, /prices_ok=Approved/);
     /* What the designer is told it may sell (/api/pricing-rules), read from this real table. */
     const P = require('../tools/lib/gooten-prices');
     const key11 = got.find((x) => x.sku === 'MUG-11-K').size_key;
-    assert.deepStrictEqual((await P.saleTable(pool)).products, { 186: { [key11]: { price: 29.9, fast: 4, std_days: 6, fast_days: 3, make_days: 4 } } },
+    assert.deepStrictEqual((await P.saleTable(pool)).products, { 186: { [key11]: { price: 29.9, fast: 4, over: 15, std_days: 6, fast_days: 3, over_days: 1, make_days: 4 } } },
       'the approved size only, with the days the run stored');
     assert.match((await approve('MUG-15-W', '29.00', '4.00')).to, /prices_err=That price changed since the page loaded/);
+    assert.match((await approve('MUG-15-W', '32.90', '4.00', false, '')).to, /prices_err=That price changed since the page loaded/, 'overnight not shown is never approved');
     assert.match((await approve('MUG-15-W', '32.90', '4.00', true)).to, /prices_err=There was no approval to withdraw/);
     assert.match((await approve('MUG-NOPE', '1.00', '')).to, /prices_err=That size is no longer on the list/);
     await pool.query("UPDATE gooten_prices SET fast_adds = NULL WHERE sku = 'MUG-15-W'");
@@ -133,7 +135,7 @@ test('firm prices on a real Postgres: every query the card runs', { skip }, asyn
         (186, 'MUG-11-N', 'Accent Mugs', '11oz', 1, 1, 3, '', $2), (186, 'MUG-11-E', 'Accent Mugs', '11oz', 1, 1, 3, 'Only this', $2)`,
     [`Keep me\n${removedLine}`, key]);
     const w = (await rows()).find((x) => x.sku === 'MUG-11-W');
-    assert.match((await approve('MUG-11-W', w.price, w.fast_adds || '')).to, /prices_ok=Approved/);
+    assert.match((await approve('MUG-11-W', w.price, w.fast_adds || '', false, w.over_adds || '')).to, /prices_ok=Approved/);
     const after = new Map((await rows()).map((x) => [x.sku, x.notes]));
     assert.doesNotMatch(after.get('MUG-11-W'), /an approval was removed/);
     assert.strictEqual(after.get('MUG-11-H'), 'Keep me', 'a sibling row of the size loses the line, and only it');
@@ -141,7 +143,7 @@ test('firm prices on a real Postgres: every query the card runs', { skip }, asyn
     assert.strictEqual(after.get('MUG-11-N'), '', 'a sibling with no notes is left as it is');
     assert.strictEqual(after.get('MUG-11-E'), 'Only this', 'a sibling without the line is left as it is');
     /* Approving a row with no notes leaves them as they are. */
-    assert.match((await approve('MUG-11-N', '3.00', '')).to, /prices_ok=Approved/);
+    assert.match((await approve('MUG-11-N', '3.00', '', false, '')).to, /prices_ok=Approved/);
     assert.strictEqual(new Map((await rows()).map((x) => [x.sku, x.notes])).get('MUG-11-N'), '');
     await pool.query("DELETE FROM gooten_prices WHERE sku IN ('MUG-11-H', 'MUG-99-H', 'MUG-11-N', 'MUG-11-E')");
 
