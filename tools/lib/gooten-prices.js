@@ -314,9 +314,13 @@ function forSale(row) {
   if (n(row.price) == null || !(n(row.price) <= approved)) return null;
   const ok = (a, have) => a != null && a > 0 && have != null && have <= a;
   const af = n(row.approved_fast), fa = n(row.fast_adds);
-  const fast = ok(af, fa) && fasterProven(row) ? af : null;
+  let fast = ok(af, fa) && fasterProven(row) ? af : null;
   const ao = n(row.approved_over), oa = n(row.over_adds);
   const over = ok(ao, oa) && overProven(row, fast != null) ? ao : null;
+  /* Expedited that costs as much as overnight or more, while overnight
+     arrives sooner, is no upgrade worth paying for: overnight alone is sold
+     (it was proven sooner than expedited, so sooner than standard too). */
+  if (fast != null && over != null && over <= fast) fast = null;
   return { price: approved, fast, over };
 }
 
@@ -440,15 +444,17 @@ function changes(row) {
   /* 'new' only for a speed the designer would sell once approved (its days
      prove it sooner, as forSale asks): never a prompt to approve an upgrade
      that is not one. It turns 'new' on the check whose days prove it. */
-  const moved = (adds, ok, proven) => {
+  const moved = (adds, ok, sells) => {
     const a = n(adds), o = n(ok);
-    return a == null ? (o == null ? null : 'gone') : o == null ? (proven ? 'new' : null) : a > o ? 'risen' : null;
+    return a == null ? (o == null ? null : 'gone') : o == null ? (sells ? 'new' : null) : a > o ? 'risen' : null;
   };
-  const sale = forSale(row);
+  /* What forSale would sell once everything shown were approved: the one
+     rule, so a speed asked for is a speed that then sells. */
+  const after = forSale({ ...row, approved_price: row.price, approved_fast: row.fast_adds, approved_over: row.over_adds }) || {};
   return {
     price: n(row.price) > n(row.approved_price),
-    fast: moved(row.fast_adds, row.approved_fast, fasterProven(row)),
-    over: moved(row.over_adds, row.approved_over, overProven(row, !!sale && sale.fast != null)),
+    fast: moved(row.fast_adds, row.approved_fast, after.fast != null),
+    over: moved(row.over_adds, row.approved_over, after.over != null),
   };
 }
 

@@ -181,8 +181,12 @@ test('an approval stands only while it still covers what Gooten sells and charge
   assert.deepStrictEqual(P.changes({ ...ok, ...days, approved_fast: null }), { price: false, fast: 'new', over: null }, 'a faster speed never approved is not approved');
   assert.deepStrictEqual(P.changes({ ...ok, approved_fast: null }), { price: false, fast: null, over: null }, 'one the days do not prove sooner is never asked for (code review 2026-12-07)');
   assert.deepStrictEqual(P.changes({ ...ok, ...days, over_days: 3, over_adds: '20.00' }), { price: false, fast: null, over: null }, 'overnight no sooner than the expedited sold: not asked for');
-  assert.deepStrictEqual(P.changes({ ...ok, ...days, over_days: 4, over_adds: '20.00', approved_fast: '5.00' }), { price: false, fast: 'risen', over: 'new' },
-    'expedited not sold (its cost rose): overnight is weighed against standard, as forSale does');
+  assert.deepStrictEqual(P.changes({ ...ok, ...days, over_days: 4, over_adds: '20.00', approved_fast: '5.00' }), { price: false, fast: 'risen', over: null },
+    'judged as it would sell once approved: expedited sells again, and overnight (4 days) is not sooner than it');
+  assert.deepStrictEqual(P.changes({ ...ok, std_days: 6, fast_days: 3, over_days: 3, approved_fast: null, over_adds: '20.00' }), { price: false, fast: 'new', over: null },
+    'expedited and overnight both new, overnight no sooner than expedited: only expedited is asked for (it alone would sell)');
+  assert.deepStrictEqual(P.changes({ ...ok, ...days, fast_adds: '6.00', approved_fast: null, over_adds: '4.00' }), { price: false, fast: null, over: 'new' },
+    'overnight cheaper and sooner: only overnight is asked for, as only it would sell');
   assert.deepStrictEqual(P.changes({ ...ok, fast_adds: null }), { price: false, fast: 'gone', over: null }, 'an approved faster speed Gooten no longer sells');
   const night = { ...ok, over_adds: '20.00', approved_over: '20.00' };
   assert.strictEqual(P.standing(night), 'ok');
@@ -263,6 +267,11 @@ test('what the designer may sell: approved, Gooten no dearer, still listed; fast
   }
   assert.deepStrictEqual(P.forSale({ ...night, approved_fast: null, over_days: 4 }), { price: 21.29, fast: null, over: 20 },
     'with no expedited offered, overnight need only beat standard');
+  /* Overnight no dearer than expedited and sooner (code review 2026-12-07): never Fastest for less than Faster. */
+  const cheap = { ...night, over_adds: '4.00', approved_over: '4.00' };
+  assert.deepStrictEqual(P.forSale(cheap), { price: 21.29, fast: null, over: 4 }, 'expedited that costs more than overnight is no upgrade: overnight alone');
+  assert.deepStrictEqual(P.forSale({ ...cheap, over_adds: '6.00', approved_over: '6.00' }), { price: 21.29, fast: null, over: 6 }, 'the same price too');
+  assert.deepStrictEqual(P.forSale({ ...cheap, over_days: 3 }), { price: 21.29, fast: 6, over: null }, 'overnight not sooner: expedited stays, overnight goes');
   assert.strictEqual(P.forSale({ ...night, fast_days: 6, over_days: 6 }).over, null, 'nor when it is no sooner than standard');
 });
 
@@ -621,7 +630,7 @@ test('a run stores Gooten’s delivery days with the price, and a size is priced
   await h.post('/admin/gooten/prices', { product: '186' });
   await h.settled();
   [ins] = ran(h, /INSERT INTO gooten_prices/);
-  assert.match(ins.params[10], /Check: Gooten charges less for overnight shipping \(\+\$4\.00\) than for expedited \(\+\$7\.00\), so Fastest would cost a customer less than Faster\./);
+  assert.match(ins.params[10], /Check: Gooten charges less for overnight shipping \(\+\$4\.00\) than for expedited \(\+\$7\.00\), so where overnight arrives sooner the designer offers overnight and not expedited\./);
   /* A hiccup on a size that has days already: they are kept, and said. */
   h = harness({ stored: [{ sku: 'MUG-11', checked_at: new Date(), ship_fast: '9.49', fast_adds: '4.00', fast_checked_at: new Date(), approved_price: '21.29',
     notes: '', std_days: 7, fast_days: 2, over_days: 1, make_days: 3 }],
@@ -1517,4 +1526,5 @@ test('a template page shows what the designer shows: the blank with its color, n
   assert.match(html, /Gooten gives no blank picture or no print area for this side, so the designer leaves it out\./);
   assert.doesNotMatch(html, /What the designer shows/);
   assert.doesNotMatch(html, /<img src="[^"]*FramedCanvasBlack/);
+  assert.match(html, /Gooten gives no blank picture to check its sample photo against, so the photo is not shown\./, 'never called another product when it cannot be checked');
 });

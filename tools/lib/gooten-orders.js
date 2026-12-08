@@ -585,9 +585,11 @@ function registerGooten(app, d) {
              another product's (an accent mug on the acrylic ornaments, a
              framed canvas on others), which the shop never uses. */
           const own = o.spaces.map((sp) => sp.layers.find((l) => l.bg)).filter(Boolean).map((l) => folder(l.bg));
+          const pf = o.preview ? folder(o.preview) : '';
           const photo = !o.preview ? ''
-            : own.length && own.includes(folder(o.preview)) ? `<p class="muted" style="margin:8px 0 4px">Gooten’s sample photo</p>${img(o.preview, 'Gooten’s sample photo')}`
-              : `<p class="muted">Gooten’s sample photo for this template is of another product (${esc(folder(o.preview) || 'unknown')}), so it is not shown. The designer never uses it.</p>`;
+            : own.includes(pf) ? `<p class="muted" style="margin:8px 0 4px">Gooten’s sample photo</p>${img(o.preview, 'Gooten’s sample photo')}`
+              : own.length && pf ? `<p class="muted">Gooten’s sample photo for this template is of another product (${esc(pf)}), so it is not shown. The designer never uses it.</p>`
+                : '<p class="muted">Gooten gives no blank picture to check its sample photo against, so the photo is not shown. The designer never uses it.</p>';
           return `<div class="card"><h2 class="card-title">${esc(o.name || 'Template')}${o.isDefault ? ' <span class="muted">(default)</span>' : ''}</h2>
           ${photo}${o.spaces.map((sp) => { const side = sideOf(sp); return `<h3>${esc(sp.name || sp.id)}</h3>${side
             ? `<p class="muted" style="margin:4px 0">What the designer shows: the blank with its color, under the art; the dashed box is where the art prints.</p>${shown(side)}`
@@ -899,7 +901,7 @@ function registerGooten(app, d) {
           useDays && overAdds != null && fastCan && P.overProven(dayRow, false) && !P.overProven(dayRow, true)
             && `Gooten’s overnight shipping (${useDays.over} business days) is not sooner than expedited (${useDays.fast}), so the designer offers it only while expedited is not offered.`,
           fastAdds != null && overAdds != null && Number(overAdds) < Number(fastAdds)
-            && `Check: Gooten charges less for overnight shipping (+${money(overAdds)}) than for expedited (+${money(fastAdds)}), so Fastest would cost a customer less than Faster.`,
+            && `Check: Gooten charges less for overnight shipping (+${money(overAdds)}) than for expedited (+${money(fastAdds)}), so where overnight arrives sooner the designer offers overnight and not expedited.`,
           /* An approval a run removed stays said on the size until it is
              approved again, from whichever of its rows holds the line: the size
              may have moved colour again since. */
