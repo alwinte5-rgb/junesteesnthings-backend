@@ -1505,6 +1505,10 @@ test('a template page shows what the designer shows: the blank with its color, n
       { Id: '2B9D3', Type: 'Image', ZIndex: 1, IncludeInPrint: true, X1: 0, Y1: 0, X2: 975, Y2: 975 },
       lay('42C5B', 'Design', 2, 975, 975, { OverlayImageUrl: CDN + 'product-acrylicornaments/Masks/Frosted_Heart_Acrylic_Ornament_Mask.png' }),
       lay('F1535', 'Design', 3, 975, 975, { OverlayImageUrl: CDN + 'product-acrylicornaments/Overlays/Frosted_Heart_Acrylic_Ornament_Overlay.png' })] }] }] },
+    'MetallicMug-Gold-11oz': { Options: [{ Name: 'Single', IsDefault: true, ImageUrl: CDN + 'product-metallicmugs/Backgrounds/MetallicMugs_White_Background.png', Spaces: [{ Id: 'D', Description: 'Default', Layers: [
+      lay('24394', 'Design', 0, 2700, 1100, { BackgroundImageUrl: CDN + 'product-metallicmugs/Backgrounds/MetallicMugs_White_Background.png' }),
+      { Id: '3B40A', Type: 'Image', ZIndex: 1, IncludeInPrint: true, X1: 300, Y1: 100, X2: 2400, Y2: 1000 },
+      lay('7F9AE', 'Design', 3, 2700, 1100, { OverlayImageUrl: CDN + 'product-metallicmugs/Overlays/MetallicMugs_White_Overlay.png' })] }] }] },
     'OVAL-1': { Options: [{ Name: 'Single', IsDefault: true, ImageUrl: CDN + 'product-framedcanvases/FramedCanvasBlack-Square.png', Spaces: [{ Id: 'C', Description: 'Default', Layers: [
       lay('34E1C', 'Design', 0, 1089, 789), { Id: 'E5284', Type: 'Image', ZIndex: 1, IncludeInPrint: true, X1: 0, Y1: 0, X2: 1089, Y2: 789 }] }] }] },
   };
@@ -1522,6 +1526,12 @@ test('a template page shows what the designer shows: the blank with its color, n
   assert.doesNotMatch(html, /<img src="[^"]*Mug_black_PreviewImage/, 'never another product’s sample photo');
   assert.match(html, /sample photo for this template is of another product \(product-accentmugs\), so it is not shown/);
   assert.match(html.slice(html.indexOf('What the designer shows')), /Frosted_Heart_Acrylic_Ornament_Background\.png[\s\S]*Frosted_Heart_Acrylic_Ornament_Overlay\.png/, 'the heart, as the designer shows it');
+  assert.doesNotMatch(html, /does not match this SKU/, 'a heart SKU names no colour: nothing to warn');
+  html = await h.page({ sku: 'MUG-RED' });
+  assert.doesNotMatch(html, /does not match this SKU/, 'the red mug’s files are red');
+  html = await h.page({ sku: 'MetallicMug-Gold-11oz' });
+  assert.match(html, /This picture does not match this SKU: Gooten’s picture files are the white one, not gold\. “Add blank to the designer” leaves this color out\./,
+    'a gold mug on Gooten’s white picture is said (owner: “The mug colors do not match”)');
   html = await h.page({ sku: 'OVAL-1' });
   assert.match(html, /Gooten gives no blank picture or no print area for this side, so the designer leaves it out\./);
   assert.doesNotMatch(html, /What the designer shows/);

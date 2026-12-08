@@ -299,3 +299,72 @@ test('mysqlAsync: a refusal carries the MySQL error line (needs a local client; 
   await assert.rejects(db.mysqlAsync('mysql://u:secret@127.0.0.1:1/x', 'SELECT 1;', { timeoutMs: 8000 }),
     (e) => /^mysql failed: exit \d+: ERROR \d+/.test(e.message) && !e.message.includes('secret'));
 });
+
+test('pictures that match: a colour Gooten gives another colour’s picture is left out (owner, 2026-12-07)', () => {
+  const C = 'https://az412349.cdn.gooten.com/';
+  const side = (bg, ...ov) => [{ name: 'Default', W: 3660, H: 1200, bg: C + bg, overlays: ov.map((u) => ({ url: C + u, box: { x1: 0, y1: 0, x2: 3660, y2: 1200 } })), print: { x1: 1, y1: 1, x2: 2, y2: 2 } }];
+  assert.deepStrictEqual([...GD.colourWords('White With Blue Accents')], ['white', 'blue']);
+  assert.deepStrictEqual([...GD.colourWords('Accent-Mugs_Overlay_CambridgeBlue.png')], ['blue'], 'camel case is split');
+  assert.deepStrictEqual([...GD.colourWords('Heather Grey')], ['gray']);
+  assert.deepStrictEqual([...GD.colourWords('Dye Sublimation')], []);
+  /* Live answers 2026-12-07. */
+  const white = side('product-metallicmugs/Backgrounds/MetallicMugs_White_Background.png', 'product-metallicmugs/Overlays/MetallicMugs_White_Overlay.png');
+  assert.match(GD.wrongColour('Gold', white), /the white one, so it would not show Gold/, 'metallic gold on the white mug');
+  const coral = side('product-velveteenblankets/Backgrounds/Velveteen_Coral_Background_50x60.png', 'product-fleecesherpablankets/Overlays/50x60_Medium_Fleece_Throw_Sherpa_Overlay_copy_newOverlay.png');
+  assert.match(GD.wrongColour('Tan', coral), /coral one/, 'a sherpa blanket on Gooten’s coral velveteen picture');
+  assert.match(GD.wrongColour('White', coral), /coral one/);
+  const blue = side('product-accentmugs/Backgrounds/Accent-Mug_Background.png', 'product-accentmugs/Overlays/New/Accent-Mugs_Overlay_CambridgeBlue.png');
+  assert.strictEqual(GD.wrongColour('White With Blue Accents', blue), null, 'an accent mug shows its own rim');
+  assert.strictEqual(GD.wrongColour('Standard', white), null, 'a label naming no colour decides nothing');
+  assert.strictEqual(GD.wrongColour('Gold', side('p/Mug_Background.png')), null, 'files naming no colour decide nothing');
+  assert.strictEqual(GD.wrongColour('White', white), null);
+  /* One size's colours: wrong pictures out; one shared picture shows one colour only. */
+  const plain = side('p/Tote_Background.png');
+  const three = GD.pictureMismatches([{ label: 'White', sides: white }, { label: 'Gold', sides: white }, { label: 'Silver', sides: white }]);
+  assert.strictEqual(three[0], null, 'white keeps the white picture');
+  assert.match(three[1], /the white one, so it would not show Gold/);
+  assert.match(three[2], /the white one, so it would not show Silver/);
+  const shared = GD.pictureMismatches([{ label: 'Natural', sides: plain }, { label: 'Black', sides: plain }]);
+  assert.strictEqual(shared[0], null, 'the first (white first) keeps the picture');
+  assert.match(shared[1], /same picture as Natural, so it would not show Black/);
+  assert.deepStrictEqual(GD.pictureMismatches([{ label: 'White, Dye Sublimation', sides: plain }, { label: 'White, UV', sides: plain }]), [null, null],
+    'choices differing only in decoration technique share a picture rightly');
+  assert.deepStrictEqual(GD.pictureMismatches([{ label: 'White With Red Accents', sides: side('a/BG.png', 'a/Overlay_Red.png') }, { label: 'White With Blue Accents', sides: blue }]), [null, null]);
+});
+
+test('Add to designer route: a colour whose Gooten picture is another colour’s is left out and named; none left: nothing added', async () => {
+  const O = require('../tools/lib/gooten-orders');
+  const routes = {};
+  const app = { get: () => {}, post: (p, ...h) => { routes[p] = h[h.length - 1]; } };
+  /* Live 2026-12-07: every Metallic Mug colour gets the white mug's files. */
+  const tpl = () => { const t = JSON.parse(JSON.stringify(MUG)); const L = t.Options[0].Spaces[0].Layers;
+    L[0].BackgroundImageUrl = 'https://az412349.cdn.gooten.com/product-metallicmugs/Backgrounds/MetallicMugs_White_Background.png';
+    L[3].OverlayImageUrl = 'https://az412349.cdn.gooten.com/product-metallicmugs/Overlays/MetallicMugs_White_Overlay.png'; return t; };
+  let colours = ['White', 'Gold', 'Pink'];
+  const fetcher = async (u) => {
+    u = String(u);
+    if (u.includes('catalog.json')) return { status: 200, ok: true, json: async () => ({ 'product-catalog': [] }) };
+    if (u.includes('producttemplates')) return { status: 200, ok: true, json: async () => tpl() };
+    return { status: 200, ok: true, json: async () => ({ ProductVariants: colours.map((c) => ({ Sku: `MetallicMug-${c}-11oz`, Options: [{ Name: 'Size', Value: '11 oz' }, { Name: 'Color', Value: c }] })) }) };
+  };
+  const saved = [];
+  const designer = { ready: () => true, picture: async (id) => `https://res.cloudinary.com/c/image/upload/c_limit,w_1600/${id}.png`,
+    save: async (pid, cols, meta) => { saved.push([pid, cols, meta]); return 779; } };
+  O.registerGooten(app, { pool: {}, requireAdmin: () => {}, adminPage: (t, b) => b, pageHeader: () => '', esc: (s) => String(s), money: String,
+    quoteCodeRe: /^[A-Z0-9]+$/, SHIP: {}, ART: {}, PHOTOS: {}, shop: {}, mayUse: () => true,
+    env: { GOOTEN_RECIPE_ID: 'r', GOOTEN_PARTNER_BILLING_KEY: 'k' }, fetcher, designer });
+  const run = async () => { const out = {}; const res = { status(c) { out.status = c; return res; }, send(b) { out.html = b; return res; } }; await routes['/admin/gooten/designer']({ body: { product: '382' } }, res); return out; };
+  let r = await run();
+  assert.strictEqual(r.status, 200);
+  const a = dejson(saved[0][1].attributes);
+  assert.strictEqual(a.GCOL, undefined, 'only White is left, so there is no colour choice to make');
+  assert.deepStrictEqual(Object.values(dejson(saved[0][1].variations).variations).map((x) => x.sku), ['MetallicMug-White-11oz']);
+  assert.match(r.html, /11 oz, Gold \(MetallicMug-Gold-11oz\): Gooten’s picture for it is the white one, so it would not show Gold/);
+  assert.match(r.html, /11 oz, Pink \(MetallicMug-Pink-11oz\): Gooten’s picture for it is the white one/);
+  colours = ['Gold', 'Silver'];
+  r = await run();
+  assert.strictEqual(r.status, 422);
+  assert.match(r.html, /None of this product’s colors has a Gooten picture that shows it/);
+  assert.match(r.html, /Silver \(MetallicMug-Silver-11oz\): Gooten’s picture for it is the white one/);
+  assert.strictEqual(saved.length, 1, 'nothing written');
+});
