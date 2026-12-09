@@ -80,7 +80,9 @@ for (const { key, f, m, p } of plan) {
   let mid;
   if (m) {
     mid = m.id;
-    mysql(url, 'UPDATE lumise_printings SET calculate=' + sq(calc) + ', description=' + sq(f.description) + ', updated=NOW() WHERE id=' + Number(mid) + ';');
+    /* The title too: MySQL found the row ignoring case and trailing spaces,
+       and the exact name is what attaches the delivery and the all-in price. */
+    mysql(url, 'UPDATE lumise_printings SET title=' + sq(f.method) + ', calculate=' + sq(calc) + ', description=' + sq(f.description) + ', updated=NOW() WHERE id=' + Number(mid) + ';');
   } else {
     mysql(url, 'INSERT INTO lumise_printings (title,active,calculate,thumbnail,upload,description,author,created,updated) VALUES (' +
       sq(f.method) + ',1,' + sq(calc) + ",'',''," + sq(f.description) + ',' + sq(authorRow.author) + ',NOW(),NOW());');

@@ -106,12 +106,15 @@ test('one Signs365 delivery an order, whether a sign or a cutout/favor comes fir
   assert.match(fs.readFileSync(path.join(__dirname, '..', 'tools', 'lib', 'grad-packages.js'), 'utf8'),
     /const S365_SHIP = \['cutout_ship', 'cutout_ship_sat', 'cutout_ship_large'\];/);
   /* The save: a sign skips the freight once a delivery add-on is billed, and claims it for the add-ons. */
-  assert.match(SERVER, /q, !signFreightTaken && !S365_SHIP_CODES\.some\(\(c\) => orderSharedSeen\.has\(c\)\)/);
-  assert.match(SERVER, /if \(r\.freight && !r\.oversized && !optional\) \{ signFreightTaken = true; orderSharedSeen\.add\('cutout_ship'\); \}/);
-  assert.match(SERVER, /orderSharedSeen\.add\(a\.code\); if \(S365_SHIP_CODES\.includes\(a\.code\)\) signFreightTaken = true;/);
+  assert.match(SERVER, /q, !signFreightTaken && !\(shareS365 && \(freightUpgraded \|\| S365_SHIP_CODES\.some\(\(c\) => orderSharedSeen\.has\(c\)\)\)\)/);
+  /* An accepted or paid quote keeps the delivery it was agreed at. */
+  assert.match(SERVER, /const shareS365 = agreedItems === null;/);
+  assert.match(SERVER, /var SHARE_S365 = \$\{agreed \? 'false' : 'true'\};/);
+  assert.match(SERVER, /if \(r\.freight && !r\.oversized && !optional\) \{ signFreightTaken = true; if \(shareS365\) orderSharedSeen\.add\('cutout_ship'\); \}/);
+  assert.match(SERVER, /orderSharedSeen\.add\(a\.code\); if \(shareS365 && S365_SHIP_CODES\.includes\(a\.code\)\) signFreightTaken = true;/);
   /* The form's preview does the same. */
-  assert.match(SERVER, /signSizer\(L, signKind, !signFreightTaken && !S365_SHIP\.some\(/);
-  assert.match(SERVER, /if \(S365_SHIP\.indexOf\(a\.code\) !== -1\) signFreightTaken = true;/);
+  assert.match(SERVER, /signSizer\(L, signKind, !signFreightTaken && !\(SHARE_S365 && \(freightUpgraded \|\| S365_SHIP\.some\(/);
+  assert.match(SERVER, /if \(SHARE_S365 && S365_SHIP\.indexOf\(a\.code\) !== -1\) signFreightTaken = true;/);
 
   /* A package: a yard sign and photo magnets pay $10 once, in either order. */
   const ladder = (o) => ({ front: Object.entries(o).map(([q, p]) => ({ min_qty: Number(q), price: p })) });
