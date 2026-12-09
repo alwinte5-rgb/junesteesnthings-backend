@@ -10228,7 +10228,9 @@ const SUPPLIER_PRODUCT_RE = /^(big head cutout|full body cutout|vinyl banner|ret
 /* The Signs365 products that carry its delivery charge. Not the full body
    cutout: a full 48x96 board always ships oversized, and that freight is
    already inside its price (tools/lib/signage.js, boardFreight). */
-const SIGNS365_FREIGHT_RE = /^(big head cutout|vinyl banner|retractable banner stand|poster|window graphic|wall graphic|vehicle graphic|vehicle magnet|acrylic panel|canvas print|business cards|flyers)\b/i;
+/* The four Signs365 party favors (tools/lib/party-favors.js) carry it too:
+   their prints come from Signs365 with the order's other Signs365 items. */
+const SIGNS365_FREIGHT_RE = /^(big head cutout|vinyl banner|retractable banner stand|poster|window graphic|wall graphic|vehicle graphic|vehicle magnet|acrylic panel|canvas print|business cards|flyers|all-in — (?:photo magnets|photo sticker sheet|water bottle labels|gable favor boxes))\b/i;
 const DIGITIZING_METHOD_RE = /digitiz/i;
 
 /** The digitizing fees the catalogue offers, cheapest first. */
@@ -10413,6 +10415,13 @@ const ADDONS = [
    ADDONS by code so a quote saved before a flag existed follows it too. */
 const IN_ITEM_PRICE_CODES = ADDONS.filter((a) => a.inItemPrice).map((a) => a.code);
 const ORDER_SHARED_CODES = ADDONS.filter((a) => a.orderShared).map((a) => a.code);
+/* ONE Signs365 delivery an order (owner's rule: "one delivery charge an
+   order"). A sized sign takes it as its own freight (quote-signs.js), a
+   cutout or a party favor as one of these add-ons; whichever comes first on
+   the quote carries it and the other side skips it, on the save and in the
+   form alike. Before 2026-12-08 the two were counted apart, so a quote with a
+   yard sign and a big head paid $10 twice. */
+const S365_SHIP_CODES = ['cutout_ship', 'cutout_ship_sat', 'cutout_ship_large'];
 
 /* NO RUSH OPTION, and this is a deliberate decision rather than a gap.
    A tier list used to sit here — "Rush — 2 business days" for a flat $15, on
@@ -13701,7 +13710,9 @@ function productGroupOf(name) {
         });
       }
       var SIGN_OPTS = ${JSON.stringify(QSIGNS.sizerOptions())};
-      function isSignProduct(prod){ return !!(prod && SIGN_RE.test(String(prod.name || ''))); }
+      /* A shop product is never a sign (server.js sizedKindOf): the party
+         favors' names ("Photo Magnets") read like one. */
+      function isSignProduct(prod){ return !!(prod && prod.supplier !== 'shop' && SIGN_RE.test(String(prod.name || ''))); }
 
       /* CATEGORY, THEN PRODUCT (owner, 2026-10-15). The product list is long,
          so each line gets a Category box built from the list's own headed
@@ -14552,6 +14563,10 @@ ${quotePricingSource()}
            must not bill it twice. Tracked across the whole pass rather than
            inside a line, because a line cannot know it is the second one. */
         var orderSharedSeen = {};
+        /* One Signs365 delivery an order, shared with the signs (server.js S365_SHIP_CODES). */
+        var S365_SHIP = ${JSON.stringify(S365_SHIP_CODES)};
+        /* Not on a quote already accepted or paid: it keeps the delivery it was agreed at. */
+        var SHARE_S365 = ${agreed ? 'false' : 'true'};
         /* A Saturday or large-format supplier rate replaces the standard
            delivery charge: ticked on a required item, for the whole order; on
            an optional item, for that item only (the customer may decline it). */
@@ -14677,7 +14692,9 @@ ${quotePricingSource()}
             L.querySelector('.sm').value = '';
           }
 
-          if (signSizer(L, signKind, !signFreightTaken) && !isOpt) signFreightTaken = true;
+          if (signSizer(L, signKind, !signFreightTaken && !(SHARE_S365 && (freightUpgraded || S365_SHIP.some(function(c){ return orderSharedSeen[c]; })))) && !isOpt) {
+            signFreightTaken = true; if (SHARE_S365) orderSharedSeen.cutout_ship = true;
+          }
 
           var boxes = L.querySelectorAll('.sz');
           var mix = {}, sizeQty = 0, upTotal = 0;
@@ -14859,7 +14876,7 @@ ${quotePricingSource()}
             /* An option keeps its own copy of a charge no required line pays;
                applyOptionChoice() drops it if another ticked line has it. A
                group carries it once, on its first line. */
-            if (!isOpt) { orderSharedSeen[a.code] = true; return true; }
+            if (!isOpt) { orderSharedSeen[a.code] = true; if (SHARE_S365 && S365_SHIP.indexOf(a.code) !== -1) signFreightTaken = true; return true; }
             if (grp) {
               var gs = optGroupSeen[grp] || (optGroupSeen[grp] = {});
               if (gs[a.code]) return false;
@@ -15896,6 +15913,10 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
     const upgradedAt = (i) => String(one(b[`addon_cutout_ship_sat${i}`]) || '') === '1' ||
       String(one(b[`addon_cutout_ship_large${i}`]) || '') === '1';
     const freightUpgraded = [...Array(40).keys()].some((i) => !isOptional(i) && upgradedAt(i));
+    /* One Signs365 delivery an order (S365_SHIP_CODES), on a quote not yet
+       accepted or paid: an agreed quote keeps the delivery it was agreed at,
+       so re-saving it never moves the customer's price. */
+    const shareS365 = agreedItems === null;
 
     /* The shop's all-in items; an agreed quote's own lines stand as agreed. */
     const allIn = allInMethods(catalog, agreedItems);
@@ -15990,11 +16011,12 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
           w: one(b['sgw' + i]), h: one(b['sgh' + i]), size: String(one(b['sgsize' + i]) || '').slice(0, 20),
           mat: String(one(b['sgm' + i]) || '').slice(0, 30), hang: String(one(b['sghang' + i]) || '').slice(0, 30),
           up: String(one(b['sgup' + i]) || '').split(',').map((x) => x.trim()).filter(Boolean).slice(0, 10),
-        }, q, !signFreightTaken, { grandfather: priorSizedQty.has(signKind + '|' + q) });
+        }, q, !signFreightTaken && !(shareS365 && (freightUpgraded || S365_SHIP_CODES.some((c) => orderSharedSeen.has(c)))),
+          { grandfather: priorSizedQty.has(signKind + '|' + q) });
         if (!r.ok) signErrors.push({ line: i + 1, what: desc || prod.name, error: r.error });
         else {
           sign = r;
-          if (r.freight && !r.oversized && !optional) signFreightTaken = true;
+          if (r.freight && !r.oversized && !optional) { signFreightTaken = true; if (shareS365) orderSharedSeen.add('cutout_ship'); }
         }
       } else if (!signKind && prod && prod.supplier === 'sinalite') {
         /* A SinaLite row (catalogue price 0) the price table does not know —
@@ -16118,7 +16140,7 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
            priced as if taken on its own, and applyOptionChoice() drops the copy
            when another ticked line already carries it. Within a group, only
            the group's first line carries it. */
-        else if (!optional) orderSharedSeen.add(a.code);
+        else if (!optional) { orderSharedSeen.add(a.code); if (shareS365 && S365_SHIP_CODES.includes(a.code)) signFreightTaken = true; }
         else if (runGroup) {
           const seen = (optGroupSeen[runGroup] ||= new Set());
           if (seen.has(a.code)) lineAddons.splice(k, 1);
@@ -17523,6 +17545,10 @@ function withoutRetired(it, catalog) {
  *  refuses it. */
 function sizedKindOf(prod) {
   if (!prod) return null;
+  /* Made in the shop, never bought printed by size: "Photo Magnets — set of
+     6" reads like a custom magnet by name, but it is an all-in item priced by
+     its own price list (tools/lib/party-favors.js). */
+  if (prod.supplier === 'shop') return null;
   if (prod.supplier === 'sinalite') return SINALITE.kindOf(prod.name, { aliases: true });
   return QSIGNS.signKindOf(prod.name);
 }
