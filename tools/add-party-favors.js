@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 /* Party favors on the quote form (owner, 2026-12-08): photo magnets, the
  * photo sticker sheet, water bottle labels, gable favor boxes and can
- * koozies, each sold as a set at the owner's approved price.
+ * koozies, each sold as a set at the owner's approved price; and the favor
+ * template library (2026-12-09), once the owner approves its prices
+ * (tools/lib/party-favors.js APPROVED_LIBRARY). A favor not yet approved is
+ * listed and never written.
  *
  *   node tools/add-party-favors.js --vars=<(jtees-env)            # dry run
  *   node tools/add-party-favors.js --vars=<(jtees-env) --apply    # write
@@ -44,7 +47,10 @@ const url = mysqlUrlFrom(env);
 if (!url) { console.error('usage: add-party-favors.js --vars=<(jtees-env) [--apply]'); process.exit(2); }
 
 console.log((APPLY ? 'APPLYING' : 'DRY RUN') + '\n');
-for (const [key, f] of Object.entries(PF.FAVORS)) {
+/* Only the favors whose prices the owner has approved. */
+const WRITE = Object.fromEntries(Object.entries(PF.FAVORS).filter(([key]) => PF.isApproved(key)));
+const waiting = Object.keys(PF.FAVORS).filter((key) => !PF.isApproved(key));
+for (const [key, f] of Object.entries(WRITE)) {
   const cost = PF.costOf(key);
   if (!(f.price > 0) || f.price < cost) { console.error('  !! ' + key + ': price $' + f.price + ' is under the cost $' + cost + ' — refusing'); process.exit(1); }
   console.log('  ' + f.product.padEnd(50) + ('$' + f.price.toFixed(2)).padStart(8) + ' a set   cost $' + cost.toFixed(2) +
@@ -54,7 +60,9 @@ for (const [key, f] of Object.entries(PF.FAVORS)) {
 const authorRow = mysql(url, 'SELECT author FROM lumise_products WHERE active=1 LIMIT 1;', { rows: true })[0];
 if (!authorRow) { console.error('no active product to take the author from — refusing'); process.exit(1); }
 
-const plan = Object.entries(PF.FAVORS).map(([key, f]) => {
+if (waiting.length) console.log('\n  waiting for the owner\'s approval, not written (' + waiting.length + '): ' + waiting.join(', '));
+
+const plan = Object.entries(WRITE).map(([key, f]) => {
   const m = mysql(url, 'SELECT id, active FROM lumise_printings WHERE title=' + sq(f.method) + ';', { rows: true });
   const p = mysql(url, 'SELECT id, active, supplier FROM lumise_products WHERE name=' + sq(f.product) + ';', { rows: true });
   if (m.length > 1 || p.length > 1) { console.error('  !! more than one row named for ' + key + ' — retire the extra by hand first; refusing'); process.exit(1); }

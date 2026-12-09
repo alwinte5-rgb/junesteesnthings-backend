@@ -174,7 +174,7 @@ test('an item the quote form cannot price leaves the package unpriced, named and
   assert.strictEqual(small.complete, false);
   assert.strictEqual(small.total, null);
   assert.match(small.lines[1].why, /minimum of 10/);
-  const later = one([['chip_bags', 12]]);
+  const later = one([['arch', 1]]);
   assert.strictEqual(later.complete, false);
   assert.match(later.lines[0].why, /Not on the quote form yet/);
   const gone = one([['standee', 1]]);
@@ -187,7 +187,7 @@ test('an item the quote form cannot price leaves the package unpriced, named and
 });
 
 test('the page sees complete packages only, and nothing while the packages are off', () => {
-  const priced = GP.priceAll([pkg([['stole', 1]]), { ...pkg([['chip_bags', 1]]), id: 'later' }], env());
+  const priced = GP.priceAll([pkg([['stole', 1]]), { ...pkg([['arch', 1]]), id: 'later' }], env());
   assert.strictEqual(GP.publicPayload({ live: false }, priced), null);
   assert.deepStrictEqual(GP.publicPayload({ live: true }, priced), { packages: [{ id: 'test', price: '45.00' }] });
 });
@@ -264,5 +264,56 @@ test('server.js registers the routes with the quote form engine, and the add-on 
   assert.match(SERVER, /GRADPKG\.register\(app, \{ requireAdmin, isOwner, adminPage, pageHeader, getCatalog, priceLine, addonsFor, blankTiers: BLANK_TIERS, rateLimit: gradPriceRateLimit \}\)/);
   assert.match(SERVER, /const gradPriceRateLimit = makeRateLimit\(120, 60 \* 60 \* 1000\);/);
   assert.match(SERVER, /\{ code: 'cutout_ship', label: 'Supplier delivery to our shop', appliesTo: SIGNS365_FREIGHT_RE,\s*kind: 'once', rate: 10, orderShared: true, inItemPrice: true, auto: 'method',/);
-  assert.match(SERVER, /const SIGNS365_FREIGHT_RE = \/\^\(big head cutout\|/);
+  assert.match(SERVER, /const SIGNS365_FREIGHT_RE = new RegExp\('\^\(big head cutout\|/);
+});
+
+/* Favor packages (owner, 2026-12-09): "best value" is "10% off the items". */
+test('a package with a discount takes that percent off its items, never off the delivery, rounded down to the dollar', () => {
+  /* $45 stole + $40 big head (incl. the $10 delivery) + 4 x $25 heads = $185 on a quote. */
+  const items = [['stole', 1], ['big_head', 1], ['big_head', 4]];
+  const plain = one(items);
+  assert.strictEqual(plain.total, 185);
+  assert.strictEqual(plain.discount, 0);
+  const [d] = GP.priceAll([{ ...pkg(items), discount: 10 }], env());
+  assert.strictEqual(d.subtotal, 185);
+  assert.strictEqual(d.lines[1].fees, 10, 'the delivery is known on its line');
+  assert.strictEqual(d.total, 167, '185 - 10% of the $175 of items = 167.50, rounded down');
+  assert.strictEqual(d.saving, 18);
+  assert.ok(d.saving >= 0.1 * (d.subtotal - 10), 'never under the percent');
+  /* The page sees the discounted price. */
+  assert.deepStrictEqual(GP.publicPayload({ live: true }, [d]), { packages: [{ id: 'test', price: '167.00' }] });
+  /* The owner's page shows the items, the saving and the price. */
+  const html = GP.sheetHtml({ live: false }, [d], false);
+  assert.match(html, /Items on a quote<\/td><td[^>]*>\$185\.00/);
+  assert.match(html, /10% off the items \(delivery not discounted\)/);
+  assert.match(html, /&minus;\$18\.00/);
+  assert.match(html, /\$167\.00/);
+  /* An incomplete package still has no price, discount or not. */
+  const [x] = GP.priceAll([{ ...pkg([['stole', 1], ['arch', 1]]), discount: 10 }], env());
+  assert.strictEqual(x.total, null);
+  assert.strictEqual(x.saving, null);
+  /* The math on its own. */
+  assert.deepStrictEqual(GP.discounted([{ total: 100, fees: 0 }], 10), { subtotal: 100, saving: 10, total: 90 });
+  assert.deepStrictEqual(GP.discounted([{ total: 99.99, fees: 0 }], 10), { subtotal: 99.99, saving: 10.99, total: 89 });
+  assert.deepStrictEqual(GP.discounted([{ total: 50, fees: 0 }], 0), { subtotal: 50, saving: 0, total: 50 });
+});
+
+test('a discount must be a whole percent from 1 to 30', () => {
+  const base = JSON.parse(JSON.stringify(grad.packages));
+  const bad = (v) => { const b = JSON.parse(JSON.stringify(base)); b.list[0].discount = v; return GP.validate(b).join('\n'); };
+  for (const v of [0, 31, 10.5, '10', -5, null]) assert.match(bad(v), /discount .* must be a whole percent from 1 to 30/, String(v));
+  for (const v of [1, 10, 30]) assert.strictEqual(bad(v), '', String(v));
+});
+
+test('the favor packages are 10% off and hold only favors the quote form can price', () => {
+  const favors = grad.packages.list.filter((p) => p.group === 'Party favors');
+  assert.ok(favors.length >= 8, 'eight favor packages');
+  for (const p of [...favors, grad.packages.list.find((x) => x.id === 'party-table')]) {
+    assert.strictEqual(p.discount, 10, `${p.id} is 10% off`);
+    for (const [k] of p.items) assert.ok(GP.ITEMS[k].product && GP.ITEMS[k].method, `${p.id}: ${k} is on the quote form`);
+  }
+  /* The rest of the grad packages are unchanged: no discount. */
+  for (const p of grad.packages.list.filter((x) => x.group !== 'Party favors' && x.id !== 'party-table')) assert.strictEqual(p.discount, undefined, p.id);
+  /* Chip bags are sets of 12 now: the party table holds one filled set, not twelve sets. */
+  assert.deepStrictEqual(grad.packages.list.find((x) => x.id === 'party-table').items[0], ['chip_bags_filled', 1]);
 });

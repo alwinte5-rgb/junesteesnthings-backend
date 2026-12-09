@@ -21,8 +21,12 @@
  *     - a sized sign (yard sign, banner, floor graphic) by quote-signs.js
  *       priceSign(), the save path's own call, with Signs365 delivery on the
  *       first sign only.
- *   No discount is taken: a package costs what the same items cost on a
- *   quote. An item the quote form cannot price (not in the catalogue yet,
+ *   A package with a `discount` (owner, 2026-12-09: favor packages are "10%
+ *   off the items") takes that percent off its items; the once-an-order
+ *   deliveries inside them are passed on as they are, and the result is
+ *   rounded DOWN to the dollar, so the saving is never under the percent.
+ *   A package without one costs what the same items cost on a quote.
+ *   An item the quote form cannot price (not in the catalogue yet,
  *   switched off, or under its minimum) leaves the package with NO price, and
  *   the owner's page names the item and the reason. A missing price never
  *   reads as $0.
@@ -90,10 +94,16 @@ const ITEMS = {
   koozies:     favor('koozies'),
   bottle_wraps: favor('bottle_labels'),
   /* Not on the quote form yet: the arch waits on a stand that holds in the
-     wind, the chip bags on the owner's printing cost (2026-12-08). */
+     wind (owner, 2026-12-08: "leave that closed for now"). */
   arch:        { one: 'grad arch backdrop, 6 ft', many: 'grad arch backdrops, 6 ft' },
-  chip_bags:   { one: 'custom chip bag', many: 'custom chip bags' },
 };
+/* The whole favor template library (tools/lib/party-favors.js LIBRARY), each
+   printed-only set under its own key and the filled set under key_filled, so
+   a package can hold any of them, in any season. */
+for (const key of PF.LIBRARY_KEYS) {
+  if (ITEMS[key]) throw new Error(`grad packages: item ${key} is defined twice`);
+  ITEMS[key] = favor(key);
+}
 
 /* The Signs365 delivery add-ons, server.js S365_SHIP_CODES (the test holds the two together). */
 const S365_SHIP = ['cutout_ship', 'cutout_ship_sat', 'cutout_ship_large'];
@@ -101,6 +111,7 @@ const S365_SHIP = ['cutout_ship', 'cutout_ship_sat', 'cutout_ship_large'];
 const MAX_PACKAGES = 24;
 const MAX_ITEMS = 12;
 const MAX_QTY = 500;
+const MAX_DISCOUNT = 30;
 const ID_RE = /^[a-z0-9][a-z0-9-]{1,39}$/;
 
 const round2 = (n) => Math.round(n * 100) / 100;
@@ -134,6 +145,9 @@ function validate(block, where = PAGE) {
     else ids.add(p.id);
     for (const [k, max] of [['name', 60], ['group', 30], ['blurb', 160]]) {
       if (typeof p[k] !== 'string' || !p[k].trim() || p[k].length > max) bad.push(`${at}: ${k} must be 1-${max} characters`);
+    }
+    if (p.discount !== undefined && !(Number.isInteger(p.discount) && p.discount >= 1 && p.discount <= MAX_DISCOUNT)) {
+      bad.push(`${at}: discount ${JSON.stringify(p.discount)} must be a whole percent from 1 to ${MAX_DISCOUNT}`);
     }
     if (!Array.isArray(p.items) || !p.items.length || p.items.length > MAX_ITEMS) { bad.push(`${at}: items must hold 1-${MAX_ITEMS} items`); continue; }
     for (const it of p.items) {
@@ -185,7 +199,7 @@ function priceItem(key, qty, env, state) {
     const r = env.priceSign(it.sign, it.spec, qty, !state.signFreight && !S365_SHIP.some((c) => state.shared.has(c)));
     if (!r || !r.ok) return miss((r && r.error) || 'The quote form cannot price this sign.');
     if (r.freight && !r.oversized) { state.signFreight = true; state.shared.add('cutout_ship'); }
-    return { ...base, ok: true, each: r.each, total: round2(r.each * qty), how: r.text,
+    return { ...base, ok: true, each: r.each, total: round2(r.each * qty), how: r.text, fees: Number(r.freight) || 0,
       note: r.freight ? `includes ${money(r.freight)} supplier delivery, once an order` : '' };
   }
   if (!it.product) return miss('Not on the quote form yet. Add it to the designer, then name it in tools/lib/grad-packages.js.');
@@ -226,10 +240,23 @@ function priceItem(key, qty, env, state) {
   if (!(total > 0)) return miss(`The quote form gives ${prod.name} no price at ${qty}.`);
   const once = addons.filter((a) => a.kind === 'once');
   return { ...base, ok: true, each: round2(total / qty), total: round2(total), how: `${prod.name} · ${method.title}`,
+    fees: round2(once.reduce((s, a) => s + Number(a.rate || 0), 0)),
     note: once.length ? `includes ${once.map((a) => `${a.label} ${money(Number(a.rate || 0))}`).join(', ')}, once an order` : '' };
 }
 
-/** Every package priced: [{ id, name, group, blurb, lines, total, complete }].
+/** A package's price from its priced lines: the items less `pct` percent,
+ *  the once-an-order deliveries (`fees`) passed on undiscounted, rounded DOWN
+ *  to the dollar. { subtotal, saving, total }. */
+function discounted(lines, pct) {
+  const subtotal = round2(lines.reduce((s, l) => s + l.total, 0));
+  if (!pct) return { subtotal, saving: 0, total: subtotal };
+  const items = round2(lines.reduce((s, l) => s + l.total - (l.fees || 0), 0));
+  const total = Math.floor(round2(subtotal - items * pct / 100) + 1e-9);
+  return { subtotal, saving: round2(subtotal - total), total };
+}
+
+/** Every package priced: [{ id, name, group, blurb, lines, complete,
+ *  discount, subtotal, saving, total }]. total is what the package sells for.
  *  env: { catalog, priceLine, addonsFor, blankTiers, priceSign? }. */
 function priceAll(list, env) {
   const e = { priceSign: QSIGNS.priceSign, ...env };
@@ -237,8 +264,9 @@ function priceAll(list, env) {
     const state = { signFreight: false, shared: new Set() };
     const lines = p.items.map(([key, qty]) => priceItem(key, qty, e, state));
     const complete = lines.every((l) => l.ok);
-    return { id: p.id, name: p.name, group: p.group, blurb: p.blurb, lines, complete,
-      total: complete ? round2(lines.reduce((s, l) => s + l.total, 0)) : null };
+    const pct = p.discount || 0;
+    const sums = complete ? discounted(lines, pct) : { subtotal: null, saving: null, total: null };
+    return { id: p.id, name: p.name, group: p.group, blurb: p.blurb, lines, complete, discount: pct, ...sums };
   });
 }
 
@@ -253,7 +281,7 @@ function publicPayload(blk, priced) {
 function sheetHtml(blk, priced, catalogFailed) {
   const state = blk.live ? '<b style="color:#047857">ON</b>: the graduation page shows these packages and prices.'
     : '<b>OFF</b>: nothing here shows on the website yet.';
-  const intro = `<p>${state} Each price is what the quote form charges for the same items today, worked out by the quote form's own engine. No discount is taken. A package with an item the quote form cannot price has no price until that item is added.</p>
+  const intro = `<p>${state} Each price is what the quote form charges for the same items today, worked out by the quote form's own engine, less the package's discount where it has one. A package with an item the quote form cannot price has no price until that item is added.</p>
     <p>To change a package, edit the <code>packages</code> block of the graduation page in <code>public/assets/data/occasion-pages.json</code>. To change how an item is priced, edit <code>ITEMS</code> in <code>tools/lib/grad-packages.js</code>.</p>`;
   const warn = catalogFailed ? '<p style="color:#B91C1C"><b>The quote form\'s catalogue could not be loaded just now,</b> so catalogue items show as missing. Reload in a minute.</p>' : '';
   const cards = priced.map((p) => `<div class="card" style="margin:0 0 16px;padding:14px 16px">
@@ -264,7 +292,9 @@ function sheetHtml(blk, priced, catalogFailed) {
         <tbody>${p.lines.map((l) => l.ok
           ? `<tr><td>${esc(l.text)}</td><td>${esc(l.how)}${l.note ? `<br><small>${esc(l.note)}</small>` : ''}</td><td style="text-align:right">${money(l.each)}</td><td style="text-align:right">${money(l.total)}</td></tr>`
           : `<tr style="background:#FEF2F2"><td>${esc(l.text)}</td><td colspan="3"><b>No price:</b> ${esc(l.why)}</td></tr>`).join('')}</tbody>
-        <tfoot><tr><th colspan="3" style="text-align:right">Package price</th><th style="text-align:right">${p.complete ? money(p.total) : '<span style="color:#B91C1C">not priced yet</span>'}</th></tr></tfoot>
+        <tfoot>${p.complete && p.discount ? `<tr><td colspan="3" style="text-align:right">Items on a quote</td><td style="text-align:right">${money(p.subtotal)}</td></tr>
+          <tr><td colspan="3" style="text-align:right">${p.discount}% off the items (delivery not discounted), rounded down to the dollar</td><td style="text-align:right">&minus;${money(p.saving)}</td></tr>` : ''}
+          <tr><th colspan="3" style="text-align:right">Package price</th><th style="text-align:right">${p.complete ? money(p.total) : '<span style="color:#B91C1C">not priced yet</span>'}</th></tr></tfoot>
       </table>
     </div>`).join('\n');
   return intro + warn + cards;
@@ -330,4 +360,4 @@ function register(app, deps) {
   });
 }
 
-module.exports = { ITEMS, PAGE, MAX_QTY, itemText, validate, block, packageNames, priceItem, priceAll, publicPayload, sheetHtml, register };
+module.exports = { ITEMS, PAGE, MAX_QTY, MAX_DISCOUNT, itemText, discounted, validate, block, packageNames, priceItem, priceAll, publicPayload, sheetHtml, register };

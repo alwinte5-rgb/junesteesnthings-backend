@@ -72,6 +72,7 @@ const LEADFILES = require('./tools/lib/lead-files');
 const SHOPDIGEST = require('./tools/lib/shop-digest');
 const QPICKS = require('./tools/lib/quote-picks');
 const GRADPKG = require('./tools/lib/grad-packages');
+const PARTYFAVORS = require('./tools/lib/party-favors');
 const ZIPSTREAM = require('./tools/lib/zip-stream');
 const { Readable, pipeline } = require('node:stream');
 const REVREPLY = require('./tools/lib/review-replies');
@@ -10228,9 +10229,13 @@ const SUPPLIER_PRODUCT_RE = /^(big head cutout|full body cutout|vinyl banner|ret
 /* The Signs365 products that carry its delivery charge. Not the full body
    cutout: a full 48x96 board always ships oversized, and that freight is
    already inside its price (tools/lib/signage.js, boardFreight). */
-/* The four Signs365 party favors (tools/lib/party-favors.js) carry it too:
-   their prints come from Signs365 with the order's other Signs365 items. */
-const SIGNS365_FREIGHT_RE = /^(big head cutout|vinyl banner|retractable banner stand|poster|window graphic|wall graphic|vehicle graphic|vehicle magnet|acrylic panel|canvas print|business cards|flyers|all-in — (?:photo magnets|photo sticker sheet|water bottle labels|gable favor boxes))\b/i;
+/* The Signs365 party favors (tools/lib/party-favors.js) carry it too: their
+   prints come from Signs365 with the order's other Signs365 items. Their
+   price-list names come from that file, so a favor added there carries the
+   delivery without a second list to keep in step (the koozies, made in the
+   shop, do not). */
+const SIGNS365_FREIGHT_RE = new RegExp('^(big head cutout|vinyl banner|retractable banner stand|poster|window graphic|wall graphic|vehicle graphic|vehicle magnet|acrylic panel|canvas print|business cards|flyers|all-in — (?:' +
+  PARTYFAVORS.signs365Prefixes().join('|') + '))\\b', 'i');
 const DIGITIZING_METHOD_RE = /digitiz/i;
 
 /** The digitizing fees the catalogue offers, cheapest first. */
