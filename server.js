@@ -30619,7 +30619,7 @@ async function brokenLinksCheck() {
    on its own: a broken query shows a dash, never a blank dashboard. */
 /** What a helper is asking the owner to approve, in plain words. */
 const APPROVAL_KIND_WORDS = { quote: 'send a quote', message: 'send a message to a customer',
-  lead_email: 'email a lead', kb: 'add to the playbook' };
+  lead_email: 'email a lead', kb: 'add to the playbook', blog: 'publish a blog post' };
 
 /** The last 30 days against the 30 before, for the dashboard (plan Part 4):
  *  orders (quotes accepted and studio orders paid), the average order, quotes
@@ -47938,7 +47938,7 @@ app.get('/admin/blog', requireAdmin, async (req, res) => {
       <div class="card"><b>This month:</b> ${Number(month.n)} of ${BLOG_GOAL} posts published.
         ${waiting.length ? ` &middot; ${waiting.length} waiting for June${isOwner() ? ': <a href="/admin/approvals">open Approvals</a>' : ''}.` : ''}
         <div class="muted" style="margin-top:6px">How a post goes live: 1. Write and save a draft. 2. Work through "Before it can go live" and the SEO list. 3. Preview it. 4. Send it to June. 5. June publishes it, or sends it back with a note.</div></div>
-      <div class="card">${posts.length ? `<table class="dt" style="width:100%"><thead><tr><th>Post</th><th>Where it is</th><th>Written by</th><th></th><th></th></tr></thead>
+      <div class="card" style="overflow-x:auto">${posts.length ? `<table class="dt" style="width:100%"><thead><tr><th>Post</th><th>Where it is</th><th>Written by</th><th></th><th></th></tr></thead>
         <tbody>${posts.map(row).join('')}</tbody></table>`
         : emptyState('No posts written here yet. The 13 older posts on jtees.net/blog are page files; new ones are written here.',
           '<a class="btn" href="/admin/blog/new">Write the first one</a>')}</div>`, 'blog'));
@@ -47975,7 +47975,9 @@ function blogEditor(p, ask, query) {
       `<a class="btn btn-ghost" href="/admin/blog">All posts</a>${p ? ` <a class="btn btn-ghost" href="/admin/blog/${Number(p.id)}/preview" target="_blank" rel="noopener">Preview</a>` : ''}${live ? ` <a class="btn btn-ghost" href="/blog/${escEmail(p.slug)}.html" target="_blank" rel="noopener">On the website</a>` : ''}`)}
     ${flash(query)}${notice}
     <style>.bl-grid{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:16px;align-items:start}
-      @media (max-width:900px){.bl-grid{grid-template-columns:1fr}}
+      .bl-grid>*{min-width:0}
+      /* minmax(0, ...): a plain 1fr column grows to its widest field, past a phone's screen. */
+      @media (max-width:900px){.bl-grid{grid-template-columns:minmax(0,1fr)}}
       .bl-f label{display:block;margin-top:12px;font-weight:600}.bl-f input,.bl-f select,.bl-f textarea{width:100%;font-weight:400;margin-top:4px}
       .bl-f textarea[name=body]{font:15px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;min-height:520px}
       .bl-help{font-size:13px;line-height:1.5}.bl-help code{background:#f3f4f6;padding:0 4px;border-radius:4px}

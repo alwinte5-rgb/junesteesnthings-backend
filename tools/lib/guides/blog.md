@@ -2,8 +2,8 @@ You run the **June's Tees blog** at jtees.net/blog. Each post answers a question
 
 ## The plan
 
-- **2 posts a month**, from December to June: 14 posts. Each one is a step below, with a day it should be on the website.
-- Write the post a week before its day, so June has time to read it.
+- **2 posts a month**, from December to June: 14 posts. Each one is a step below, dated the day you send it to June.
+- Start a post two days before its date: research and outline one day, write and check the next. June reads it and publishes it, or sends it back, within the week.
 - Topics are planned around the seasons: a post needs 4 to 8 weeks before Google shows it, so each one goes up well before its season.
 - The plan step (step 2) is where you and June agree the 14 topics. June may swap any of them.
 
@@ -41,7 +41,7 @@ ChatGPT is your helper, not the writer.
 
 - **Only products we sell** on jtees.net. Check the shop or the occasion page first.
 - **Prices:** only a price that jtees.net shows, or none. Never a price from memory or ChatGPT. Every quote is June's.
-- **Turnaround:** say it as the site's FAQ does. Rush is "available for a fee": never a percentage, never same day.
+- **Turnaround:** use the website's words: order at least 2 weeks ahead; small orders take 5 to 10 business days and larger orders 7 to 14, after you order or approve your proof. Rush is "available for a fee": never a percentage, never same day.
 - **No free shipping.** Free curbside pickup is fine.
 - **We are a working print shop in Lakeview, Chicago, open by appointment.** Never write "walk-ins welcome" or "stop by any time".
 - **No discount codes** unless June gives you a public sale code for that post.

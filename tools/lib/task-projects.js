@@ -232,6 +232,9 @@ const { GRAD_2027_DESIGN, GRAD_2027_SALES, GRAD_2027_REVISION } = require('./gra
    the owner can also make it from the Projects page), and a sales helper's,
    made from the Projects page when the owner gives the season to someone not
    on the design track. */
+const SEASON_PRESETS = { 'christmas:2026': CHRISTMAS_2026, 'graduation:2027': GRAD_2027_DESIGN };
+const SALES_PRESETS = { 'graduation:2027': GRAD_2027_SALES };
+
 /* The blog (owner, 2026-11-30): two posts a month, December to June, for
    whoever runs it. Not a season of the calendar: started from Projects with
    "Steps from: Run the blog" (blogProject). */
@@ -245,9 +248,6 @@ function blogProject({ today: todayIso, now = new Date(), assignedTo }) {
   return { title: BLOG_PROJECT.title, summary: BLOG_PROJECT.summary, guide: BLOG_PROJECT.guide, key_date: BLOG_PROJECT.key_date,
     key_label: BLOG_PROJECT.key_label, auto_ref: `blog:2027:${Number(assignedTo)}`, steps: dateSteps(BLOG_PROJECT.steps, first) };
 }
-
-const SEASON_PRESETS = { 'christmas:2026': CHRISTMAS_2026, 'graduation:2027': GRAD_2027_DESIGN };
-const SALES_PRESETS = { 'graduation:2027': GRAD_2027_SALES };
 
 /** The steps for a season of the marketing calendar `e` (datesFor's shape:
  *  id, name, year, page, push, orderBy, ...), seven steps of about two hours. */

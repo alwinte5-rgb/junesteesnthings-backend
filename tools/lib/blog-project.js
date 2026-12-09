@@ -4,8 +4,8 @@
  * a thoughtful and engaging blog is key to SEO"; 2 posts a month). Written in
  * the back office's blog editor (tools/lib/blog.js) and published by June.
  *
- * A plan step, then 14 posts, December to June, each on the day it should be
- * sent to June, then a look back. Topics run ahead of their season, because a
+ * A plan step, then 14 posts, December to June, each dated the day it is
+ * sent to June (re-dated 2026-12-09, when it shipped), then a look back. Topics run ahead of their season, because a
  * post needs weeks before Google shows it. The owner starts it from Projects
  * ("Steps from: Run the blog") for whoever writes the blog.
  *
@@ -22,7 +22,7 @@ module.exports = function blogProject({ step, res, R, workDaysBetween }) {
   const page = (label, rel) => res(label, `https://www.jtees.net${rel}`);
   const guide = fs.readFileSync(path.join(__dirname, 'guides', 'blog.md'), 'utf8');
 
-  const FIRST = '2026-12-02';
+  const FIRST = '2026-12-10';
   const dated = (on, ...rest) => ({ ...step(workDaysBetween(FIRST, on), ...rest), on });
 
   /** One post: its topic, keyword, the pages it sends readers to and why now. */
@@ -64,7 +64,7 @@ module.exports = function blogProject({ step, res, R, workDaysBetween }) {
         time: 'About 2 hours',
         resources: [editor, blog],
       }),
-    dated('2026-12-03', 'The plan: 14 topics and keywords to June 30',
+    dated('2026-12-14', 'The plan: 14 topics and keywords to June 30',
       'Check the 14 topics in this project against Google, suggest better ones where you find them, and get June\'s yes.',
       '1. Read steps 3 to 16: each is a suggested topic with a keyword and a date.\n2. Search each keyword on Google in a private window. Are people asking about it ("People also ask", the searches at the bottom)? Does a post of ours already answer it?\n3. Swap any weak topic for a better one from your missing-topics list: same season, a product we sell.\n4. Send June the list of 14 in Team chat: date, topic, keyword, the page it sends readers to.\n5. When she says yes, she renames any step you changed.',
       {
@@ -77,11 +77,11 @@ module.exports = function blogProject({ step, res, R, workDaysBetween }) {
         time: 'About 2 hours',
         resources: [blog, chat],
       }),
-    post('2026-12-09', 1, 'custom graduation stoles', 'custom graduation stoles',
+    post('2026-12-17', 1, 'custom graduation stoles', 'custom graduation stoles',
       [grad, res('the stole in the online designer', 'https://design.jtees.net/product.php?product_id=539')],
       'Stoles are one of the grad products families order for themselves, and people search for them all winter while they plan.',
       'Title: "Custom Graduation Stoles: How to Design One With Your Grad\'s Photo and Name". Sections: What can go on a stole? How long does it take? Can the whole class order together?'),
-    post('2026-12-21', 2, 'big head cutouts for graduation parties', 'graduation big head cutouts',
+    post('2026-12-22', 2, 'big head cutouts for graduation parties', 'graduation big head cutouts',
       [page('the big head cutouts page', '/services/big-head-cutouts.html'), grad],
       'Big heads are a grad party favorite, and the people searching for them are already planning the party.',
       'Title: "Graduation Big Head Cutouts: Sizes, Photos and How to Order". Sections: What photo works best? What sizes are there? How early should I order?'),
@@ -100,7 +100,7 @@ module.exports = function blogProject({ step, res, R, workDaysBetween }) {
     post('2027-02-17', 6, 'when to order graduation shirts', 'when to order graduation shirts',
       [grad, page('the graduation shirts post', '/blog/graduation-shirts-chicago.html')],
       'It answers the question every grad family asks us, and it sends readers straight to order before the rush.',
-      'Title: "When to Order Graduation Shirts: A Timeline for the Class of 2027". A simple timeline from 8 weeks out to pickup, with "order 3 weeks before the ceremony".'),
+      'Title: "When to Order Graduation Shirts: A Timeline for the Class of 2027". A simple timeline from 8 weeks out to pickup, in the website\'s own words: order at least 2 weeks ahead; small orders take 5 to 10 business days, larger orders 7 to 14.'),
     post('2027-03-03', 7, 'custom Mother\'s Day gifts made in Chicago', 'custom mothers day gifts chicago',
       [page('the Mother\'s Day page', '/occasions/mothers-day-gifts-chicago.html'), page('custom glassware', '/services/custom-glassware.html')],
       'Mother\'s Day is May 9. People search for gift ideas from March, and a local maker stands out.',
@@ -109,31 +109,31 @@ module.exports = function blogProject({ step, res, R, workDaysBetween }) {
       [page('banners and signs', '/services/banners-signs.html'), grad],
       'Yard signs and banners go up weeks before the ceremony. Families plan them with the party, in spring.',
       'Title: "Graduation Yard Signs and Banners: How to Celebrate Your Grad Out Front". Check with June which signs and banners are live before you write.'),
-    post('2027-03-31', 9, 'family reunion shirts', 'family reunion shirts chicago',
+    post('2027-04-07', 9, 'family reunion shirts', 'family reunion shirts chicago',
       [page('custom t-shirts', '/services/custom-tshirts-chicago.html'), page('the group shirts post', '/blog/group-event-shirt-ideas.html')],
       'Reunions are in summer, but the family member organizing it starts in spring, and orders for 30 to 100 people.',
       'Title: "Family Reunion Shirts in Chicago: Ideas, Colors and How to Collect Sizes". Include how to collect names and sizes from everyone.'),
-    post('2027-04-14', 10, 'Juneteenth shirts', 'juneteenth shirts chicago',
+    post('2027-04-21', 10, 'Juneteenth shirts', 'juneteenth shirts chicago',
       [page('the Juneteenth page', '/occasions/juneteenth-shirts-chicago.html'), page('custom t-shirts', '/services/custom-tshirts-chicago.html')],
       'Juneteenth events are planned in April and May by churches, families and community groups.',
       'Title: "Juneteenth Shirts for Families, Churches and Events in Chicago".'),
-    post('2027-04-28', 11, 'Father\'s Day shirts and gifts', 'custom fathers day shirts',
+    post('2027-05-05', 11, 'Father\'s Day shirts and gifts', 'custom fathers day shirts',
       [page('custom t-shirts', '/services/custom-tshirts-chicago.html'), page('custom glassware', '/services/custom-glassware.html')],
       'Father\'s Day is June 20. A post up in early May is in time for the people who plan ahead.',
       'Title: "Custom Father\'s Day Shirts and Gifts He\'ll Actually Use".'),
-    post('2027-05-12', 12, 'Vacation Bible School and summer camp shirts', 'vbs shirts',
+    post('2027-05-19', 12, 'Vacation Bible School and summer camp shirts', 'vbs shirts',
       [page('the church group post', '/blog/church-group-shirts-chicago.html'), page('custom t-shirts', '/services/custom-tshirts-chicago.html')],
       'VBS and camps order in May for June and July, in big quantities, often in bright colors for spotting kids on trips.',
       'Title: "VBS and Summer Camp Shirts: Colors, Sizes and Ordering for a Big Group".'),
-    post('2027-05-26', 13, 'company picnic and staff shirts', 'company picnic shirts',
+    post('2027-06-02', 13, 'company picnic and staff shirts', 'company picnic shirts',
       [page('custom t-shirts', '/services/custom-tshirts-chicago.html'), page('embroidery', '/services/embroidery.html')],
       'Businesses plan summer picnics and outings in late spring, and a business that orders once often orders every year.',
       'Title: "Company Picnic and Staff Outing Shirts: A Simple Guide for Busy Office Managers".'),
-    post('2027-06-09', 14, 'shirts for teachers and school staff', 'school staff shirts',
+    post('2027-06-16', 14, 'shirts for teachers and school staff', 'school staff shirts',
       [page('custom t-shirts', '/services/custom-tshirts-chicago.html'), page('the hoodies post', '/blog/custom-hoodie-tips.html')],
       'Schools order staff shirts in summer for the first day back in August. A post up in June catches the planners.',
       'Title: "Custom Shirts for Teachers and School Staff: Spirit Days, First Days and Field Trips".'),
-    dated('2027-06-23', 'Look back: what worked, and the next six months',
+    dated('2027-06-29', 'Look back: what worked, and the next six months',
       'See which posts are showing on Google and bringing customers, and plan July to December with June.',
       '1. For each of your posts, search its keyword on Google in a private window. Write down which page of results it is on (or "not yet").\n2. Ask June which posts customers have mentioned, and whether Google Search Console shows clicks for them.\n3. Pick the three posts that did best: what do they have in common?\n4. Suggest 12 topics for July to December (back to school, Halloween, Christmas, team season...), each with a keyword and a date.\n5. Send it to June in Team chat.',
       {
