@@ -10228,7 +10228,9 @@ const SUPPLIER_PRODUCT_RE = /^(big head cutout|full body cutout|vinyl banner|ret
 /* The Signs365 products that carry its delivery charge. Not the full body
    cutout: a full 48x96 board always ships oversized, and that freight is
    already inside its price (tools/lib/signage.js, boardFreight). */
-const SIGNS365_FREIGHT_RE = /^(big head cutout|vinyl banner|retractable banner stand|poster|window graphic|wall graphic|vehicle graphic|vehicle magnet|acrylic panel|canvas print|business cards|flyers)\b/i;
+/* The four Signs365 party favors (tools/lib/party-favors.js) carry it too:
+   their prints come from Signs365 with the order's other Signs365 items. */
+const SIGNS365_FREIGHT_RE = /^(big head cutout|vinyl banner|retractable banner stand|poster|window graphic|wall graphic|vehicle graphic|vehicle magnet|acrylic panel|canvas print|business cards|flyers|all-in — (?:photo magnets|photo sticker sheet|water bottle labels|gable favor boxes))\b/i;
 const DIGITIZING_METHOD_RE = /digitiz/i;
 
 /** The digitizing fees the catalogue offers, cheapest first. */
@@ -13701,7 +13703,9 @@ function productGroupOf(name) {
         });
       }
       var SIGN_OPTS = ${JSON.stringify(QSIGNS.sizerOptions())};
-      function isSignProduct(prod){ return !!(prod && SIGN_RE.test(String(prod.name || ''))); }
+      /* A shop product is never a sign (server.js sizedKindOf): the party
+         favors' names ("Photo Magnets") read like one. */
+      function isSignProduct(prod){ return !!(prod && prod.supplier !== 'shop' && SIGN_RE.test(String(prod.name || ''))); }
 
       /* CATEGORY, THEN PRODUCT (owner, 2026-10-15). The product list is long,
          so each line gets a Category box built from the list's own headed
@@ -17523,6 +17527,10 @@ function withoutRetired(it, catalog) {
  *  refuses it. */
 function sizedKindOf(prod) {
   if (!prod) return null;
+  /* Made in the shop, never bought printed by size: "Photo Magnets — set of
+     6" reads like a custom magnet by name, but it is an all-in item priced by
+     its own price list (tools/lib/party-favors.js). */
+  if (prod.supplier === 'shop') return null;
   if (prod.supplier === 'sinalite') return SINALITE.kindOf(prod.name, { aliases: true });
   return QSIGNS.signKindOf(prod.name);
 }

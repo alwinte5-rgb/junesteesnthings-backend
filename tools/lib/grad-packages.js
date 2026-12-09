@@ -38,6 +38,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const QSIGNS = require('./quote-signs');
+const PF = require('./party-favors');
 const { escHtml: esc } = require('./html-escape');
 
 const DATA = path.join(__dirname, '..', '..', 'public', 'assets', 'data', 'occasion-pages.json');
@@ -52,6 +53,12 @@ const PAGE = 'occasions/graduation-prom-chicago.html';
  *   sign/spec: a sized sign, priced from its size by quote-signs.js.
  * An item with none of these is not on the quote form yet: the owner adds it
  * to the designer first (owner, 2026-12-07), then names it here. */
+/** A party favor set, priced by its own all-in price list. */
+function favor(key) {
+  const f = PF.FAVORS[key];
+  return { one: f.one, many: f.many, product: { name: f.product }, method: f.method };
+}
+
 const ITEMS = {
   stole:       { one: 'graduation stole', many: 'graduation stoles', product: { id: 539 } },
   tee:         { one: 'custom tee', many: 'custom tees', product: { id: 12 }, method: 'DTF Printing' },
@@ -75,14 +82,17 @@ const ITEMS = {
      2026-12-07: "Paddle fans option a"). */
   paddle_fans: { one: 'photo paddle fan (12 in big head)', many: 'photo paddle fans (12 in big heads)', product: { id: 188 },
                  method: 'Big Head Cutout — 12in, singles' },
-  /* Not on the quote form yet. */
-  sticker_sheet: { one: 'photo sticker sheet', many: 'photo sticker sheets' },
-  photo_magnets: { one: 'photo magnet', many: 'photo magnets' },
+  /* Party favors, sold as SETS at the owner's prices (tools/lib/party-favors.js,
+     2026-12-08): a package's quantity is a number of sets. */
+  sticker_sheet: favor('sticker_sheet'),
+  photo_magnets: favor('photo_magnets'),
+  gable_boxes: favor('gable_boxes'),
+  koozies:     favor('koozies'),
+  bottle_wraps: favor('bottle_labels'),
+  /* Not on the quote form yet: the arch waits on a stand that holds in the
+     wind, the chip bags on the owner's printing cost (2026-12-08). */
   arch:        { one: 'grad arch backdrop, 6 ft', many: 'grad arch backdrops, 6 ft' },
   chip_bags:   { one: 'custom chip bag', many: 'custom chip bags' },
-  gable_boxes: { one: 'custom gable box', many: 'custom gable boxes' },
-  koozies:     { one: 'can koozie', many: 'can koozies' },
-  bottle_wraps: { one: 'water bottle label', many: 'water bottle labels' },
 };
 
 const MAX_PACKAGES = 24;
