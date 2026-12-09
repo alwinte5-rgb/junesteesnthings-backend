@@ -138,7 +138,7 @@ test('one Signs365 delivery an order, whether a sign or a cutout/favor comes fir
 
 /* The prices shown to the owner on 2026-12-09, worked by the rule. A change
    to any cost line moves one of these, and has to be shown to her again. */
-const LIBRARY_PRICES = {"candy_bar":13,"candy_bar_filled":47,"wafer_bar":16,"wafer_bar_filled":48,"rice_krispies":16,"rice_krispies_filled":31,"honey_bun":27,"honey_bun_filled":49,"toaster_pastry":27,"toaster_pastry_filled":47,"hot_cocoa":19,"hot_cocoa_filled":34,"popcorn":27,"popcorn_filled":45,"cookies":20,"cookies_filled":41,"fruit_chews":13,"fruit_chews_filled":49,"rainbow_candy":14,"rainbow_candy_filled":48,"chocolate_candy":14,"chocolate_candy_filled":50,"pb_cups":12,"pb_cups_filled":41,"taffy":13,"taffy_filled":29,"sour_candy":23,"sour_candy_filled":63,"juice_box":14,"juice_box_filled":33,"soda_can":16,"soda_can_filled":38,"chip_can":14,"chip_can_filled":39,"party_cups":26,"party_cups_filled":33,"plate_centers":30,"plate_centers_filled":37,"juice_pouch":13,"juice_pouch_filled":25,"sports_drink":17,"sports_drink_filled":36,"applesauce":19,"applesauce_filled":32,"fruit_snacks":13,"fruit_snacks_filled":21,"bubble_tape":12,"bubble_tape_filled":53,"ring_pop":8,"ring_pop_filled":27,"bubbles":11,"bubbles_filled":28,"spray_string":17,"spray_string_filled":58,"jump_rope":12,"jump_rope_filled":53,"chip_bags":47,"chip_bags_filled":66,"snack_bags":38,"snack_bags_filled":56,"mini_candy_bags":22,"mini_candy_bags_filled":36,"crayon_boxes":24,"crayon_boxes_filled":34,"cereal_boxes":30,"cereal_boxes_filled":51,"coloring_bags":17,"coloring_bags_filled":50,"treat_toppers":14,"treat_toppers_filled":34,"gift_bags":8,"gift_bags_filled":25,"game_invites":38,"game_invites_filled":63,"charger_centers":25,"charger_centers_filled":66,"party_fans":37,"card_invites":15,"gift_card_invites":14};
+const LIBRARY_PRICES = {"candy_bar":14,"candy_bar_filled":48,"wafer_bar":17,"wafer_bar_filled":50,"rice_krispies":17,"rice_krispies_filled":33,"honey_bun":26,"honey_bun_filled":48,"toaster_pastry":26,"toaster_pastry_filled":47,"hot_cocoa":20,"hot_cocoa_filled":35,"popcorn":26,"popcorn_filled":44,"cookies":23,"cookies_filled":44,"fruit_chews":14,"fruit_chews_filled":51,"rainbow_candy":17,"rainbow_candy_filled":52,"chocolate_candy":17,"chocolate_candy_filled":54,"pb_cups":14,"pb_cups_filled":43,"taffy":14,"taffy_filled":30,"sour_candy":23,"sour_candy_filled":63,"juice_box":17,"juice_box_filled":36,"soda_can":20,"soda_can_filled":42,"chip_can":14,"chip_can_filled":39,"party_cups":28,"party_cups_filled":36,"plate_centers":33,"plate_centers_filled":41,"juice_pouch":15,"juice_pouch_filled":27,"sports_drink":20,"sports_drink_filled":40,"applesauce":25,"applesauce_filled":38,"fruit_snacks":15,"fruit_snacks_filled":24,"bubble_tape":15,"bubble_tape_filled":56,"ring_pop":10,"ring_pop_filled":29,"bubbles":15,"bubbles_filled":32,"spray_string":20,"spray_string_filled":61,"jump_rope":15,"jump_rope_filled":56,"chip_bags":47,"chip_bags_filled":66,"snack_bags":38,"snack_bags_filled":56,"mini_candy_bags":24,"mini_candy_bags_filled":39,"crayon_boxes":24,"crayon_boxes_filled":34,"cereal_boxes":32,"cereal_boxes_filled":53,"coloring_bags":20,"coloring_bags_filled":53,"treat_toppers":16,"treat_toppers_filled":35,"gift_bags":9,"gift_bags_filled":26,"game_invites":42,"game_invites_filled":68,"charger_centers":27,"charger_centers_filled":68,"party_fans":40,"card_invites":18,"gift_card_invites":18};
 
 test('every template favor is a set of 12, printed only and filled, priced by the rule', () => {
   assert.deepStrictEqual([...PF.LIBRARY_KEYS].sort(), Object.keys(LIBRARY_PRICES).sort());
@@ -169,22 +169,48 @@ test('every template favor is a set of 12, printed only and filled, priced by th
   assert.strictEqual(new Set(all.map((f) => f.method.toLowerCase())).size, all.length);
 });
 
-test('the print math: a 24 x 36 Signs365 print, the 16pt card yields on file, the cheaper paper', () => {
-  assert.strictEqual(PF.fit(24, 36, 5, 5.62), 28, 'candy bar wrappers: 4 across x 7 down, turned, with 1/8 in between');
-  assert.strictEqual(PF.fit(24, 36, 11, 8.5), 8, 'letter-size sheets: 8 to a 24 x 36');
-  assert.strictEqual(PF.fit(24, 36, 40, 2), 0, 'longer than the print either way');
-  /* HDPE is $1.50 a sq ft: $9 a 24 x 36, $1.125 a chip bag. */
-  assert.strictEqual(PF.piece('hdpe', 11, 8.5).each, 9 / 8);
-  assert.ok(Math.abs(PF.piece('vinyl', 11, 8.5).each - 6 * 2.49 / 8) < 1e-9);
-  /* 16pt card by the on-file yields: 5 letter-size pieces, 21 4x6, 56 credit cards a $2 sheet. */
+test('a set is priced as its own Signs365 job: the fewest feet billed, or whole 16pt sheets (code review, 2026-12-09)', () => {
+  /* 12 candy bar wrappers, 5 x 5.62 in: a 30.6 x 11.4 in print bills 3 x 1 ft = 3 sq ft of HDPE, $4.50,
+     not a share of a 24 x 36 another order might fill. */
+  const L = PF.layout(5, 5.62, 12);
+  assert.strictEqual(L.sqft, 3);
+  assert.strictEqual(PF.setPrint('hdpe', 5, 5.62).cost, 4.5);
+  /* 12 chip bags (11 x 8.5): 9 sq ft, laid out near square rather than a ten-foot strip. */
+  const C = PF.layout(11, 8.5, 12);
+  assert.strictEqual(C.sqft, 9);
+  assert.ok(Math.max(C.W, C.H) < 40, 'near square: ' + C.W + ' x ' + C.H);
+  /* Labels on vinyl: 12 juice pouch labels bill 2 sq ft at $2.49. */
+  assert.ok(Math.abs(PF.setPrint('vinyl', 3.75, 4.5).cost - 4.98) < 1e-9);
+  /* Never a grid with a short side over 48 in. */
+  assert.strictEqual(PF.layout(50, 50, 1), null);
+  assert.throws(() => PF.setPrint('hdpe', 50, 50, 1), /fit no print/);
+  /* 16pt card is bought by the whole $2 sheet: 12 letter-size pieces at 5 a sheet is 3 sheets. */
   assert.strictEqual(PF.cardYield(8.5, 11), 5);
+  assert.strictEqual(PF.setPrint('card', 11, 8.5).cost, 6);
   assert.strictEqual(PF.cardYield(4, 6), 21);
-  assert.strictEqual(PF.cardYield(3.25, 2.25), 56);
+  assert.strictEqual(PF.setPrint('card', 4, 6).cost, 2);
   assert.strictEqual(PF.cardYield(30, 30), 0);
-  assert.throws(() => PF.piece('card', 30, 30), /no 16pt card size holds/);
+  assert.throws(() => PF.setPrint('card', 30, 30), /no 16pt card size holds/);
+  /* Every library set's print line is at least what Signs365 bills for one set on its own. */
+  for (const key of Object.keys(PF.LIBRARY)) {
+    const [, , parts] = PF.LIBRARY[key];
+    const want = parts.reduce((sum, [mat, w, h]) => sum + PF.setPrint(mat, w, h).cost, 0);
+    const got = PF.FAVORS[key].cost.slice(0, parts.length).reduce((sum, [, c]) => sum + c, 0);
+    assert.ok(Math.abs(got - want) < 0.011, `${key}: print $${got} is the job's $${want}`);
+  }
   /* Owner: "Price both, test first", the cheaper is used: HDPE until her test sheet says otherwise. */
   assert.strictEqual(PF.WRAPPER_PAPER, 'hdpe');
   assert.ok(PF.MATERIALS.hdpe.sqft < PF.MATERIALS.poster.sqft);
+});
+
+test('the delivery matches whole price-list names, never a name cut at a comma (code review, 2026-12-09)', () => {
+  const names = PF.signs365Prefixes();
+  assert.ok(names.includes('photo sticker sheet, 10 stickers'));
+  assert.ok(names.includes('candy bar wrappers, set of 12, filled'));
+  /* A shorter name that only starts a favor's name gets no delivery. */
+  assert.ok(!SIGNS365_FREIGHT_RE.test('All-in — Candy Bar'));
+  assert.ok(!SIGNS365_FREIGHT_RE.test('All-in — Chip Bags'));
+  assert.ok(SIGNS365_FREIGHT_RE.test('All-in — Chip Bags, set of 12'));
 });
 
 test('no template favor is written until the owner approves its price', () => {

@@ -5,7 +5,9 @@
  * other items") after seeing the math below on 2026-12-07. The ONE place they
  * live: tools/add-party-favors.js writes them into the quote engine (a
  * product and a price list for each), and tools/lib/grad-packages.js prices
- * the packages from that engine, so a package and a quote cannot disagree.
+ * the packages from that engine, so a package's items are priced exactly as
+ * a quote prices them. A package with a `discount` then sells for less than
+ * those items on a quote (grad-packages.js discounted).
  *
  * Every price is per SET; the quantity on a quote is the number of sets.
  * Each is an "all-in" item, the graduation stole's pattern: a shop product at
@@ -113,12 +115,12 @@ const FAVORS = {
  * WHO PRINTS THEM (owner: "Price both, test first", the cheaper is used).
  * Signs365 is the cheaper on every one, so every library favor is printed by
  * Signs365 and carries the order's one $10 Signs365 delivery:
- *   wrappers, bags   HDPE water and tear resistant paper, $1.50 a sq ft:
- *                    $9 for a 24 x 36 print, about $1.13 a letter-size sheet.
- *                    Poster paper (8mil satin, $2.00) is $1.50 a sheet; the
- *                    owner's test sheet decides which folds and wraps best
+ *   wrappers, bags   HDPE water and tear resistant paper, $1.50 a sq ft
+ *                    (about $1.13 a letter-size sheet). Poster paper (8mil
+ *                    satin, $2.00 a sq ft) is a third dearer; the owner's
+ *                    test sheet decides which folds and wraps best
  *                    (WRAPPER_PAPER, one word to switch).
- *   labels           GF 203 adhesive vinyl, $2.49 a sq ft, $14.94 a 24 x 36.
+ *   labels           GF 203 adhesive vinyl, $2.49 a sq ft.
  *   boxes, toppers,  16pt card, $2.00 a sheet, by the yields on file in
  *   fans, invites    signage.js PAPER_PER_SHEET (5 letter-size pieces a sheet).
  *   The owner's Epson (cartridge inkjet) is the costlier route: glossy
@@ -128,8 +130,12 @@ const FAVORS = {
  *   cartridges, scaled to letter size and to consumer cartridge prices; her
  *   model would make it exact). About $1.88 a sheet, against $1.13-1.87 at
  *   Signs365. It stays the backup for a date Signs365 cannot make.
- *   Pieces are laid out on a 24 x 36 print (Signs365 bills each side rounded
- *   up to the foot, so 2 x 3 = 6 sq ft) with 1/8 in between them.
+ *   A SET IS PRICED AS ITS OWN PRINT JOB, as a one-set order is billed: the
+ *   12 pieces laid out in the grid that bills the fewest square feet (each
+ *   side rounded up to the foot, signage.js billableSqft; 1/8 in between
+ *   pieces; the short side at most 48 in), or the whole 16pt sheets 12 pieces
+ *   take. Never a share of a bigger print another order might fill (code
+ *   review, 2026-12-09: a share put a one-set order under cost x2).
  *
  * THE TREATS are priced from Sam's Club and Walmart club packs (read
  * 2026-12-09); `est` marks a figure that is my estimate, not a listing.
@@ -149,8 +155,8 @@ const S = require('./signage');
 const CAT = require('./signs365-catalog').CATALOG;
 
 const SET = 12;
-const GANG = [24, 36];
 const GUTTER = 0.125;
+const MAX_SHORT_SIDE = 48;
 const WRAPPER_PAPER = 'hdpe';
 
 const MATERIALS = {
@@ -160,10 +166,28 @@ const MATERIALS = {
   card:   { name: '16pt card' },
 };
 
-/** How many w x h pieces fit on a W x H print, either way round. */
-const fit = (W, H, w, h) => Math.max(
-  Math.floor((W + GUTTER) / (w + GUTTER)) * Math.floor((H + GUTTER) / (h + GUTTER)),
-  Math.floor((W + GUTTER) / (h + GUTTER)) * Math.floor((H + GUTTER) / (w + GUTTER)));
+const inch = (n) => String(Math.round(n * 100) / 100);
+
+/** The print n w x h pieces need, in the grid that bills the fewest square
+ *  feet: { W, H, sqft }, or null if no grid keeps the short side in bounds. */
+function layout(w, h, n) {
+  let best = null;
+  for (const [a, b] of [[w, h], [h, w]]) {
+    for (let cols = 1; cols <= n; cols++) {
+      const rows = Math.ceil(n / cols);
+      const W = cols * a + (cols - 1) * GUTTER;
+      const H = rows * b + (rows - 1) * GUTTER;
+      if (Math.min(W, H) > MAX_SHORT_SIDE) continue;
+      const sqft = S.billableSqft(W, H);
+      /* Fewest feet billed; then the shorter long side (a strip ten feet long
+         is awkward to trim); then the least paper. */
+      const better = !best || sqft < best.sqft || (sqft === best.sqft &&
+        (Math.max(W, H) < Math.max(best.W, best.H) || (Math.max(W, H) === Math.max(best.W, best.H) && W * H < best.W * best.H)));
+      if (better) best = { W, H, sqft };
+    }
+  }
+  return best;
+}
 
 /** 16pt card: the most of the on-file sizes that hold the piece. */
 function cardYield(w, h) {
@@ -175,18 +199,20 @@ function cardYield(w, h) {
   return best;
 }
 
-/** One printed piece: { each, how }. */
-function piece(mat, w, h) {
+/** What printing n w x h pieces costs as a job of its own: { cost, how }. */
+function setPrint(mat, w, h, n = SET) {
   if (mat === 'card') {
-    const n = cardYield(w, h);
-    if (!n) throw new Error(`party favors: no 16pt card size holds ${w} x ${h} in`);
-    return { each: S.PAPER_SHEET / n, how: `${n} on one $${S.PAPER_SHEET.toFixed(2)} sheet of ${MATERIALS.card.name}` };
+    const per = cardYield(w, h);
+    if (!per) throw new Error(`party favors: no 16pt card size holds ${w} x ${h} in`);
+    const sheets = Math.ceil(n / per);
+    return { cost: sheets * S.PAPER_SHEET,
+      how: `${sheets} ${sheets === 1 ? 'sheet' : 'sheets'} of ${MATERIALS.card.name} at $${S.PAPER_SHEET.toFixed(2)}, ${per} to a sheet` };
   }
   const m = MATERIALS[mat];
-  const n = fit(GANG[0], GANG[1], w, h);
-  const sheet = S.billableSqft(GANG[0], GANG[1]) * m.sqft;
-  if (!n) throw new Error(`party favors: ${w} x ${h} in does not fit a ${GANG.join(' x ')} print`);
-  return { each: sheet / n, how: `${n} on one ${GANG.join(' x ')} in ${m.name} print, $${sheet.toFixed(2)}` };
+  const L = layout(w, h, n);
+  if (!L) throw new Error(`party favors: ${n} pieces of ${w} x ${h} in fit no print`);
+  return { cost: L.sqft * m.sqft,
+    how: `one ${inch(L.W)} x ${inch(L.H)} in ${m.name} print, billed ${L.sqft} sq ft x $${m.sqft.toFixed(2)}` };
 }
 
 const W = WRAPPER_PAPER;
@@ -249,8 +275,10 @@ const lower = (s) => s.toLowerCase().replace(/\brice krispies\b/g, 'Rice Krispie
 /** The library row's favors: { [key]: favor, [key + '_filled']: favor }. */
 function libraryFavors(key) {
   const [name, fits, parts, cut, fillMin, fill, extras = []] = LIBRARY[key];
-  const printed = parts.map(([mat, w, h]) => ({ mat, w, h, ...piece(mat, w, h) }));
-  const printLines = printed.map((p) => [`${SET} x ${p.w} x ${p.h} in (${p.how}, ${$(p.each)} each)`, round2(SET * p.each)]);
+  const printLines = parts.map(([mat, w, h]) => {
+    const p = setPrint(mat, w, h);
+    return [`${SET} x ${w} x ${h} in on ${p.how}`, round2(p.cost)];
+  });
   const extraLines = extras.map(([what, each, est]) => [`${SET} ${what} (${$(each)} each${est ? ', estimate' : ''})`, round2(SET * each)]);
   const cutLine = [`cut${cut >= 0.75 ? ', folded' : ''} and sorted, ${cut} min each`, round2(minutes(SET * cut))];
   const sizeEst = parts.some((p) => p[3]);
@@ -307,17 +335,15 @@ const costOf = (key) => round2(FAVORS[key].cost.reduce((s, [, c]) => s + c, 0));
 /** Cost x2 rounded up to the dollar: what the approved price was worked from. */
 const ruleOf = (key) => Math.ceil(round2(costOf(key) * 2));
 
-/** The price-list names that carry the order's Signs365 delivery, without
- *  their "All-in — " and the set size: what server.js SIGNS365_FREIGHT_RE
- *  matches as a prefix. Regex-escaped. */
+/** The price-list names that carry the order's Signs365 delivery, whole,
+ *  without their "All-in — ": what server.js SIGNS365_FREIGHT_RE matches.
+ *  Whole names, never cut at a comma (code review, 2026-12-09: a favor
+ *  named "Chips, Dips ..." would have put the delivery on every "Chips").
+ *  Regex-escaped. */
 function signs365Prefixes() {
-  const names = new Set();
-  for (const f of Object.values(FAVORS)) {
-    if (!f.signs365) continue;
-    names.add(f.method.replace(/^All-in — /, '').replace(/,.*$/, '').toLowerCase());
-  }
-  return [...names].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return Object.values(FAVORS).filter((f) => f.signs365)
+    .map((f) => f.method.replace(/^All-in — /, '').toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
 }
 
 module.exports = { FAVORS, SHOP_RATE, SET, LIBRARY, LIBRARY_KEYS, WRAPPER_PAPER, MATERIALS,
-  APPROVED_LIBRARY, isApproved, costOf, ruleOf, fit, cardYield, piece, signs365Prefixes };
+  APPROVED_LIBRARY, isApproved, costOf, ruleOf, layout, cardYield, setPrint, signs365Prefixes };
