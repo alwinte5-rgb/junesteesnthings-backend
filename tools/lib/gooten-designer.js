@@ -137,7 +137,12 @@ function coloursOf(g, max = MAX_COLOURS) {
 function sidesOf(options) {
   const o = (options || []).find((x) => x.isDefault) || (options || [])[0];
   if (!o) return [];
-  return o.spaces.map((sp) => {
+  /* Every side or none (step 3, 2026-12-08): a Gooten order gives each
+     side's art by its place (Images Index 1, 2, ...), and the designer's
+     sides are front, back, side3... in Gooten's order. A side left out would
+     shift every later side's art onto the wrong one. No pick had one
+     (audit of all 174, 2026-12-08). */
+  const sides = o.spaces.map((sp) => {
     const byZ = [...sp.layers].sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
     const design = byZ.filter((l) => /design/i.test(l.type) && l.box);
     const canvas = design.find((l) => l.bg) || design[0];
@@ -152,7 +157,22 @@ function sidesOf(options) {
       .map((l) => ({ url: l.overlay, box: rel(l.box) }));
     const p = rel(print.box);
     return { name: sp.name || sp.id || 'Front', W, H, bg: canvas.bg, overlays, print: p };
-  }).filter(Boolean);
+  });
+  return sides.every(Boolean) ? sides : [];
+}
+
+/* The most pixels a print file may have: the designer draws it in the
+   customer's browser at checkout, and phones refuse a canvas past 16,777,216
+   pixels (app.js download_design). Gooten's own sizes reach 116 million
+   (a 60x80 sherpa blanket), so those are drawn smaller, in the same shape,
+   and Gooten scales them up. */
+const PRINT_MAX_PX = 16000000;
+/** The print file's size for a side: Gooten's print box in its own pixels
+ *  (its Final size, where it gives one, is the same box), capped. */
+function printSize(side) {
+  const w = side.print.x2 - side.print.x1, h = side.print.y2 - side.print.y1;
+  const r = Math.min(1, Math.sqrt(PRINT_MAX_PX / (w * h)));
+  return { width: Math.floor(w * r), height: Math.floor(h * r) };
 }
 
 /* PICTURES THAT MATCH (owner, 2026-12-07: "make sure all the products match.
@@ -229,6 +249,9 @@ function stageOf(side, image) {
     label: side.name, source: 'uploads', overlay: false, url: String(image).split('/').pop(), image,
     edit_zone: { width: r1((x2 - x1) / u), height: r1((y2 - y1) / u), left: r1(((x1 + x2) / 2 - side.W / 2) / u), top: r1(((y1 + y2) / 2 - side.H / 2) / u), radius: '0' },
     product_width: PRODUCT_WIDTH, product_height: r1(side.H / u), template: {},
+    /* The print file is drawn at Gooten's print size (printSize), upright:
+       without these it took the print panel's last size and orientation. */
+    size: { ...printSize(side), unit: 'px' }, orientation: 'portrait',
   };
 }
 
@@ -398,4 +421,4 @@ function designerStore({ cloudinary, mysql, url, cloudReady, client = true }) {
 }
 
 module.exports = { gootenPicture, designerStore, SUPPLIER, MAX_TEMPLATES, FALLBACKS, MAX_COLOURS, MAX_READS, READ_BUDGET_MS, ADD_BUDGET_MS, shareReads, isMask, PRODUCT_WIDTH, optionPairs, pickSkus,
-  colourName, coloursOf, choiceValue, sidesOf, sideKey, colourWords, pictureColours, wrongColour, pictureMismatches, stageOf, stagesOf, productColumns, upsertSql, pictureId };
+  colourName, coloursOf, choiceValue, sidesOf, sideKey, colourWords, pictureColours, wrongColour, pictureMismatches, stageOf, stagesOf, productColumns, upsertSql, pictureId, printSize, PRINT_MAX_PX };

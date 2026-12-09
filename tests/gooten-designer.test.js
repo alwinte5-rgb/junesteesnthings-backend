@@ -26,6 +26,13 @@ test('sides: the blank under the art, colour overlays on, the mask left off, the
   assert.deepStrictEqual(GD.sidesOf([]), []);
   const noPrint = JSON.parse(JSON.stringify(MUG)); noPrint.Options[0].Spaces[0].Layers[1].IncludeInPrint = false;
   assert.deepStrictEqual(GD.sidesOf(G.templateOptions(noPrint)), [], 'no print box: left out, never guessed');
+  /* Step 3: Gooten takes each side's art by its place, so one side that
+     cannot be built leaves the whole colour out, never a shifted set. */
+  const two = JSON.parse(JSON.stringify(MUG)); const back = JSON.parse(JSON.stringify(two.Options[0].Spaces[0]));
+  back.Id = 'B2'; back.Description = 'Back'; two.Options[0].Spaces.push(back);
+  assert.strictEqual(GD.sidesOf(G.templateOptions(two)).length, 2);
+  two.Options[0].Spaces[0].Layers[1].IncludeInPrint = false;
+  assert.deepStrictEqual(GD.sidesOf(G.templateOptions(two)), [], 'the front cannot be built: the back is never sent as the front');
 });
 
 test('stage: edit zone in display pixels from the centre', () => {
@@ -38,6 +45,12 @@ test('stage: edit zone in display pixels from the centre', () => {
   assert.strictEqual(st.edit_zone.left, Math.round(((548 + 3086) / 2 - 1830) / u * 10) / 10);
   assert.strictEqual(st.edit_zone.top, Math.round(((102 + 1047) / 2 - 600) / u * 10) / 10);
   assert.strictEqual(st.source, 'uploads'); assert.strictEqual(st.image, 'https://res.cloudinary.com/c/image/upload/x.png');
+  assert.deepStrictEqual(st.size, { width: 2538, height: 945, unit: 'px' }, 'the print file is drawn at Gooten’s print size');
+  assert.strictEqual(st.orientation, 'portrait');
+  /* A 60x80 sherpa blanket (live 2026-12-08: 9375x12375) is drawn smaller, same shape. */
+  const big = GD.printSize({ print: { x1: 0, y1: 0, x2: 9375, y2: 12375 } });
+  assert.ok(big.width * big.height <= GD.PRINT_MAX_PX, 'a phone can draw it');
+  assert.ok(Math.abs(big.width / big.height - 9375 / 12375) < 0.001, 'same shape');
 });
 
 test('pickSkus: one per size, white preferred, colour ignored, labels name only what differs', () => {
