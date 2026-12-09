@@ -92,10 +92,232 @@ const FAVORS = {
   },
 };
 
+/* THE TEMPLATE LIBRARY (owner, 2026-12-09: "Lets just add all them all and
+ * set them up in packages for the best value so we can offer whatever we like
+ * and choose specific products later we can add these on no grad seasons
+ * too"). Every favor in the owner's Crafts of a Different Shade template
+ * library (2019, see the template sizes below), each sold as a SET OF 12 in
+ * two versions (owner: "Both"):
+ *   printed only  the wrappers / labels / boxes, cut and ready; the customer
+ *                 puts them on their own treats;
+ *   filled        we buy the treat (or the cup, plate, bubbles...) and
+ *                 assemble it, ready to hand out.
+ * The party fans and the invitations have nothing to fill, so they have the
+ * one version.
+ *
+ * NONE OF THESE PRICES IS APPROVED YET. They are worked by the same rule as
+ * the five above (cost x2, shop time at $50 an hour, rounded UP to the
+ * dollar) and shown to the owner on 2026-12-09; tools/add-party-favors.js
+ * writes only what she approves (`approved` below).
+ *
+ * WHO PRINTS THEM (owner: "Price both, test first", the cheaper is used).
+ * Signs365 is the cheaper on every one, so every library favor is printed by
+ * Signs365 and carries the order's one $10 Signs365 delivery:
+ *   wrappers, bags   HDPE water and tear resistant paper, $1.50 a sq ft:
+ *                    $9 for a 24 x 36 print, about $1.13 a letter-size sheet.
+ *                    Poster paper (8mil satin, $2.00) is $1.50 a sheet; the
+ *                    owner's test sheet decides which folds and wraps best
+ *                    (WRAPPER_PAPER, one word to switch).
+ *   labels           GF 203 adhesive vinyl, $2.49 a sq ft, $14.94 a 24 x 36.
+ *   boxes, toppers,  16pt card, $2.00 a sheet, by the yields on file in
+ *   fans, invites    signage.js PAPER_PER_SHEET (5 letter-size pieces a sheet).
+ *   The owner's Epson (cartridge inkjet) is the costlier route: glossy
+ *   inkjet paper about $0.38 a sheet (Staples, Epson glossy 100 for $37.99)
+ *   plus about $1.50 of ink for a full-color page (an ESTIMATE from Red River
+ *   Paper's full-coverage tests, $0.56-0.63 per 8 x 10 on pro-size
+ *   cartridges, scaled to letter size and to consumer cartridge prices; her
+ *   model would make it exact). About $1.88 a sheet, against $1.13-1.87 at
+ *   Signs365. It stays the backup for a date Signs365 cannot make.
+ *   Pieces are laid out on a 24 x 36 print (Signs365 bills each side rounded
+ *   up to the foot, so 2 x 3 = 6 sq ft) with 1/8 in between them.
+ *
+ * THE TREATS are priced from Sam's Club and Walmart club packs (read
+ * 2026-12-09); `est` marks a figure that is my estimate, not a listing.
+ * Dollar Tree items are taken at $1.50 (most of its party aisle moved from
+ * $1.25 to $1.50 in 2024-25).
+ *
+ * THE MINUTES are my estimates, per piece: cutting on a trimmer, folding,
+ * wrapping. The owner's test set should time them (the sign table's first
+ * minutes turned out to be half the real time, signage.js LABOUR).
+ *
+ * The template sizes were read from the owner's own files (Photoshop, 300
+ * dpi). `est` on a size marks a template that exists only in Publisher or
+ * Word, sized here from the treat it fits: check it against the template
+ * before the first order. */
+
+const S = require('./signage');
+const CAT = require('./signs365-catalog').CATALOG;
+
+const SET = 12;
+const GANG = [24, 36];
+const GUTTER = 0.125;
+const WRAPPER_PAPER = 'hdpe';
+
+const MATERIALS = {
+  hdpe:   { name: 'HDPE water and tear resistant paper', sqft: CAT.banner.hdpe.prices.single },
+  poster: { name: 'poster paper, 8mil satin', sqft: S.POSTER },
+  vinyl:  { name: 'gloss adhesive vinyl', sqft: S.GF_VINYL },
+  card:   { name: '16pt card' },
+};
+
+/** How many w x h pieces fit on a W x H print, either way round. */
+const fit = (W, H, w, h) => Math.max(
+  Math.floor((W + GUTTER) / (w + GUTTER)) * Math.floor((H + GUTTER) / (h + GUTTER)),
+  Math.floor((W + GUTTER) / (h + GUTTER)) * Math.floor((H + GUTTER) / (w + GUTTER)));
+
+/** 16pt card: the most of the on-file sizes that hold the piece. */
+function cardYield(w, h) {
+  let best = 0;
+  for (const [k, n] of Object.entries(S.PAPER_PER_SHEET)) {
+    const [a, b] = k.split('x').map(Number);
+    if ((w <= a && h <= b) || (w <= b && h <= a)) best = Math.max(best, n);
+  }
+  return best;
+}
+
+/** One printed piece: { each, how }. */
+function piece(mat, w, h) {
+  if (mat === 'card') {
+    const n = cardYield(w, h);
+    if (!n) throw new Error(`party favors: no 16pt card size holds ${w} x ${h} in`);
+    return { each: S.PAPER_SHEET / n, how: `${n} on one $${S.PAPER_SHEET.toFixed(2)} sheet of ${MATERIALS.card.name}` };
+  }
+  const m = MATERIALS[mat];
+  const n = fit(GANG[0], GANG[1], w, h);
+  const sheet = S.billableSqft(GANG[0], GANG[1]) * m.sqft;
+  if (!n) throw new Error(`party favors: ${w} x ${h} in does not fit a ${GANG.join(' x ')} print`);
+  return { each: sheet / n, how: `${n} on one ${GANG.join(' x ')} in ${m.name} print, $${sheet.toFixed(2)}` };
+}
+
+const W = WRAPPER_PAPER;
+/* key: [name, what it fits, parts [[material, w, h, est?]], cut min, fill min,
+         fill [what, each, source, est?] or null, extras [[what, each, est?]], notes]
+   `cut` covers cutting (and folding, for bags and boxes) the printed set;
+   `fill` the extra minutes to fill and close each one. */
+const LIBRARY = {
+  // Wrappers: printed paper around a store-bought treat.
+  candy_bar:      ['Candy Bar Wrappers', "Hershey's 1.55 oz bars", [[W, 5, 5.62]], 0.25, 0.5, ["Hershey's 1.55 oz bars", 0.99, "Sam's Club, 36 for $35.72"]],
+  wafer_bar:      ['Wafer Bar Wrappers', 'Kit Kat 1.5 oz bars', [[W, 5, 6, true]], 0.25, 0.5, ['Kit Kat 1.5 oz bars', 0.94, 'Walmart, 36 for $33.99']],
+  rice_krispies:  ['Rice Krispies Treat Wrappers', 'Rice Krispies Treats', [[W, 5, 6]], 0.25, 0.5, ['Rice Krispies Treats', 0.22, "Sam's Club, 60 for $12.98"]],
+  honey_bun:      ['Honey Bun Wrappers', 'honey buns', [[W, 9, 6.75]], 0.25, 0.5, ['Little Debbie honey buns', 0.50, 'Walmart, 6 for $2.97']],
+  toaster_pastry: ['Toaster Pastry Wrappers', 'Pop-Tarts two-packs', [[W, 9, 6]], 0.25, 0.5, ['Pop-Tarts two-packs', 0.42, "Sam's Club, 24 two-packs for $9.98"]],
+  hot_cocoa:      ['Hot Cocoa Wrappers', 'hot cocoa packets', [[W, 8.45, 5.5]], 0.25, 0.5, ['Swiss Miss hot cocoa packets', 0.20, "Sam's Club, 50 for $9.78"]],
+  popcorn:        ['Popcorn Wrappers', 'microwave popcorn bags', [[W, 6.2, 9.75]], 0.25, 0.5, ['Pop Secret microwave popcorn bags', 0.33, "Sam's Club, 30 for $9.98"]],
+  cookies:        ['Cookie Pack Wrappers', 'snack packs of cookies', [[W, 7.5, 6.25]], 0.25, 0.5, ['snack packs of cookies', 0.45, 'estimate', true]],
+  fruit_chews:    ['Fruit Chew Wrappers', 'Starburst 2.07 oz packs', [[W, 6.5, 3.38]], 0.25, 0.5, ['Starburst 2.07 oz packs', 1.11, "Sam's Club, 36 for $39.98"]],
+  rainbow_candy:  ['Rainbow Candy Wrappers', 'Skittles 2.17 oz packs', [[W, 6, 4.5, true]], 0.25, 0.5, ['Skittles 2.17 oz packs', 1.01, 'Walmart, 36 for $36.49']],
+  chocolate_candy: ['Chocolate Candy Wrappers', "M&M's 1.69 oz packs", [[W, 6, 4.5, true]], 0.25, 0.5, ["M&M's 1.69 oz packs", 1.09, "Sam's Club, 48 for $52.48"]],
+  pb_cups:        ['Peanut Butter Cup Wrappers', "Reese's 1.5 oz two-cup packs", [[W, 5, 4.5, true]], 0.25, 0.5, ["Reese's 1.5 oz packs", 0.79, 'Walmart, 36 for $28.45']],
+  taffy:          ['Taffy Wrappers', 'Airheads bars', [[W, 3.5, 6, true]], 0.25, 0.5, ['Airheads bars', 0.25, 'estimate', true]],
+  sour_candy:     ['Sour Candy Box Wraps', 'Sour Patch Kids 3.5 oz boxes', [[W, 8, 6]], 0.25, 0.5, ['Sour Patch Kids 3.5 oz boxes', 1.25, 'estimate', true]],
+  juice_box:      ['Juice Box Wraps', 'juice boxes', [[W, 7, 4.38]], 0.25, 0.5, ['Juicy Juice boxes', 0.37, 'Walmart, 32 for $11.98']],
+  soda_can:       ['Soda Can Wraps', '12 oz cans', [[W, 8.5, 4]], 0.25, 0.5, ['12 oz cans of soda', 0.50, 'estimate', true]],
+  chip_can:       ['Chip Can Wraps', 'snack-size chip cans', [[W, 8, 3.5, true]], 0.25, 0.5, ['snack-size Pringles cans', 0.60, 'estimate', true]],
+  party_cups:     ['Party Cup Wraps', '9 oz party cups', [[W, 11, 5]], 0.5, 0.25, ['9 oz party cups', 0.10, 'estimate, Dollar Tree', true]],
+  plate_centers:  ['Plate Centers', '9 in paper plates', [[W, 6.5, 6.5]], 0.75, 0.25, ['9 in paper plates', 0.10, 'estimate, Dollar Tree', true]],
+  // Labels: sticky vinyl on a drink, cup or toy.
+  juice_pouch:    ['Juice Pouch Labels', 'Capri Sun pouches', [['vinyl', 3.75, 4.5, true]], 0.25, 0.25, ['Capri Sun pouches', 0.26, "Sam's Club, 40 for $10.48"]],
+  sports_drink:   ['Sports Drink Labels', '12 oz Gatorade bottles', [['vinyl', 8.5, 2.75, true]], 0.25, 0.25, ['12 oz Gatorade bottles', 0.60, "Sam's Club, 28 for $16.78"]],
+  applesauce:     ['Applesauce Lid Labels', 'applesauce cups', [['vinyl', 4, 4]], 0.5, 0.25, ["Mott's applesauce cups", 0.33, "Sam's Club, 36 for $11.98"]],
+  fruit_snacks:   ['Fruit Snack Labels', 'fruit snack pouches', [['vinyl', 3.75, 4.25, true]], 0.25, 0.25, ["Welch's fruit snack pouches", 0.13, "Sam's Club, 90 for $11.94"]],
+  bubble_tape:    ['Bubble Tape Labels', 'Bubble Tape rolls', [['vinyl', 2, 2]], 0.5, 0.25, ['Bubble Tape rolls', 1.50, 'estimate', true]],
+  ring_pop:       ['Ring Pop Labels', 'Ring Pops', [['vinyl', 3, 2, true]], 0.25, 0.25, ['Ring Pops', 0.55, 'estimate', true]],
+  bubbles:        ['Bubble Bottle Labels', 'bubble bottles', [['vinyl', 5.5, 2.25]], 0.25, 0.25, ['bubble bottles', 0.50, 'estimate, Dollar Tree 3 for $1.50', true]],
+  spray_string:   ['Spray String Can Wraps', '1.8 oz spray string cans', [['vinyl', 6, 3.63]], 0.25, 0.25, ['spray string cans', 1.50, 'estimate, Dollar Tree', true]],
+  jump_rope:      ['Jump Rope Handle Labels', 'jump ropes', [['vinyl', 4, 3, true]], 0.25, 0.25, ['jump ropes', 1.50, 'estimate, Dollar Tree', true]],
+  // Bags and boxes: printed, cut, folded and glued.
+  chip_bags:      ['Chip Bags', 'a 1 oz bag of chips poured in', [[W, 11, 8.5]], 1, 0.5, ['1 oz bags of chips', 0.37, "Sam's Club Frito-Lay, 50 for $18.48"]],
+  snack_bags:     ['Snack Bags', 'peanuts, popcorn or candy', [[W, 6, 8]], 1, 0.5, ['peanuts or popcorn', 0.30, 'estimate', true]],
+  mini_candy_bags: ['Mini Candy Bags', 'fun-size candy', [[W, 4, 5, true]], 0.75, 0.5, ['fun-size candy', 0.20, 'estimate', true]],
+  crayon_boxes:   ['Crayon Boxes', '4-packs of party crayons', [['card', 4.5, 5.36]], 1, 0.25, ['4-packs of party crayons', 0.20, 'estimate', true]],
+  cereal_boxes:   ['Cereal Box Wraps', 'mini cereal boxes', [['card', 11, 8.5]], 1, 0.5, ['mini cereal boxes', 0.45, 'estimate', true]],
+  coloring_bags:  ['Coloring Book Bag Toppers', 'a mini coloring book and crayons in a bag', [['card', 6, 6]], 0.5, 0.75, ['mini coloring books and crayons', 0.75, 'estimate', true], [['clear bags', 0.06, true]]],
+  treat_toppers:  ['Treat Bag Toppers', 'a 4 x 6 bag of candy', [['card', 4, 6]], 0.5, 0.5, ['candy to fill a 4 x 6 bag', 0.40, 'estimate', true], [['clear 4 x 6 bags', 0.05, true]]],
+  gift_bags:      ['Gift Bag Labels', 'small paper gift bags', [['card', 4, 5, true]], 0.25, 0.25, ['small paper gift bags', 0.50, 'estimate, Dollar Tree 3 for $1.50', true]],
+  game_invites:   ['Game Case Invitations', 'a game case and disc', [['card', 10.75, 6.25], ['vinyl', 4.75, 4.75]], 0.75, 0.5, ['slim cases and discs', 0.65, 'estimate', true]],
+  charger_centers: ['Charger Plate Centers', 'charger plates', [['card', 8, 8]], 0.75, 0.25, ['charger plates', 1.50, 'estimate, Dollar Tree', true]],
+  // Nothing to fill.
+  party_fans:     ['Paper Party Fans', 'a wooden stick', [['card', 8.5, 11]], 1.25, 0, null, [['wooden sticks', 0.10, true]]],
+  card_invites:   ['Credit Card Invitations', 'a card sleeve', [['card', 3.25, 2.25], ['card', 5.04, 4.02]], 0.5, 0, null],
+  gift_card_invites: ['Gift Card Invitations', 'a card backing', [['card', 3.25, 2.25], ['card', 4, 5.25]], 0.5, 0, null],
+};
+
+const $ = (n) => '$' + n.toFixed(2);
+/* "Rice Krispies Treat Wrappers" -> "Rice Krispies treat wrappers": the one brand stays capitalized. */
+const lower = (s) => s.toLowerCase().replace(/\brice krispies\b/g, 'Rice Krispies');
+
+/** The library row's favors: { [key]: favor, [key + '_filled']: favor }. */
+function libraryFavors(key) {
+  const [name, fits, parts, cut, fillMin, fill, extras = []] = LIBRARY[key];
+  const printed = parts.map(([mat, w, h]) => ({ mat, w, h, ...piece(mat, w, h) }));
+  const printLines = printed.map((p) => [`${SET} x ${p.w} x ${p.h} in (${p.how}, ${$(p.each)} each)`, round2(SET * p.each)]);
+  const extraLines = extras.map(([what, each, est]) => [`${SET} ${what} (${$(each)} each${est ? ', estimate' : ''})`, round2(SET * each)]);
+  const cutLine = [`cut${cut >= 0.75 ? ', folded' : ''} and sorted, ${cut} min each`, round2(minutes(SET * cut))];
+  const sizeEst = parts.some((p) => p[3]);
+  const base = {
+    signs365: true, pieces: SET, library: key, design: 'piece', print_in: [parts[0][1], parts[0][2]], size_estimated: sizeEst,
+  };
+  const out = {};
+  const words = lower(name);
+  out[key] = { ...base, filled: false,
+    product: `${name} — set of ${SET}`,
+    method: `All-in — ${name}, set of ${SET}`,
+    one: `set of ${SET} ${words}`, many: `sets of ${SET} ${words}`,
+    cost: [...printLines, ...extraLines, cutLine],
+    description: fill
+      ? `${SET} custom ${words} printed with your design, cut and ready for ${fits}. You add the treats.`
+      : `${SET} custom ${words} printed with your design, each with ${fits}, ready to hand out.`,
+  };
+  if (fill) {
+    const [what, each, src, est] = fill;
+    out[key + '_filled'] = { ...base, filled: true,
+      product: `${name} — set of ${SET}, filled`,
+      method: `All-in — ${name}, set of ${SET}, filled`,
+      one: `set of ${SET} ${words}, filled`, many: `sets of ${SET} ${words}, filled`,
+      cost: [...printLines, ...extraLines, cutLine,
+        [`${SET} ${what} (${$(each)} each, ${src}${est && !/^estimate/.test(src) ? ', estimate' : ''})`, round2(SET * each)],
+        [`filled and closed, ${fillMin} min each`, round2(minutes(SET * fillMin))]],
+      description: `${SET} ${what} in your custom ${words}, ready to hand out.`,
+    };
+  }
+  return out;
+}
+
+const LIBRARY_KEYS = [];
+for (const key of Object.keys(LIBRARY)) {
+  for (const [k, f] of Object.entries(libraryFavors(key))) {
+    if (FAVORS[k]) throw new Error(`party favors: ${k} is defined twice`);
+    const cost = round2(f.cost.reduce((s, [, c]) => s + c, 0));
+    FAVORS[k] = { ...f, price: Math.ceil(round2(cost * 2)) };
+    LIBRARY_KEYS.push(k);
+  }
+}
+
+/* The library favors the owner has approved, by key. Only these are written
+   into the quote engine (tools/add-party-favors.js); the rest wait. */
+const APPROVED_LIBRARY = new Set([]);
+
+/** Whether a favor's price is the owner's: the five she approved on
+ *  2026-12-08, and the library favors in APPROVED_LIBRARY. */
+const isApproved = (key) => !FAVORS[key].library || APPROVED_LIBRARY.has(key);
+
 /** A favor's cost for one set, to the cent. */
 const costOf = (key) => round2(FAVORS[key].cost.reduce((s, [, c]) => s + c, 0));
 
 /** Cost x2 rounded up to the dollar: what the approved price was worked from. */
 const ruleOf = (key) => Math.ceil(round2(costOf(key) * 2));
 
-module.exports = { FAVORS, SHOP_RATE, costOf, ruleOf };
+/** The price-list names that carry the order's Signs365 delivery, without
+ *  their "All-in — " and the set size: what server.js SIGNS365_FREIGHT_RE
+ *  matches as a prefix. Regex-escaped. */
+function signs365Prefixes() {
+  const names = new Set();
+  for (const f of Object.values(FAVORS)) {
+    if (!f.signs365) continue;
+    names.add(f.method.replace(/^All-in — /, '').replace(/,.*$/, '').toLowerCase());
+  }
+  return [...names].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+}
+
+module.exports = { FAVORS, SHOP_RATE, SET, LIBRARY, LIBRARY_KEYS, WRAPPER_PAPER, MATERIALS,
+  APPROVED_LIBRARY, isApproved, costOf, ruleOf, fit, cardYield, piece, signs365Prefixes };

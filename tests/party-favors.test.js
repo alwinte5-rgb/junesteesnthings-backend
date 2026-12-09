@@ -29,11 +29,13 @@ const QS = require('../tools/lib/quote-signs');
 const { favorCalc } = require('../tools/add-party-favors');
 
 const SERVER = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
-const SIGNS365_FREIGHT_RE = vm.runInThisContext(SERVER.match(/const SIGNS365_FREIGHT_RE = (\/.*\/i);/)[1]);
+/* server.js builds it from the favor list; build it the same way, from its own text. */
+const SIGNS365_FREIGHT_RE = new Function('PARTYFAVORS', 'return ' + SERVER.match(/const SIGNS365_FREIGHT_RE = (new RegExp\([\s\S]*?'i'\));/)[1])(PF);
 
 test('each set sells at the owner\'s approved price, worked from cost x2', () => {
   const approved = { photo_magnets: 31, sticker_sheet: 22, bottle_labels: 45, gable_boxes: 39, koozies: 51 };
-  assert.deepStrictEqual(Object.keys(PF.FAVORS).sort(), Object.keys(approved).sort());
+  assert.deepStrictEqual(Object.keys(PF.FAVORS).filter((k) => !PF.FAVORS[k].library).sort(), Object.keys(approved).sort());
+  for (const key of Object.keys(approved)) assert.strictEqual(PF.isApproved(key), true, key);
   const costs = { photo_magnets: 15.05, sticker_sheet: 10.82, bottle_labels: 22.46, gable_boxes: 19.13, koozies: 25.04 };
   for (const [key, price] of Object.entries(approved)) {
     assert.strictEqual(PF.FAVORS[key].price, price, `${key} sells at $${price}`);
@@ -129,4 +131,88 @@ test('one Signs365 delivery an order, whether a sign or a cutout/favor comes fir
   assert.strictEqual(favorFirst.total, 31 + 10 + 25 + 2.5, 'magnets first: they carry it, the sign does not');
   assert.strictEqual(signFirst.lines[1].total, 31);
   assert.strictEqual(favorFirst.lines[1].total, 27.5);
+});
+
+/* THE TEMPLATE LIBRARY (owner, 2026-12-09: "Lets just add all them all and
+   set them up in packages"; "Both": printed only, and filled). */
+
+/* The prices shown to the owner on 2026-12-09, worked by the rule. A change
+   to any cost line moves one of these, and has to be shown to her again. */
+const LIBRARY_PRICES = {"candy_bar":13,"candy_bar_filled":47,"wafer_bar":16,"wafer_bar_filled":48,"rice_krispies":16,"rice_krispies_filled":31,"honey_bun":27,"honey_bun_filled":49,"toaster_pastry":27,"toaster_pastry_filled":47,"hot_cocoa":19,"hot_cocoa_filled":34,"popcorn":27,"popcorn_filled":45,"cookies":20,"cookies_filled":41,"fruit_chews":13,"fruit_chews_filled":49,"rainbow_candy":14,"rainbow_candy_filled":48,"chocolate_candy":14,"chocolate_candy_filled":50,"pb_cups":12,"pb_cups_filled":41,"taffy":13,"taffy_filled":29,"sour_candy":23,"sour_candy_filled":63,"juice_box":14,"juice_box_filled":33,"soda_can":16,"soda_can_filled":38,"chip_can":14,"chip_can_filled":39,"party_cups":26,"party_cups_filled":33,"plate_centers":30,"plate_centers_filled":37,"juice_pouch":13,"juice_pouch_filled":25,"sports_drink":17,"sports_drink_filled":36,"applesauce":19,"applesauce_filled":32,"fruit_snacks":13,"fruit_snacks_filled":21,"bubble_tape":12,"bubble_tape_filled":53,"ring_pop":8,"ring_pop_filled":27,"bubbles":11,"bubbles_filled":28,"spray_string":17,"spray_string_filled":58,"jump_rope":12,"jump_rope_filled":53,"chip_bags":47,"chip_bags_filled":66,"snack_bags":38,"snack_bags_filled":56,"mini_candy_bags":22,"mini_candy_bags_filled":36,"crayon_boxes":24,"crayon_boxes_filled":34,"cereal_boxes":30,"cereal_boxes_filled":51,"coloring_bags":17,"coloring_bags_filled":50,"treat_toppers":14,"treat_toppers_filled":34,"gift_bags":8,"gift_bags_filled":25,"game_invites":38,"game_invites_filled":63,"charger_centers":25,"charger_centers_filled":66,"party_fans":37,"card_invites":15,"gift_card_invites":14};
+
+test('every template favor is a set of 12, printed only and filled, priced by the rule', () => {
+  assert.deepStrictEqual([...PF.LIBRARY_KEYS].sort(), Object.keys(LIBRARY_PRICES).sort());
+  for (const key of Object.keys(PF.LIBRARY)) {
+    const only = PF.FAVORS[key];
+    assert.ok(only && only.filled === false, `${key}: printed only`);
+    const filled = PF.FAVORS[key + '_filled'];
+    if (PF.LIBRARY[key][5]) {
+      assert.ok(filled && filled.filled === true, `${key}: filled`);
+      assert.ok(PF.costOf(key + '_filled') > PF.costOf(key), `${key}: filling costs more`);
+      /* The filled set is the printed set plus the treats and the minutes to fill. */
+      assert.deepStrictEqual(filled.cost.slice(0, only.cost.length), only.cost);
+    } else assert.strictEqual(filled, undefined, `${key} has nothing to fill`);
+  }
+  for (const key of PF.LIBRARY_KEYS) {
+    const f = PF.FAVORS[key];
+    assert.strictEqual(f.pieces, 12);
+    assert.strictEqual(f.price, LIBRARY_PRICES[key], `${key} at $${LIBRARY_PRICES[key]}`);
+    assert.strictEqual(f.price, PF.ruleOf(key), `${key}: cost x2 rounded up to the dollar`);
+    assert.ok(f.price >= PF.costOf(key) * 2, `${key}: never under x2`);
+    assert.match(f.method, /^All-in — .+, set of 12(, filled)?$/);
+    assert.ok(f.product.length <= 100 && f.method.length <= 100, `${key}: names fit their columns`);
+    for (const [label, amount] of f.cost) assert.ok(typeof label === 'string' && label && Number.isFinite(amount) && amount >= 0, `${key}: ${label}`);
+  }
+  /* Product and price-list names are unique: the add script finds rows by them. */
+  const all = Object.values(PF.FAVORS);
+  assert.strictEqual(new Set(all.map((f) => f.product.toLowerCase())).size, all.length);
+  assert.strictEqual(new Set(all.map((f) => f.method.toLowerCase())).size, all.length);
+});
+
+test('the print math: a 24 x 36 Signs365 print, the 16pt card yields on file, the cheaper paper', () => {
+  assert.strictEqual(PF.fit(24, 36, 5, 5.62), 28, 'candy bar wrappers: 4 across x 7 down, turned, with 1/8 in between');
+  assert.strictEqual(PF.fit(24, 36, 11, 8.5), 8, 'letter-size sheets: 8 to a 24 x 36');
+  assert.strictEqual(PF.fit(24, 36, 40, 2), 0, 'longer than the print either way');
+  /* HDPE is $1.50 a sq ft: $9 a 24 x 36, $1.125 a chip bag. */
+  assert.strictEqual(PF.piece('hdpe', 11, 8.5).each, 9 / 8);
+  assert.ok(Math.abs(PF.piece('vinyl', 11, 8.5).each - 6 * 2.49 / 8) < 1e-9);
+  /* 16pt card by the on-file yields: 5 letter-size pieces, 21 4x6, 56 credit cards a $2 sheet. */
+  assert.strictEqual(PF.cardYield(8.5, 11), 5);
+  assert.strictEqual(PF.cardYield(4, 6), 21);
+  assert.strictEqual(PF.cardYield(3.25, 2.25), 56);
+  assert.strictEqual(PF.cardYield(30, 30), 0);
+  assert.throws(() => PF.piece('card', 30, 30), /no 16pt card size holds/);
+  /* Owner: "Price both, test first", the cheaper is used: HDPE until her test sheet says otherwise. */
+  assert.strictEqual(PF.WRAPPER_PAPER, 'hdpe');
+  assert.ok(PF.MATERIALS.hdpe.sqft < PF.MATERIALS.poster.sqft);
+});
+
+test('no template favor is written until the owner approves its price', () => {
+  for (const key of PF.LIBRARY_KEYS) assert.strictEqual(PF.isApproved(key), false, key);
+  const script = fs.readFileSync(path.join(__dirname, '..', 'tools', 'add-party-favors.js'), 'utf8');
+  assert.match(script, /const WRITE = Object\.fromEntries\(Object\.entries\(PF\.FAVORS\)\.filter\(\(\[key\]\) => PF\.isApproved\(key\)\)\);/);
+  assert.match(script, /const plan = Object\.entries\(WRITE\)\.map/);
+  assert.doesNotMatch(script.replace(/const WRITE[^\n]*\n|const waiting[^\n]*\n/g, ''), /Object\.entries\(PF\.FAVORS\)/, 'every other loop reads WRITE');
+});
+
+test('every template favor carries the order\'s one Signs365 delivery; nothing else moved', () => {
+  for (const key of PF.LIBRARY_KEYS) assert.ok(SIGNS365_FREIGHT_RE.test(PF.FAVORS[key].method), `${key}: ${PF.FAVORS[key].method}`);
+  assert.ok(!SIGNS365_FREIGHT_RE.test(PF.FAVORS.koozies.method));
+  assert.ok(!SIGNS365_FREIGHT_RE.test('All-in — Can Koozies, set of 6, filled'));
+  /* The browser rebuilds it from its source with the "i" flag (server.js ADDONS appliesTo.source). */
+  const again = new RegExp(SIGNS365_FREIGHT_RE.source, 'i');
+  for (const key of PF.LIBRARY_KEYS) assert.ok(again.test(PF.FAVORS[key].method), key);
+  assert.ok(again.test('Big Head Cutout — 18in, singles'));
+});
+
+test('no template favor is mistaken for a garment, a rushable item or a sign by its name', () => {
+  const rush = require('../tools/lib/rush');
+  const garment = vm.runInThisContext(SERVER.match(/const SCREEN_METHOD_RE = (\/.*\/i);/)[1]);
+  const supplier = vm.runInThisContext(SERVER.match(/const SUPPLIER_PRODUCT_RE = (\/.*\/i);/)[1]);
+  for (const key of PF.LIBRARY_KEYS) {
+    const f = PF.FAVORS[key];
+    assert.ok(!rush.RUSHABLE.test(f.method), `${key} is not rushable (owner's call, as the five)`);
+    assert.ok(!garment.test(f.method) && !/\bdtf\b|embroider/i.test(f.method), `${key} is not garment printing`);
+    assert.ok(!supplier.test(f.product), `${key} is not a Signs365 product by name`);
+  }
 });

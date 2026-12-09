@@ -1210,7 +1210,7 @@
    "packages": {
     "live": false,
     "h2": "Grad packages",
-    "intro": "Pick a package and we design it for you, with the grad's photo, name, school and colors, and you approve the proof before anything prints. Each package costs what the same items cost on a quote.",
+    "intro": "Pick a package and we design it for you, with the grad's photo, name, school and colors, and you approve the proof before anything prints. A package never costs more than the same items on a quote, and the party favor packages are 10% off.",
     "list": [
      {
       "id": "thats-my-grad",
@@ -1369,10 +1369,11 @@
       "name": "Party Table Ready",
       "group": "Party",
       "blurb": "Favors with the grad's photo for every guest at the snack table.",
+      "discount": 10,
       "items": [
        [
-        "chip_bags",
-        12
+        "chip_bags_filled",
+        1
        ],
        [
         "gable_boxes",
@@ -1433,6 +1434,230 @@
        [
         "buttons",
         6
+       ]
+      ]
+     },
+     {
+      "id": "snack-table",
+      "name": "Snack Table",
+      "group": "Party favors",
+      "blurb": "Chips, candy bars, juice and Rice Krispies Treats in your design, filled and ready for 24 guests.",
+      "discount": 10,
+      "items": [
+       [
+        "chip_bags_filled",
+        2
+       ],
+       [
+        "candy_bar_filled",
+        2
+       ],
+       [
+        "juice_pouch_filled",
+        2
+       ],
+       [
+        "rice_krispies_filled",
+        2
+       ]
+      ]
+     },
+     {
+      "id": "sweet-treats",
+      "name": "Sweet Treats Bar",
+      "group": "Party favors",
+      "blurb": "Six kinds of candy in your design, a dozen of each, filled and ready for the candy table.",
+      "discount": 10,
+      "items": [
+       [
+        "candy_bar_filled",
+        1
+       ],
+       [
+        "fruit_chews_filled",
+        1
+       ],
+       [
+        "rainbow_candy_filled",
+        1
+       ],
+       [
+        "chocolate_candy_filled",
+        1
+       ],
+       [
+        "pb_cups_filled",
+        1
+       ],
+       [
+        "treat_toppers_filled",
+        1
+       ]
+      ]
+     },
+     {
+      "id": "kids-party",
+      "name": "Kids' Party",
+      "group": "Party favors",
+      "blurb": "Crayons, coloring bags, bubbles, juice, fruit snacks and chips for 12 kids, all in your design.",
+      "discount": 10,
+      "items": [
+       [
+        "crayon_boxes_filled",
+        1
+       ],
+       [
+        "coloring_bags_filled",
+        1
+       ],
+       [
+        "bubbles_filled",
+        1
+       ],
+       [
+        "juice_pouch_filled",
+        1
+       ],
+       [
+        "fruit_snacks_filled",
+        1
+       ],
+       [
+        "chip_bags_filled",
+        1
+       ]
+      ]
+     },
+     {
+      "id": "movie-night",
+      "name": "Movie Night",
+      "group": "Party favors",
+      "blurb": "Popcorn, soda, candy bars and sour candy in your design for 24 guests.",
+      "discount": 10,
+      "items": [
+       [
+        "popcorn_filled",
+        2
+       ],
+       [
+        "soda_can_filled",
+        2
+       ],
+       [
+        "candy_bar_filled",
+        2
+       ],
+       [
+        "sour_candy_filled",
+        1
+       ]
+      ]
+     },
+     {
+      "id": "brunch",
+      "name": "Brunch Favors",
+      "group": "Party favors",
+      "blurb": "Toaster pastries, honey buns, juice boxes, applesauce and mini cereal in your design for 12 guests.",
+      "discount": 10,
+      "items": [
+       [
+        "toaster_pastry_filled",
+        1
+       ],
+       [
+        "honey_bun_filled",
+        1
+       ],
+       [
+        "juice_box_filled",
+        1
+       ],
+       [
+        "applesauce_filled",
+        1
+       ],
+       [
+        "cereal_boxes_filled",
+        1
+       ]
+      ]
+     },
+     {
+      "id": "cocoa-cookies",
+      "name": "Cocoa and Cookies",
+      "group": "Party favors",
+      "blurb": "Hot cocoa, cookies and chocolate bars in your design, for winter parties and the holidays.",
+      "discount": 10,
+      "items": [
+       [
+        "hot_cocoa_filled",
+        2
+       ],
+       [
+        "cookies_filled",
+        1
+       ],
+       [
+        "candy_bar_filled",
+        1
+       ],
+       [
+        "wafer_bar_filled",
+        1
+       ]
+      ]
+     },
+     {
+      "id": "game-day",
+      "name": "Game Day",
+      "group": "Party favors",
+      "blurb": "Sports drinks, chips, Ring Pops and paper fans in your design for 24 fans.",
+      "discount": 10,
+      "items": [
+       [
+        "sports_drink_filled",
+        2
+       ],
+       [
+        "chip_bags_filled",
+        2
+       ],
+       [
+        "ring_pop_filled",
+        2
+       ],
+       [
+        "party_fans",
+        2
+       ]
+      ]
+     },
+     {
+      "id": "diy-favor-kit",
+      "name": "Do-It-Yourself Favor Kit",
+      "group": "Party favors",
+      "blurb": "Your design printed and cut for 24 candy bars, juice pouches, chip bags, treat bags and Rice Krispies Treats. You add the treats.",
+      "discount": 10,
+      "items": [
+       [
+        "candy_bar",
+        2
+       ],
+       [
+        "juice_pouch",
+        2
+       ],
+       [
+        "chip_bags",
+        2
+       ],
+       [
+        "treat_toppers",
+        2
+       ],
+       [
+        "rice_krispies",
+        2
        ]
       ]
      }
