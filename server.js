@@ -45337,7 +45337,9 @@ app.get('/admin/my-day', requireAdmin, async (req, res) => {
           <span class="row-end muted">${cl.done}/${cl.of}</span></div>`).join('') },
           { title: `Waiting on the customer (${art.customer.length})`, n: art.customer.length, show: true, inner: () => artQueueRows(art.customer) },
           { title: 'Waiting on the owner', n: mine.rows.length, show: true, inner: () => mine.rows.map((a) => `
-        <div class="row-i" style="flex-wrap:wrap"><span class="row-main" style="white-space:normal">${escEmail(a.kind)} ${escEmail(a.subject_id)}${a.decision_note
+        <div class="row-i" style="flex-wrap:wrap"><span class="row-main" style="white-space:normal">${a.kind === 'blog' && intIn(a.subject_id)
+          ? `Blog post: <a href="/admin/blog/${intIn(a.subject_id)}">${escEmail((a.payload && a.payload.title) || 'Untitled draft')}</a>`
+          : `${escEmail(a.kind)} ${escEmail(a.subject_id)}`}${a.decision_note
           ? `<div class="row-sub">Sent back: ${escEmail(a.decision_note)}</div>` : ''}${
           ['message', 'lead_email'].includes(a.kind) && a.payload && a.payload.text ? `<div class="pin-body" style="white-space:pre-wrap">${escEmail(a.payload.text)}</div>` : ''}${
           heldMessageEditForm(a, '/admin/my-day')}</span>
@@ -47797,6 +47799,11 @@ async function blogLastAsks(db = pool, ids = null) {
   return new Map(rows.map((r) => [String(r.subject_id), r]));
 }
 const blogWaiting = (ask) => Boolean(ask && ['pending', 'processing'].includes(ask.status));
+/** Sent back and not yet dealt with: once June publishes the post herself
+ *  after sending it back (live, nothing waiting, published since), the old
+ *  note is over and no longer shown. */
+const blogSentBack = (p, ask) => Boolean(ask && ask.status === 'rejected'
+  && !(p && p.status === 'published' && !p.pending && ask.decided_at && new Date(p.updated_at) >= new Date(ask.decided_at)));
 
 /** Is this web address free for post `id`: no other post, no page file. */
 async function blogSlugFree(db, slug, id) {
@@ -47862,7 +47869,11 @@ async function blogLive() {
 function blogForget() { blogCache = { at: 0, rows: null }; }
 
 /** A page file under public/, dressed for today like every other page. */
-function blogRead(rel) { return require('node:fs').readFileSync(path.join(__dirname, 'public', rel), 'utf8'); }
+const blogFiles = new Map();
+function blogRead(rel) {
+  if (!blogFiles.has(rel)) blogFiles.set(rel, require('node:fs').readFileSync(path.join(__dirname, 'public', rel), 'utf8'));
+  return blogFiles.get(rel);
+}
 function blogDress(html, rel) {
   try { return SEASONAL.dressPage(html, rel); } catch (err) { console.error('seasonal page', rel, err.message); return html; }
 }
@@ -47908,7 +47919,7 @@ async function blogPostPage(req, res, next) {
 function blogStatusPills(p, ask) {
   const out = [pill(BLOG_STATUS[p.status] || p.status, p.status === 'published' ? 'green' : p.status === 'unpublished' ? 'red' : 'neutral')];
   if (blogWaiting(ask)) out.push(pill('with June', 'amber'));
-  else if (ask && ask.status === 'rejected') out.push(pill('sent back', 'red'));
+  else if (blogSentBack(p, ask)) out.push(pill('sent back', 'red'));
   if (p.status === 'published' && p.pending) out.push(pill('changes not on the website yet', 'blue'));
   return out.join(' ');
 }
@@ -47925,7 +47936,7 @@ app.get('/admin/blog', requireAdmin, async (req, res) => {
       const ask = asks.get(String(p.id));
       return `<tr><td><a href="/admin/blog/${Number(p.id)}"><b>${escEmail((p.pending && p.pending.title) || p.title)}</b></a>
           <div class="muted">/blog/${escEmail(p.slug)}.html</div></td>
-        <td>${blogStatusPills(p, ask)}${ask && ask.status === 'rejected' && ask.decision_note
+        <td>${blogStatusPills(p, ask)}${blogSentBack(p, ask) && ask.decision_note
           ? `<div class="muted" style="margin-top:4px">June: ${escEmail(ask.decision_note)}</div>` : ''}</td>
         <td class="muted">${escEmail(p.author_id ? nameOf(roster, p.author_id) : 'June')}</td>
         <td class="muted" style="white-space:nowrap">${p.published_at ? `Live since ${escEmail(BLOG.monthYear(p.published_at))}` : `Started ${escEmail(whenShort(p.created_at))}`}</td>
@@ -47965,7 +47976,7 @@ function blogEditor(p, ask, query) {
   const small = (attrs) => `<form method="post" action="${action}" style="display:inline" onsubmit="this.querySelector('button').disabled=true">${attrs}</form>`;
   const notice = !p ? '' : waiting
     ? `<div class="ok">Sent to June ${escEmail(whenShort(ask.created_at))}. ${owner ? 'Read the preview, then Publish below, or send it back with a note from <a href="/admin/approvals">Approvals</a>.' : 'It is locked while she reads it. To change something, take it back first.'}</div>`
-    : ask && ask.status === 'rejected' ? `<div class="warn">June sent it back${ask.decision_note ? `: ${escEmail(ask.decision_note)}` : '.'} Make the changes, then send it again.</div>`
+    : blogSentBack(p, ask) ? `<div class="warn">June sent it back${ask.decision_note ? `: ${escEmail(ask.decision_note)}` : '.'} Make the changes, then send it again.</div>`
       : live && p.pending ? '<div class="ok">Your changes are saved but not on the website yet. The website shows the last published version until June publishes these.</div>' : '';
   const photoBtn = (id, label) => locked ? '' : `<label class="btn btn-ghost" style="cursor:pointer">${label}<input type="file" id="${id}" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" hidden></label>`;
   return `
@@ -48033,7 +48044,11 @@ function blogEditor(p, ask, query) {
     (function(){
       var f = document.getElementById('blog-form'); if (!f) return;
       var body = f.elements.body, desc = f.elements.description, title = f.elements.title;
-      function words(s){ return (String(s).split('\\n').filter(function(l){ return !/^\\s*!\\[/.test(l); }).join(' ').match(/[A-Za-z0-9\\u00C0-\\u024F'\\u2019-]+/g) || []).length; }
+      /* As BLOG.plainText counts them: no photo lines, no marks, a link's words without its address. */
+      function words(s){ return (String(s).split('\\n').filter(function(l){ return !/^\\s*!\\[/.test(l); })
+        .map(function(l){ return l.replace(/^\\s*(#{1,3}\\s+|[-*]\\s+|\\d+\\.\\s+|>\\s?)/, ''); }).join(' ')
+        .replace(/\\[([^\\]]*)\\]\\([^)]*\\)/g, '$1').replace(/\\*\\*|\\*/g, '')
+        .match(/[A-Za-z0-9\\u00C0-\\u024F'\\u2019-]+/g) || []).length; }
       function counts(){
         document.getElementById('bl-wn').textContent = '(' + words(body.value) + ' words; at least ${BLOG.MIN_WORDS}, best 800 or more)';
         document.getElementById('bl-dn').textContent = '(' + desc.value.length + ' characters; 120 to 160 is best)';
@@ -48083,9 +48098,10 @@ function blogEditor(p, ask, query) {
       });
       var photo = document.getElementById('bl-photo');
       if (photo) photo.addEventListener('change', function(){
-        var at = body.selectionStart != null ? body.selectionStart : body.value.length;
         upload(photo.files[0], document.getElementById('bl-ps'), function(url){
-          var add = '\\n\\n![Describe the photo](' + url + ')\\n\\n';
+          /* Where the cursor is now: she may have typed on while it uploaded. */
+          var at = body.selectionStart != null ? body.selectionStart : body.value.length;
+          var add = '\\n\\n![${BLOG.PHOTO_PLACEHOLDER}](' + url + ')\\n\\n';
           body.value = body.value.slice(0, at) + add + body.value.slice(at);
           body.focus(); body.selectionStart = body.selectionEnd = at + add.length; counts();
         });
@@ -48154,6 +48170,9 @@ async function blogSave(req, res, id) {
     const waiting = blogWaiting(ask);
 
     if (action === 'takeback') {
+      /* Only the helper who sent it: a teammate taking it back would withdraw
+         their request without telling them. */
+      if (waiting && !owner && ask.requested_by !== staffId) return await finish(here, 'err', `${nameOf(await staffRoster(), ask.requested_by)} sent it to June, so only they can take it back.`);
       const r = await client.query(`UPDATE staff_approvals SET status = 'withdrawn', decided_at = NOW()
                                      WHERE kind = 'blog' AND subject_id = $1 AND status = 'pending'`, [String(id)]);
       if (!r.rowCount) return await finish(here, 'err', waiting ? 'June is deciding on it right now. Try again in a minute.' : 'It was not waiting for June.');
@@ -48226,8 +48245,10 @@ async function blogSave(req, res, id) {
           words: BLOG.words(BLOG.plainText(w.body)), excerpt: BLOG.plainText(w.body).slice(0, 1200) }),
         JSON.stringify(['Blog posts go to June before they are on the website.']), staffId]);
       logActivity(actor, 'blog post sent to June', { type: 'blog', id: post.id }, { slug: post.slug });
+      /* After the commit, so the notice sweep can see the request. */
+      const sent = await finish(at, 'ok', `Sent to June. This page shows when she publishes it or sends it back.${note}`);
       notifyNow();
-      return await finish(at, 'ok', `Sent to June. This page shows when she publishes it or sends it back.${note}`);
+      return sent;
     }
     return await finish(at, 'ok', `Saved.${note}`);
   } catch (err) {

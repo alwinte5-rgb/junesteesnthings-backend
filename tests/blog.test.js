@@ -91,6 +91,24 @@ test('a draft always saves: a missing title or a bad address is made good, never
   assert.deepStrictEqual(BLOG.saveErrors(BLOG.savable({ title: '', slug: '' })), []);
 });
 
+test('a stand-in draft address gives way to the title\'s, and can never go live', () => {
+  /* The editor sends the address back on every save (code review, 2026-12-09). */
+  assert.strictEqual(BLOG.savable({ title: 'Prom Send-Off Shirts', slug: 'draft-lk3j9x' }).slug, 'prom-send-off-shirts');
+  assert.strictEqual(BLOG.savable({ title: '', slug: 'draft-lk3j9x' }).slug, 'draft-lk3j9x', 'still no title: it keeps its draft address');
+  assert.strictEqual(BLOG.savable({ title: '!!!', slug: 'draft-lk3j9x' }).slug, 'draft-lk3j9x', 'a title with no letters makes no address');
+  assert.strictEqual(BLOG.savable({ title: 'Prom', slug: 'draft-shirts-guide' }).slug, 'draft-shirts-guide', 'only the stand-in shape is replaced');
+  assert.ok(BLOG.readyErrors(goodPost({ slug: 'draft-lk3j9x' }), { cloud: CLOUD }).some((e) => /stand-in draft/.test(e)));
+});
+
+test('every photo in the post must be ours and described before it can go live', () => {
+  const add = (line) => goodPost({ body: goodPost().body + `\n\n${line}\n` });
+  const errs = (p) => BLOG.readyErrors(p, { cloud: CLOUD });
+  assert.ok(errs(add(`![${BLOG.PHOTO_PLACEHOLDER}](${photo('x')})`)).some((e) => /replace "Describe the photo"/.test(e)), 'the button\'s stand-in words are not a description');
+  assert.ok(errs(add(`![](${photo('x')})`)).some((e) => /Describe every photo/.test(e)));
+  assert.ok(errs(add('![A stole](https://example.com/a.jpg)')).some((e) => /not one of ours/.test(e)), 'a photo that would silently vanish is caught');
+  assert.ok(!BLOG.seoChecks(add(`![${BLOG.PHOTO_PLACEHOLDER}](${photo('x')})`)).find((c) => /each described/.test(c.label)).ok);
+});
+
 test('Before it can go live: an empty post lists what it needs; a finished one is ready', () => {
   const empty = BLOG.readyErrors(BLOG.fromForm({ title: 'Hi' }, { cloud: CLOUD }), { cloud: CLOUD });
   for (const want of [/20 to 65/, /short description/, /category/, /cover photo/, /at least 400/, /two sections/]) {
@@ -126,6 +144,8 @@ test('the post\'s words become HTML with nothing a writer can sneak in', () => {
   assert.match(html, /&lt;script&gt;/);
   assert.doesNotMatch(html, /href="javascript:/);
   assert.doesNotMatch(html, /href="\/\/evil/);
+  assert.match(BLOG.bodyHtml('[a](/\\evil.com) [b](https://a.com/x\\y)', {}), /^<p>\[a\]\(\/\\evil\.com\) \[b\]\(https:\/\/a\.com\/x\\y\)<\/p>$/, '/\\ reads as another site in a browser: never a link');
+  assert.ok(!BLOG.seoChecks(goodPost({ body: '[a](/\\evil.com) [b](/\\x.com)' })).find((c) => /our own pages/.test(c.label)).ok);
   assert.match(html, /<ul class="content-list"><li>one<\/li><li><strong>two<\/strong><\/li><\/ul>/);
   assert.match(html, /<ol class="content-list"><li>first<\/li><\/ol>/);
   assert.match(html, /<blockquote><p>a quote<\/p><\/blockquote>/);

@@ -95,9 +95,16 @@ function changesFor(live, form) {
 function savable(p, now = Date.now()) {
   const title = p.title || 'Untitled draft';
   let slug = validSlug(p.slug) ? p.slug : slugify(p.slug) || slugify(p.title);
+  /* The editor sends the address back on every save, so a stand-in draft
+     address would otherwise stay for good once the post has a real title. */
+  if (isDraftSlug(slug) && validSlug(slugify(p.title))) slug = slugify(p.title);
   if (!validSlug(slug)) slug = `draft-${Number(now).toString(36)}`;
   return { ...p, title, slug };
 }
+/** The stand-in address savable() gives a post with no title yet. */
+const isDraftSlug = (s) => /^draft-[a-z0-9]+$/.test(String(s || ''));
+/** The words "Add a photo here" puts in for the writer to replace. */
+const PHOTO_PLACEHOLDER = 'Describe the photo';
 
 /** Why a post cannot be saved at all (a title and a good address). */
 function saveErrors(p) {
@@ -118,6 +125,10 @@ function readyErrors(p, { cloud } = {}) {
   const n = words(plainText(p.body));
   if (n < MIN_WORDS) out.push(`The post has ${n} words; it needs at least ${MIN_WORDS}.`);
   if (headings(p.body).length < 2) out.push('Break it into at least two sections with ## headings.');
+  if (isDraftSlug(p.slug)) out.push('Give the post a real web address: it still has the stand-in draft one.');
+  const photos = photosIn(p.body);
+  if (photos.some((ph) => !imageOk(ph.url, cloud))) out.push('A photo in the post is not one of ours: add photos with "Add a photo here", never a link from another site.');
+  if (photos.some((ph) => !ph.alt || ph.alt === PHOTO_PLACEHOLDER)) out.push(`Describe every photo in the post: replace "${PHOTO_PLACEHOLDER}" with what it shows.`);
   return out;
 }
 
@@ -142,7 +153,7 @@ function seoChecks(p) {
   const n = words(text);
   const first = text.split(/\s+/).slice(0, 100).join(' ');
   const links = linksIn(p.body);
-  const inside = links.filter((u) => /^\/(?!\/)/.test(u) || /^https:\/\/(www\.)?jtees\.net\//.test(u));
+  const inside = links.filter((u) => /^\/(?![/\\])/.test(u) || /^https:\/\/(www\.)?jtees\.net\//.test(u));
   const studio = links.filter((u) => /^https:\/\/design\.jtees\.net\//.test(u));
   const photos = photosIn(p.body);
   const hs = headings(p.body);
@@ -161,14 +172,16 @@ function seoChecks(p) {
     { ok: inside.length >= 2, label: `2 or more links to our own pages (now ${inside.length})`, tip: 'A service, occasion or other blog page: e.g. /services/screen-printing.html.' },
     { ok: studio.length >= 1, label: 'A link to the online designer', tip: 'e.g. a product or collection on design.jtees.net, so readers can start designing.' },
     { ok: Boolean(p.hero_url) && Boolean(p.hero_alt), label: 'A cover photo with a description', tip: 'Our own photo of real work.' },
-    { ok: photos.length >= 1 && photos.every((ph) => ph.alt), label: 'At least one photo in the post, each described', tip: 'Real work from the shop, never photos copied from the web.' },
+    { ok: photos.length >= 1 && photos.every((ph) => ph.alt && ph.alt !== PHOTO_PLACEHOLDER), label: 'At least one photo in the post, each described', tip: 'Real work from the shop, never photos copied from the web.' },
     { ok: /\?/.test(hs.join(' ')) || /\?\s*$/m.test(p.body), label: 'Answers a question people ask', tip: 'A heading like "How early should I order grad shirts?" can show up in Google\'s answers.' },
   ];
 }
 
 /* ── The words, as the page shows them ─────────────────────────────────────── */
 
-const LINK = /\[([^\]]{1,200})\]\(((?:\/(?!\/)|https:\/\/)[^\s()<>]{0,500})\)/g;
+/* A link to our own page starts with one / (never // or /\, which browsers
+   read as another site), or is any https page. No backslash anywhere. */
+const LINK = /\[([^\]]{1,200})\]\(((?:\/(?![/\\])|https:\/\/)[^\s()<>\\]{0,500})\)/g;
 
 /** Inline marks on text that is escaped first: **bold**, *italic*, links to
  *  our own pages (a path) or any https page. Nothing else becomes HTML. */
@@ -384,7 +397,7 @@ function withSitemap(xml, posts) {
 }
 
 module.exports = {
-  BASE, SHELL, FOLDER, SUFFIX, CATEGORIES, MAX, MIN_WORDS, FIELDS,
+  BASE, SHELL, FOLDER, SUFFIX, CATEGORIES, MAX, MIN_WORDS, FIELDS, PHOTO_PLACEHOLDER, isDraftSlug,
   slugify, validSlug, imageOk, imgSrc, fromForm, saveErrors, readyErrors, seoChecks, plainText, readMinutes, words,
   savable, working, changesFor, related, bodyHtml, pageHtml, indexCards, withIndexCards, fileCards, withSitemap, monthYear,
 };
