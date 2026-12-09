@@ -95,6 +95,9 @@ const ITEMS = {
   chip_bags:   { one: 'custom chip bag', many: 'custom chip bags' },
 };
 
+/* The Signs365 delivery add-ons, server.js S365_SHIP_CODES (the test holds the two together). */
+const S365_SHIP = ['cutout_ship', 'cutout_ship_sat', 'cutout_ship_large'];
+
 const MAX_PACKAGES = 24;
 const MAX_ITEMS = 12;
 const MAX_QTY = 500;
@@ -177,9 +180,11 @@ function priceItem(key, qty, env, state) {
   const base = { key, qty, text: itemText(key, qty) };
   const miss = (why) => ({ ...base, ok: false, why });
   if (it.sign) {
-    const r = env.priceSign(it.sign, it.spec, qty, !state.signFreight);
+    /* One Signs365 delivery a package, shared with the cutouts and favors
+       (server.js S365_SHIP_CODES): whichever comes first carries it. */
+    const r = env.priceSign(it.sign, it.spec, qty, !state.signFreight && !S365_SHIP.some((c) => state.shared.has(c)));
     if (!r || !r.ok) return miss((r && r.error) || 'The quote form cannot price this sign.');
-    if (r.freight && !r.oversized) state.signFreight = true;
+    if (r.freight && !r.oversized) { state.signFreight = true; state.shared.add('cutout_ship'); }
     return { ...base, ok: true, each: r.each, total: round2(r.each * qty), how: r.text,
       note: r.freight ? `includes ${money(r.freight)} supplier delivery, once an order` : '' };
   }
@@ -208,7 +213,11 @@ function priceItem(key, qty, env, state) {
   const addons = [];
   for (const a of env.addonsFor(method.title)) {
     if (a.auto !== 'method' || a.code === 'screens') continue;
-    if (a.orderShared) { if (state.shared.has(a.code)) continue; state.shared.add(a.code); }
+    if (a.orderShared) {
+      if (state.shared.has(a.code)) continue;
+      state.shared.add(a.code);
+      if (S365_SHIP.includes(a.code)) state.signFreight = true;
+    }
     addons.push({ code: a.code, label: a.label, kind: a.kind, rate: a.rate });
   }
   const r = env.priceLine({ product: prod, method, qty, addons, blankTiers: env.blankTiers,

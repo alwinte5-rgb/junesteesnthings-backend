@@ -98,9 +98,12 @@ for (const { key, f, m, p } of plan) {
       sq(f.product) + ',' + sq(f.description) + ",0," + sq(cost) + ",'shop'," +
       sq(enjson({})) + ',' + sq(enjson({})) + ',' + sq(printings) + ",'',0,999," + sq(authorRow.author) + ',NOW(),NOW());');
   }
-  const vm = mysql(url, 'SELECT id, calculate FROM lumise_printings WHERE id=' + Number(mid) + ';', { rows: true })[0];
+  const vm = mysql(url, 'SELECT id, title, calculate FROM lumise_printings WHERE id=' + Number(mid) + ';', { rows: true })[0];
   const vp = mysql(url, 'SELECT id, price, printings, supplier FROM lumise_products WHERE name=' + sq(f.product) + ';', { rows: true })[0];
-  const ok = vm && vp && JSON.stringify((dejson(vm.calculate) || {}).values) === JSON.stringify(favorCalc(key).values) &&
+  /* The stored name is what attaches the Signs365 delivery (server.js
+     SIGNS365_FREIGHT_RE) and the all-in price (allInMethods): it must be
+     exactly the one in tools/lib/party-favors.js. */
+  const ok = vm && vp && vm.title === f.method && JSON.stringify((dejson(vm.calculate) || {}).values) === JSON.stringify(favorCalc(key).values) &&
     Number(vp.price) === 0 && vp.printings === printings && vp.supplier === 'shop';
   console.log('  verified ' + key + ': price list #' + (vm && vm.id) + ', product #' + (vp && vp.id) + ' — ' + (ok ? 'match' : 'DO NOT MATCH'));
   if (!ok) bad++;

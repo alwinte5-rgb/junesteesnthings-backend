@@ -99,3 +99,31 @@ test('a package holding favors is priced by the quote form\'s engine, the delive
   assert.strictEqual(p.lines[0].text, '1 set of 6 photo magnets');
   assert.strictEqual(p.lines[4].text, '3 sets of 6 can koozies');
 });
+
+test('one Signs365 delivery an order, whether a sign or a cutout/favor comes first (owner: one delivery charge an order)', () => {
+  /* The package engine and the quote form share the rule, and the same list of codes. */
+  assert.match(SERVER, /const S365_SHIP_CODES = \['cutout_ship', 'cutout_ship_sat', 'cutout_ship_large'\];/);
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'tools', 'lib', 'grad-packages.js'), 'utf8'),
+    /const S365_SHIP = \['cutout_ship', 'cutout_ship_sat', 'cutout_ship_large'\];/);
+  /* The save: a sign skips the freight once a delivery add-on is billed, and claims it for the add-ons. */
+  assert.match(SERVER, /q, !signFreightTaken && !S365_SHIP_CODES\.some\(\(c\) => orderSharedSeen\.has\(c\)\)/);
+  assert.match(SERVER, /if \(r\.freight && !r\.oversized && !optional\) \{ signFreightTaken = true; orderSharedSeen\.add\('cutout_ship'\); \}/);
+  assert.match(SERVER, /orderSharedSeen\.add\(a\.code\); if \(S365_SHIP_CODES\.includes\(a\.code\)\) signFreightTaken = true;/);
+  /* The form's preview does the same. */
+  assert.match(SERVER, /signSizer\(L, signKind, !signFreightTaken && !S365_SHIP\.some\(/);
+  assert.match(SERVER, /if \(S365_SHIP\.indexOf\(a\.code\) !== -1\) signFreightTaken = true;/);
+
+  /* A package: a yard sign and photo magnets pay $10 once, in either order. */
+  const ladder = (o) => ({ front: Object.entries(o).map(([q, p]) => ({ min_qty: Number(q), price: p })) });
+  const f = PF.FAVORS.photo_magnets;
+  const catalog = { products: [{ id: 700, name: f.product, price: 0, supplier: 'shop', printing_ids: [800] }],
+    methods: [{ id: 800, title: f.method, active: 1, use_for_quoting: 1, positions: ladder({ 1000: '31.00' }) }] };
+  const env = { catalog, priceLine: W.priceLine, addonsFor, blankTiers: [] };
+  const price = (items) => GP.priceAll([{ id: 't', name: 'T', group: 'Party', blurb: 'Test.', items }], env)[0];
+  const signFirst = price([['yard_sign', 1], ['photo_magnets', 1]]);
+  const favorFirst = price([['photo_magnets', 1], ['yard_sign', 1]]);
+  assert.strictEqual(signFirst.total, 25 + 2.5 + 10 + 31, 'sign first: the sign carries the $10, the magnets do not');
+  assert.strictEqual(favorFirst.total, 31 + 10 + 25 + 2.5, 'magnets first: they carry it, the sign does not');
+  assert.strictEqual(signFirst.lines[1].total, 31);
+  assert.strictEqual(favorFirst.lines[1].total, 27.5);
+});

@@ -10415,6 +10415,13 @@ const ADDONS = [
    ADDONS by code so a quote saved before a flag existed follows it too. */
 const IN_ITEM_PRICE_CODES = ADDONS.filter((a) => a.inItemPrice).map((a) => a.code);
 const ORDER_SHARED_CODES = ADDONS.filter((a) => a.orderShared).map((a) => a.code);
+/* ONE Signs365 delivery an order (owner's rule: "one delivery charge an
+   order"). A sized sign takes it as its own freight (quote-signs.js), a
+   cutout or a party favor as one of these add-ons; whichever comes first on
+   the quote carries it and the other side skips it, on the save and in the
+   form alike. Before 2026-12-08 the two were counted apart, so a quote with a
+   yard sign and a big head paid $10 twice. */
+const S365_SHIP_CODES = ['cutout_ship', 'cutout_ship_sat', 'cutout_ship_large'];
 
 /* NO RUSH OPTION, and this is a deliberate decision rather than a gap.
    A tier list used to sit here — "Rush — 2 business days" for a flat $15, on
@@ -14556,6 +14563,8 @@ ${quotePricingSource()}
            must not bill it twice. Tracked across the whole pass rather than
            inside a line, because a line cannot know it is the second one. */
         var orderSharedSeen = {};
+        /* One Signs365 delivery an order, shared with the signs (server.js S365_SHIP_CODES). */
+        var S365_SHIP = ${JSON.stringify(S365_SHIP_CODES)};
         /* A Saturday or large-format supplier rate replaces the standard
            delivery charge: ticked on a required item, for the whole order; on
            an optional item, for that item only (the customer may decline it). */
@@ -14681,7 +14690,9 @@ ${quotePricingSource()}
             L.querySelector('.sm').value = '';
           }
 
-          if (signSizer(L, signKind, !signFreightTaken) && !isOpt) signFreightTaken = true;
+          if (signSizer(L, signKind, !signFreightTaken && !S365_SHIP.some(function(c){ return orderSharedSeen[c]; })) && !isOpt) {
+            signFreightTaken = true; orderSharedSeen.cutout_ship = true;
+          }
 
           var boxes = L.querySelectorAll('.sz');
           var mix = {}, sizeQty = 0, upTotal = 0;
@@ -14863,7 +14874,7 @@ ${quotePricingSource()}
             /* An option keeps its own copy of a charge no required line pays;
                applyOptionChoice() drops it if another ticked line has it. A
                group carries it once, on its first line. */
-            if (!isOpt) { orderSharedSeen[a.code] = true; return true; }
+            if (!isOpt) { orderSharedSeen[a.code] = true; if (S365_SHIP.indexOf(a.code) !== -1) signFreightTaken = true; return true; }
             if (grp) {
               var gs = optGroupSeen[grp] || (optGroupSeen[grp] = {});
               if (gs[a.code]) return false;
@@ -15994,11 +16005,11 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
           w: one(b['sgw' + i]), h: one(b['sgh' + i]), size: String(one(b['sgsize' + i]) || '').slice(0, 20),
           mat: String(one(b['sgm' + i]) || '').slice(0, 30), hang: String(one(b['sghang' + i]) || '').slice(0, 30),
           up: String(one(b['sgup' + i]) || '').split(',').map((x) => x.trim()).filter(Boolean).slice(0, 10),
-        }, q, !signFreightTaken, { grandfather: priorSizedQty.has(signKind + '|' + q) });
+        }, q, !signFreightTaken && !S365_SHIP_CODES.some((c) => orderSharedSeen.has(c)), { grandfather: priorSizedQty.has(signKind + '|' + q) });
         if (!r.ok) signErrors.push({ line: i + 1, what: desc || prod.name, error: r.error });
         else {
           sign = r;
-          if (r.freight && !r.oversized && !optional) signFreightTaken = true;
+          if (r.freight && !r.oversized && !optional) { signFreightTaken = true; orderSharedSeen.add('cutout_ship'); }
         }
       } else if (!signKind && prod && prod.supplier === 'sinalite') {
         /* A SinaLite row (catalogue price 0) the price table does not know —
@@ -16122,7 +16133,7 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
            priced as if taken on its own, and applyOptionChoice() drops the copy
            when another ticked line already carries it. Within a group, only
            the group's first line carries it. */
-        else if (!optional) orderSharedSeen.add(a.code);
+        else if (!optional) { orderSharedSeen.add(a.code); if (S365_SHIP_CODES.includes(a.code)) signFreightTaken = true; }
         else if (runGroup) {
           const seen = (optGroupSeen[runGroup] ||= new Set());
           if (seen.has(a.code)) lineAddons.splice(k, 1);
