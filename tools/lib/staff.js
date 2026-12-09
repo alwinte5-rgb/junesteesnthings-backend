@@ -79,6 +79,12 @@ const PERMISSIONS = {
      Adding, editing or deleting anything there stays the owner's (NEVER_STAFF). */
   'finances.view':         { group: 'Money',      label: 'See Finances and download its reports (read only)', levels: ['off', 'on'] },
   'kb.edit':               { group: 'Playbook',   label: 'Write playbook articles', levels: ['off', 'approval', 'on'] },
+  /* The blog written in the back office (tools/lib/blog.js; owner,
+     2026-11-30: "I want Myra to run our blog", and "she sends it, I
+     publish"). Write, preview and send posts; only the owner puts one on the
+     website or takes it down, so there is no "on". In no preset: it is given
+     to the person running the blog. */
+  'blog.write':            { group: 'Marketing',  label: 'Write blog posts and send them to you to publish', levels: ['off', 'approval'] },
 };
 
 /* What no helper can ever be given, at any level, by preset or by toggle
@@ -459,6 +465,14 @@ const ROUTES = {
   'POST /admin/playbook': 'kb.edit',
   'POST /admin/playbook/:id': 'kb.edit',
   'GET /admin/api/playbook/replies': 'any',
+  /* The blog (blog.write): publishing, taking down and deleting inside the
+     save route are the owner's alone (blogSave checks). */
+  'GET /admin/blog': 'blog.write',
+  'POST /admin/blog': 'blog.write',
+  'GET /admin/blog/:id': 'blog.write',
+  'POST /admin/blog/:id': 'blog.write',
+  'GET /admin/blog/:id/preview': 'blog.write',
+  'POST /admin/api/blog-photo-signature': 'blog.write',
   'POST /admin/lead/:id/note': 'leads.view',
   'POST /admin/lead/:id/email': 'customers.message',
   'POST /admin/lead/:id/text': 'customers.message',

@@ -64,6 +64,7 @@ function pickupHowHtml() {
 }
 const { verifyTwilioSignature, classifyInbound } = require('./tools/lib/twilio-webhook');
 const GRADKW = require('./tools/lib/grad-keyword');
+const BLOG = require('./tools/lib/blog');
 const VOICE = require('./tools/lib/voice');
 const TAXCERT = require('./tools/lib/tax-certificates');
 const QPRINT = require('./tools/lib/quote-print');
@@ -374,8 +375,12 @@ try {
   const sitemapFile = path.join(__dirname, 'public', 'sitemap.xml');
   const sitemap = PARTNERS.sitemapXml(require('node:fs').readFileSync(sitemapFile, 'utf8'));
   const sitemapModified = require('node:fs').statSync(sitemapFile).mtime.toUTCString();
-  app.get('/sitemap.xml', (_req, res) => {
-    res.set('Last-Modified', sitemapModified).type('application/xml').send(sitemap);
+  /* Plus each blog post published from the back office (blogLive). */
+  app.get('/sitemap.xml', async (_req, res) => {
+    const posts = await blogLive().catch((e) => { console.error('sitemap blog posts:', e.message); return []; });
+    const newest = posts.reduce((t, p) => Math.max(t, new Date(p.updated_at || p.published_at).getTime() || 0), 0);
+    const modified = newest > Date.parse(sitemapModified) ? new Date(newest).toUTCString() : sitemapModified;
+    res.set('Last-Modified', modified).type('application/xml').send(BLOG.withSitemap(sitemap, posts));
   });
 } catch (err) {
   console.error('sitemap.xml could not be read:', err.message);
@@ -403,6 +408,12 @@ try {
    starts and ends on its own day. A page today leaves untouched goes on to
    the static files as before. The routes that send a page themselves
    (/contact, /partners, the 404) use sendPage() too. */
+/* The blog list with the posts published from the back office first
+   (blogIndexPage); with none, the page goes on as it always has. */
+app.get(['/blog/', '/blog/index.html'], (req, res, next) => (req.path === '/blog' ? next() : blogIndexPage(req, res, next)));
+/* A post published from the back office (blogPostPage); any other address
+   goes on to the page files. */
+app.get('/blog/:file', blogPostPage);
 app.use((req, res, next) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') return next();
   let rel = req.path === '/' ? 'index.html' : req.path.replace(/^\/+/, '');
@@ -1327,6 +1338,30 @@ async function initDB() {
     console.error('grad funnel sync failed:', e.message);
     reportError('grad-funnel-sync', e).catch(() => {});
   });
+  /* The blog written in the back office (tools/lib/blog.js; owner approved
+     the table 2026-11-30). A post's live words are its columns; pending holds
+     a helper's changes to a published post until the owner approves them, so
+     the live page never changes before she has read it. status: draft,
+     published or unpublished (taken down). */
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS blog_posts (
+      id            SERIAL PRIMARY KEY,
+      slug          TEXT NOT NULL UNIQUE,
+      title         TEXT NOT NULL,
+      description   TEXT NOT NULL DEFAULT '',
+      keyword       TEXT NOT NULL DEFAULT '',
+      category      TEXT NOT NULL DEFAULT '',
+      body          TEXT NOT NULL DEFAULT '',
+      hero_url      TEXT,
+      hero_alt      TEXT,
+      status        TEXT NOT NULL DEFAULT 'draft',
+      pending       JSONB,
+      author_id     INTEGER,
+      created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      published_at  TIMESTAMPTZ
+    )`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS blog_posts_live_idx ON blog_posts (published_at DESC) WHERE status = 'published'`);
 
   console.log('Database ready.');
 }
@@ -12299,6 +12334,7 @@ const ADMIN_NAV = [
   { key: 'partners',   href: '/admin/partners',      label: 'Partners',   icon: 'users', when: () => PARTNERS.on() },
   { key: 'calendar',   href: '/admin/marketing-calendar', label: 'Marketing calendar', icon: 'clock' },
   { key: 'campaign',   href: '/admin/campaign',      label: 'Reintro campaign', icon: 'mail' },
+  { key: 'blog',       href: '/admin/blog',          label: 'Blog',       icon: 'edit' },
   /* No badge here: the bell carries the count, and a Today total would count messages twice. */
   { key: 'notifications', href: '/admin/notifications', label: 'Notifications', icon: 'bell' },
   { key: 'mailbox',    href: '/admin/mailbox',       label: 'Mailbox',    icon: 'mail',   badge: 'mail' },
@@ -12331,7 +12367,7 @@ const ADMIN_SECTIONS = [
   { key: 'sales',     label: 'Sales',     icon: 'inbox',  items: ['leads', 'quotes', 'customers', 'softleads'] },
   { key: 'jobs',      label: 'Jobs',      icon: 'layers', items: ['production','orders','shipping','gooten','delivery','deliveryset'] },
   { key: 'designs', label: 'Designs & studio', icon: 'edit', items: ['artwork','design-library','design-requests','studio-controls','studio-products','studio-pricing','studio-fonts','studio-collections','studio-ai','studio-uploads'] },
-  { key: 'marketing', label: 'Marketing', icon: 'star',   items: ['reviews', 'discounts', 'partners', 'calendar', 'campaign'] },
+  { key: 'marketing', label: 'Marketing', icon: 'star',   items: ['reviews', 'discounts', 'partners', 'calendar', 'campaign', 'blog'] },
   { key: 'money',     label: 'Money',     icon: 'dollar', items: ['money', 'certificates', 'exports', 'pay'] },
   { key: 'team',      label: 'Team',      icon: 'team',   items: ['team', 'approvals', 'activity', 'timeclock', 'workschedule', 'staff', 'agreement', 'hiring'] },
   { key: 'learn',     label: 'Knowledge', icon: 'book',   items: ['playbook', 'resources', 'training', 'paths'] },
@@ -30583,7 +30619,7 @@ async function brokenLinksCheck() {
    on its own: a broken query shows a dash, never a blank dashboard. */
 /** What a helper is asking the owner to approve, in plain words. */
 const APPROVAL_KIND_WORDS = { quote: 'send a quote', message: 'send a message to a customer',
-  lead_email: 'email a lead', kb: 'add to the playbook' };
+  lead_email: 'email a lead', kb: 'add to the playbook', blog: 'publish a blog post' };
 
 /** The last 30 days against the 30 before, for the dashboard (plan Part 4):
  *  orders (quotes accepted and studio orders paid), the average order, quotes
@@ -30868,7 +30904,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
           <input type="hidden" name="back" value="/admin/dashboard#team">
           <input type="hidden" name="seen" value="${escEmail((a.payload && a.payload.edited_at) || '')}">
           <input name="note" placeholder="Note back to them (optional)" maxlength="500" style="flex:1 1 180px">
-          <button type="submit" name="decision" value="approve">${['message', 'lead_email'].includes(a.kind) ? 'Approve and send' : 'Approve'}</button>
+          <button type="submit" name="decision" value="approve">${['message', 'lead_email'].includes(a.kind) ? 'Approve and send' : a.kind === 'blog' ? 'Approve and publish' : 'Approve'}</button>
           <button type="submit" name="decision" value="reject" class="btn-ghost">Send back</button>
           ${a.kind === 'quote' ? '' : `<button type="submit" name="decision" value="remove" class="btn-ghost" title="Take it off the list. Nothing is sent, and the helper is not told.">Remove</button>`}
         </form>`}</span></div>`),
@@ -36084,6 +36120,14 @@ function approvalBody(a, q) {
       : 'a lead that no longer exists'} &middot; <b>${escEmail(p.subject || '')}</b></div>
       <div class="msg" style="white-space:pre-wrap;margin-top:6px">${escEmail(p.text || '')}</div>`;
   }
+  if (a.kind === 'blog') {
+    const id = intIn(a.subject_id);
+    return `<div>Blog post${p.live ? ' changes' : ''}: <b>${escEmail(p.title || '')}</b> &middot; ${Number(p.words) || 0} words
+      &middot; <a href="/admin/blog/${id}/preview" target="_blank" rel="noopener">Read it as it will look</a>
+      &middot; <a href="/admin/blog/${id}">Open the editor</a></div>
+      <div class="muted" style="margin-top:4px">Approve puts it on jtees.net/blog/${escEmail(p.slug || '')}.html. Send back with a note to tell her what to change.</div>
+      <div class="msg" style="white-space:pre-wrap;margin-top:6px">${escEmail(String(p.excerpt || '').slice(0, 1200))}</div>`;
+  }
   if (a.kind === 'kb') {
     return `<div>Playbook ${p.id ? 'edit' : 'article'}: <b>${escEmail(p.title || '')}</b> (${escEmail(p.kind || '')})</div>
       <div class="msg" style="white-space:pre-wrap;margin-top:6px">${escEmail(String(p.body || '').slice(0, 1500))}</div>`;
@@ -36406,7 +36450,7 @@ app.get('/admin/approvals', requireAdmin, async (req, res) => {
       <form method="post" action="/admin/approvals/${a.id}" class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px">
         <input type="hidden" name="seen" value="${escEmail((a.payload && a.payload.edited_at) || '')}">
         <input name="note" placeholder="Note back to them (optional)" maxlength="500" style="flex:1 1 220px">
-        <button type="submit" name="decision" value="approve">${['message', 'lead_email'].includes(a.kind) ? 'Approve and send' : 'Approve'}</button>
+        <button type="submit" name="decision" value="approve">${['message', 'lead_email'].includes(a.kind) ? 'Approve and send' : a.kind === 'blog' ? 'Approve and publish' : 'Approve'}</button>
         <button type="submit" name="decision" value="reject" class="btn-ghost">Send back</button>
         ${a.kind === 'quote' ? '' : `<button type="submit" name="decision" value="remove" class="btn-ghost" title="Take it off the list. Nothing is sent, and the helper is not told.">Remove</button>`}
       </form></div>`;
@@ -36589,6 +36633,16 @@ app.post('/admin/approvals/:id', requireAdmin, async (req, res) => {
       await finish('approved');
       return back(res, backTo, out.marked ? 'ok' : 'err', out.already ? 'That email had already been sent.'
         : out.marked ? `Sent to ${out.to}.` : `Sent to ${out.to}, but the lead could not be marked Contacted. Mark it by hand.`);
+    }
+    if (a.kind === 'blog') {
+      /* What is published is the post as it is now (it is locked to the
+         helper while it waits), checked again here. */
+      const out = await blogPublish(intIn(a.subject_id));
+      if (out.gone) { await finish('withdrawn'); return back(res, backTo, 'err', 'That post no longer exists.'); }
+      if (out.errors) { await unclaim(); return back(res, backTo, 'err', `Not published yet: ${out.errors.slice(0, 3).join(' ')} Open the post to fix it, or send it back.`); }
+      await finish('approved');
+      logActivity(currentActor() || OWNER_ACTOR, 'blog post published', { type: 'blog', id: intIn(a.subject_id) }, { slug: out.slug });
+      return back(res, backTo, 'ok', `Published: jtees.net/blog/${out.slug}.html`);
     }
     if (a.kind === 'kb') {
       const saved = await saveKbArticle(a.payload || {}, a.requested_by);
@@ -40542,7 +40596,7 @@ app.get('/admin/projects', requireAdmin, async (req, res) => {
         <label style="flex:1 1 260px">Title <input name="title" maxlength="${PROJECTS.TITLE_MAX}" placeholder="Leave empty to use the season's"></label>
         <label>For <select name="assigned_to" required><option value="">Pick a helper</option>${roster.filter((r) => r.active && !r.archived_at).map((r) =>
           `<option value="${Number(r.id)}">${escEmail(r.name)}</option>`).join('')}</select></label>
-        <label>Steps from <select name="season"><option value="">Nothing: I add the steps myself</option><option value="ai">Plan it with AI from what I describe below</option>${projectSeasonOptions().map((e) =>
+        <label>Steps from <select name="season"><option value="">Nothing: I add the steps myself</option><option value="ai">Plan it with AI from what I describe below</option><option value="blog">Run the blog: 2 posts a month, Dec to Jun</option>${projectSeasonOptions().map((e) =>
           `<option value="${escEmail(`${e.id}:${e.year}`)}">${escEmail(`${e.name} ${e.year} (order by ${MKT_CAL.shortDate(e.orderBy)})`)}</option>`).join('')}</select></label>
         <label>Key date <input type="date" name="key_date"></label>
         <label>It is the <input name="key_label" maxlength="60" placeholder="Last day to order"></label>
@@ -40628,6 +40682,10 @@ app.post('/admin/projects', requireAdmin, async (req, res) => {
       }
       logActivity(currentActor() || OWNER_ACTOR, 'project planned with AI', { type: 'project', id: null }, { title: plan.title, steps: plan.steps.length });
       p = { title: plan.title, summary: plan.summary, guide: plan.guide, steps: PROJECTS.dateSteps(plan.steps, start) };
+    } else if (season === 'blog') {
+      /* The blog (PROJECTS.blogProject): one per helper. Writing posts needs
+         the "Write blog posts" permission, switched on on the Staff page. */
+      p = PROJECTS.blogProject({ today: shopToday(), assignedTo: assignTo });
     } else if (season) {
       const e = projectSeasonOptions().find((x) => `${x.id}:${x.year}` === season);
       if (!e) return back(res, backTo, 'err', 'That season is not open any more. Pick another.');
@@ -40646,9 +40704,12 @@ app.post('/admin/projects', requireAdmin, async (req, res) => {
       key_date: PROJECTS.validDate(b.key_date) || p.key_date || null,
       key_label: text(b.key_label, 60) || p.key_label || (PROJECTS.validDate(b.key_date) ? 'Key date' : null),
     }, { assignedTo: assignTo });
-    if (!id) return back(res, backTo, 'err', 'There is already a project for that season. Open it from the list.');
+    if (!id) return back(res, backTo, 'err', season === 'blog' ? `${helper.name} already has the blog project. Open it from the list.` : 'There is already a project for that season. Open it from the list.');
     notifyNow();
-    return res.redirect(`/admin/projects/${id}?ok=${encodeURIComponent(p.steps.length ? 'Project started with its steps.' : 'Project started. Add its steps below.')}`);
+    /* The blog needs its permission: say so when the helper does not have it yet. */
+    const blogPerm = season === 'blog' && !STAFF.mayUseRoute({ kind: 'staff', id: helper.id, perms: helper.perms }, 'GET', '/admin/blog')
+      ? ` ${helper.name} cannot open the Blog yet: on Staff and permissions, set "Write blog posts" to Approval for them.` : '';
+    return res.redirect(`/admin/projects/${id}?ok=${encodeURIComponent((p.steps.length ? 'Project started with its steps.' : 'Project started. Add its steps below.') + blogPerm)}`);
   } catch (err) {
     console.error('project add failed:', err.message);
     return back(res, backTo, 'err', 'Could not start the project.');
@@ -44333,7 +44394,7 @@ async function sendChatAlerts() {
    Record-based kinds look back NOTIFY_LOOKBACK, so the first run after a
    deploy does not bring up months of history. */
 const NOTIFY_LOOKBACK_DAYS = 3;
-const APPROVAL_WORDS = { quote: 'a quote', message: 'a message to a customer', lead_email: 'an email to a lead', kb: 'a playbook change' };
+const APPROVAL_WORDS = { quote: 'a quote', message: 'a message to a customer', lead_email: 'an email to a lead', kb: 'a playbook change', blog: 'a blog post' };
 
 /* A My Day section's anchor is made from its title; the approval notice links
    to the "To send" one, so both read the title from here. Route patterns, not
@@ -44373,6 +44434,10 @@ function approvalOutcome(a, helper, live = false) {
       link: live && a.quote_to_send ? `/admin/my-day#sec-${myDaySecKey(MY_DAY_TO_SEND)}` : jobOr() };
   }
   if (a.kind === 'kb') return { what: '. It is in the playbook now.', link: '/admin/my-day' };
+  if (a.kind === 'blog') {
+    const blogLink = may('/admin/blog/:id') && intIn(code) ? `/admin/blog/${intIn(code)}` : '/admin/my-day';
+    return { what: '. It is on the website now.', link: blogLink };
+  }
   return { what: '', link: '/admin/my-day' };
 }
 let notifyRunning = false;
@@ -44791,7 +44856,9 @@ async function staffNotices(roster, leads) {
     const r = active.get(a.requested_by);
     if (!r) continue;
     const helper = { kind: 'staff', id: r.id, perms: r.perms };
-    const done = a.status === 'approved' ? approvalOutcome(a, helper) : { what: '', link: '/admin/my-day' };
+    /* A blog post sent back opens on its editor, where her note is shown. */
+    const done = a.status === 'approved' ? approvalOutcome(a, helper)
+      : { what: '', link: a.kind === 'blog' && intIn(a.subject_id) && STAFF.mayUseRoute(helper, 'GET', '/admin/blog/:id') ? `/admin/blog/${intIn(a.subject_id)}` : '/admin/my-day' };
     out.push({ recipient: `staff:${a.requested_by}`, kind: 'decided', ref: String(a.id), link: done.link,
       title: `June ${a.status === 'approved' ? 'approved' : 'sent back'} ${APPROVAL_WORDS[a.kind] || 'your request'}${
         a.status === 'rejected' && a.decision_note ? `: ${a.decision_note}` : ''}${done.what}` });
@@ -45270,7 +45337,9 @@ app.get('/admin/my-day', requireAdmin, async (req, res) => {
           <span class="row-end muted">${cl.done}/${cl.of}</span></div>`).join('') },
           { title: `Waiting on the customer (${art.customer.length})`, n: art.customer.length, show: true, inner: () => artQueueRows(art.customer) },
           { title: 'Waiting on the owner', n: mine.rows.length, show: true, inner: () => mine.rows.map((a) => `
-        <div class="row-i" style="flex-wrap:wrap"><span class="row-main" style="white-space:normal">${escEmail(a.kind)} ${escEmail(a.subject_id)}${a.decision_note
+        <div class="row-i" style="flex-wrap:wrap"><span class="row-main" style="white-space:normal">${a.kind === 'blog' && intIn(a.subject_id)
+          ? `Blog post: <a href="/admin/blog/${intIn(a.subject_id)}">${escEmail((a.payload && a.payload.title) || 'Untitled draft')}</a>`
+          : `${escEmail(a.kind)} ${escEmail(a.subject_id)}`}${a.decision_note
           ? `<div class="row-sub">Sent back: ${escEmail(a.decision_note)}</div>` : ''}${
           ['message', 'lead_email'].includes(a.kind) && a.payload && a.payload.text ? `<div class="pin-body" style="white-space:pre-wrap">${escEmail(a.payload.text)}</div>` : ''}${
           heldMessageEditForm(a, '/admin/my-day')}</span>
@@ -47706,6 +47775,509 @@ async function playbookSave(req, res) {
 }
 app.post('/admin/playbook', requireAdmin, playbookSave);
 app.post('/admin/playbook/:id', requireAdmin, playbookSave);
+
+/* ── The blog (tools/lib/blog.js) ─────────────────────────────────────────────
+   Posts written in the back office (owner, 2026-11-30: "I want Myra to run our
+   blog ... she doesn't have to write the code"). A helper with blog.write
+   writes, previews and sends a post; it waits on Approvals, and the owner's
+   Approve (or her own Publish on the post) puts it on the website ("she sends
+   it, I publish"). While a post is live, every change waits in `pending` until
+   it is published, so the page never changes before the owner has read it.
+   While one waits for her, the helper's copy is locked (Take it back to edit),
+   so what she approves is what she read. */
+
+const BLOG_DIR = path.join(__dirname, 'public', 'blog');
+const BLOG_STATUS = { draft: 'Draft', published: 'On the website', unpublished: 'Taken down' };
+const BLOG_GOAL = 2; // posts a month (owner, 2026-11-30)
+
+/** The latest request to June for each post: { subject_id → row }. */
+async function blogLastAsks(db = pool, ids = null) {
+  const { rows } = await db.query(
+    `SELECT DISTINCT ON (subject_id) id, subject_id, status, decision_note, decided_at, created_at, requested_by
+       FROM staff_approvals WHERE kind = 'blog' ${ids ? 'AND subject_id = ANY($1::text[])' : ''}
+      ORDER BY subject_id, created_at DESC`, ids ? [ids.map(String)] : []);
+  return new Map(rows.map((r) => [String(r.subject_id), r]));
+}
+const blogWaiting = (ask) => Boolean(ask && ['pending', 'processing'].includes(ask.status));
+/** Sent back and not yet dealt with: once June publishes the post herself
+ *  after sending it back (live, nothing waiting, published since), the old
+ *  note is over and no longer shown. */
+const blogSentBack = (p, ask) => Boolean(ask && ask.status === 'rejected'
+  && !(p && p.status === 'published' && !p.pending && ask.decided_at && new Date(p.updated_at) >= new Date(ask.decided_at)));
+
+/** Is this web address free for post `id`: no other post, no page file. */
+async function blogSlugFree(db, slug, id) {
+  if (slug === 'index' || require('node:fs').existsSync(path.join(BLOG_DIR, `${slug}.html`))) return false;
+  const { rows } = await db.query('SELECT 1 FROM blog_posts WHERE slug = $1 AND id <> $2', [slug, id || 0]);
+  return !rows.length;
+}
+async function blogFreeSlug(db, slug, id) {
+  if (await blogSlugFree(db, slug, id)) return slug;
+  const stem = slug.slice(0, BLOG.MAX.slug - 3).replace(/-+$/, '');
+  for (let n = 2; n < 10; n += 1) if (await blogSlugFree(db, `${stem}-${n}`, id)) return `${stem}-${n}`;
+  return `${slug.slice(0, BLOG.MAX.slug - 8).replace(/-+$/, '')}-${Date.now().toString(36)}`;
+}
+
+/** Puts post `id`'s working words on the website, inside the caller's
+ *  transaction with the post row locked. { errors } when it is not ready. */
+async function blogPublishLocked(client, post) {
+  const cloud = QPHOTOS.cloudName();
+  const w = BLOG.working(post);
+  const errors = BLOG.readyErrors(w, { cloud });
+  if (!post.published_at && !(await blogSlugFree(client, post.slug, post.id))) errors.push('Another page already uses this web address: change it, save, then publish.');
+  if (errors.length) return { errors };
+  await client.query(
+    `UPDATE blog_posts SET title = $2, description = $3, keyword = $4, category = $5, body = $6, hero_url = $7, hero_alt = $8,
+            pending = NULL, status = 'published', published_at = COALESCE(published_at, NOW()), updated_at = NOW()
+      WHERE id = $1`, [post.id, w.title, w.description, w.keyword, w.category, w.body, w.hero_url || null, w.hero_alt || null]);
+  /* A request still waiting for this post is answered by this publish. */
+  await client.query(`UPDATE staff_approvals SET status = 'approved', decided_at = NOW()
+                        WHERE kind = 'blog' AND subject_id = $1 AND status = 'pending'`, [String(post.id)]);
+  blogForget();
+  return { title: w.title, slug: post.slug };
+}
+
+/** Publish post `id` in its own transaction (Approvals). { gone } / { errors } / { title, slug }. */
+async function blogPublish(id) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [post] } = id ? await client.query('SELECT * FROM blog_posts WHERE id = $1 FOR UPDATE', [id]) : { rows: [] };
+    if (!post) { await client.query('ROLLBACK'); return { gone: true }; }
+    const out = await blogPublishLocked(client, post);
+    await client.query(out.errors ? 'ROLLBACK' : 'COMMIT');
+    return out;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/* Published posts, newest first, kept a minute: the sitemap, the blog list
+   and every post read them. Forgotten at once on a publish or take-down. */
+let blogCache = { at: 0, rows: null };
+async function blogLive() {
+  if (blogCache.rows && Date.now() - blogCache.at < 60 * 1000) return blogCache.rows;
+  const { rows } = await pool.query(
+    `SELECT id, slug, title, description, keyword, category, body, hero_url, hero_alt, status, published_at, updated_at
+       FROM blog_posts WHERE status = 'published' ORDER BY published_at DESC, id DESC LIMIT 500`);
+  blogCache = { at: Date.now(), rows };
+  return rows;
+}
+function blogForget() { blogCache = { at: 0, rows: null }; }
+
+/** A page file under public/, dressed for today like every other page. */
+const blogFiles = new Map();
+function blogRead(rel) {
+  if (!blogFiles.has(rel)) blogFiles.set(rel, require('node:fs').readFileSync(path.join(__dirname, 'public', rel), 'utf8'));
+  return blogFiles.get(rel);
+}
+function blogDress(html, rel) {
+  try { return SEASONAL.dressPage(html, rel); } catch (err) { console.error('seasonal page', rel, err.message); return html; }
+}
+function blogFileCards() {
+  try { return BLOG.fileCards(blogRead('blog/index.html')); } catch (err) { console.error('blog cards:', err.message); return []; }
+}
+function blogPostHtml(post, live, { preview = false } = {}) {
+  return blogDress(BLOG.pageHtml(blogRead(BLOG.SHELL), post,
+    { cloud: QPHOTOS.cloudName(), related: BLOG.related(post, live, blogFileCards()), preview }), `blog/${post.slug}.html`);
+}
+
+/** /blog/ with the posts written here first; with none, the page as it is. */
+async function blogIndexPage(req, res, next) {
+  try {
+    const posts = await blogLive();
+    if (!posts.length) return next();
+    const html = BLOG.withIndexCards(blogRead('blog/index.html'), BLOG.indexCards(posts, { cloud: QPHOTOS.cloudName() }));
+    return res.status(200).set('Cache-Control', 'public, max-age=0').type('html').send(blogDress(html, 'blog/index.html'));
+  } catch (err) {
+    console.error('blog list:', err.message);
+    return next();
+  }
+}
+
+/** /blog/<address>.html for a published post. A page file of that name is
+ *  always the file's (an address is never given to a post when one exists). */
+async function blogPostPage(req, res, next) {
+  const m = /^([a-z0-9]+(?:-[a-z0-9]+)*)\.html$/.exec(String(req.params.file || ''));
+  if (!m || !BLOG.validSlug(m[1]) || require('node:fs').existsSync(path.join(BLOG_DIR, `${m[1]}.html`))) return next();
+  try {
+    const live = await blogLive();
+    const post = live.find((p) => p.slug === m[1]);
+    if (!post) return next();
+    return res.status(200).set('Cache-Control', 'public, max-age=0').type('html').send(blogPostHtml(post, live));
+  } catch (err) {
+    console.error('blog post', m[1], err.message);
+    return next();
+  }
+}
+
+/* ── The back office ───────────────────────────────────────────────────────── */
+
+function blogStatusPills(p, ask) {
+  const out = [pill(BLOG_STATUS[p.status] || p.status, p.status === 'published' ? 'green' : p.status === 'unpublished' ? 'red' : 'neutral')];
+  if (blogWaiting(ask)) out.push(pill('with June', 'amber'));
+  else if (blogSentBack(p, ask)) out.push(pill('sent back', 'red'));
+  if (p.status === 'published' && p.pending) out.push(pill('changes not on the website yet', 'blue'));
+  return out.join(' ');
+}
+
+app.get('/admin/blog', requireAdmin, async (req, res) => {
+  try {
+    const [{ rows: posts }, roster, asks, { rows: [month] }] = await Promise.all([
+      pool.query(`SELECT id, slug, title, status, pending, author_id, created_at, updated_at, published_at
+                    FROM blog_posts ORDER BY COALESCE(published_at, created_at) DESC, id DESC LIMIT 300`),
+      staffRoster(), blogLastAsks(),
+      pool.query(`SELECT COUNT(*)::int AS n FROM blog_posts WHERE published_at >= date_trunc('month', NOW())`)]);
+    const waiting = posts.filter((p) => blogWaiting(asks.get(String(p.id))));
+    const row = (p) => {
+      const ask = asks.get(String(p.id));
+      return `<tr><td><a href="/admin/blog/${Number(p.id)}"><b>${escEmail((p.pending && p.pending.title) || p.title)}</b></a>
+          <div class="muted">/blog/${escEmail(p.slug)}.html</div></td>
+        <td>${blogStatusPills(p, ask)}${blogSentBack(p, ask) && ask.decision_note
+          ? `<div class="muted" style="margin-top:4px">June: ${escEmail(ask.decision_note)}</div>` : ''}</td>
+        <td class="muted">${escEmail(p.author_id ? nameOf(roster, p.author_id) : 'June')}</td>
+        <td class="muted" style="white-space:nowrap">${p.published_at ? `Live since ${escEmail(BLOG.monthYear(p.published_at))}` : `Started ${escEmail(whenShort(p.created_at))}`}</td>
+        <td>${p.status === 'published' ? `<a href="/blog/${escEmail(p.slug)}.html" target="_blank" rel="noopener">View</a>` : ''}</td></tr>`;
+    };
+    res.send(adminPage('Blog', `
+      ${pageHeader('Blog', 'Posts for jtees.net/blog. Write it here, check the list beside it, preview it, then send it to June. She publishes it.',
+        '<a class="btn" href="/admin/blog/new">Write a new post</a>')}
+      ${flash(req.query)}
+      <div class="card"><b>This month:</b> ${Number(month.n)} of ${BLOG_GOAL} posts published.
+        ${waiting.length ? ` &middot; ${waiting.length} waiting for June${isOwner() ? ': <a href="/admin/approvals">open Approvals</a>' : ''}.` : ''}
+        <div class="muted" style="margin-top:6px">How a post goes live: 1. Write and save a draft. 2. Work through "Before it can go live" and the SEO list. 3. Preview it. 4. Send it to June. 5. June publishes it, or sends it back with a note.</div></div>
+      <div class="card" style="overflow-x:auto">${posts.length ? `<table class="dt" style="width:100%"><thead><tr><th>Post</th><th>Where it is</th><th>Written by</th><th></th><th></th></tr></thead>
+        <tbody>${posts.map(row).join('')}</tbody></table>`
+        : emptyState('No posts written here yet. The 13 older posts on jtees.net/blog are page files; new ones are written here.',
+          '<a class="btn" href="/admin/blog/new">Write the first one</a>')}</div>`, 'blog'));
+  } catch (err) {
+    console.error('blog list failed:', err.message);
+    res.status(500).send(adminPage('Blog', '<div class="card"><div class="warn">Could not load the blog.</div></div>', 'blog'));
+  }
+});
+
+/** The editor for post `p` (null: a new one). `ask`: its latest request to June. */
+function blogEditor(p, ask, query) {
+  const owner = isOwner();
+  const cloud = QPHOTOS.cloudName();
+  const w = p ? BLOG.working(p) : { title: '', slug: '', description: '', keyword: '', category: '', body: '', hero_url: '', hero_alt: '' };
+  const waiting = blogWaiting(ask);
+  const locked = waiting && !owner;
+  const live = p && p.status === 'published';
+  const slugFixed = Boolean(p && p.published_at);
+  const action = p ? `/admin/blog/${Number(p.id)}` : '/admin/blog';
+  const ro = locked ? ' readonly' : '';
+  const ready = BLOG.readyErrors(w, { cloud });
+  const checks = BLOG.seoChecks(w);
+  const okN = checks.filter((c) => c.ok).length;
+  const small = (attrs) => `<form method="post" action="${action}" style="display:inline" onsubmit="this.querySelector('button').disabled=true">${attrs}</form>`;
+  const notice = !p ? '' : waiting
+    ? `<div class="ok">Sent to June ${escEmail(whenShort(ask.created_at))}. ${owner ? 'Read the preview, then Publish below, or send it back with a note from <a href="/admin/approvals">Approvals</a>.' : 'It is locked while she reads it. To change something, take it back first.'}</div>`
+    : blogSentBack(p, ask) ? `<div class="warn">June sent it back${ask.decision_note ? `: ${escEmail(ask.decision_note)}` : '.'} Make the changes, then send it again.</div>`
+      : live && p.pending ? '<div class="ok">Your changes are saved but not on the website yet. The website shows the last published version until June publishes these.</div>' : '';
+  const photoBtn = (id, label) => locked ? '' : `<label class="btn btn-ghost" style="cursor:pointer">${label}<input type="file" id="${id}" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" hidden></label>`;
+  return `
+    ${pageHeader(p ? (w.title || 'Untitled draft') : 'A new blog post', p
+      ? `${blogStatusPills(p, ask)} &middot; jtees.net/blog/${escEmail(p.slug)}.html`
+      : 'Save often. Nothing is on the website until June publishes it.',
+      `<a class="btn btn-ghost" href="/admin/blog">All posts</a>${p ? ` <a class="btn btn-ghost" href="/admin/blog/${Number(p.id)}/preview" target="_blank" rel="noopener">Preview</a>` : ''}${live ? ` <a class="btn btn-ghost" href="/blog/${escEmail(p.slug)}.html" target="_blank" rel="noopener">On the website</a>` : ''}`)}
+    ${flash(query)}${notice}
+    <style>.bl-grid{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:16px;align-items:start}
+      .bl-grid>*{min-width:0}
+      /* minmax(0, ...): a plain 1fr column grows to its widest field, past a phone's screen. */
+      @media (max-width:900px){.bl-grid{grid-template-columns:minmax(0,1fr)}}
+      .bl-f label{display:block;margin-top:12px;font-weight:600}.bl-f input,.bl-f select,.bl-f textarea{width:100%;font-weight:400;margin-top:4px}
+      .bl-f textarea[name=body]{font:15px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;min-height:520px}
+      .bl-help{font-size:13px;line-height:1.5}.bl-help code{background:#f3f4f6;padding:0 4px;border-radius:4px}
+      .bl-ck{list-style:none;padding:0;margin:0}.bl-ck li{padding:6px 0;border-top:1px solid #eef0f4;font-size:14px}.bl-ck .t{color:#6b7280;font-size:12px}
+      .bl-cover img{max-width:100%;border-radius:8px;margin-top:6px}</style>
+    <div class="bl-grid">
+      <form method="post" action="${action}" class="card bl-f" id="blog-form">
+        <input type="hidden" name="action" value="save">
+        <label>Title <span class="muted" id="bl-tn"></span><input name="title" maxlength="${BLOG.MAX.title}" value="${escEmail(w.title)}" placeholder="e.g. Graduation Shirts in Chicago: How to Order for Your Whole Family"${ro}></label>
+        <label>Web address <span class="muted">${slugFixed ? '(fixed: it is already on Google)' : '(small letters, numbers and dashes; made from the title if left empty)'}</span>
+          <input name="slug" maxlength="${BLOG.MAX.slug}" value="${escEmail(w.slug)}" placeholder="graduation-shirts-chicago-family"${slugFixed || locked ? ' readonly' : ''}></label>
+        <label>Main keyword <span class="muted">(what a customer types into Google)</span><input name="keyword" maxlength="${BLOG.MAX.keyword}" value="${escEmail(w.keyword)}" placeholder="graduation shirts Chicago"${ro}></label>
+        <label>Category <select name="category"${locked ? ' disabled' : ''}><option value="">Pick one</option>${BLOG.CATEGORIES.map((c) =>
+          `<option${w.category === c ? ' selected' : ''}>${escEmail(c)}</option>`).join('')}</select>${locked ? `<input type="hidden" name="category" value="${escEmail(w.category)}">` : ''}</label>
+        <label>Short description <span class="muted" id="bl-dn"></span> <span class="muted">(shown under the title in Google)</span>
+          <textarea name="description" rows="3" maxlength="${BLOG.MAX.description}"${ro}>${escEmail(w.description)}</textarea></label>
+        <label>Cover photo</label>
+        <div class="bl-cover" id="bl-cover">${w.hero_url && BLOG.imageOk(w.hero_url, cloud) ? `<img src="${escEmail(BLOG.imgSrc(w.hero_url, 640, 360))}" alt="">` : '<span class="muted">None yet. Use our own photo of real work.</span>'}</div>
+        <input type="hidden" name="hero_url" value="${escEmail(w.hero_url || '')}">
+        <div style="margin-top:6px">${photoBtn('bl-hero', 'Upload a cover photo')} <span class="muted" id="bl-hs"></span></div>
+        <label>What the cover photo shows <input name="hero_alt" maxlength="${BLOG.MAX.alt}" value="${escEmail(w.hero_alt || '')}" placeholder="e.g. Family in matching pink Class of 2027 shirts at a graduation"${ro}></label>
+        <label>The post <span class="muted" id="bl-wn"></span></label>
+        <div style="margin:4px 0">${photoBtn('bl-photo', 'Add a photo here')} <span class="muted" id="bl-ps"></span></div>
+        <textarea name="body" maxlength="${BLOG.MAX.body}" placeholder="Start with two or three sentences that tell the reader they are in the right place.&#10;&#10;## Your first section heading&#10;&#10;Write a paragraph. Leave an empty line between paragraphs."${ro}>${escEmail(w.body)}</textarea>
+        <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">${locked ? '' : `
+          <button type="submit" class="btn btn-ghost" value="save">Save draft</button>
+          ${owner ? `<button type="submit" class="btn" value="publish">${live ? 'Publish the changes' : 'Publish to the website'}</button>`
+            : `<button type="submit" class="btn" value="send">Save and send to June</button>`}`}
+        </div>
+      </form>
+      <div>
+        <div class="card"><b>Before it can go live</b>${ready.length
+          ? `<ul style="margin:8px 0 0 18px">${ready.map((e) => `<li>${escEmail(e)}</li>`).join('')}</ul>`
+          : '<div class="ok" style="margin-top:8px">Ready to send.</div>'}
+          ${p ? '<div class="muted" style="margin-top:6px">Checked on the last save.</div>' : ''}</div>
+        <div class="card"><b>SEO list</b> <span class="muted">${okN} of ${checks.length}</span>
+          <ul class="bl-ck">${checks.map((c) => `<li>${c.ok ? '✅' : '⬜'} ${escEmail(c.label)}${c.tip ? `<div class="t">${escEmail(c.tip)}</div>` : ''}</li>`).join('')}</ul></div>
+        <div class="card bl-help"><b>Marks you can type</b><br>
+          <code>## Heading</code> a section &middot; <code>### Smaller heading</code><br>
+          <code>- item</code> a list &middot; <code>1. item</code> numbered<br>
+          <code>**bold**</code> &middot; <code>*slanted*</code> &middot; <code>&gt; quote</code><br>
+          <code>[words](/services/screen-printing.html)</code> a link: our pages start with /, others with https://<br>
+          A photo: use "Add a photo here". Then replace "Describe the photo" with what it shows.<br>
+          The title shows at the top of the page by itself: do not repeat it in the post.</div>
+        ${p ? `<div class="card">${waiting && !owner ? small(`<input type="hidden" name="action" value="takeback"><button type="submit" class="btn btn-ghost">Take it back to edit</button>`) : ''}
+          ${live && p.pending && !locked ? small(`<input type="hidden" name="action" value="discard"><button type="submit" class="btn btn-ghost">Throw away the changes</button>`) : ''}
+          ${owner && live ? small(`<input type="hidden" name="action" value="unpublish"><button type="submit" class="btn btn-ghost">Take it off the website</button>`) : ''}
+          ${owner && !p.published_at ? small(`<input type="hidden" name="action" value="delete"><button type="submit" class="btn btn-ghost">Delete this draft</button>`) : ''}
+          <div class="muted" style="margin-top:6px">Started ${escEmail(whenShort(p.created_at))}${p.published_at ? ` &middot; first published ${escEmail(whenShort(p.published_at))}` : ''}</div></div>` : ''}
+      </div>
+    </div>
+    <script>
+    (function(){
+      var f = document.getElementById('blog-form'); if (!f) return;
+      var body = f.elements.body, desc = f.elements.description, title = f.elements.title;
+      /* As BLOG.plainText counts them: no photo lines, no marks, a link's words without its address. */
+      function words(s){ return (String(s).split('\\n').filter(function(l){ return !/^\\s*!\\[/.test(l); })
+        .map(function(l){ return l.replace(/^\\s*(#{1,3}\\s+|[-*]\\s+|\\d+\\.\\s+|>\\s?)/, ''); }).join(' ')
+        .replace(/\\[([^\\]]*)\\]\\([^)]*\\)/g, '$1').replace(/\\*\\*|\\*/g, '')
+        .match(/[A-Za-z0-9\\u00C0-\\u024F'\\u2019-]+/g) || []).length; }
+      function counts(){
+        document.getElementById('bl-wn').textContent = '(' + words(body.value) + ' words; at least ${BLOG.MIN_WORDS}, best 800 or more)';
+        document.getElementById('bl-dn').textContent = '(' + desc.value.length + ' characters; 120 to 160 is best)';
+        document.getElementById('bl-tn').textContent = '(' + title.value.length + ' characters; 30 to 60 is best)';
+      }
+      [body, desc, title].forEach(function(el){ el.addEventListener('input', counts); }); counts();
+      var dirty = false;
+      f.addEventListener('input', function(){ dirty = true; });
+      window.addEventListener('beforeunload', function(e){ if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+      f.addEventListener('submit', function(e){
+        var s = e.submitter; f.elements.action.value = s && s.value ? s.value : 'save';
+        dirty = false;
+        [].forEach.call(f.querySelectorAll('button[type=submit]'), function(b){ b.disabled = true; });
+        if (s) s.textContent = 'Saving…';
+      });
+      ${CLD_UPLOAD_FN}
+      function upload(file, st, done){
+        if (!file) return;
+        if (!/^image\\//.test(file.type) && !/\\.(heic|heif)$/i.test(file.name)) { st.textContent = 'That is not a photo.'; return; }
+        if (file.size > ${CLOUDINARY_UPLOAD_MAX}) { st.textContent = 'That photo is over 10 MB. Make it smaller and try again.'; return; }
+        st.textContent = 'Uploading…';
+        fetch('/admin/api/blog-photo-signature', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+          .then(function(r){ if (!r.ok) throw new Error('signature'); return r.json(); })
+          .then(function(sig){
+            var fd = new FormData();
+            fd.append('file', file); fd.append('api_key', sig.apiKey); fd.append('timestamp', sig.timestamp);
+            fd.append('folder', sig.folder); fd.append('format', sig.format); fd.append('allowed_formats', sig.allowed_formats);
+            fd.append('signature', sig.signature);
+            return jtCldUpload(sig.cloud, fd, file.name);
+          })
+          .then(function(r){ return r.json(); })
+          .then(function(d){
+            if (!d || !d.secure_url || d.secure_url.indexOf('/image/upload/') < 0) throw new Error(d && d.error && d.error.message ? d.error.message : 'upload');
+            st.textContent = 'Uploaded.'; dirty = true; done(d.secure_url);
+          })
+          .catch(function(e){ st.textContent = 'The photo did not upload' + (e && e.message && e.message !== 'upload' && e.message !== 'signature' ? ' (' + e.message + ')' : '') + '. Try again.'; });
+      }
+      var hero = document.getElementById('bl-hero');
+      if (hero) hero.addEventListener('change', function(){
+        upload(hero.files[0], document.getElementById('bl-hs'), function(url){
+          f.elements.hero_url.value = url;
+          var box = document.getElementById('bl-cover'); box.textContent = '';
+          var img = document.createElement('img'); img.src = url.replace('/image/upload/', '/image/upload/c_fill,g_auto,w_640,h_360,f_auto,q_auto/'); img.alt = '';
+          box.appendChild(img);
+        });
+        hero.value = '';
+      });
+      var photo = document.getElementById('bl-photo');
+      if (photo) photo.addEventListener('change', function(){
+        upload(photo.files[0], document.getElementById('bl-ps'), function(url){
+          /* Where the cursor is now: she may have typed on while it uploaded. */
+          var at = body.selectionStart != null ? body.selectionStart : body.value.length;
+          var add = '\\n\\n![${BLOG.PHOTO_PLACEHOLDER}](' + url + ')\\n\\n';
+          body.value = body.value.slice(0, at) + add + body.value.slice(at);
+          body.focus(); body.selectionStart = body.selectionEnd = at + add.length; counts();
+        });
+        photo.value = '';
+      });
+    })();
+    </script>`;
+}
+
+app.get('/admin/blog/:id', requireAdmin, async (req, res) => {
+  const fresh = req.params.id === 'new';
+  const id = fresh ? null : intIn(req.params.id);
+  if (!fresh && !id) return res.redirect('/admin/blog');
+  try {
+    let post = null;
+    let ask = null;
+    if (id) {
+      ({ rows: [post] } = await pool.query('SELECT * FROM blog_posts WHERE id = $1', [id]));
+      if (!post) return back(res, '/admin/blog', 'err', 'That post no longer exists.');
+      ask = (await blogLastAsks(pool, [id])).get(String(id)) || null;
+    }
+    res.send(adminPage('Blog', blogEditor(post, ask, req.query), 'blog'));
+  } catch (err) {
+    console.error('blog editor failed:', err.message);
+    res.status(500).send(adminPage('Blog', '<div class="card"><div class="warn">Could not open the post.</div></div>', 'blog'));
+  }
+});
+
+/* The post as it will look, with its waiting changes, marked not for Google. */
+app.get('/admin/blog/:id/preview', requireAdmin, async (req, res) => {
+  const id = intIn(req.params.id);
+  try {
+    const { rows: [post] } = id ? await pool.query('SELECT * FROM blog_posts WHERE id = $1', [id]) : { rows: [] };
+    if (!post) return res.status(404).send(adminPage('Blog', '<div class="card"><div class="warn">That post no longer exists.</div></div>', 'blog'));
+    res.set('X-Robots-Tag', 'noindex, nofollow');
+    res.type('html').send(blogPostHtml(BLOG.working(post), await blogLive().catch(() => []), { preview: true }));
+  } catch (err) {
+    console.error('blog preview failed:', err.message);
+    res.status(500).send(adminPage('Blog', `<div class="card"><div class="warn">Could not show the preview.</div></div>`, 'blog'));
+  }
+});
+
+/* Save, send to June, publish, and the smaller actions, for a new post (id
+   null) or post `id`. Publishing, taking down and deleting are the owner's. */
+async function blogSave(req, res, id) {
+  const b = req.body || {};
+  const ACTIONS = ['save', 'send', 'publish', 'takeback', 'discard', 'unpublish', 'delete'];
+  const action = ACTIONS.includes(b.action) ? b.action : 'save';
+  const owner = isOwner();
+  const actor = currentActor() || OWNER_ACTOR;
+  const staffId = actor.kind === 'staff' ? actor.id : null;
+  const here = id ? `/admin/blog/${id}` : '/admin/blog/new';
+  if (['publish', 'unpublish', 'delete'].includes(action) && !owner) return back(res, here, 'err', 'Only June can do that.');
+  if (!id && !['save', 'send', 'publish'].includes(action)) return back(res, '/admin/blog', 'err', 'Save the post first.');
+  const client = await pool.connect();
+  let done = false;
+  const finish = async (path, key, msg) => { await client.query(key === 'err' ? 'ROLLBACK' : 'COMMIT'); done = true; return back(res, path, key, msg); };
+  try {
+    await client.query('BEGIN');
+    let post = null;
+    if (id) {
+      ({ rows: [post] } = await client.query('SELECT * FROM blog_posts WHERE id = $1 FOR UPDATE', [id]));
+      if (!post) return await finish('/admin/blog', 'err', 'That post no longer exists.');
+    }
+    const ask = id ? (await blogLastAsks(client, [id])).get(String(id)) || null : null;
+    const waiting = blogWaiting(ask);
+
+    if (action === 'takeback') {
+      /* Only the helper who sent it: a teammate taking it back would withdraw
+         their request without telling them. */
+      if (waiting && !owner && ask.requested_by !== staffId) return await finish(here, 'err', `${nameOf(await staffRoster(), ask.requested_by)} sent it to June, so only they can take it back.`);
+      const r = await client.query(`UPDATE staff_approvals SET status = 'withdrawn', decided_at = NOW()
+                                     WHERE kind = 'blog' AND subject_id = $1 AND status = 'pending'`, [String(id)]);
+      if (!r.rowCount) return await finish(here, 'err', waiting ? 'June is deciding on it right now. Try again in a minute.' : 'It was not waiting for June.');
+      return await finish(here, 'ok', 'Taken back. You can edit it again; send it when it is ready.');
+    }
+    if (action === 'unpublish') {
+      if (post.status !== 'published') return await finish(here, 'err', 'It is not on the website.');
+      await client.query(`UPDATE blog_posts SET status = 'unpublished' WHERE id = $1`, [id]);
+      blogForget();
+      logActivity(actor, 'blog post taken down', { type: 'blog', id }, { slug: post.slug });
+      return await finish(here, 'ok', 'Taken off the website. The address now shows "page not found". Publish it again to put it back.');
+    }
+    if (action === 'delete') {
+      if (post.published_at) return await finish(here, 'err', 'A post that has been on the website is taken down, not deleted, so its address is never reused.');
+      await client.query(`UPDATE staff_approvals SET status = 'withdrawn', decided_at = NOW() WHERE kind = 'blog' AND subject_id = $1 AND status = 'pending'`, [String(id)]);
+      await client.query('DELETE FROM blog_posts WHERE id = $1', [id]);
+      logActivity(actor, 'blog draft deleted', { type: 'blog', id }, { title: post.title });
+      return await finish('/admin/blog', 'ok', 'Draft deleted.');
+    }
+    if (waiting && !owner) return await finish(here, 'err', 'It is with June now. Take it back to change it.');
+    if (action === 'discard') {
+      await client.query('UPDATE blog_posts SET pending = NULL WHERE id = $1', [id]);
+      return await finish(here, 'ok', 'Changes thrown away. The post is as it is on the website.');
+    }
+
+    /* save, send or publish: the form is saved first, every time. */
+    const cloud = QPHOTOS.cloudName();
+    const form = BLOG.savable(BLOG.fromForm(b, { cloud }));
+    let note = '';
+    if (!post) {
+      const slug = await blogFreeSlug(client, form.slug, 0);
+      if (slug !== form.slug) note = ` The web address ${form.slug} was taken, so it is ${slug}.`;
+      ({ rows: [post] } = await client.query(
+        `INSERT INTO blog_posts (slug, title, description, keyword, category, body, hero_url, hero_alt, author_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+        [slug, form.title, form.description, form.keyword, form.category, form.body, form.hero_url || null, form.hero_alt || null, staffId]));
+    } else if (post.status === 'published') {
+      /* Live: the changes wait beside the live words until they are published. */
+      const changes = BLOG.changesFor(post, form);
+      const saved = changes ? { ...changes, saved_at: new Date().toISOString(), saved_by: staffId } : null;
+      ({ rows: [post] } = await client.query('UPDATE blog_posts SET pending = $2::jsonb WHERE id = $1 RETURNING *', [id, saved ? JSON.stringify(saved) : null]));
+    } else {
+      let slug = post.slug;
+      if (!post.published_at && form.slug !== post.slug) {
+        slug = await blogFreeSlug(client, form.slug, id);
+        if (slug !== form.slug) note = ` The web address ${form.slug} was taken, so it is ${slug}.`;
+      }
+      ({ rows: [post] } = await client.query(
+        `UPDATE blog_posts SET slug = $2, title = $3, description = $4, keyword = $5, category = $6, body = $7, hero_url = $8, hero_alt = $9,
+                pending = NULL, updated_at = NOW() WHERE id = $1 RETURNING *`,
+        [id, slug, form.title, form.description, form.keyword, form.category, form.body, form.hero_url || null, form.hero_alt || null]));
+    }
+    const at = `/admin/blog/${post.id}`;
+
+    if (action === 'publish' && owner) {
+      if (post.status === 'published' && !post.pending) return await finish(at, 'ok', `Saved. Nothing has changed since it went live.${note}`);
+      const out = await blogPublishLocked(client, post);
+      if (out.errors) return await finish(at, 'ok', `Saved, but not published yet: ${out.errors.slice(0, 3).join(' ')}${note}`);
+      logActivity(actor, 'blog post published', { type: 'blog', id: post.id }, { slug: post.slug });
+      return await finish(at, 'ok', `Published: jtees.net/blog/${post.slug}.html${note}`);
+    }
+    if (action === 'send' && !owner) {
+      const w = BLOG.working(post);
+      const errors = BLOG.readyErrors(w, { cloud });
+      if (errors.length) return await finish(at, 'ok', `Saved, but not sent yet: ${errors.slice(0, 3).join(' ')}${note}`);
+      if (post.status === 'published' && !post.pending) return await finish(at, 'ok', `Saved. Nothing has changed since it went live, so there is nothing to send.${note}`);
+      await client.query(
+        `INSERT INTO staff_approvals (kind, subject_id, payload, reasons, requested_by) VALUES ('blog', $1, $2, $3, $4)`,
+        [String(post.id), JSON.stringify({ title: w.title, slug: post.slug, live: post.status === 'published',
+          words: BLOG.words(BLOG.plainText(w.body)), excerpt: BLOG.plainText(w.body).slice(0, 1200) }),
+        JSON.stringify(['Blog posts go to June before they are on the website.']), staffId]);
+      logActivity(actor, 'blog post sent to June', { type: 'blog', id: post.id }, { slug: post.slug });
+      /* After the commit, so the notice sweep can see the request. */
+      const sent = await finish(at, 'ok', `Sent to June. This page shows when she publishes it or sends it back.${note}`);
+      notifyNow();
+      return sent;
+    }
+    return await finish(at, 'ok', `Saved.${note}`);
+  } catch (err) {
+    if (!done) await client.query('ROLLBACK').catch(() => {});
+    console.error('blog save failed:', err.message);
+    reportError('blog-save', err, `post ${id || 'new'}`).catch(() => {});
+    if (!res.headersSent) return back(res, here, 'err', 'Could not save it. Try again: your words are still on this page if you go back.');
+  } finally {
+    client.release();
+  }
+}
+app.post('/admin/blog', requireAdmin, (req, res) => blogSave(req, res, null));
+app.post('/admin/blog/:id', requireAdmin, (req, res) => {
+  const id = intIn(req.params.id);
+  if (!id) return res.redirect('/admin/blog');
+  return blogSave(req, res, id);
+});
+
+/* A signed upload into the blog's own photo folder: photos only, saved as
+   JPEG so every address ends the way BLOG.imageOk accepts. */
+app.post('/admin/api/blog-photo-signature', requireAdmin, (req, res) => {
+  const apiSecret = process.env.CLOUDINARY_API_SECRET || process.env.CLUDINARY_API_SECRET;
+  const cloud = QPHOTOS.cloudName();
+  if (!apiSecret || !cloud || !process.env.CLOUDINARY_API_KEY) return res.status(503).json({ error: 'Uploads are not set up.' });
+  const params = { folder: BLOG.FOLDER, timestamp: Math.round(Date.now() / 1000), format: 'jpg', allowed_formats: 'jpg,jpeg,png,webp,heic,heif' };
+  const signature = cloudinary.utils.api_sign_request(params, apiSecret);
+  res.set('Cache-Control', 'no-store');
+  res.json({ ...params, signature, cloud, apiKey: process.env.CLOUDINARY_API_KEY });
+});
 
 /* The customer replies, for the "Insert reply" picker on the job page. */
 app.get('/admin/api/playbook/replies', requireAdmin, async (req, res) => {
