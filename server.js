@@ -8841,8 +8841,9 @@ app.post('/api/brevo-event', requireInternalKey, capPerRecipient('brevo-event', 
 });
 
 // Cart-recovery sequence email (stage 1-5: immediate/4h/24h/3d/7d), triggered
-// by the designer at capture time and by its hourly sweep. Empty carts
-// (exit-popup leads with no items) get the welcome/discount variant.
+// by the designer at capture time (checkout's email box, which says so) and by
+// its hourly sweep. Empty carts get nothing; the first-order code is on stage 3
+// only, for an address the designer marks first_order.
 // Dedup guard: the PHP sweep is supposed to send each stage once, but overlapping
 // sweeps or retries must not double-email a customer.
 const recentCartEmails = new Map(); // "email|stage" -> timestamp
@@ -8925,24 +8926,29 @@ app.post('/api/abandoned-cart-email', requireInternalKey, capPerRecipient('aband
     if (recentCartEmails.size > 5000) {
       for (const [k, t] of recentCartEmails) if (Date.now() - t > CART_EMAIL_DEDUP_MS) recentCartEmails.delete(k);
     }
+    /* Owner 2026-12-09: a cart email goes only to a cart with something in it
+       (a sign-in or an empty cart is nobody asking for mail), and the
+       first-order code rides on reminder 3 only, when the designer has checked
+       the address has never paid and was never sent it (first_order). The
+       other reminders carry no code. */
+    if (count < 1) return res.json({ ok: true, skipped: 'empty cart' });
+    const firstOrder = req.body.first_order === true || req.body.first_order === 1 || req.body.first_order === '1';
     const promoCode = activePromoCode();
     const offer = promoOffer();
     const cartLine = `Your cart at June's Tees &amp; Things has <strong>${count} item${count === 1 ? '' : 's'}</strong>${total ? ` (about $${total.toFixed(2)})` : ''} — including your custom design work. It's saved and ready whenever you are.`;
-    const copy = count > 0 ? {
-      1: { subject: `Your cart is saved + here's ${offer.off} ✅`, heading: `We saved your cart!`, body: `${cartLine} This link works on any device, whenever you're ready — and code <strong style="color:#F0275A;">${promoCode}</strong> takes ${offer.off} orders of ${offer.floor} or more at checkout.`, cta: `Pick Up Where I Left Off →` },
+    const copy = {
+      1: { subject: `Your cart is saved ✅`, heading: `We saved your cart!`, body: `${cartLine} This link works on any device, whenever you're ready.`, cta: `Pick Up Where I Left Off →` },
       2: { subject: `Your custom design is waiting for you 🎨`, heading: `You left something great behind!`, body: cartLine, cta: `Pick Up Where I Left Off →` },
-      3: { subject: `Take ${offer.off} and finish your order 🎉`, heading: `Here's a little something to help`, body: `${cartLine} Use code <strong style="color:#F0275A;">${promoCode}</strong> at checkout for ${offer.off} an order of ${offer.floor} or more.`, cta: `Finish My Order →` },
+      3: firstOrder
+        ? { subject: `Take ${offer.off} your first order 🎉`, heading: `Here's a little something to help`, body: `${cartLine} It's your first order with us, so use code <strong style="color:#F0275A;">${promoCode}</strong> at checkout for ${offer.off} an order of ${offer.floor} or more.`, cta: `Finish My Order →` }
+        : { subject: `Your design is still saved`, heading: `Ready when you are`, body: `${cartLine} Your sizes, colors and artwork are all there, so finishing takes a minute.`, cta: `Finish My Order →` },
       4: { subject: `Still thinking it over? Your design is safe`, heading: `No rush — it's all saved`, body: `${cartLine} Want a hand with sizing, colors, or bulk pricing? Just reply to this email or text us.`, cta: `See My Saved Cart →` },
-      5: { subject: `Last call — your saved cart expires soon ⏳`, heading: `Don't lose your design`, body: `${cartLine} Saved carts are cleared after a while, so grab it before it's gone — code <strong style="color:#F0275A;">${promoCode}</strong> still gets you ${offer.off} an order of ${offer.floor} or more.`, cta: `Rescue My Cart →` },
-    } : {
-      1: { subject: `Welcome to June's Tees — here's ${offer.off} 🎁`, heading: `Thanks for stopping by!`, body: `Ready when you are: design custom tees, hoodies, hats and more in minutes. Use code <strong style="color:#F0275A;">${promoCode}</strong> for ${offer.off} your order of ${offer.floor} or more.`, cta: `Start Designing →` },
-      2: { subject: `Ready to create something custom?`, heading: `Your ideas, printed`, body: `Custom apparel for teams, events, businesses and birthdays — designed by you, printed with love in Chicago. Your ${offer.off} code <strong style="color:#F0275A;">${promoCode}</strong> is waiting.`, cta: `Start Designing →` },
-      3: { subject: `Your ${offer.off} code is still waiting 🎉`, heading: `Don't forget your discount`, body: `Code <strong style="color:#F0275A;">${promoCode}</strong> takes ${offer.off} any order of ${offer.floor} or more you design — tees, hoodies, hats, tote bags and more.`, cta: `Browse Products →` },
-      4: { subject: `Need ideas? Custom apparel made easy`, heading: `From idea to printed in days`, body: `Family reunions, team uniforms, memorials, birthdays, business merch — tell us what you're planning and we'll help you design it. Reply to this email or text us anytime.`, cta: `Get Started →` },
-      5: { subject: `Last call for your ${offer.off} ⏳`, heading: `Your discount is about to expire`, body: `This is the last reminder for code <strong style="color:#F0275A;">${promoCode}</strong> — ${offer.off} your custom order of ${offer.floor} or more. We'd love to make something great with you.`, cta: `Use My Discount →` },
+      5: { subject: `Last call — your saved cart expires soon ⏳`, heading: `Don't lose your design`, body: `${cartLine} Saved carts are cleared after a while, so grab it before it's gone.`, cta: `Rescue My Cart →` },
     };
     const c = copy[stage];
     recentCartEmails.set(dedupKey, Date.now());
+    /* A failed send must not leave the dedup mark, or the designer's retry is
+       answered "deduped" and that reminder (reminder 3 carries the code) never goes. */
     await sendEmail({
       to: email,
       marketing: true,
@@ -8957,7 +8963,7 @@ app.post('/api/abandoned-cart-email', requireInternalKey, capPerRecipient('aband
           <p style="color:#374151;">Questions or want a hand? Just reply, or call/text <a href="tel:+17739004592">(773) 900-4592</a>.</p>
           <p style="color:#999;font-size:12px;margin-top:24px;">June's Tees &amp; Things · Chicago, IL</p>
         </div>`,
-    });
+    }).catch((e) => { recentCartEmails.delete(dedupKey); throw e; });
     res.json({ ok: true });
   } catch (err) {
     console.error('abandoned-cart-email error:', err.message);
@@ -23686,6 +23692,7 @@ app.get('/admin/discounts', requireAdmin, async (req, res) => {
             c.partner_only ? 'Business Partners only' : '',
             c.once_per_business ? 'one per business' : '',
             c.returning_only ? 'returning customers only' : '',
+            c.new_only ? 'new customers only' : '',
             c.starts_at ? 'from ' + fmtDate(c.starts_at) : '',
           ].filter(Boolean);
           return r.length ? `<div class="muted" style="font-size:11.5px">${r.join(' &middot; ')}</div>` : '';
@@ -23709,7 +23716,7 @@ app.get('/admin/discounts', requireAdmin, async (req, res) => {
             starts_at: c.starts_at || '', min_items: c.min_items || '',
             max_discount: c.max_discount || '', locked_to_customer: !!c.locked_to_customer,
             partner_only: !!c.partner_only, once_per_business: !!c.once_per_business,
-            returning_only: !!c.returning_only,
+            returning_only: !!c.returning_only, new_only: !!c.new_only,
           })).replace(/"/g, '&quot;')})">Edit</button>
         ${live(c) ? `
         <button type="button" class="btn btn-ghost" style="padding:5px 10px;font-size:12.5px"
@@ -23760,8 +23767,13 @@ app.get('/admin/discounts', requireAdmin, async (req, res) => {
     <tr style="border-top:1px solid #eef1f8">
       <td style="padding:9px 6px"><b style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace">${escEmail(c.code)}</b>
         <div class="muted" style="font-size:12.5px">${escEmail(c.note || '')}</div></td>
-      <td style="padding:9px 6px;white-space:nowrap"><b>${c.value}% off</b>
-        ${c.once_per_customer ? '<div class="muted" style="font-size:11.5px">one per customer</div>' : ''}</td>
+      <td style="padding:9px 6px;white-space:nowrap"><b>${escEmail(worth(c))}</b>${
+        /* The weekly code is dollars off over a floor (it read "15% off"). */
+        (() => {
+          const r = [c.min_order > 0 ? 'on ' + money(c.min_order) + '+' : '', c.once_per_customer ? 'one per customer' : '',
+            c.new_only ? 'new customers only' : ''].filter(Boolean);
+          return r.length ? `<div class="muted" style="font-size:11.5px">${r.join(' &middot; ')}</div>` : '';
+        })()}</td>
       <td style="padding:9px 6px;white-space:nowrap;font-size:12.5px" class="muted">${
         c.rotates ? 'rotates ' + fmtDate(c.rotates) : 'until you remove it'}</td>
       <td style="padding:9px 6px;white-space:nowrap">
@@ -23854,8 +23866,16 @@ app.get('/admin/discounts', requireAdmin, async (req, res) => {
             <input type="checkbox" name="once_per_business" value="1" style="width:auto">
             One per business
           </label>
+          <!-- Owner 2026-12-09: codes are for first-time customers unless the
+               code says otherwise, so a new code starts with this ticked. -->
+          <label style="flex:0 1 270px;font-size:13px;display:flex;align-items:center;gap:6px;padding-bottom:8px">
+            <input type="checkbox" name="new_only" value="1" checked style="width:auto"
+                   onchange="if(this.checked&&this.form.returning_only)this.form.returning_only.checked=false">
+            New customers only (never paid for an order)
+          </label>
           <label style="flex:0 1 250px;font-size:13px;display:flex;align-items:center;gap:6px;padding-bottom:8px">
-            <input type="checkbox" name="returning_only" value="1" style="width:auto">
+            <input type="checkbox" name="returning_only" value="1" style="width:auto"
+                   onchange="if(this.checked&&this.form.new_only)this.form.new_only.checked=false">
             Only customers who have paid before
           </label>
         </div>
@@ -23888,6 +23908,8 @@ app.get('/admin/discounts', requireAdmin, async (req, res) => {
           if (f.partner_only) f.partner_only.checked = !!c.partner_only;
           if (f.once_per_business) f.once_per_business.checked = !!c.once_per_business;
           if (f.returning_only) f.returning_only.checked = !!c.returning_only;
+          /* An existing code shows the rule it has; only a NEW code starts ticked. */
+          if (f.new_only) f.new_only.checked = !!c.new_only;
           f.starts_at.value = c.starts_at ? String(c.starts_at).slice(0,10) : '';
           f.min_items.value = c.min_items || '';
           f.max_discount.value = c.max_discount || '';
@@ -23993,6 +24015,23 @@ app.post('/admin/discounts', requireAdmin, async (req, res) => {
   if (b.partner_only) form.set('partner_only', '1');
   if (b.once_per_business) form.set('once_per_business', '1');
   if (b.returning_only) form.set('returning_only', '1');
+  if (b.new_only) form.set('new_only', '1');
+  if (b.new_only && b.returning_only) {
+    return res.redirect('/admin/discounts?err=' + encodeURIComponent('A code cannot be for new customers only and for customers who have paid before. Pick one.'));
+  }
+  /* "New customers only" starts ticked, so a thank-you code picked for a past
+     customer would be saved new-only and refused at their own checkout. Said
+     here, while it can still be unticked. If the list cannot be read the save
+     goes ahead: the studio still applies the rule at checkout. */
+  const sendTo = String(b.send_to || '').trim().toLowerCase();
+  if (b.new_only && sendTo) {
+    let paid = null;
+    try { paid = (await allCustomers()).people.find((p) => p.email === sendTo && p.spent > 0); }
+    catch (e) { console.error('discount new-only check failed:', e.message); }
+    if (paid) {
+      return res.redirect('/admin/discounts?err=' + encodeURIComponent(`${sendTo} has paid for an order before, so a "New customers only" code would be refused at their checkout. Untick New customers only to send it to them.`));
+    }
+  }
   try {
     const r = await studioFetch(PROMO_ADMIN(), { method: 'POST', body: form });
     const d = await r.json().catch(() => ({}));
