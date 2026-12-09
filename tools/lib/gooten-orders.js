@@ -334,9 +334,9 @@ function registerGooten(app, d) {
     }
   });
 
-  const discardRoute = (keyOf) => async (req, res) => {
+  const discardRoute = (keyOf, away = '/admin/quotes') => async (req, res) => {
     const code = keyOf(req), id = idOf(req.body && req.body.id);
-    if (!code || !id) return res.redirect('/admin/quotes');
+    if (!code || !id) return res.redirect(away);
     try {
       const { rowCount } = await pool.query(`DELETE FROM gooten_orders WHERE id = $1 AND quote_code = $2 AND status = 'draft'`, [id, code]);
       return say(res, code, !!rowCount, rowCount ? 'Cleared. Nothing was ordered.' : 'That order is no longer a draft.');
@@ -362,9 +362,9 @@ function registerGooten(app, d) {
                           AND delivered_at IS NULL AND COALESCE(paid_amount, 0) > 0)` };
   }
 
-  const sendRoute = (keyOf, jobOf) => async (req, res) => {
+  const sendRoute = (keyOf, jobOf, away = '/admin/quotes') => async (req, res) => {
     const code = keyOf(req), id = idOf(req.body && req.body.id);
-    if (!code || !id) return res.redirect('/admin/quotes');
+    if (!code || !id) return res.redirect(away);
     const backToDraft = (msg) => pool.query(
       `UPDATE gooten_orders SET status = 'draft', sending_at = NULL, error = $2 WHERE id = $1 AND status = 'sending'`, [id, String(msg).slice(0, 400)]);
     let claimed = false;
@@ -391,12 +391,22 @@ function registerGooten(app, d) {
         await pool.query(`UPDATE gooten_orders SET est = $2::jsonb WHERE id = $1 AND status = 'draft'`, [id, JSON.stringify(now)]);
         return say(res, code, false, `Gooten’s price is now ${money(now.total)} (it was ${money(row.est.total)}). Nothing was sent: check it and send again.`);
       }
+      /* A studio order lives in the studio's database, so the claim cannot
+         re-read it: it is read again here, after Gooten's price answer, and
+         what it says now (its print files included) is what is sent. */
+      let items = null;
+      if (job.recheck) {
+        const again = await job.recheck(row);
+        if (again.why) return say(res, code, false, again.why);
+        items = again.items;
+      }
       /* Claimed in one statement (that also re-reads a quote job), so a second
          click, a refund to nothing or a cancel landing meanwhile sends nothing. */
       const { rows: [mine] } = await pool.query(
-        `UPDATE gooten_orders SET status = 'sending', sending_at = NOW(), test = $3, error = NULL, sent_by = $4
+        `UPDATE gooten_orders SET status = 'sending', sending_at = NOW(), test = $3, error = NULL, sent_by = $4,
+                items = COALESCE($5::jsonb, items)
           WHERE id = $1 AND quote_code = $2 AND status = 'draft' ${job.claimIf}
-          RETURNING *`, [id, code, test, staffId()]);
+          RETURNING *`, [id, code, test, staffId(), items ? JSON.stringify(items) : null]);
       if (!mine) return say(res, code, false, 'That order was already sent, or the job changed. Nothing more was sent.');
       claimed = true;
       const { id: gid } = await g.submit(G.orderPayload(mine, { shop, phone: job.phone }));
@@ -422,9 +432,9 @@ function registerGooten(app, d) {
   };
   app.post('/admin/quote/:code/gooten/send', requireAdmin, sendRoute(codeOf, quoteJob));
 
-  const checkRoute = (keyOf) => async (req, res) => {
+  const checkRoute = (keyOf, away = '/admin/quotes') => async (req, res) => {
     const code = keyOf(req), id = idOf(req.body && req.body.id);
-    if (!code || !id) return res.redirect('/admin/quotes');
+    if (!code || !id) return res.redirect(away);
     try {
       const { rows: [row] } = await pool.query('SELECT * FROM gooten_orders WHERE id = $1 AND quote_code = $2', [id, code]);
       if (!row) return say(res, code, false, 'That order was not found.');
@@ -500,7 +510,13 @@ function registerGooten(app, d) {
       /* Gooten takes each side's art by its place (Images Index 1, 2, ...):
          a side missing would move the next one onto it. */
       if (prints.some((p, n) => p.side !== n + 1)) return { error: `${at}a side’s print file is missing, so the others cannot be placed. Open the order in the studio.` };
-      items.push({ sku, qty, images: prints.map((p) => p.url), names: prints.map((p) => `Side ${p.side}${p.full ? ' (full size)' : ''}`) });
+      /* Every side of the design gets a print file at checkout; fewer means
+         one failed to save, and Gooten would print that side blank. */
+      if (Number.isInteger(it.sides) && it.sides > 0 && prints.length !== it.sides) {
+        return { error: `${at}${prints.length} of its ${it.sides} sides have a print file. Open the order in the studio.` };
+      }
+      items.push({ sku, qty, images: prints.map((p) => p.url), names: prints.map((p) => `Side ${p.side}${p.full ? ' (full size)' : ''}`),
+        unchecked: prints.filter((p) => p.checked === false && !p.full).map((p) => p.side) });
     }
     return { items };
   }
@@ -510,6 +526,9 @@ function registerGooten(app, d) {
   function studioPlace(o) {
     const m = o && o.delivery && o.delivery.method;
     if (m === 'pickup' || m === 'local') return { dest: 'shop', to: shop };
+    /* Gooten is sent a US address (cleanShipTo): any other country is refused, never rewritten. */
+    const country = String((o && o.ship_to && o.ship_to.country) || '').trim().toUpperCase();
+    if (country && !['US', 'USA', 'UNITED STATES'].includes(country)) return { dest: 'customer', error: 'The order ships outside the US. Gooten orders from here ship within the US only.' };
     const to = SHIP.cleanShipTo(o && o.ship_to, o && o.name);
     return SHIP.shipToProblems(to).length ? { dest: 'customer', error: 'The order’s address is not complete. Fix it in the studio first.' } : { dest: 'customer', to };
   }
@@ -523,22 +542,49 @@ function registerGooten(app, d) {
     const add = speed === 'standard' ? 0 : Number(o.gooten.add) > 0 ? r2(Number(o.gooten.add)) : null;
     return { items, speed, add, total: r2(items + (add || 0)) };
   }
-  const sameItems = (a, b) => JSON.stringify((a || []).map((it) => [it.sku, it.qty, it.images]))
-    === JSON.stringify((b || []).map((it) => [it.sku, it.qty, it.images]));
+  /** The draft still matches the order: the same SKUs, quantities and sides,
+   *  each side the same file or now the hourly upscale's full-size copy of it
+   *  (sent instead, at the same price). */
+  const upscaledOf = (u) => /^\/data\/orders\/upscaled\//.test((() => { try { return new URL(u).pathname; } catch { return ''; } })());
+  const sameItems = (had, now) => Array.isArray(had) && Array.isArray(now) && had.length === now.length
+    && had.every((a, i) => a.sku === now[i].sku && a.qty === now[i].qty && Array.isArray(a.images) && a.images.length === now[i].images.length
+      && a.images.every((u, n) => u === now[i].images[n] || upscaledOf(now[i].images[n])));
+  /** Why a studio order's Gooten items cannot be ordered again, or ''. Its
+   *  lines are fixed, so a second order would be a second charge and a
+   *  second parcel; only an order Gooten cancelled whole can be redone. A
+   *  test order never stands in the way of the real one (the pilot sends a
+   *  test first). */
+  async function sentBefore(code) {
+    const { rows } = await pool.query(
+      `SELECT 1 FROM gooten_orders WHERE quote_code = $1 AND status IN ('sent', 'closed')
+          AND COALESCE(standing->>'cancelled', 'false') <> 'true' AND (NOT test OR $2) LIMIT 1`, [code, !G.live(env)]);
+    return rows.length ? 'This order was already sent to Gooten (below). Check it there; it is not sent twice.' : '';
+  }
   /** A studio order as the send needs it (quoteJob's shape), read fresh. */
   async function studioJob(code) {
     let o;
     try { o = studioOrder ? await studioOrder(studioIdOf(code)) : null; }
     catch (e) { console.error(`studio order ${code} for gooten:`, e.message); return { why: 'The studio could not be reached, so the order could not be read. Try again in a minute.' }; }
-    const why = studioRefusal(o);
+    const why = studioRefusal(o) || await sentBefore(code);
     if (why) return { why, order: o };
     const built = studioItems(o), place = studioPlace(o), speed = SPEED[studioPaid(o).speed];
+    const changed = (row) => (sameItems(row.items, built.items) && row.ship_type === speed ? ''
+      : 'The order’s items, print files or speed changed since this was priced. Start over.');
     return { why: built.error || '', order: o, items: built.items, place, shipType: speed,
       phone: o.ship_to && o.ship_to.phone,
       to: (dest) => (dest !== place.dest ? { error: 'How this order leaves the shop changed since it was priced. Start over.' }
         : place.error ? { error: place.error } : { to: place.to }),
-      stale: async (row) => (sameItems(row.items, built.items) && row.ship_type === speed ? ''
-        : 'The order’s items, print files or speed changed since this was priced. Start over.'),
+      stale: async (row) => changed(row),
+      /* Read once more just before the claim (sendRoute). */
+      recheck: async (row) => {
+        const now = await studioJob(code);
+        if (now.why) return { why: now.why };
+        const { to, error } = now.to(row.ship_dest);
+        if (error) return { why: error };
+        if (!sameAddress(to, row.ship_to)) return { why: 'The address changed since this was priced. Start over.' };
+        const moved = await now.stale(row);
+        return moved ? { why: moved } : { items: now.items };
+      },
       claimIf: '' };
   }
 
@@ -558,6 +604,10 @@ function registerGooten(app, d) {
       if (o) {
         const paid = studioPaid(o), lines = studioLines(o), others = (o.items || []).length - lines.length;
         const place = studioPlace(o);
+        /* Sides the hourly upscale has not looked at yet (job.items: the order as it would be sent). */
+        const soft = (job.items || []).flatMap((it) => it.unchecked.map((n) => `${it.sku} side ${n}`)).join(', ');
+        const shippedRow = rows.find((r) => r.status === 'closed' && !r.test && r.standing && r.standing.shipped);
+        const gone = shippedRow ? { tracking: shippedRow.standing.tracking || [] } : null;
         summary = `<div class="card"><h2 class="card-title">${esc(o.name || `Order #${id}`)} <span class="muted">#${id}</span></h2>
           <ul style="margin:6px 0;padding-left:18px">${lines.map((it) => `<li>${Number(it.qty)} &times; ${esc(it.name || 'Gooten item')} &middot; <code>${esc(it.gooten.sku)}</code>
             &middot; paid ${money(Number(it.line_total) || 0)}${(Array.isArray(it.prints) ? it.prints : []).filter((p) => p && printOk(p.url)).map((p) =>
@@ -568,6 +618,8 @@ function registerGooten(app, d) {
           ${paid.add === null ? '<div class="warn">The order does not say what the customer paid for the faster speed, so it is not counted here.</div>' : ''}
           ${others > 0 ? `<div class="muted">This order also has ${others} item${others === 1 ? '' : 's'} the shop makes: those go out as usual.</div>` : ''}
           ${Number(o.refunded) > 0 ? `<div class="warn">${money(Number(o.refunded))} of this order was refunded. Check which items before sending.</div>` : ''}
+          ${soft ? `<div class="warn">The hourly print check has not reached ${esc(soft)} yet. Sent now, Gooten gets the checkout file, which may print softer: wait for it (within the hour), or send anyway.</div>` : ''}
+          ${gone ? `<div class="ok">Gooten shipped this order${gone.tracking.length ? ` (tracking ${esc(gone.tracking.join(', '))})` : ''}. Tell the customer, and mark it shipped in the studio.</div>` : ''}
         </div>`;
         const open = rows.find((r) => r.status === 'draft');
         if (open) {
@@ -575,6 +627,7 @@ function registerGooten(app, d) {
           after = keep >= 0 ? `<div class="muted" style="margin:4px 0">The customer paid ${money(paid.total)} for these items: the shop keeps about ${money(keep)} before tax.</div>`
             : `<div class="warn">Gooten charges ${money(-keep)} more than the customer paid for these items (${money(paid.total)}). Check the prices on the Gooten page before sending.</div>`;
           if (keep < 0) ask = ` The shop loses ${money(-keep)} on it.`;
+          if (soft) ask += ` The print check has not reached ${soft} yet.`;
         }
       }
       const shown = ordersHtml(code, rows, { why: job.why, after, ask });
@@ -608,9 +661,9 @@ function registerGooten(app, d) {
       return say(res, code, false, 'That did not work. Nothing was ordered.');
     }
   });
-  app.post('/admin/studio/:id/gooten/send', requireAdmin, sendRoute(studioKeyOf, studioJob));
-  app.post('/admin/studio/:id/gooten/discard', requireAdmin, discardRoute(studioKeyOf));
-  app.post('/admin/studio/:id/gooten/check', requireAdmin, checkRoute(studioKeyOf));
+  app.post('/admin/studio/:id/gooten/send', requireAdmin, sendRoute(studioKeyOf, studioJob, '/admin/production'));
+  app.post('/admin/studio/:id/gooten/discard', requireAdmin, discardRoute(studioKeyOf, '/admin/production'));
+  app.post('/admin/studio/:id/gooten/check', requireAdmin, checkRoute(studioKeyOf, '/admin/production'));
 
   /** An unclear send, looked up by our own reference. True once found. */
   async function lookUp(row) {
@@ -1524,10 +1577,15 @@ function registerGooten(app, d) {
     if (!keys.length) return out;
     try {
       const { rows } = await pool.query(
-        `SELECT DISTINCT ON (quote_code) quote_code, status, test FROM gooten_orders
+        `SELECT DISTINCT ON (quote_code) quote_code, status, test, standing FROM gooten_orders
           WHERE quote_code = ANY($1::text[]) ORDER BY quote_code, id DESC`, [keys]);
       const word = { draft: 'priced, not sent', sending: 'sending', unknown: 'check it', sent: 'sent', closed: 'done' };
-      for (const r of rows) out.set(studioIdOf(r.quote_code), `${word[r.status] || r.status}${r.test ? ' (test)' : ''}`);
+      for (const r of rows) {
+        const w = r.status === 'closed' && !r.test && r.standing && r.standing.shipped ? 'shipped, tell the customer'
+          : r.status === 'closed' && r.standing && r.standing.cancelled ? 'cancelled by Gooten' : word[r.status] || r.status;
+        /* A draft is not test or live until it is sent (the column starts true). */
+        out.set(studioIdOf(r.quote_code), `${w}${r.test && r.status !== 'draft' ? ' (test)' : ''}`);
+      }
     } catch (e) { console.error('board: gooten states failed:', e.message); }
     return out;
   }
