@@ -8940,12 +8940,14 @@ app.post('/api/abandoned-cart-email', requireInternalKey, capPerRecipient('aband
       2: { subject: `Your custom design is waiting for you 🎨`, heading: `You left something great behind!`, body: cartLine, cta: `Pick Up Where I Left Off →` },
       3: firstOrder
         ? { subject: `Take ${offer.off} your first order 🎉`, heading: `Here's a little something to help`, body: `${cartLine} It's your first order with us, so use code <strong style="color:#F0275A;">${promoCode}</strong> at checkout for ${offer.off} an order of ${offer.floor} or more.`, cta: `Finish My Order →` }
-        : { subject: `Your design is still saved`, heading: `Ready when you are`, body: `${cartLine} Questions about sizes, colors or bulk pricing? Just reply to this email or text us.`, cta: `Finish My Order →` },
+        : { subject: `Your design is still saved`, heading: `Ready when you are`, body: `${cartLine} Your sizes, colors and artwork are all there, so finishing takes a minute.`, cta: `Finish My Order →` },
       4: { subject: `Still thinking it over? Your design is safe`, heading: `No rush — it's all saved`, body: `${cartLine} Want a hand with sizing, colors, or bulk pricing? Just reply to this email or text us.`, cta: `See My Saved Cart →` },
       5: { subject: `Last call — your saved cart expires soon ⏳`, heading: `Don't lose your design`, body: `${cartLine} Saved carts are cleared after a while, so grab it before it's gone.`, cta: `Rescue My Cart →` },
     };
     const c = copy[stage];
     recentCartEmails.set(dedupKey, Date.now());
+    /* A failed send must not leave the dedup mark, or the designer's retry is
+       answered "deduped" and that reminder (reminder 3 carries the code) never goes. */
     await sendEmail({
       to: email,
       marketing: true,
@@ -8960,7 +8962,7 @@ app.post('/api/abandoned-cart-email', requireInternalKey, capPerRecipient('aband
           <p style="color:#374151;">Questions or want a hand? Just reply, or call/text <a href="tel:+17739004592">(773) 900-4592</a>.</p>
           <p style="color:#999;font-size:12px;margin-top:24px;">June's Tees &amp; Things · Chicago, IL</p>
         </div>`,
-    });
+    }).catch((e) => { recentCartEmails.delete(dedupKey); throw e; });
     res.json({ ok: true });
   } catch (err) {
     console.error('abandoned-cart-email error:', err.message);
@@ -24011,6 +24013,19 @@ app.post('/admin/discounts', requireAdmin, async (req, res) => {
   if (b.new_only) form.set('new_only', '1');
   if (b.new_only && b.returning_only) {
     return res.redirect('/admin/discounts?err=' + encodeURIComponent('A code cannot be for new customers only and for customers who have paid before. Pick one.'));
+  }
+  /* "New customers only" starts ticked, so a thank-you code picked for a past
+     customer would be saved new-only and refused at their own checkout. Said
+     here, while it can still be unticked. If the list cannot be read the save
+     goes ahead: the studio still applies the rule at checkout. */
+  const sendTo = String(b.send_to || '').trim().toLowerCase();
+  if (b.new_only && sendTo) {
+    let paid = null;
+    try { paid = (await allCustomers()).people.find((p) => p.email === sendTo && p.spent > 0); }
+    catch (e) { console.error('discount new-only check failed:', e.message); }
+    if (paid) {
+      return res.redirect('/admin/discounts?err=' + encodeURIComponent(`${sendTo} has paid for an order before, so a "New customers only" code would be refused at their checkout. Untick New customers only to send it to them.`));
+    }
   }
   try {
     const r = await studioFetch(PROMO_ADMIN(), { method: 'POST', body: form });

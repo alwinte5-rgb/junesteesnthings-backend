@@ -31,14 +31,14 @@ const end = src.indexOf('\n});', open);
 assert.ok(at > 0 && open > at && end > open, 'the cart email route is in server.js');
 const handlerSrc = src.slice(open, end + 2).replace(/\);$/, '');
 const CODE = 'WEEKCODE';
-function run(body) {
+function run(body, { seen = new Map(), fail = false } = {}) {
   const sent = [];
   const make = new Function('sendEmail', 'activePromoCode', 'promoOffer', 'isValidEmail', 'escEmail', 'recentCartEmails', 'CART_EMAIL_DEDUP_MS',
     'return ' + handlerSrc);
-  const h = make(async (m) => { sent.push(m); }, () => CODE, () => ({ off: '$15 off', floor: '$50' }),
-    (e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e), (s) => String(s), new Map(), 6 * 3600e3);
-  let out;
-  const res = { json(o) { out = o; return this; }, status() { return this; } };
+  const h = make(async (m) => { if (fail) throw new Error('mail down'); sent.push(m); }, () => CODE, () => ({ off: '$15 off', floor: '$50' }),
+    (e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e), (s) => String(s), seen, 6 * 3600e3);
+  let out = {};
+  const res = { json(o) { out = { ...out, ...o }; return this; }, status(n) { out = { ...out, status: n }; return this; } };
   return h({ body: { email: 'new@example.com', restore_url: 'https://design.jtees.net/capture-cart.php?restore=' + 'a'.repeat(48), ...body } }, res)
     .then(() => ({ sent, out }));
 }
@@ -73,6 +73,24 @@ test('reminder 3 without first_order still reminds, with no code', async () => {
   }
 });
 
+test('reminder 3 without the code does not repeat reminder 4', async () => {
+  const three = (await run({ stage: 3, item_count: 1 })).sent[0];
+  const four = (await run({ stage: 4, item_count: 1 })).sent[0];
+  assert.notStrictEqual(three.html.replace(/<[^>]+>/g, ''), four.html.replace(/<[^>]+>/g, ''));
+  assert.ok(!three.html.includes('bulk pricing'), 'the help line belongs to reminder 4');
+});
+
+test('a failed send does not swallow the retry as a duplicate', async () => {
+  const seen = new Map();
+  const first = await run({ stage: 3, item_count: 1, first_order: true }, { seen, fail: true });
+  assert.strictEqual(first.out.status, 500);
+  const retry = await run({ stage: 3, item_count: 1, first_order: true }, { seen });
+  assert.strictEqual(retry.sent.length, 1, 'the retry sends');
+  assert.ok(retry.sent[0].html.includes(CODE));
+  const again = await run({ stage: 3, item_count: 1, first_order: true }, { seen });
+  assert.strictEqual(again.out.deduped, true, 'a sent one is still not sent twice');
+});
+
 test('the empty-cart welcome emails (code on every one) are gone', () => {
   assert.doesNotMatch(src, /Welcome to June's Tees — here's/);
   assert.doesNotMatch(src, /Your cart is saved \+ here's/);
@@ -98,4 +116,12 @@ test('the choice reaches the studio, and new-only plus returning-only is refused
 test('the weekly code shows as dollars off, not a percentage', () => {
   assert.doesNotMatch(page, /<td style="padding:9px 6px;white-space:nowrap"><b>\$\{c\.value\}% off<\/b>/);
   assert.match(page, /<b>\$\{escEmail\(worth\(c\)\)\}<\/b>/);
+});
+
+test('a new-customers-only code addressed to someone who has paid is refused, in words', () => {
+  const at = post.indexOf('if (b.new_only && sendTo)');
+  assert.ok(at > 0 && at < post.indexOf('studioFetch(PROMO_ADMIN()'), 'checked before anything is saved');
+  assert.match(post, /\(await allCustomers\(\)\)\.people\.find\(\(p\) => p\.email === sendTo && p\.spent > 0\)/);
+  assert.match(post, /would be refused at their checkout\. Untick New customers only to send it to them\./);
+  assert.match(post, /catch \(e\) \{ console\.error\('discount new-only check failed:'/, 'a list that cannot be read does not block the save');
 });
