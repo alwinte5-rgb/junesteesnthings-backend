@@ -300,3 +300,216 @@ test('size menu script: fills only usable SKUs, ignores a stale answer, and says
     global.gootenSizes = global.gootenSizeCache = global.gootenSkuOk = undefined;  // script-level vars cannot be deleted
   }
 });
+
+/* ── Plan step 3: a designer (studio) order sent to Gooten ───────────── */
+const SHIPLIB = require('../tools/lib/shipping');
+const STUDIO = 'https://design.jtees.net';
+const pf = (n, extra = '') => `${STUDIO}/data/orders/2026/12/k9Zx-stage${n - 1}${extra}.png`;
+const studioOrder = (over = {}) => ({
+  id: 501, status: 'pending', paid: 80, refunded: 0, name: 'Pat <Doe>', tax_exempt: '',
+  delivery: { method: 'ship' }, gooten: { speed: 'fast', add: 12 },
+  ship_to: { name: 'Pat Doe', street1: '1 Main St', city: 'Chicago', state: 'IL', zip: '60657', country: 'US', phone: '3125550111' },
+  items: [
+    { name: 'Tee', qty: 3, line_total: 30 },
+    { name: 'Blanket <b>', qty: 2, line_total: 50, line: 77, gooten: { gid: 5, sku: 'Blanket-50x60', size: '50x60', price: 25 },
+      prints: [{ side: 1, url: pf(1), full: false, checked: false }, { side: 2, url: `${STUDIO}/data/orders/upscaled/501/print-back.png`, full: true, checked: true }] },
+  ],
+  ...over,
+});
+function studioApp({ order = studioOrder(), rows = [], price = 30, base = STUDIO, live = false } = {}) {
+  const routes = {}, inserts = [];
+  const app = { get: (p, _a, h) => { routes[`GET ${p}`] = h; }, post: (p, _a, h) => { routes[`POST ${p}`] = h; } };
+  const pool = { query: async (sql, params) => {
+    if (/INSERT INTO gooten_orders/.test(sql)) { inserts.push(params); return { rowCount: 1, rows: [] }; }
+    if (/status IN \('sent', 'closed'\)/.test(sql)) return { rows: rows.filter((r) => ['sent', 'closed'].includes(r.status) && !(r.standing && r.standing.cancelled) && (!r.test || params[1])) };
+    if (/FROM gooten_orders/.test(sql)) return { rows };
+    return { rows: [] };
+  } };
+  const calls = [];
+  const fetcher = async (u, init = {}) => {
+    calls.push(String(u));
+    const j = (b) => ({ status: 200, ok: true, text: async () => JSON.stringify(b), json: async () => b });
+    if (/variantstatus/.test(u)) return j([]);
+    if (/addressvalidation/.test(u)) return j({ IsValid: true });
+    if (/\/price/.test(u)) return j({ ItemsPrice: { ItemsTotalPrice: { Price: price } }, ShippingPrice: { ShippingTotal: { Price: 7 } } });
+    return { status: 500, ok: false, text: async () => '{}', json: async () => ({}) };
+  };
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const said = [];
+  const api = O.registerGooten(app, { pool, requireAdmin: () => {}, adminPage: (t, b) => b, pageHeader: (t) => `<h1>${esc(t)}</h1>`, esc,
+    money: (n) => `$${Number(n).toFixed(2)}`, quoteCodeRe: /^[A-Z0-9]{6}$/, SHIP: SHIPLIB, ART: {}, PHOTOS: {},
+    back: (res, path, key, msg) => { said.push({ path, key, msg }); return res.redirect(path); },
+    shop: { name: 'Shop', street1: '3047 N Lincoln Ave', street2: '', city: 'Chicago', state: 'IL', zip: '60657', phone: '7739004592', email: 's@x.test' },
+    mayUse: () => true, staffId: () => null, reportError: async () => {}, env: { ...ENV, GOOTEN_LIVE: live ? '1' : '' }, fetcher, pricePauseMs: 0,
+    studioOrder: async (id) => (typeof order === 'function' ? order(id) : (order && Number(id) === order.id ? order : null)), studioBase: () => base });
+  const run = async (key, params, body = {}, query = {}) => {
+    const out = {}; const res = { status(c) { out.status = c; return res; }, send(b) { out.html = b; return res; }, redirect(p) { out.redirect = p; return res; } };
+    await routes[key]({ params, body, query }, res); return out;
+  };
+  return { api, routes, run, inserts, said, calls };
+}
+
+test('studio order: Gooten lines become items, every side in order, from the studio only', () => {
+  const { api } = studioApp();
+  const S = api.studio;
+  assert.deepStrictEqual(S.items(studioOrder()), { items: [{ sku: 'Blanket-50x60', qty: 2,
+    images: [pf(1), `${STUDIO}/data/orders/upscaled/501/print-back.png`], names: ['Side 1', 'Side 2 (full size)'], unchecked: [1] }] });
+  const one = (prints) => S.items(studioOrder({ items: [{ ...studioOrder().items[1], prints }] }));
+  assert.match(one([{ side: 2, url: pf(2) }]).error, /side’s print file is missing/, 'a back alone would print on the front');
+  assert.match(one([{ side: 1, url: pf(1) }, { side: 3, url: pf(3) }]).error, /missing/);
+  assert.match(one([]).error, /no print file/);
+  assert.deepStrictEqual(one([{ side: 2, url: pf(2) }, { side: 1, url: pf(1) }]).items[0].images, [pf(1), pf(2)], 'sorted by side');
+  for (const bad of ['http://design.jtees.net/data/orders/2026/12/k9Zx-stage0.png', 'https://evil.test/data/orders/2026/12/k9Zx-stage0.png',
+    'https://design.jtees.net.evil.test/data/orders/2026/12/a-stage0.png', `${STUDIO}/data/orders/2026/12/a-stage0.png?x=1`,
+    `${STUDIO}/data/orders/../secret.png`, `${STUDIO}/data/orders/upscaled/501/manifest.json`, `${STUDIO}/data/other/2026/12/a-stage0.png`,
+    `https://u:p@design.jtees.net/data/orders/2026/12/a-stage0.png`, 7, null]) assert.strictEqual(S.printOk(bad), false, String(bad));
+  assert.match(one([{ side: 1, url: 'https://evil.test/x.png' }]).error, /no print file/, 'a foreign file is never sent');
+  const line = (g, qty = 2) => S.items(studioOrder({ items: [{ ...studioOrder().items[1], qty, gooten: g }] }));
+  assert.match(line({ sku: 'bad sku!' }).error, /SKU cannot be read/);
+  assert.match(line({ sku: 'Blanket-50x60' }, 0).error, /quantity/);
+  assert.match(line({ sku: 'Blanket-50x60' }, 501).error, /quantity/);
+  assert.match(S.items(studioOrder({ items: Array.from({ length: 21 }, () => studioOrder().items[1]) })).error, /No more than 20/);
+  const sided = (sides) => S.items(studioOrder({ items: [{ ...studioOrder().items[1], sides }] }));
+  assert.match(sided(3).error, /2 of its 3 sides have a print file/, 'a side whose file failed to save would print blank');
+  assert.ok(sided(2).items, 'every side present');
+  assert.ok(sided(null).items, 'a design the studio could not read is not a refusal');
+  const checked = S.items(studioOrder({ items: [{ ...studioOrder().items[1], prints: [{ side: 1, url: pf(1), checked: true }] }] }));
+  assert.deepStrictEqual(checked.items[0].unchecked, []);
+  const older = S.items(studioOrder({ items: [{ ...studioOrder().items[1], prints: [{ side: 1, url: pf(1) }] }] }));
+  assert.deepStrictEqual(older.items[0].unchecked, [], 'an older feed says nothing about the check: no warning');
+});
+
+test('studio order: refused unless paid, live and made by Gooten; where it goes; what was paid', () => {
+  const { api } = studioApp();
+  const S = api.studio;
+  assert.strictEqual(S.refusal(studioOrder()), '');
+  assert.match(S.refusal(null), /not found/);
+  assert.match(S.refusal(studioOrder({ status: 'cancel' })), /cancelled/);
+  assert.match(S.refusal(studioOrder({ paid: 0 })), /Nothing has been paid/);
+  assert.match(S.refusal(studioOrder({ refunded: 80 })), /refunded/);
+  assert.strictEqual(S.refusal(studioOrder({ refunded: 10 })), '', 'part refunded is a warning on the page, not a block');
+  assert.match(S.refusal(studioOrder({ status: 'complete' })), /delivered/);
+  assert.match(S.refusal(studioOrder({ tax_exempt: 'pending' })), /certificate/);
+  assert.match(S.refusal(studioOrder({ items: [{ name: 'Tee', qty: 1 }] })), /no items made by Gooten/);
+  assert.deepStrictEqual(S.place(studioOrder({ delivery: { method: 'pickup' } })).dest, 'shop');
+  assert.deepStrictEqual(S.place(studioOrder({ delivery: { method: 'local' } })).dest, 'shop');
+  assert.deepStrictEqual(S.place(studioOrder()).to, { name: 'Pat Doe', street1: '1 Main St', street2: '', city: 'Chicago', state: 'IL', zip: '60657', country: 'US' });
+  assert.match(S.place(studioOrder({ ship_to: { name: 'Pat', street1: '1 Main St', city: 'Chicago', state: '', zip: '' } })).error, /not complete/);
+  assert.match(S.place(studioOrder({ ship_to: { ...studioOrder().ship_to, country: 'CA' } })).error, /outside the US/, 'never rewritten as a US address');
+  assert.ok(S.place(studioOrder({ ship_to: { ...studioOrder().ship_to, country: 'us' } })).to);
+  assert.ok(S.place(studioOrder({ ship_to: { ...studioOrder().ship_to, country: '' } })).to);
+  assert.deepStrictEqual(S.paid(studioOrder()), { items: 50, speed: 'fast', add: 12, total: 62 }, 'the shop-made tee is not counted');
+  assert.deepStrictEqual(S.paid(studioOrder({ gooten: { speed: 'over', add: null } })), { items: 50, speed: 'over', add: null, total: 50 });
+  assert.deepStrictEqual(S.paid(studioOrder({ gooten: { speed: 'toString' } })).speed, 'standard', 'an odd speed is never a lookup key');
+  assert.deepStrictEqual(S.paid(studioOrder({ gooten: null })), { items: 50, speed: 'standard', add: 0, total: 50 });
+});
+
+test('studio order page: the order, the speed paid for, and what the customer paid; nothing ordered', async () => {
+  const { run } = studioApp();
+  const r = await run('GET /admin/studio/:id/gooten', { id: '501' });
+  assert.match(r.html, /Pat &lt;Doe&gt;/);
+  assert.match(r.html, /2 &times; Blanket &lt;b&gt; &middot; <code>Blanket-50x60<\/code>/);
+  assert.match(r.html, /Faster \(Gooten’s expedited\)/);
+  assert.match(r.html, /paid <b>\$62\.00<\/b> for these items \(\$50\.00 \+ \$12\.00 for the faster speed\)/);
+  assert.match(r.html, /also has 1 item the shop makes/);
+  assert.match(r.html, /Gooten ships it to Pat Doe, 1 Main St, Chicago, IL 60657/);
+  assert.match(r.html, /action="\/admin\/studio\/501\/gooten\/prepare"/);
+  assert.match(r.html, /href="https:\/\/design\.jtees\.net\/data\/orders\/upscaled\/501\/print-back\.png"[^>]*>Side 2 \(full size\)/);
+  assert.match(r.html, /print check has not reached Blanket-50x60 side 1 yet/);
+  assert.match((await run('GET /admin/studio/:id/gooten', { id: '501' }, {}, { gooten_err: '<script>' })).html, /&lt;script&gt;/);
+  assert.match((await studioApp({ order: null }).run('GET /admin/studio/:id/gooten', { id: '9' })).html, /not found/);
+  assert.strictEqual((await run('GET /admin/studio/:id/gooten', { id: '0x1' })).redirect, '/admin/production');
+  const down = studioApp({ order: () => { throw new Error('feed answered 500'); } });
+  assert.match((await down.run('GET /admin/studio/:id/gooten', { id: '501' })).html, /studio could not be reached/);
+});
+
+test('studio prepare: built from the order alone, at the speed paid for; refused orders keep nothing', async () => {
+  const a = studioApp();
+  const r = await a.run('POST /admin/studio/:id/gooten/prepare', { id: '501' }, { sku: 'Evil-SKU', qty: '500', dest: 'shop', ship_type: 'overnight' });
+  assert.strictEqual(r.redirect, '/admin/studio/501/gooten');
+  assert.strictEqual(a.inserts.length, 1);
+  const [code, items, dest, to, shipType, whole, est] = a.inserts[0];
+  assert.strictEqual(code, 'STUDIO-501');
+  assert.deepStrictEqual(JSON.parse(items).map((i) => [i.sku, i.qty, i.images.length]), [['Blanket-50x60', 2, 2]], 'the form posts nothing that is used');
+  assert.strictEqual(dest, 'customer');
+  assert.strictEqual(JSON.parse(to).street1, '1 Main St');
+  assert.strictEqual(shipType, 'expedited', 'Faster paid for = Gooten expedited');
+  assert.strictEqual(whole, false);
+  assert.strictEqual(JSON.parse(est).total, 37);
+  for (const [order, why] of [[studioOrder({ status: 'cancel' }), /cancelled/], [studioOrder({ paid: 0 }), /Nothing has been paid/],
+    [studioOrder({ tax_exempt: 'pending' }), /certificate/], [studioOrder({ ship_to: {} }), /not complete/]]) {
+    const b = studioApp({ order });
+    await b.run('POST /admin/studio/:id/gooten/prepare', { id: '501' });
+    assert.strictEqual(b.inserts.length, 0, String(why));
+    assert.match(b.said[0].msg, why);
+    assert.ok(!b.calls.some((u) => /\/price/.test(u)), 'Gooten is not even asked');
+  }
+  const over = studioApp({ order: studioOrder({ gooten: { speed: 'over', add: 30 }, delivery: { method: 'pickup' } }) });
+  await over.run('POST /admin/studio/:id/gooten/prepare', { id: '501' });
+  assert.strictEqual(over.inserts[0][2], 'shop');
+  assert.strictEqual(over.inserts[0][4], 'overnight');
+  assert.strictEqual(JSON.parse(over.inserts[0][3]).street1, '3047 N Lincoln Ave');
+});
+
+test('studio draft: the margin against what the customer paid, and a loss is said before sending', async () => {
+  const draft = (total) => ({ id: 9, quote_code: 'STUDIO-501', status: 'draft', items: [{ sku: 'Blanket-50x60', qty: 2, images: [pf(1)] }],
+    ship_dest: 'customer', ship_to: { name: 'Pat Doe', street1: '1 Main St', street2: '', city: 'Chicago', state: 'IL', zip: '60657' },
+    ship_type: 'expedited', est: { items: total - 7, shipping: 7, total }, warnings: [], test: true });
+  let html = (await studioApp({ rows: [draft(37)] }).run('GET /admin/studio/:id/gooten', { id: '501' })).html;
+  assert.match(html, /the shop keeps about \$25\.00 before tax/);
+  assert.match(html, /action="\/admin\/studio\/501\/gooten\/send"/);
+  assert.match(html, /name="total" value="37"/);
+  assert.doesNotMatch(html, /charges .* more than the customer paid/);
+  html = (await studioApp({ rows: [draft(75)], live: true }).run('GET /admin/studio/:id/gooten', { id: '501' })).html;
+  assert.match(html, /<div class="warn">Gooten charges \$13\.00 more than the customer paid for these items \(\$62\.00\)/);
+  assert.match(html, /The shop loses \$13\.00 on it\./, 'the live send asks again, with the loss');
+  html = (await studioApp({ rows: [draft(75)], order: studioOrder({ status: 'cancel' }) }).run('GET /admin/studio/:id/gooten', { id: '501' })).html;
+  assert.doesNotMatch(html, /gooten\/send"/, 'a cancelled order shows no send button');
+  assert.match(html, /cancelled/);
+});
+
+test('studio order sent once: no second Gooten order unless Gooten cancelled the first whole', async () => {
+  const sent = (status, standing = null) => ({ id: 3, quote_code: 'STUDIO-501', status, items: [{ sku: 'Blanket-50x60', qty: 2, images: [pf(1)] }],
+    ship_dest: 'customer', ship_to: {}, ship_type: 'expedited', est: { items: 30, shipping: 7, total: 37 }, warnings: [], test: false, gooten_id: 'G1', standing });
+  for (const row of [sent('sent'), sent('closed', { items: [], shipped: true, tracking: ['1Z9'] })]) {
+    const a = studioApp({ rows: [row] });
+    await a.run('POST /admin/studio/:id/gooten/prepare', { id: '501' });
+    assert.strictEqual(a.inserts.length, 0, row.status);
+    assert.match(a.said[0].msg, /already sent to Gooten/);
+    const html = (await a.run('GET /admin/studio/:id/gooten', { id: '501' })).html;
+    assert.doesNotMatch(html, /gooten\/prepare"/, 'no Check price button after a send');
+  }
+  const shipped = (await studioApp({ rows: [sent('closed', { items: [], shipped: true, tracking: ['1Z9'] })] }).run('GET /admin/studio/:id/gooten', { id: '501' })).html;
+  assert.match(shipped, /Gooten shipped this order \(tracking 1Z9\)\. Tell the customer/);
+  const testFirst = { ...sent('closed', { items: [], shipped: true, tracking: [] }), test: true };
+  const live = studioApp({ rows: [testFirst], live: true });
+  await live.run('POST /admin/studio/:id/gooten/prepare', { id: '501' });
+  assert.strictEqual(live.inserts.length, 1, 'the pilot: a test order never blocks the real one');
+  const again = studioApp({ rows: [testFirst] });
+  await again.run('POST /admin/studio/:id/gooten/prepare', { id: '501' });
+  assert.strictEqual(again.inserts.length, 0, 'in test mode one test is enough');
+  const redo = studioApp({ rows: [sent('closed', { items: [], cancelled: true })] });
+  await redo.run('POST /admin/studio/:id/gooten/prepare', { id: '501' });
+  assert.strictEqual(redo.inserts.length, 1, 'cancelled whole by Gooten: it can be ordered again');
+  const a = studioApp();
+  for (const k of ['POST /admin/studio/:id/gooten/send', 'POST /admin/studio/:id/gooten/discard', 'POST /admin/studio/:id/gooten/check']) {
+    assert.strictEqual((await a.run(k, { id: 'x' }, { id: '1' })).redirect, '/admin/production', k);
+  }
+});
+
+test('studio keys never meet a quote code, and the board reads each order once', async () => {
+  const seen = [];
+  const app = { get() {}, post() {} };
+  const pool = { query: async (sql, p) => { seen.push(p); return { rows: [{ quote_code: 'STUDIO-501', status: 'sent', test: true }, { quote_code: 'STUDIO-7', status: 'draft', test: true },
+    { quote_code: 'STUDIO-8', status: 'closed', test: false, standing: { shipped: true } }, { quote_code: 'STUDIO-9', status: 'closed', test: true, standing: { shipped: true } }] }; } };
+  const api = O.registerGooten(app, { pool, requireAdmin() {}, adminPage: (t, b) => b, pageHeader: () => '', esc: String, money: String,
+    quoteCodeRe: /^[A-Z0-9]{6}$/, SHIP: {}, ART: {}, PHOTOS: {}, shop: {}, mayUse: () => true, env: ENV });
+  const m = await api.studioStates([501, '7', 501, 'x', '0', '1; DROP']);
+  assert.deepStrictEqual(seen[0][0], ['STUDIO-501', 'STUDIO-7']);
+  assert.strictEqual(m.get('501'), 'sent (test)');
+  assert.strictEqual(m.get('7'), 'priced, not sent', 'a draft is neither test nor live yet');
+  assert.strictEqual(m.get('8'), 'shipped, tell the customer');
+  assert.strictEqual(m.get('9'), 'done (test)', 'a test never says tell the customer');
+  assert.strictEqual((await api.studioStates([])).size, 0);
+  assert.doesNotMatch('STUDIO-501', /^(?:[A-Z0-9]{6}|[A-Z0-9]{10})$/, 'a quote code has no dash');
+});

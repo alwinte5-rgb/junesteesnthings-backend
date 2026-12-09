@@ -142,7 +142,22 @@ test('a failed feed is said, not shown as "nothing waiting"', () => {
 test('the board puts studio cards in the lanes and counts them', () => {
   assert.match(src, /studio: studio\.orders\.filter\(\(o\) => studioLane\(o\) === i\)/);
   assert.match(src, /\$\{c\.jobs\.length \+ c\.studio\.length\}/);
-  assert.match(src, /c\.studio\.map\(\(o\) => studioCard\(o, disputes\)\)/);
+  assert.match(src, /c\.studio\.map\(\(o\) => studioCard\(o, disputes, gootenOf\)\)/);
+});
+
+test('a studio order with Gooten items: the button that sends them, and where they stand', () => {
+  const g = order({ gooten: { speed: 'fast', add: 12 } });
+  lib.as(null);
+  assert.match(lib.studioCard(g, null), /href="\/admin\/studio\/7\/gooten">Send to Gooten</, 'not sent yet: amber, Send to Gooten');
+  assert.match(lib.studioCard(g, null, new Map([['7', 'sent (test)']])), /href="\/admin\/studio\/7\/gooten">Gooten: sent \(test\)</);
+  assert.match(lib.studioCard(g, null, new Map([['7', '<b>']])), /Gooten: &lt;b&gt;/);
+  assert.doesNotMatch(lib.studioCard(order(), null), /\/gooten"/, 'no Gooten items, no button');
+  lib.as({ kind: 'staff', id: 3, perms: {} });
+  assert.doesNotMatch(lib.studioCard(g, null), /\/gooten"/, 'a helper without the Gooten toggle sees no button');
+  lib.as({ kind: 'staff', id: 3, perms: { 'gooten.send': { level: 'on' } } });
+  assert.match(lib.studioCard(g, null), /Send to Gooten/);
+  lib.as(null);
+  assert.match(src, /const gootenOf = await GOOTEN\.studioStates\(/);
 });
 
 test('Delivered goes through the studio, and the board says only fixed words', () => {

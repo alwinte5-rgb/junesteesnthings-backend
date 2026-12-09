@@ -24331,6 +24331,10 @@ const GOOTEN = require('./tools/lib/gooten-orders').registerGooten(app, {
         && (process.env.CLOUDINARY_API_SECRET || process.env.CLUDINARY_API_SECRET)),
     });
   })(),
+  /* A paid designer order, read fresh for its Send to Gooten page (plan step
+     3). Both defined further down the file. */
+  studioOrder: (id) => fetchStudioOrder(id),
+  studioBase: () => STUDIO_BASE,
 });
 
 app.get('/admin/customers', requireAdmin, async (_req, res) => {
@@ -25005,6 +25009,23 @@ async function fetchStudioOrdersFor(email) {
   }
 }
 
+/** One studio order by id, with its Gooten lines' print files (orders_feed.php
+ *  ?order=, since 2026-12-08), never cached: what Gooten is sent is read at
+ *  that moment. null when the studio has no such order. A studio still on the
+ *  older feed ignores ?order= and answers with its list: that is an error,
+ *  never "not found" and never some other order. */
+async function fetchStudioOrder(id) {
+  if (!/^[1-9]\d{0,8}$/.test(String(id || ''))) return null;
+  if (!process.env.JT_INTERNAL_KEY) throw new Error('JT_INTERNAL_KEY not set');
+  const r = await studioFetch(`${STUDIO_BASE}/orders_feed.php?order=${encodeURIComponent(id)}`);
+  if (!r.ok) throw new Error(`feed answered ${r.status}`);
+  const d = await r.json();
+  if (!d || !Object.hasOwn(d, 'order')) throw new Error('the studio feed does not read one order yet (older deploy)');
+  if (d.order === null) return null;
+  if (!d.order || Number(d.order.id) !== Number(id)) throw new Error('the studio feed answered with another order');
+  return d.order;
+}
+
 /** Map an order's single status onto the board's vocabulary. Deliberately
  *  coarse: the designer has no per-step checklist, so pretending it does would
  *  invent progress nobody recorded. */
@@ -25101,9 +25122,15 @@ function studioBoardNote(query) {
 /** A paid studio order as a Production card. Its moves go through the
  *  studio (studioShip): shipping happens on the Shipping page, where the label
  *  and the customer's email are, and Delivered is the board's own button. */
-function studioCard(o, disputes) {
+function studioCard(o, disputes, gootenOf = null) {
   const lane = studioLane(o);
   const id = Number(o.id);
+  /* Items made by Gooten (plan step 3): the page that sends them, and where
+     they stand. A paid order nobody has sent yet says so in amber. */
+  const gst = gootenOf && gootenOf.get(String(id));
+  const gooten = o.gooten && STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'GET', '/admin/studio/:id/gooten')
+    ? `<a class="kbtn kbtn-link" style="display:block;text-align:center;text-decoration:none;margin-top:4px${gst ? '' : ';background:#fff8ed;color:#8a5a00'}"
+         href="/admin/studio/${id}/gooten">${gst ? `Gooten: ${escEmail(gst)}` : 'Send to Gooten'}</a>` : '';
   const rush = RUSHFLAG.rushOfStudio(o);
   const owed = round2(Math.max(0, Number(o.total || 0) - Number(o.paid || 0)));
   const refunded = round2(Number(o.refunded || 0));
@@ -25125,7 +25152,7 @@ function studioCard(o, disputes) {
       ${disputes ? disputeChip(disputes.byOrder.get(String(o.id))) : ''}
       ${studioExemptChip(o)}
     </div>
-    ${next}
+    ${next}${gooten}
     <div class="kmove">${o.email && STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'GET', '/admin/customer') ? `<a class="kbtn kbtn-link" href="/admin/customer?q=${encodeURIComponent(String(o.email))}"
          title="Their customer profile: every quote and studio order">Customer</a>` : '<span></span>'}
       <a class="kbtn kbtn-link" href="${STUDIO_BASE}/admin.php?lumise-page=order&order_id=${encodeURIComponent(id)}"
@@ -25299,6 +25326,8 @@ async function renderBoard(VIEW, req, res) {
        resolves to a stale list plus an error rather than throwing. */
     const studio = await fetchStudioOrders();
     const disputes = await boardDisputes();
+    /* Where each studio order with Gooten items stands with Gooten. */
+    const gootenOf = await GOOTEN.studioStates((studio.orders || []).filter((o) => o && o.gooten).map((o) => o.id));
     /* Payments taken in Stripe that are on no quote yet, offered where the
        shop records a payment (see bookChargeNow). */
     const stripeUnapplied = await unappliedStripePayments();
@@ -26238,7 +26267,7 @@ async function renderBoard(VIEW, req, res) {
                   <a class="kbtn kbtn-link" href="/admin/production/${q.code}">Open job</a>
                 </div>
               </article>`;
-            }).join('')}${c.studio.map((o) => studioCard(o, disputes)).join('')}${
+            }).join('')}${c.studio.map((o) => studioCard(o, disputes, gootenOf)).join('')}${
               c.jobs.length + c.studio.length ? '' : '<div class="kempty">—</div>'}
           </section>`).join('')}</div>
           ${live.length + studioLive === 0 ? '<div class="card"><p class="muted">Nothing in production. Delivered jobs drop off this board.</p></div>' : ''}`;

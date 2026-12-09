@@ -323,6 +323,12 @@ const ROUTES = {
   'POST /admin/quote/:code/gooten/discard': 'gooten.send',
   'POST /admin/quote/:code/gooten/send': 'gooten.send',
   'POST /admin/quote/:code/gooten/check': 'gooten.send',
+  /* A designer order bought from Gooten (plan step 3): the same toggle. */
+  'GET /admin/studio/:id/gooten': 'gooten.send',
+  'POST /admin/studio/:id/gooten/prepare': 'gooten.send',
+  'POST /admin/studio/:id/gooten/discard': 'gooten.send',
+  'POST /admin/studio/:id/gooten/send': 'gooten.send',
+  'POST /admin/studio/:id/gooten/check': 'gooten.send',
 
   /* Local delivery. Running the day is production work; what it costs and
      where it goes (zones, fees, windows, the courier's rates) is the owner's. */
