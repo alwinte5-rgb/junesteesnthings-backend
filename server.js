@@ -28071,10 +28071,10 @@ function addressForm(n, backTo) {
 }
 
 /** The pinned box of job messages waiting on this person. */
-async function jobNotesPinCard(actor, backTo) {
+async function jobNotesPinCard(actor, backTo, knownRoster) {
   const list = await openJobNotes(JOBNOTES.readerOf(actor));
   if (!list.length) return '';
-  const roster = await staffRoster();
+  const roster = knownRoster || await staffRoster();
   return `<div class="card pin" id="pin-notes"><div class="pin-title">&#128172; Job messages for you (${list.length})</div>
     <div class="muted" style="font-size:12.5px">Each stays here until you mark it addressed. A reply goes back to the sender the same way.</div>
     ${list.map((n) => `<div class="row-i" data-clear-key="note:${Number(n.id)}:${Number(new Date(n.edited_at || n.created_at))}"><span class="row-main" style="white-space:normal">
@@ -30889,6 +30889,8 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
   /* Paid orders waiting to go out (the Shipping page), read beside the rest
      and failing on its own like every panel here. */
   const shipP = safe(shippingQueues().then(shippingWaiting), null, 'shipping');
+  const owner = isOwner();
+  const reports = owner && req.query.view === 'reports';
   const me = (currentActor() || OWNER_ACTOR).kind === 'staff' ? currentActor().id : null;
   const [takings, owed, out, leads, jobs, reviewsWaiting, changes, disputes, unapplied, badTexts, recent, tax,
          certsWaiting, deliveredOwing, ads, traffic, replies, tasks, tasksDone, roster] =
@@ -30942,8 +30944,8 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       many(`SELECT code, name, total, paid_amount, written_off, delivered_at FROM quotes
              WHERE ${OWING_JOBS_WHERE} AND delivered_at IS NOT NULL
              ORDER BY delivered_at LIMIT 8`, 'delivered owing'),
-      isOwner() ? safe(GOOGLE_ADS.overview(), null, 'google ads') : Promise.resolve(undefined),
-      isOwner() ? safe(GOOGLE_ANALYTICS.overview(), null, 'google analytics') : Promise.resolve(undefined),
+      reports ? safe(GOOGLE_ADS.overview(), null, 'google ads') : Promise.resolve(undefined),
+      reports ? safe(GOOGLE_ANALYTICS.overview(), null, 'google analytics') : Promise.resolve(undefined),
       many(UNANSWERED_REPLIES_SQL, 'customer replies'),
       /* The to-do list: the owner sees every open task, a helper theirs and anyone's. */
       many(`SELECT *, ${TASK_PROJECT_COLS} FROM staff_tasks WHERE done_at IS NULL AND ($1::int IS NULL OR assigned_to = $1 OR assigned_to IS NULL)
@@ -30954,10 +30956,10 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
              ORDER BY done_at DESC LIMIT 50`, 'tasks done', [me]),
       safe(staffRoster(), [], 'roster'),
     ]);
-  const owner = isOwner();
-  const supportCard = owner ? await safe(SHIFT_GUIDE.owner(pool, roster), '', 'team support') : '';
+
+
   /* The rest of what the page needs, read side by side. */
-  const [studioFeed, hidden, approvals, money2, doing, alerts] = await Promise.all([
+  const [studioFeed, hidden, approvals, money2, doing, alerts, supportCard, projectsBoard] = await Promise.all([
     safe(fetchStudioOrders(), { orders: [], abandoned: [], error: null }, 'studio orders'),
     hiddenStudio(),
     /* The same list as /admin/approvals: pending, and any interrupted by a
@@ -30965,15 +30967,17 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
     owner ? many(`SELECT *, (status = 'processing') AS interrupted FROM staff_approvals
                    WHERE status = 'pending' OR (status = 'processing' AND COALESCE(claimed_at, created_at) < NOW() - INTERVAL '10 minutes')
                    ORDER BY created_at LIMIT 20`, 'team approvals') : Promise.resolve([]),
-    owner ? safe(moneyThisAndLast(), null, 'money in and out') : Promise.resolve(undefined),
-    owner ? safe(howWeAreDoing(), null, 'how we are doing') : Promise.resolve(undefined),
+    reports ? safe(moneyThisAndLast(), null, 'money in and out') : Promise.resolve(undefined),
+    reports ? safe(howWeAreDoing(), null, 'how we are doing') : Promise.resolve(undefined),
     /* Hours, training, team, art and library (owner-alerts.js): the same list
        the bell and the menu badges are made from. */
     owner ? safe(ownerAlerts({ stale: true }), null, 'team alerts') : Promise.resolve(null),
+    owner ? safe(SHIFT_GUIDE.owner(pool, roster), '', 'team support') : '',
+    safe(projectCards(me, roster), { html: '', open: 0 }, 'projects'),
   ]);
   /* No studio key here (a local copy) is the studio being off, not a fault. */
   if (studioFeed.error && studioFeed.error !== 'JT_INTERNAL_KEY not set') failed.push('studio orders');
-  const projectsBoard = await safe(projectCards(me, roster), { html: '', open: 0 }, 'projects');
+
 
   /* The Leads page's "To answer" (LEADBOARD), longest waiting first. */
   const waiting = LEADBOARD.toAnswer(leads, isFoundLead);
@@ -31074,12 +31078,14 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
   const [lastSrc] = lastLead ? (LEAD_SOURCES[lastLead.source] || LEAD_SOURCES.form) : [''];
 
   res.set('Cache-Control', 'no-store');
-  const addTaskForm = await taskAddForm({ back: '/admin/dashboard#todo', roster, owner: isOwner() })
-    .catch((e) => { console.error('dashboard: task form failed:', e.message); failed.push('task form'); return ''; });
-  const notesPin = await jobNotesPinCard(currentActor() || OWNER_ACTOR, '/admin/dashboard')
-    .catch((e) => { console.error('dashboard: job notes failed:', e.message); failed.push('job notes'); return ''; });
-  const mail = await mailDashboard(currentActor() || OWNER_ACTOR)
-    .catch((e) => { console.error('dashboard mailbox failed:', e.message); failed.push('mailbox'); return null; });
+  const [addTaskForm, notesPin, mail] = await Promise.all([
+    taskAddForm({ back: '/admin/dashboard#todo', roster, owner })
+    .catch((e) => { console.error('dashboard: task form failed:', e.message); failed.push('task form'); return ''; }),
+    jobNotesPinCard(currentActor() || OWNER_ACTOR, '/admin/dashboard', roster)
+    .catch((e) => { console.error('dashboard: job notes failed:', e.message); failed.push('job notes'); return ''; }),
+    mailDashboard(currentActor() || OWNER_ACTOR, 8, roster)
+    .catch((e) => { console.error('dashboard mailbox failed:', e.message); failed.push('mailbox'); return null; }),
+  ]);
 
   /* What could not be read, by the names a person knows them by. */
   const CUSTOMER_PARTS = ['customer replies', 'disputes', 'jobs', 'shipping', 'leads', 'change requests', 'delivered owing',
@@ -31141,6 +31147,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
   const alertSection = (g, list) => {
     const why = alertFailed.filter((f) => SECTION_SOURCES[g].includes(f) || f === 'team alerts');
     const shown = list.map(alertRow);
+    if (!shown.length && !why.length) return '';
     return `<h3 class="dgroup" style="margin:14px 0 6px" id="needs-${g}">${escEmail(OWNER_ALERTS.GROUPS[g].label)} <span class="muted">${shown.length || ''}</span></h3>
       ${why.length ? couldNot(why) : ''}
       ${shown.length ? `<div class="rows">${shown.slice(0, 8).join('')}</div>${shown.length > 8
@@ -31201,8 +31208,17 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
     ${failed.length ? `<div class="warn"><b>Couldn&rsquo;t load: ${escEmail([...new Set(failed)].join(', '))}.</b>
       Numbers below may be incomplete. Refresh to try again.</div>` : ''}
     ${flash(req.query)}
-    ${notesPin ? PIN_CSS + notesPin : ''}
-      ${supportCard}
+    ${owner ? `<nav class="card" aria-label="Daily shortcuts" style="display:flex;flex-wrap:wrap;gap:14px;align-items:center">
+      <a href="#needs">Customers</a><a href="#team">Approvals &amp; messages</a>
+      <a href="#team-support">Team requests</a><a href="#todo">To-do</a>
+      <a href="/admin/dashboard${reports ? '' : '?view=reports#reports'}">${reports ? 'Back to daily view' : 'Business reports'}</a>
+      <details style="flex-basis:100%"><summary style="cursor:pointer">How to run your day</summary>
+        <p><b>Start</b> Check customer deadlines, payments and replies. Read each approval before sending. Send back a draft with instructions when it needs work.</p>
+        <p><b>11 AM Chicago</b> Resolve team requests, review one inquiry with Myra and agree on Ely’s next delivery. Reply in Mailbox and mark Done once resolved.</p>
+        <p><b>Wrap up</b> Review shift results and choose one priority for tomorrow. On Friday compare team progress and business reports.</p>
+        <p><a href="/admin/tasks">Tasks</a> track work. <a href="/admin/projects">Projects</a> group longer campaigns. <a href="/admin/approvals">Approvals</a> authorize actions. <a href="/admin/playbook">Playbook</a> holds answers and policies.</p>
+      </details></nav>` : ''}
+
     <div class="card" id="needs">
       <h2 class="card-title">Needs you now <span class="muted">${attention.length + custExtra.length + teamRows.length + fromTeamExtra.length + ownerExtraCount || ''}</span></h2>
       <h3 class="dgroup" style="margin:6px 0">Customers <span class="muted">${attention.length + custExtra.length || ''}</span></h3>
@@ -31213,10 +31229,12 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       <h3 class="dgroup" style="margin:14px 0 6px" id="team">${owner ? 'Approvals and messages from your team' : 'From your team'} <span class="muted">${teamRows.length + fromTeamExtra.length || ''}</span></h3>
       ${teamFailed.length ? couldNot(teamFailed) : ''}
       ${owner && artFailed.length ? couldNot(artFailed.map((f) => (f === 'team alerts' ? 'art and library approvals' : f))) : ''}
-      ${teamRows.length + fromTeamExtra.length ? `<div class="rows">${teamRows.join('')}${fromTeamExtra.join('')}</div>`
+      ${teamRows.length + fromTeamExtra.length ? `<div class="rows">${[...teamRows, ...fromTeamExtra].slice(0, 4).join('')}${teamRows.length + fromTeamExtra.length > 4 ? `<details><summary>Show ${teamRows.length + fromTeamExtra.length - 4} more team items</summary>${[...teamRows, ...fromTeamExtra].slice(4).join('')}</details>` : ''}</div>`
         : teamFailed.length ? '' : emptyState(owner ? 'Nothing from the team is waiting on you.' : 'No new messages from the team.')}
       ${ownerSections}
     </div>
+    ${supportCard}
+    ${notesPin ? PIN_CSS + notesPin : ''}
 
     <form method="get" action="/admin/find" class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:12px 14px">
       <label for="findq" style="margin:0;white-space:nowrap">Find an order</label>
@@ -31242,6 +31260,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
         sub: !tax ? 'couldn&rsquo;t load' : tax.undeterminedPayments ? `${tax.undeterminedPayments} still to work out` : 'sales tax held for the state' },
     ])}
 
+    ${reports ? '<h2 id="reports">Business reports</h2>' : ''}
     ${money2 === undefined ? '' : `<div class="card" id="money">
       <h2 class="card-title">Money <a href="${FINANCES_PATH}">finances &rarr;</a></h2>
       ${money2 ? `<div style="display:flex;gap:24px;flex-wrap:wrap">${moneyCol(money2.now)}${moneyCol(money2.last)}</div>
@@ -31320,6 +31339,8 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       restore.hidden = !count;
       restore.style.display = count ? '' : 'none';
       restore.textContent = 'Restore hidden (' + count + ')';
+      if (kind === 'task') root.querySelector('.card-title .muted').textContent = String(items.length - count);
+      else root.querySelector('.pin-title').textContent = 'Job messages for you (' + (items.length - count) + ')';
       status.textContent = 'Dashboard only on this browser. ' + (kind === 'task' ? 'Tasks stay open.' : 'Messages stay unaddressed.');
     }
     function save(next) {
@@ -31340,6 +31361,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       ${projectsBoard.open ? `<div class="card" id="projects">${PROJECT_CSS}
         <details><summary class="card-title" style="cursor:pointer">Projects <span class="muted">${projectsBoard.open}</span> <a href="/admin/projects">all projects &rarr;</a></summary>
         ${projectsBoard.html}</details></div>` : ''}
+      <details class="card" id="recent-activity"><summary style="cursor:pointer"><b>Recent activity</b> · Open conversations, leads and payments</summary>
       ${mail ? `<div class="card" id="mailbox">
         <h2 class="card-title">Mailbox <span class="muted">${mail.unread ? `${mail.unread} with something new, listed under From your team` : mail.open ? `${mail.open} open` : ''}</span> <a href="/admin/mailbox">all conversations &rarr;</a></h2>
         ${mail.readRows ? `<div class="rows">${mail.readRows}</div>` : mail.unread ? '' : emptyState('No open conversations. Mark one Done and it leaves here.', '<a class="btn btn-ghost" href="/admin/mailbox/new">New conversation</a>')}
@@ -31372,6 +31394,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
           return href ? `<a class="row-i" href="${href}">${inner}</a>` : `<div class="row-i">${inner}</div>`;
         }).join('')}</div>` : failed.includes('recent payments') ? couldNot(['recent payments']) : emptyState('No payments yet.')}
       </div>
+      </details>
       ${traffic === undefined ? '' : googleAnalyticsCard(traffic)}
       ${ads === undefined ? '' : googleAdsCard(ads)}
     </div>`, 'dashboard'));
@@ -43791,7 +43814,7 @@ async function mailOrderCard(code, actor) {
  *  it), ones with something new first. Unread counts come from one query; only
  *  the rows shown load their messages, for the read/replied pills.
  *  { rows: html, unread: conversations with something new, open }. */
-async function mailDashboard(actor, limit = 8) {
+async function mailDashboard(actor, limit = 8, knownRoster) {
   const reader = CHAN.readerKey(actor);
   const { rows: threads } = await pool.query(
     `WITH mine AS (
@@ -43805,7 +43828,7 @@ async function mailDashboard(actor, limit = 8) {
   const unreadAll = threads.filter((t) => t.unread).slice(0, 20);
   const readFirst = threads.filter((t) => !t.unread).slice(0, limit);
   const ids = [...new Set([...shown, ...unreadAll, ...readFirst].map((t) => t.id))];
-  const [{ parts, msgs, seen }, roster] = await Promise.all([mailDetails(ids), staffRoster()]);
+  const [{ parts, msgs, seen }, roster] = await Promise.all([mailDetails(ids), knownRoster || staffRoster()]);
   const rowOf = (t) => `<a class="row-i" href="/admin/mailbox/${t.id}"><span class="row-main"><b>${escEmail(t.subject)}</b>
       <div class="row-sub">with ${escEmail(MB.others(reader, parts.get(t.id)).map((k) => mailNameOf(roster, k)).join(', ') || 'nobody else')}${
         t.quote_code ? ` &middot; order ${escEmail(t.quote_code)}` : ''} &middot; ${escEmail(whenShort(t.last_message_at))}</div></span>
