@@ -1363,6 +1363,7 @@ async function initDB() {
     )`);
   await pool.query(`CREATE INDEX IF NOT EXISTS blog_posts_live_idx ON blog_posts (published_at DESC) WHERE status = 'published'`);
 
+  if (REWARDS.enabled()) await pool.query(REWARDS.schema);
   console.log('Database ready.');
 }
 
@@ -7814,6 +7815,73 @@ async function partnersInviteCard(contacts, brevoErr, cap) {
   </div>`;
 }
 
+const REWARDS = require('./tools/lib/rewards');
+const rewards = REWARDS.service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners:fetchPartners});
+
+async function rewardsPage(req,res) {
+  if (!REWARDS.enabled() || currentActor()?.kind !== 'owner') return res.sendStatus(404);
+  res.set('Cache-Control','no-store');
+  try {
+    const b=req.body || {};
+    let summary='';
+    let code='';
+    if (req.method==='POST' && b.action==='preview') {
+      const {rows:optouts}=await pool.query('SELECT lower(trim(email)) AS email FROM email_optouts');
+      const contacts=await brevoAllContacts();
+      const audience=PARTNERS_INVITE.audience(contacts,new Set(optouts.map(o=>o.email)));
+      summary=`<p>Up to ${audience.length} unique contacts after opt-outs and Brevo blocks.
+        Confirm marketing permission and remaining monthly allowance before sending. No email sent.</p>`;
+    } else if (req.method==='POST') {
+      code=String(b.code || '').trim().toUpperCase();
+      const action=String(b.action || '');
+      if (!['schedule','unschedule'].includes(action) && !QUOTE_CODE_RE.test(code)) return res.sendStatus(400);
+      const state=await rewards.run({action,code,business:String(b.business || '').trim(),
+        verified:b.verified,start:b.start,end:b.end});
+      const dollars=n=>'$'+(n/100).toFixed(2);
+      summary=state ? `<section class="card"><h2>${escHtml(state.account)} · ${escHtml(state.tier.name)}</h2>
+        <p>Balance ${dollars(state.balance)} · Qualifying spend ${dollars(state.spend)} · ${state.tier.rate}%</p>
+        <table><tr><th>Quote</th><th>Spend</th><th>Earned</th><th>Reserved or used</th></tr>
+        ${state.ledger.map(l=>`<tr><td>${escHtml(l.code)}</td><td>${dollars(l.spend)}</td><td>${dollars(l.earned)}</td><td>${dollars(l.used)}</td></tr>`).join('')}</table></section>` : '<p>Campaign calendar updated.</p>';
+    }
+    const {rows}=await pool.query('SELECT starts::text,ends::text FROM jt_double ORDER BY starts');
+    const {rows:pending}=await pool.query(`SELECT code FROM quotes WHERE rewards_allowed IS NULL AND cancelled_at IS NULL
+      AND created_at >= '2026-12-14 00:00 America/Chicago' AND status NOT IN ('draft','held')
+      ORDER BY id LIMIT 50`);
+    res.send(adminPage('Rewards',`
+      <h1>Rewards</h1>${summary}
+      <p>Awaiting eligibility review (first 50) · ${pending.map(q=>escHtml(q.code)).join(', ') || 'None'}</p>
+      <form method="post" action="/admin/rewards" class="card">
+        <label>Quote code <input name="code" required maxlength="10" value="${escHtml(code)}"></label>
+        <button name="action" value="lookup">Check balance</button>
+        <p>Exclude wholesale and negotiated low-margin orders. Confirm eligibility before offering credit.</p>
+        <button name="action" value="allow">Mark eligible</button>
+        <button name="action" value="exclude">Exclude</button>
+        <p><label>Approved business ID <input name="business" inputmode="numeric"></label></p>
+        <label><input type="checkbox" name="verified" value="yes"> I verified the customer’s identity and authority to use this account.</label>
+        <p>Link business members before their first reward. Applying a benefit locks pricing. Cancel and reissue to change it.</p>
+        <button name="action" value="business">Link business</button>
+        <button name="action" value="welcome">Apply business welcome</button>
+        <button name="action" value="redeem">Apply maximum available credit</button>
+      </form>
+      <h2>Christmas offer preview</h2>
+      <p>Thank you for supporting June’s Tees &amp; Things! Use JTEES25 for $25 off an eligible quote of $100 or more
+      from December 14, 2026 through January 31, 2027. One per customer, up to 1,000 uses. Cannot be combined with other discounts.</p>
+      <form method="post" action="/admin/rewards"><button name="action" value="preview">Count potential recipients</button></form>
+      <h2>Double rewards</h2><p>All eligible items, inclusive Chicago dates. Overlaps never multiply again.</p>
+      <ul>${rows.map(w=>`<li>${escHtml(w.starts)} through ${escHtml(w.ends)}</li>`).join('')}</ul>
+      <form method="post" action="/admin/rewards">
+        <label>Start <input type="date" name="start" required></label>
+        <label>End <input type="date" name="end" required></label>
+        <button name="action" value="schedule">Schedule</button>
+        <button name="action" value="unschedule">Remove exact dates</button>
+      </form>`,'campaign'));
+  } catch {
+    res.status(409).send('Rewards request unavailable. Check the quote, eligibility, dates and verification. Return to Rewards and check the balance before retrying.');
+  }
+}
+app.get('/admin/rewards', requireAdmin, rewardsPage);
+app.post('/admin/rewards', requireAdmin, rewardsPage);
+
 app.get('/admin/campaign', requireAdmin, async (req, res) => {
   if (!isOwner()) return res.redirect('/admin/dashboard');
   try {
@@ -7838,6 +7906,7 @@ app.get('/admin/campaign', requireAdmin, async (req, res) => {
     const msg = String(req.query.msg || ''), err = String(req.query.err || '');
     res.send(adminPage('Campaign', `
       <h1>Reintroduction campaign</h1>
+      ${REWARDS.enabled() ? '<a href="/admin/rewards">Rewards and double-reward dates</a>' : ''}
       <div class="sub">Say hello to everyone, the safe way. <a href="/admin/discounts" style="color:#1848B8">Discounts</a></div>
       <form method="POST" action="/admin/campaign/test" style="margin:10px 0 0" onsubmit="this.querySelector('button').disabled=true">
         <button type="submit" class="btn btn-ghost">Send me a test (the email to my inbox, the text to the shop phone)</button>
@@ -8089,6 +8158,7 @@ async function dropQuoteCheckout(code, session) {
  *  Returns 'ok' or a PARTNERS.PROMO_MESSAGES key. `auto` marks a code the
  *  quote took on by itself (a Business Partner's), which says so on the page. */
 async function applyQuoteCode(q, check, auto) {
+  if (REWARDS.enabled() && q.rewards_allowed) return 'notnow';
   const code = q.code;
   /* A one-time code is spent when a quote is paid, so until then it could sit
      on two quotes at once. Kept off a second OPEN quote of the same person or
@@ -8388,13 +8458,18 @@ app.post('/q/:code/proof/changes', quoteToolRateLimit, async (req, res) => {
 
 app.post('/q/:code/promo', orderRateLimit, async (req, res) => {
   const code = String(req.params.code || '').toUpperCase();
-  if (!PARTNERS.on() || !QUOTE_CODE_RE.test(code)) return res.status(404).send('Not found');
+  if ((!PARTNERS.on() && !REWARDS.holiday()) || !QUOTE_CODE_RE.test(code)) return res.status(404).send('Not found');
   const back = (k) => res.redirect(303, `/q/${code}?promo=${k}#promo`);
   const given = String((req.body && req.body.promo) || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 32);
   try {
     const { rows } = await pool.query(`SELECT * FROM quotes WHERE code = $1 AND status NOT IN ('held', 'draft')`, [code]);
     const q = rows[0];
     if (!q) return res.status(404).send('Not found');
+    if (REWARDS.enabled() && given === 'JTEES25' && !req.body?.remove) {
+      try { await rewards.run({action:given,code}); return back('ok'); }
+      catch { return back('notnow'); }
+    }
+    if (!PARTNERS.on() || (REWARDS.enabled() && q.rewards_allowed && !req.body?.remove)) return back('notnow');
     if (req.body && req.body.remove) {
       if (!PARTNERS.canEnterCode(q) || !q.promo_code) return back('notnow');
       const tt = quoteWithDiscount(q, { kind: 'amt', value: 0 });
@@ -17932,7 +18007,8 @@ app.get('/q/:code', async (req, res) => {
     const promoNote = promoKey === 'ok' ? '<p style="margin:8px 0 0;color:#166534;font-weight:600">Code added. Your total is updated above.</p>'
       : promoKey === 'removed' ? '<p style="margin:8px 0 0" class="muted">Code removed.</p>'
       : promoKey ? `<p style="margin:8px 0 0;color:#b91c1c">${escEmail(PARTNERS.promoMessage(promoKey))}</p>` : '';
-    const promoCard = (!PARTNERS.on() || stopAsking || !PARTNERS.canEnterCode(q)
+    const offerCode = REWARDS.enabled() && q.rewards_allowed && !q.promo_code ? REWARDS.holiday() : PARTNERS.on();
+    const promoCard = (!offerCode || stopAsking || !PARTNERS.canEnterCode(q)
                        || (Number(q.discount_value) > 0 && !q.promo_code)) ? '' : `
       <div class="card" id="promo">
         ${q.promo_code ? `
@@ -35365,6 +35441,7 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT || p
     await step('google analytics', googleAnalyticsCheck);
     await step('google ads', googleAdsCheck);
     await step('broken links', brokenLinksCheck);
+    if (REWARDS.enabled()) await step('rewards', rewards.sweep);
     await step('error digest', sendErrorDigest);
     await step('supplier sync', runSupplierSync);
     /* Last, after every email the sweep itself writes, so they arrive inside it. */
