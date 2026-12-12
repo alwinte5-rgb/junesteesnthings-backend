@@ -72,7 +72,7 @@ const PERMISSIONS = {
   'gooten.send':           { group: 'Production', label: 'Send orders to Gooten (charged to your Gooten account)', levels: ['off', 'on'] },
   'reviews.manage':        { group: 'Reviews',    label: 'Manage reviews', levels: ['off', 'on'] },
   'certificates.prescreen':{ group: 'Tax',        label: 'See and attach tax certificates', levels: ['off', 'on'] },
-  'payments.record':       { group: 'Money',      label: 'Record cash and Zelle payments (you confirm each one)', levels: ['off', 'on'] },
+  'payments.record':       { group: 'Money',      label: 'Record cash payments (you confirm each one)', levels: ['off', 'on'] },
   'discounts.manage':      { group: 'Money',      label: 'Discount codes', levels: ['off', 'on'] },
   'dashboard.view':        { group: 'Money',      label: 'Dashboard (takings, money owed)', levels: ['off', 'on'] },
   /* Read only: the Finances page and the expense, payment and tax reports.
@@ -390,7 +390,7 @@ const ROUTES = {
   'POST /admin/certificates/:id/review': 'owner',
   'POST /admin/quotes/:code/exemption': 'owner',
 
-  /* A helper's cash or Zelle payment is recorded unconfirmed and counts for
+  /* A helper's cash payment is recorded unconfirmed and counts for
      nothing (commission included) until the owner confirms it. Correcting,
      voiding, writing off and moving payments are the owner's alone. */
   'POST /admin/quote/:code/mark-paid': 'payments.record',

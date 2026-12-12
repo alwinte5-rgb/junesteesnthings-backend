@@ -456,7 +456,7 @@ Follow up twice: about 3 days, then about 10 days, each time with something usef
     key: 'cl7', icon: '✅', title: 'The yes, the deposit and the proof',
     goal: 'Turn an accepted quote into a paid, proofed job without anything slipping.',
     lessons: [{
-      id: 'cl7-yes', article: A.yes, minutes: 30, tags: 'accept, deposit, card fee, cash, zelle, awaiting deposit, reminder, proof, artwork, designer',
+      id: 'cl7-yes', article: A.yes, minutes: 30, tags: 'accept, deposit, card fee, cash, awaiting deposit, reminder, proof, artwork, designer',
       goals: ['Explain the deposit and how to pay', 'Get an accepted quote to a paid deposit', 'Hand artwork to the designer and get proof approval in writing'],
       tryIt: [{ label: 'Quotes: accepted, awaiting deposit', href: '/admin/quotes' }],
       body:
@@ -467,7 +467,7 @@ Follow up twice: about 3 days, then about 10 days, each time with something usef
 - Accepting the quote needs no payment. The order starts when the deposit is paid
 - The deposit is **50%**, or the **full amount under $100**
 - Paying by card adds a **4% card fee**
-- Customers pay the shop only: the payment link on their quote, or cash or Zelle that you record. Recorded cash or Zelle shows "not confirmed" until June confirms it arrived
+- Customers pay the shop only: the payment link on their quote, or cash that you record. Recorded cash shows "not confirmed" until June confirms it arrived
 
 **From yes to paid**
 
@@ -499,7 +499,7 @@ After the deposit: "Thank you! Next you'll get a proof to approve. Once you appr
         { id: 'card', q: 'Paying by card adds…',
           choices: ['Nothing', 'A 4% card fee', 'Tax again', 'A rush fee'], answer: 1, article: A.yes, why: 'Card payments carry 4%.' },
         { id: 'cash', q: 'You record $200 cash. It shows…',
-          choices: ['Paid', 'Not confirmed until June confirms it', 'Refunded', 'Nothing'], answer: 1, article: A.yes, why: 'June confirms cash and Zelle.' },
+          choices: ['Paid', 'Not confirmed until June confirms it', 'Refunded', 'Nothing'], answer: 1, article: A.yes, why: 'June confirms cash.' },
         { id: 'awaiting', q: 'An accepted quote with no deposit shows…',
           choices: ['Awaiting deposit', 'Paid', 'Cancelled', 'Draft'], answer: 0, article: A.yes, why: 'The tag shows on the boards.' },
         { id: 'human', q: 'The system sent a deposit reminder. Your part?',
@@ -614,10 +614,10 @@ const FINAL = {
       { id: 'f25', q: 'A $1,000 order. Deposit?', choices: ['$500', '$1,000', '$100', '$250'], answer: 0, article: A.yes, why: '50%.' },
       { id: 'f26', q: 'A $60 order. Due to start?', choices: ['$60', '$30', '$0', '$6'], answer: 0, article: A.yes, why: 'Under $100 in full.' },
       { id: 'f27', q: 'A $500 deposit paid by card costs the customer…', choices: ['$500', '$520 (4% card fee)', '$550', '$480'], answer: 1, article: A.yes, why: 'Card fee 4%.' },
-      { id: 'f28', q: 'Zelle you recorded shows…', choices: ['Paid', 'Not confirmed until June confirms', 'Refunded', 'Cancelled'], answer: 1, article: A.yes, why: 'June confirms.' },
+      { id: 'f28', q: 'Cash you recorded shows…', choices: ['Paid', 'Not confirmed until June confirms', 'Refunded', 'Cancelled'], answer: 1, article: A.yes, why: 'June confirms.' },
       { id: 'f29', q: 'A customer approves the proof by phone. You…', choices: ['Print', 'Ask for it in writing and log it', 'Mark approved', 'Wait'], answer: 1, article: A.yes, why: 'In writing.' },
       { id: 'f30', q: 'Awaiting deposit for a day. You…', choices: ['Cancel', 'One friendly message with the link, logged', 'Discount', 'Call hourly'], answer: 1, article: A.yes, why: 'The human touch.' },
-      { id: 'f31', q: 'A customer asks to pay you personally on Cash App. You…', choices: ['Accept', 'Explain they pay the shop only: the quote link, or cash or Zelle you record', 'Ask June later', 'Ignore'], answer: 1, article: A.yes, why: 'The shop only.' },
+      { id: 'f31', q: 'A customer asks to pay you personally on Cash App. You…', choices: ['Accept', 'Explain they pay the shop only: the quote link, or cash you record', 'Ask June later', 'Ignore'], answer: 1, article: A.yes, why: 'The shop only.' },
       { id: 'f32', q: 'A school wants no tax. You…', choices: ['Untick tax', 'Ask them to upload their certificate on the quote page', 'Discount the tax amount', 'Refuse'], answer: 1, article: A.job, why: 'Their upload takes the tax off; June checks it.' },
       { id: 'f33', q: 'Who decides a refund?', choices: ['June', 'You', 'The designer', 'The customer'], answer: 0, article: A.job, why: 'Refunds are June\'s.' },
       { id: 'f34', q: 'Your conversion is 15% and the shop\'s is 30%. Look first at…', choices: ['Discovery and quote fit', 'The weather', 'Tax', 'The logo'], answer: 0, article: A.pipeline, why: 'Wrong quotes do not close.' },

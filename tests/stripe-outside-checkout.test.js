@@ -333,7 +333,7 @@ test('the shop is told once, with how to put it on its quote without counting it
   const [a] = d.alerts;
   assert.match(a.subject, /Paid in Stripe, not on a quote yet: \$104\.00 from Pat Buyer/);
   assert.match(a.html, /press <b>Record a payment<\/b>, and apply this payment there/);
-  assert.match(a.html, /Do not record it again as Zelle, cash or\s+other: that counts the same money twice/);
+  assert.match(a.html, /Do not record it again as cash or\s+other: that counts the same money twice/);
   assert.match(a.html, /https:\/\/www\.jtees\.net\/admin\/finances#settle-tax/);
   assert.match(a.html, /put the quote code in the payment&#x27;s description|put the quote code in the payment's description/);
   assert.match(a.html, new RegExp(`https://dashboard\\.stripe\\.com/payments/${c.payment_intent}`));

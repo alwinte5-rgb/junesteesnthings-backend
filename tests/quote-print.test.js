@@ -44,7 +44,7 @@ const env = {
   SHOP_NAME: "June's Tees & Things", SHOP_SIGNER: 'June', SHOP_PHONE: '(773) 900-4592',
   SHOP_ADDRESS_LINE: '3047 N Lincoln Ave, Chicago, IL 60657',
   PUBLIC_BASE_URL: 'https://www.jtees.net',
-  ZELLE_HANDLE: '(773) 849-1854', ZELLE_NAME: 'Andrea Winters', BALANCE_WHEN: 'on pickup or before delivery',
+  BALANCE_WHEN: 'on pickup or before delivery',
   SHOP_TZ: 'America/Chicago', CARD_FEE: 0.04, DELIV: { isYmd: (x) => /^\d{4}-\d{2}-\d{2}$/.test(x) },
 };
 vm.createContext(env);
@@ -95,7 +95,8 @@ test('after acceptance it is an INVOICE with what was paid and the balance', () 
   assert.match(t, /Paid Nov 3, 2026 -\$150\.00/);
   assert.match(t, /Balance due \$148\.85/);
   assert.match(t, /Online by card: \S+ \(\$154\.80 with the 4% card fee\)/, 'the card amount is the one the card page charges');
-  assert.match(t, /Zelle \$148\.85 to \(773\) 849-1854 \(Andrea Winters\) with K7Q2MXAB34 in the memo/);
+  assert.match(t, /Cash at pickup\. Any balance is due on pickup or before delivery\./);
+  assert.doesNotMatch(t, /Zelle/i, 'Zelle is no longer offered (owner 2026-12-12)');
 });
 
 test('an evening acceptance in Chicago is dated that day, not the next', () => {

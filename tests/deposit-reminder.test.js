@@ -2,7 +2,7 @@
  *
  * Owner, 2026-10-07: a customer accepted, the job went onto the production
  * board, and there was no sign that nothing had been paid. Accepting needs no
- * payment (card, Zelle or cash come after), so the board now says "Awaiting
+ * payment (card or cash come after), so the board now says "Awaiting
  * deposit", and the one reminder goes out 12 hours after acceptance (it was two
  * days) saying the deposit secures their place in the order cycle and a late
  * one may delay the order.
@@ -71,7 +71,7 @@ async function runReminders(rows, env = {}) {
     sendClientEmail: async (m) => { calls.email.push(m); },
     sendCustomerSms: async (m) => { calls.sms.push(m); },
     SMS: T,
-    ZELLE_HANDLE: 'pay@jtees.net', ZELLE_NAME: "June's Tees", SHOP_PHONE: '(773) 849-1854',
+    SHOP_PHONE: '(773) 849-1854',
     SHOP_NAME: "June's Tees", SHOP_SIGNER: 'June',
   };
   /* The delays are read in one place since 2026-10-15 (the job page lists them too). */
@@ -107,8 +107,9 @@ test('it says the deposit secures their place and a late one may delay the order
   assert.match(e.html, /a\s+delay in payment may delay your order/);
   assert.match(e.html, /Sohan, thanks/);
   assert.match(e.html, /Pay \$200\.00 deposit/);
-  assert.match(e.html, /memo <b>SOHAN1<\/b>/, 'a Zelle payment can be matched to the job');
-  assert.match(e.html, /Already paid by Zelle or cash\?/, 'a customer who paid in a way we have not recorded is not scolded');
+  assert.match(e.html, /Card, Apple Pay or cash/);
+  assert.doesNotMatch(e.html, /Zelle/i, 'Zelle is no longer offered (owner 2026-12-12)');
+  assert.match(e.html, /Already paid in cash\?/, 'a customer who paid in a way we have not recorded is not scolded');
   const t = c.sms[0];
   assert.strictEqual(t.kind, 'transactional');
   assert.match(t.msg.body, /secures your place in our order cycle; a late deposit may delay your order/);
