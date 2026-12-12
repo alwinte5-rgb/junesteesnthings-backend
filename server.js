@@ -14849,7 +14849,9 @@ ${quotePricingSource()}
                 '<select class="dtier" name="designtier' + L.dataset.n + '" style="flex:1">' +
                 '<option value="">None — customer supplied artwork</option>' +
                 tiers.map(function(a){
-                  return '<option value="' + a.code + '">' + a.label.replace(/^Design — /, '') +
+                  /* "Tweak", "Setup fee", "Commission": one way of writing them. */
+                  var nm = a.label.replace(/^Design — /, '');
+                  return '<option value="' + a.code + '">' + nm.charAt(0).toUpperCase() + nm.slice(1) +
                          ' — $' + a.rate.toFixed(2) + '</option>';
                 }).join('') +
                 '</select></label>'
