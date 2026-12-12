@@ -46,4 +46,10 @@ function examples() {
   return [...notices(START,sample,null),...notices('2027-02-01',sample,sample),
     ...notices('2027-02-01',{...sample,tier:'Gold'},sample)];
 }
-module.exports={holiday,quarters,notices,examples};
+// The same subject may describe different retail and business rates.
+function previewVariants(rows) {
+  return [...new Map(rows.map(({draft})=>[
+    JSON.stringify([draft.subject,draft.text,draft.action,draft.url]),draft
+  ])).values()];
+}
+module.exports={holiday,quarters,notices,examples,previewVariants};

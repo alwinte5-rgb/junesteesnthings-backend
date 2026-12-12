@@ -7985,7 +7985,7 @@ async function rewardsPage(req,res) {
         <button name="action" value="preview">Count potential recipients</button>
       </form>
       <h2>Rewards notifications</h2><p>${notices.length} member drafts today before consent checks. Prepared hourly. No automatic delivery.</p>
-      ${[...new Map(notices.map(n=>[n.draft.subject,n.draft])).values()].map(draft).join('')}
+      ${REWARD_MAIL.previewVariants(notices).map(draft).join('')}
       <form method="post" action="/admin/rewards"><input type="hidden" name="message" value="member-notices">
         <button name="action" value="preview">Check consent and capacity for member drafts</button></form>
       <p>Sample member details for welcome, balance and tier changes.</p>

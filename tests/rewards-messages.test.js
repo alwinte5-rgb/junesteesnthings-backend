@@ -23,3 +23,13 @@ test('shared business rates and offer terms',()=>{
     assert.ok(m.date>='2026-12-14' && m.date<='2027-01-31');
   }
 });
+test('preview preserves both Gold rates while collapsing identical messages',()=>{
+  const {previewVariants}=require('../tools/lib/rewards-messages');
+  const retail=notices('2027-02-02',{...base,tier:'Gold'},base)[0];
+  const business=notices('2027-02-02',{tier:'Gold',shared:true},{tier:'Silver',shared:true})[0];
+  assert.equal(retail.subject,business.subject);
+  const variants=previewVariants([retail,business,{...retail}].map(draft=>({draft})));
+  assert.equal(variants.length,2);
+  assert.match(variants[0].text,/5%/);
+  assert.match(variants[1].text,/4%/);
+});
