@@ -7877,9 +7877,11 @@ async function customerRewards(email,failed) {
     const m=await rewards.profile({email,owner:true});
     if (!m) return `<section class="card" id="rewards"><h2>Rewards</h2>${error}${form}
       <button class="btn" name="action" value="enroll">Enroll in rewards</button></form></section>`;
-    return `<section class="card" id="rewards"><h2>Rewards · ${escHtml(m.tier)} · ${m.rate}%</h2>${error}
+    return `<section class="card" id="rewards"><div style="background:#0b1f4b;border-bottom:4px solid #ff007f;border-radius:14px;padding:18px;color:white;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
+      <h2 style="color:white;margin:0">Rewards · ${escHtml(m.tier)} · ${m.rate}%</h2>
+      <strong style="font-size:28px">${money(m.balance/100)}</strong></div>${error}
       <p>${escHtml(email)} · ${m.shared?'Shared business balance':'Personal balance'} ·
-      <strong>${money(m.balance/100)}</strong> · ${money(m.spend/100)} qualifying spend</p>
+      ${money(m.spend/100)} qualifying spend</p>
       <p>${m.next?money(m.remaining/100)+' to '+escHtml(m.next):'Highest tier'} · ${m.paused?'Redemption paused':'Active'}</p>
       ${form}<button class="btn btn-ghost" name="action" value="${m.paused?'resume':'pause'}">${m.paused?'Resume':'Pause'} redemption for this member</button></form>
       <details><summary>Adjust ${m.shared?'shared business':'personal'} credit</summary>${form}
@@ -7968,9 +7970,9 @@ async function rewardsPage(req,res) {
     const {rows:pending}=await pool.query(`SELECT code,email FROM quotes WHERE email IS NOT NULL AND rewards_allowed IS NULL AND cancelled_at IS NULL
       AND created_at >= '2026-12-14 00:00 America/Chicago' AND status NOT IN ('draft','held')
       ORDER BY id LIMIT 50`);
-    const draft=m=>`<details style="margin:12px 0"><summary>${m.date?escHtml(m.date)+' · ':''}${escHtml(m.subject)}</summary>
-      <p>${escHtml(m.text)}</p><p><a href="${escHtml(m.url)}">${escHtml(m.action)}</a></p>
-      <p>June’s Tees &amp; Things · Your Vision. Our Craft.</p></details>`;
+    const draft=m=>`<details style="margin:12px 0"><summary style="cursor:pointer;font-weight:700;color:#0b1f4b;padding:12px;border-left:4px solid #ff007f;background:#f4f6fb">${m.date?escHtml(m.date)+' · ':''}${escHtml(m.subject)}</summary>
+      <div style="max-width:620px;margin:auto">${REWARD_MAIL.render(m).html}
+      <p style="font-size:12px;text-align:center;color:#46556c">June’s Tees &amp; Things · 3047 N Lincoln Ave #435, Chicago, IL 60657<br>Unsubscribe (preview only)</p></div></details>`;
     res.send(adminPage('Rewards',`
       <h1>Rewards</h1>${summary}
       <p><a href="/admin/customers">Manage accounts in Customers</a></p>
