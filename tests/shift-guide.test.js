@@ -74,3 +74,24 @@ test('email only to configured recipient with escaped report',async()=>{
  assert.equal(message.to,'owner@example.test');assert.doesNotMatch(message.html,/<script>/);
  assert.equal(message.promo,false);
 });
+
+test('weekly priorities are scoped to Chicago weeks and roles, can be cleared and do not create tasks',async()=>{
+ const map=new Map();
+ const pool={query:async(sql,[key,value])=>{
+   assert.doesNotMatch(sql,/staff_tasks/);
+   if(sql.startsWith('INSERT'))map.set(key,JSON.parse(value));
+   if(sql.startsWith('DELETE'))map.delete(key);
+   return {rows:[{value:map.get(key)}]};
+ }};
+ const input={week:'2026-12-14',goal:'Graduation <week>',myra:'Post three photos',ely:'Upload a Reel'};
+ await guide.setPriority(pool,input,monday);
+ const p=await guide.getPriority(pool,monday);
+ assert.match(guide.staff(myra,monday,{priority:p}),/Graduation &lt;week&gt;/);
+ assert.match(guide.plan(true,input.week,p).flat().join(' '),/Post three photos/);
+ assert.match(guide.plan(false,input.week,p).flat().join(' '),/Upload a Reel/);
+ assert.match(guide.plan(true,input.week).flat().join(' '),/Publish or schedule approved/);
+ assert.equal(await guide.getPriority(pool,new Date('2026-12-21T15:00:00Z')),null);
+ await assert.rejects(guide.setPriority(pool,{...input,week:'2025-01-01'},monday));
+ await guide.setPriority(pool,{...input,clear:'1'},monday);
+ assert.equal(await guide.getPriority(pool,monday),null);
+});
