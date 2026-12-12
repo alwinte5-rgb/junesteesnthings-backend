@@ -341,9 +341,20 @@ const ruleOf = (key) => Math.ceil(round2(costOf(key) * 2));
  *  named "Chips, Dips ..." would have put the delivery on every "Chips").
  *  Regex-escaped. */
 function signs365Prefixes() {
-  return Object.values(FAVORS).filter((f) => f.signs365)
+  return methodNames((f) => f.signs365);
+}
+
+/** Every favor's price-list name, the same way: what server.js
+ *  FAVOR_METHOD_RE matches, so every favor carries the order's one design
+ *  charge (favor_design; owner, 2026-12-09: "$30 once per order"). */
+function designPrefixes() {
+  return methodNames(() => true);
+}
+
+function methodNames(pick) {
+  return Object.values(FAVORS).filter(pick)
     .map((f) => f.method.replace(/^All-in — /, '').toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
 }
 
 module.exports = { FAVORS, SHOP_RATE, SET, LIBRARY, LIBRARY_KEYS, WRAPPER_PAPER, MATERIALS,
-  APPROVED_LIBRARY, isApproved, costOf, ruleOf, layout, cardYield, setPrint, signs365Prefixes };
+  APPROVED_LIBRARY, isApproved, costOf, ruleOf, layout, cardYield, setPrint, signs365Prefixes, designPrefixes };

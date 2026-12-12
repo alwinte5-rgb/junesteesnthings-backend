@@ -21,11 +21,31 @@
  *     - a sized sign (yard sign, banner, floor graphic) by quote-signs.js
  *       priceSign(), the save path's own call, with Signs365 delivery on the
  *       first sign only.
+ *   DESIGN (owner, 2026-12-09: "go with $30 once per order"). Every package
+ *   is designed for the customer (the page says so), so every package holds
+ *   one $30 design charge: the favors' own (server.js favor_design, attached
+ *   by any favor, once an order) or, in a package with no favor, a design
+ *   setup ($30) on its first line, as the quote form's "Add a package" puts
+ *   it there.
  *   A package with a `discount` (owner, 2026-12-09: favor packages are "10%
  *   off the items") takes that percent off its items; the once-an-order
- *   deliveries inside them are passed on as they are, and the result is
- *   rounded DOWN to the dollar, so the saving is never under the percent.
- *   A package without one costs what the same items cost on a quote.
+ *   charges inside them (delivery, design) are passed on as they are, and the
+ *   result is rounded DOWN to the dollar, so the saving is never under the
+ *   percent. A package without one costs what the same items cost on a quote.
+ *
+ * ON THE QUOTE FORM (owner, 2026-12-09: "they should auto calculate or allow
+ *   a package to be added")
+ *   - "Add a package" puts a package's items on the quote as lines
+ *     (pickerFor), each priced by the form as any line is.
+ *   - A quote holding every item of a discounted package, however its lines
+ *     got there, is priced as the package: matchDeals() works out the saving
+ *     from the quote's own lines, the form shows it in the quote's discount
+ *     as it goes, and the save works it out again from the saved lines and
+ *     stores it in the quote's ordinary discount, which every total, the
+ *     deposit and the Stripe charge read. One function, run by both, so the
+ *     form and the save cannot disagree. Ordering the same items one by one
+ *     therefore costs the same as the package.
+ *   - Both only while the packages block is switched on.
  *   An item the quote form cannot price (not in the catalogue yet,
  *   switched off, or under its minimum) leaves the package with NO price, and
  *   the owner's page names the item and the reason. A missing price never
@@ -57,10 +77,11 @@ const PAGE = 'occasions/graduation-prom-chicago.html';
  *   sign/spec: a sized sign, priced from its size by quote-signs.js.
  * An item with none of these is not on the quote form yet: the owner adds it
  * to the designer first (owner, 2026-12-07), then names it here. */
-/** A party favor set, priced by its own all-in price list. */
+/** A party favor set, priced by its own all-in price list. `favor`: it
+ *  carries the favors' design charge itself (server.js favor_design). */
 function favor(key) {
   const f = PF.FAVORS[key];
-  return { one: f.one, many: f.many, product: { name: f.product }, method: f.method };
+  return { one: f.one, many: f.many, product: { name: f.product }, method: f.method, favor: true };
 }
 
 const ITEMS = {
@@ -149,6 +170,12 @@ function validate(block, where = PAGE) {
     if (p.discount !== undefined && !(Number.isInteger(p.discount) && p.discount >= 1 && p.discount <= MAX_DISCOUNT)) {
       bad.push(`${at}: discount ${JSON.stringify(p.discount)} must be a whole percent from 1 to ${MAX_DISCOUNT}`);
     }
+    /* A discounted package is found on a quote by its lines' products
+       (matchDeals); a sized sign is known by its size, not its product, so a
+       discounted package cannot hold one. */
+    if (p.discount && Array.isArray(p.items) && p.items.some((it) => Array.isArray(it) && has(ITEMS, it[0]) && ITEMS[it[0]].sign)) {
+      bad.push(`${at}: a package with a discount cannot hold a sized sign (the quote form could not tell it is the package)`);
+    }
     if (!Array.isArray(p.items) || !p.items.length || p.items.length > MAX_ITEMS) { bad.push(`${at}: items must hold 1-${MAX_ITEMS} items`); continue; }
     for (const it of p.items) {
       const [key, qty] = Array.isArray(it) ? it : [];
@@ -186,6 +213,37 @@ function packageNames(file = DATA) {
   }
 }
 
+/* A catalogue item as a quote line holds it: { prod, method, allIn }, or
+   { why } when the quote form cannot. allIn: the product's one decoration
+   carries the whole price (the stole, the favors), so the product alone
+   names the item on a quote. The same test as server.js allInMethods(): a
+   shop product at $0 whose only decoration is an "All-in" one. A garment
+   with a single ordinary decoration is NOT all-in: the form must still pick
+   that decoration on its line (found 2026-12-12: a DTF-only tee was added
+   with no decoration). */
+function resolve(key, catalog) {
+  const it = ITEMS[key];
+  if (!it.product) return { why: 'Not on the quote form yet. Add it to the designer, then name it in tools/lib/grad-packages.js.' };
+  const cat = catalog || {};
+  const products = Array.isArray(cat.products) ? cat.products : [];
+  const methods = Array.isArray(cat.methods) ? cat.methods : [];
+  const prod = it.product.id != null
+    ? products.find((p) => String(p.id) === String(it.product.id))
+    : products.find((p) => p.name === it.product.name);
+  if (!prod) return { why: `Not in the quote form's catalogue (${it.product.id != null ? '#' + it.product.id : it.product.name}).` };
+  const ids = Array.isArray(prod.printing_ids) ? prod.printing_ids.map(String) : [];
+  let method = null;
+  if (it.method) method = methods.find((m) => m.title === it.method) || null;
+  else if (ids.length === 1) method = methods.find((m) => String(m.id) === ids[0]) || null;
+  if (!method) return { why: it.method ? `The quote form has no "${it.method}" decoration.` : `${prod.name} has no single decoration to price it with.` };
+  if (method.active === false || method.active === 0 || method.use_for_quoting === false || method.use_for_quoting === 0) {
+    return { why: `The "${method.title}" decoration is switched off for quotes.` };
+  }
+  const allIn = prod.supplier === 'shop' && !(Number(prod.price) > 0) && ids.length === 1 && ids[0] === String(method.id) &&
+    /^All-in\b/.test(String(method.title || ''));
+  return { prod, method, allIn };
+}
+
 /* One item, priced the way the quote form prices it. `state` carries what is
    charged once an order across the package: Signs365 delivery on the first
    sign, and each once-an-order add-on on the first line that attaches it. */
@@ -202,23 +260,9 @@ function priceItem(key, qty, env, state) {
     return { ...base, ok: true, each: r.each, total: round2(r.each * qty), how: r.text, fees: Number(r.freight) || 0,
       note: r.freight ? `includes ${money(r.freight)} supplier delivery, once an order` : '' };
   }
-  if (!it.product) return miss('Not on the quote form yet. Add it to the designer, then name it in tools/lib/grad-packages.js.');
-  const cat = env.catalog || {};
-  const products = Array.isArray(cat.products) ? cat.products : [];
-  const methods = Array.isArray(cat.methods) ? cat.methods : [];
-  const prod = it.product.id != null
-    ? products.find((p) => String(p.id) === String(it.product.id))
-    : products.find((p) => p.name === it.product.name);
-  if (!prod) return miss(`Not in the quote form's catalogue (${it.product.id != null ? '#' + it.product.id : it.product.name}).`);
-  let method = null;
-  if (it.method) method = methods.find((m) => m.title === it.method) || null;
-  else if (Array.isArray(prod.printing_ids) && prod.printing_ids.length === 1) {
-    method = methods.find((m) => String(m.id) === String(prod.printing_ids[0])) || null;
-  }
-  if (!method) return miss(it.method ? `The quote form has no "${it.method}" decoration.` : `${prod.name} has no single decoration to price it with.`);
-  if (method.active === false || method.active === 0 || method.use_for_quoting === false || method.use_for_quoting === 0) {
-    return miss(`The "${method.title}" decoration is switched off for quotes.`);
-  }
+  const found = resolve(key, env.catalog);
+  if (!found.prod) return miss(found.why);
+  const { prod, method } = found;
   /* A decoration's minimum order (min_order_qty) is the engine's to apply,
      as it charges it on a quote, so it is not checked again here. */
   /* The add-ons the decoration attaches by itself (auto: 'method'), once an
@@ -245,8 +289,8 @@ function priceItem(key, qty, env, state) {
 }
 
 /** A package's price from its priced lines: the items less `pct` percent,
- *  the once-an-order deliveries (`fees`) passed on undiscounted, rounded DOWN
- *  to the dollar. { subtotal, saving, total }. */
+ *  the once-an-order charges (`fees`: delivery, design) passed on
+ *  undiscounted, rounded DOWN to the dollar. { subtotal, saving, total }. */
 function discounted(lines, pct) {
   const subtotal = round2(lines.reduce((s, l) => s + l.total, 0));
   if (!pct) return { subtotal, saving: 0, total: subtotal };
@@ -257,17 +301,165 @@ function discounted(lines, pct) {
 
 /** Every package priced: [{ id, name, group, blurb, lines, complete,
  *  discount, subtotal, saving, total }]. total is what the package sells for.
- *  env: { catalog, priceLine, addonsFor, blankTiers, priceSign? }. */
+ *  env: { catalog, priceLine, addonsFor, blankTiers, design, priceSign? };
+ *  design is the quote form's design setup add-on ({ label, rate }), the
+ *  design a package with no favor is charged. */
 function priceAll(list, env) {
   const e = { priceSign: QSIGNS.priceSign, ...env };
   return list.map((p) => {
     const state = { signFreight: false, shared: new Set() };
     const lines = p.items.map(([key, qty]) => priceItem(key, qty, e, state));
+    /* One design a package (owner, 2026-12-09, $30 once an order): a favor
+       brings its own; any other package takes a design setup. */
+    if (!p.items.some(([key]) => ITEMS[key].favor)) {
+      const d = e.design;
+      lines.push(d && Number(d.rate) > 0
+        ? { key: 'design', qty: 1, text: 'Design: the photo, names and colors put on everything', ok: true, each: Number(d.rate),
+            total: round2(Number(d.rate)), how: `${d.label}, once an order`, fees: round2(Number(d.rate)), note: '' }
+        : { key: 'design', qty: 1, text: 'Design', ok: false, why: 'The quote form has no design setup charge to price it with.' });
+    }
     const complete = lines.every((l) => l.ok);
     const pct = p.discount || 0;
     const sums = complete ? discounted(lines, pct) : { subtotal: null, saving: null, total: null };
     return { id: p.id, name: p.name, group: p.group, blurb: p.blurb, lines, complete, discount: pct, ...sums };
   });
+}
+
+/** The discounted packages a quote can be priced as, each item as a saved
+ *  quote line holds it: [{ id, name, pct, items: [{ product, method, qty }] }].
+ *  product null with a method: a cutout (picked as the product, saved with
+ *  no product); method null: an all-in item, known by its product alone. A
+ *  package with an item the quote form cannot hold is left out: no quote can
+ *  hold all of it. isCut(method): server.js SUPPLIER_PRODUCT_RE. */
+function dealsFor(list, catalog, isCut = () => false) {
+  const out = [];
+  for (const p of list || []) {
+    if (!p.discount) continue;
+    const items = [];
+    for (const [key, qty] of p.items) {
+      const r = ITEMS[key].sign ? { why: 'sign' } : resolve(key, catalog);
+      if (!r.prod) break;
+      items.push(r.allIn ? { product: r.prod.id, method: null, qty }
+        : isCut(r.method) ? { product: null, method: r.method.id, qty }
+          : { product: r.prod.id, method: r.method.id, qty });
+    }
+    if (items.length === p.items.length) out.push({ id: p.id, name: p.name, pct: p.discount, items });
+  }
+  return out;
+}
+
+/* matchDeals: the package prices a quote's lines earn. ES5 and needing
+ * nothing outside itself, because the quote form runs this very source
+ * (server.js puts matchDeals.toString() in the page): the figure the form
+ * shows and the one the save stores come from one function.
+ *   lines: [{ product, methods, qty, value }], one per REQUIRED line; value
+ *          is the line's total less its once-an-order charges (delivery,
+ *          design), which no package discounts.
+ *   deals: dealsFor()'s list.
+ * Each whole copy of a package on the quote, package by package in the
+ * page's order, takes its items' pieces from the lines (a piece counts for
+ * one package only) and saves `pct` percent of their value, rounded so that
+ * part of the quote comes to a whole dollar, as the package's own price
+ * does (discounted(); the charges left out are whole dollars). The value is
+ * the quote's own, so a typed price is discounted as typed.
+ * { saving, names, note }: note is the quote's discount reason, which the
+ * customer reads. */
+function matchDeals(lines, deals) {
+  var r2 = function (n) { return Math.round(n * 100) / 100; };
+  var left = [], i, j, x;
+  for (i = 0; i < lines.length; i++) left.push(Math.max(0, Math.floor(Number(lines[i].qty) || 0)));
+  var fits = function (ln, it) {
+    if (it.product == null ? ln.product != null : String(ln.product) !== String(it.product)) return false;
+    if (it.method == null) return true;
+    var ms = ln.methods || [];
+    for (var k = 0; k < ms.length; k++) if (String(ms[k]) === String(it.method)) return true;
+    return false;
+  };
+  var saving = 0, found = [];
+  for (var d = 0; d < (deals || []).length; d++) {
+    var deal = deals[d], copies = 0;
+    while (copies < 100) {
+      var take = left.slice(), value = 0, whole = true;
+      for (j = 0; j < deal.items.length && whole; j++) {
+        var it = deal.items[j], need = it.qty;
+        for (x = 0; x < lines.length && need > 0; x++) {
+          if (!take[x] || !fits(lines[x], it)) continue;
+          var n = Math.min(need, take[x]);
+          take[x] -= n; need -= n;
+          value += Number(lines[x].value) / Number(lines[x].qty) * n;
+        }
+        if (need > 0) whole = false;
+      }
+      if (!whole) break;
+      left = take; copies++;
+      value = r2(value);
+      saving += r2(value - Math.floor(r2(value - value * deal.pct / 100) + 1e-9));
+    }
+    if (copies) found.push({ name: deal.name, pct: deal.pct, copies: copies });
+  }
+  var names = found.map(function (f) { return f.copies > 1 ? f.name + ' x' + f.copies : f.name; });
+  var note = !found.length ? ''
+    : found.length === 1 ? 'Package price: ' + names[0] + ' (' + found[0].pct + '% off the items)'
+      : 'Package prices: ' + names.join(', ');
+  return { saving: r2(saving), names: names, note: note.length > 120 ? note.slice(0, 119) + '…' : note };
+}
+
+/** The quote's discount once its package price is worked out: the save
+ *  route's rule (the form's pkgSync mirrors it as the quote is typed).
+ *    lines: matchDeals' lines, for the quote's REQUIRED lines that are not
+ *           priced on a contract (a contract price is its own deal);
+ *    deals: dealsFor(), EMPTY while packages are off or the catalogue is
+ *           down, and then the posted discount stands as it is (a package
+ *           quote re-saved meanwhile keeps the discount it was sent with);
+ *    auto:  the form filled the discount in itself (discount_auto=package);
+ *    discount: { kind, value, note } as posted.
+ *  A package saving replaces a discount the form filled in or an empty one;
+ *  one the owner typed stands. A filled-in one whose lines no longer make a
+ *  package goes. { kind, value, note, priced }: priced, the saving is the
+ *  package's, worked out here (no helper's price change). */
+function applyPackagePrice(lines, deals, auto, discount) {
+  const as = { kind: discount.kind, value: discount.value, note: discount.note, priced: false };
+  if (!Array.isArray(deals) || !deals.length) return as;
+  const deal = matchDeals(lines, deals);
+  if (deal.saving > 0 && (auto || !(Number(discount.value) > 0))) return { kind: 'amt', value: deal.saving, note: deal.note, priced: true };
+  if (auto) return { kind: 'amt', value: 0, note: '', priced: false };
+  return as;
+}
+
+/** The quote form's "Add a package" list: every package whose items the
+ *  form can hold, each item as the form fills a line in:
+ *  [{ id, name, group, pct, lines: [{ p, method?, sign?, design?, qty, name }] }].
+ *  p is the product list's value (an id, or cut:<method id> for a cutout);
+ *  method a garment's decoration on the front; sign the sizer's saved choice
+ *  ({ kind, size | w, h, mat, hang?, up }); design the design tier a package
+ *  with no favor puts on its first line; name the item as the page words it
+ *  ("2 chip bags ..."), for the form to say which is missing. opts: { isCut(method),
+ *  signProduct(kind) -> a product id for that sized sign, or null }. */
+function pickerFor(list, catalog, opts) {
+  const isCut = opts.isCut || (() => false);
+  const out = [];
+  for (const p of list || []) {
+    const lines = [];
+    for (const [key, qty] of p.items) {
+      const it = ITEMS[key];
+      const name = itemText(key, qty);
+      if (it.sign) {
+        const pid = opts.signProduct(it.sign);
+        if (pid == null) break;
+        lines.push({ p: String(pid), sign: { kind: it.sign, up: [], ...it.spec }, qty, name });
+        continue;
+      }
+      const r = resolve(key, catalog);
+      if (!r.prod) break;
+      lines.push(isCut(r.method) ? { p: 'cut:' + r.method.id, qty, name }
+        : r.allIn ? { p: String(r.prod.id), qty, name }
+          : { p: String(r.prod.id), method: String(r.method.id), qty, name });
+    }
+    if (lines.length !== p.items.length) continue;
+    if (!p.items.some(([key]) => ITEMS[key].favor)) lines[0].design = 'design_setup';
+    out.push({ id: p.id, name: p.name, group: p.group, pct: p.discount || 0, lines });
+  }
+  return out;
 }
 
 /** What the graduation page may show: complete packages only, price as money
@@ -281,7 +473,8 @@ function publicPayload(blk, priced) {
 function sheetHtml(blk, priced, catalogFailed) {
   const state = blk.live ? '<b style="color:#047857">ON</b>: the graduation page shows these packages and prices.'
     : '<b>OFF</b>: nothing here shows on the website yet.';
-  const intro = `<p>${state} Each price is what the quote form charges for the same items today, worked out by the quote form's own engine, less the package's discount where it has one. A package with an item the quote form cannot price has no price until that item is added.</p>
+  const intro = `<p>${state} Each price is what the quote form charges for the same items today, worked out by the quote form's own engine, with one $30 design charge, less the package's discount where it has one. A package with an item the quote form cannot price has no price until that item is added.</p>
+    <p>On the quote form, "Add a package" puts a package's items on the quote, and a quote holding every item of a discounted package gets the package price by itself, whether or not it was added as a package (only while packages are switched on).</p>
     <p>To change a package, edit the <code>packages</code> block of the graduation page in <code>public/assets/data/occasion-pages.json</code>. To change how an item is priced, edit <code>ITEMS</code> in <code>tools/lib/grad-packages.js</code>.</p>`;
   const warn = catalogFailed ? '<p style="color:#B91C1C"><b>The quote form\'s catalogue could not be loaded just now,</b> so catalogue items show as missing. Reload in a minute.</p>' : '';
   const cards = priced.map((p) => `<div class="card" style="margin:0 0 16px;padding:14px 16px">
@@ -293,7 +486,7 @@ function sheetHtml(blk, priced, catalogFailed) {
           ? `<tr><td>${esc(l.text)}</td><td>${esc(l.how)}${l.note ? `<br><small>${esc(l.note)}</small>` : ''}</td><td style="text-align:right">${money(l.each)}</td><td style="text-align:right">${money(l.total)}</td></tr>`
           : `<tr style="background:#FEF2F2"><td>${esc(l.text)}</td><td colspan="3"><b>No price:</b> ${esc(l.why)}</td></tr>`).join('')}</tbody>
         <tfoot>${p.complete && p.discount ? `<tr><td colspan="3" style="text-align:right">Items on a quote</td><td style="text-align:right">${money(p.subtotal)}</td></tr>
-          <tr><td colspan="3" style="text-align:right">${p.discount}% off the items (delivery not discounted), rounded down to the dollar</td><td style="text-align:right">&minus;${money(p.saving)}</td></tr>` : ''}
+          <tr><td colspan="3" style="text-align:right">${p.discount}% off the items (delivery and design not discounted), rounded down to the dollar</td><td style="text-align:right">&minus;${money(p.saving)}</td></tr>` : ''}
           <tr><th colspan="3" style="text-align:right">Package price</th><th style="text-align:right">${p.complete ? money(p.total) : '<span style="color:#B91C1C">not priced yet</span>'}</th></tr></tfoot>
       </table>
     </div>`).join('\n');
@@ -301,7 +494,7 @@ function sheetHtml(blk, priced, catalogFailed) {
 }
 
 /* Routes. deps: { requireAdmin, isOwner, adminPage, pageHeader, getCatalog,
-   priceLine, addonsFor, blankTiers, rateLimit, dataFile }. rateLimit is the
+   priceLine, addonsFor, blankTiers, design, rateLimit, dataFile }. rateLimit is the
    price feed's own per-IP budget; when it is spent the cards keep "Price on
    your quote". dataFile is for tests; the server reads the page data. */
 function register(app, deps) {
@@ -309,7 +502,7 @@ function register(app, deps) {
   const env = async () => {
     const catalog = await deps.getCatalog();
     return { catalog, failed: !!(catalog && catalog.failed),
-      env: { catalog, priceLine: deps.priceLine, addonsFor: deps.addonsFor, blankTiers: deps.blankTiers } };
+      env: { catalog, priceLine: deps.priceLine, addonsFor: deps.addonsFor, blankTiers: deps.blankTiers, design: deps.design } };
   };
 
   app.get('/admin/grad-packages', deps.requireAdmin, async (req, res) => {
@@ -360,4 +553,5 @@ function register(app, deps) {
   });
 }
 
-module.exports = { ITEMS, PAGE, MAX_QTY, MAX_DISCOUNT, itemText, discounted, validate, block, packageNames, priceItem, priceAll, publicPayload, sheetHtml, register };
+module.exports = { ITEMS, PAGE, MAX_QTY, MAX_DISCOUNT, itemText, discounted, validate, block, packageNames, resolve, priceItem, priceAll,
+  dealsFor, matchDeals, applyPackagePrice, pickerFor, publicPayload, sheetHtml, register };
