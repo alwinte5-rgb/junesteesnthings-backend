@@ -364,9 +364,13 @@ function dealsFor(list, catalog, isCut = () => false) {
  *          is the line's total less its once-an-order charges (delivery,
  *          design), which no package discounts.
  *   deals: dealsFor()'s list.
- * Each whole copy of a package on the quote, package by package in the
- * page's order, takes its items' pieces from the lines (a piece counts for
- * one package only) and saves `pct` percent of their value, rounded so that
+ * Each whole copy of a package on the quote, the package with the most
+ * pieces first (then the page's order), takes its items' pieces from the
+ * lines (a piece counts for one package only). Biggest first because levels
+ * nest: Open Bar holds all of Toast's items, and in page order a quote of
+ * Open Bar's items was priced as Toast plus extras (found by the test of
+ * every package, 2026-12-12). Each copy saves `pct` percent of the value of
+ * its pieces, rounded so that
  * part of the quote comes to a whole dollar, as the package's own price
  * does (discounted(); the charges left out are whole dollars). The value is
  * the quote's own, so a typed price is discounted as typed.
@@ -383,9 +387,15 @@ function matchDeals(lines, deals) {
     for (var k = 0; k < ms.length; k++) if (String(ms[k]) === String(it.method)) return true;
     return false;
   };
-  var saving = 0, found = [];
-  for (var d = 0; d < (deals || []).length; d++) {
-    var deal = deals[d], copies = 0;
+  var saving = 0, found = [], order = [];
+  for (i = 0; i < (deals || []).length; i++) {
+    var pcs = 0;
+    for (j = 0; j < deals[i].items.length; j++) pcs += Number(deals[i].items[j].qty) || 0;
+    order.push({ deal: deals[i], pcs: pcs, at: i });
+  }
+  order.sort(function (a, b) { return b.pcs - a.pcs || a.at - b.at; });
+  for (var d = 0; d < order.length; d++) {
+    var deal = order[d].deal, copies = 0;
     while (copies < 100) {
       var take = left.slice(), value = 0, whole = true;
       for (j = 0; j < deal.items.length && whole; j++) {

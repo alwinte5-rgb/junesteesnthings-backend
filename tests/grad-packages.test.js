@@ -330,8 +330,18 @@ test('the favor packages are 10% off and hold only favors the quote form can pri
     assert.strictEqual(p.discount, 10, `${p.id} is 10% off`);
     for (const [k] of p.items) assert.ok(GP.ITEMS[k].product && GP.ITEMS[k].method, `${p.id}: ${k} is on the quote form`);
   }
+  /* The adult party levels (owner, 2026-12-12) are favor packages too. */
+  const adult = grad.packages.list.filter((p) => p.group === 'Adult parties');
+  assert.deepStrictEqual(adult.map((p) => p.id), ['adult-cheers', 'adult-toast', 'adult-open-bar']);
+  for (const p of adult) {
+    assert.strictEqual(p.discount, 10, `${p.id} is 10% off`);
+    for (const [k] of p.items) assert.ok(GP.ITEMS[k].favor, `${p.id}: ${k} is a favor, so the package takes no setup fee`);
+  }
+  /* "the koozies ... they can get that separately": no koozies, and stickers only in the basic level. */
+  for (const p of adult) assert.ok(!p.items.some(([k]) => k === 'koozies'), p.id);
+  assert.deepStrictEqual(adult.map((p) => p.items.some(([k]) => k === 'stickers')), [true, false, false]);
   /* The rest of the grad packages are unchanged: no discount. */
-  for (const p of grad.packages.list.filter((x) => x.group !== 'Party favors' && x.id !== 'party-table')) assert.strictEqual(p.discount, undefined, p.id);
+  for (const p of grad.packages.list.filter((x) => x.group !== 'Party favors' && x.group !== 'Adult parties' && x.id !== 'party-table')) assert.strictEqual(p.discount, undefined, p.id);
   /* Chip bags are sets of 12 now: the party table holds one filled set, not twelve sets. */
   assert.deepStrictEqual(grad.packages.list.find((x) => x.id === 'party-table').items[0], ['chip_bags_filled', 1]);
 });
