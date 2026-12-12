@@ -198,6 +198,27 @@ async function main() {
     assert.equal(debit.history.filter(x=>x.label.includes('Private correction')).length,2);
     assert.equal((await businessSvc.overview()).outstanding,startReport.outstanding);
     console.log('Shared liability, adjustment validation, replay and privacy passed');
+    const personal='transfer@example.test';
+    const transferSvc=R.service({pool,...pricing,isValidEmail:e=>e.includes('@'),clock:()=>now,
+      partners:async()=>({businesses:[{id:31,status:'active',members:[{email:personal}]}]})});
+    const link={email:personal,owner:true,action:'link',business:'31',verified:'yes'};
+    const purchase={...plain,id:23,meta:{...plain.meta,email:personal}};
+    feed.push(purchase);
+    await svc.refreshStudio();
+    assert.equal((await svc.profile({email:personal})).balance,1500);
+    await assert.rejects(transferSvc.profile(link));
+    const confirmed={...link,transfer:'yes'};
+    await assert.rejects(transferSvc.profile({...confirmed,verified:''}));
+    const transferred=await transferSvc.profile(confirmed);
+    assert.equal(transferred.balance,1500);
+    assert.equal(transferred.spend,0);
+    await assert.rejects(transferSvc.profile(confirmed));
+    await assert.rejects(svc.profile({email:personal}));
+    assert.equal((await businessSvc.profile({email:b,business:'31'})).balance,1500);
+    purchase.refunded=550;
+    await svc.refreshStudio();
+    assert.equal((await businessSvc.profile({email:b,business:'31'})).balance,0);
+    console.log('Consent, personal earnings, shared access and post-transfer refund passed');
     if (process.argv.includes('--browser')) {
       const app=require('express')();
       app.use(require('express').urlencoded({extended:false}));

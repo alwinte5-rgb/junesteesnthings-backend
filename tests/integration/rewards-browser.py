@@ -30,5 +30,8 @@ with sync_playwright() as p:
  page.locator('select[name=message]').select_option(index=1)
  page.get_by_text('Count potential recipients').click()
  page.get_by_text('2 on the confirmed marketing list.',exact=False).wait_for()
+ page.get_by_text('Check consent and capacity for member drafts').click()
+ page.get_by_text('Member notifications',exact=True).wait_for()
+ page.get_by_text('0 on the confirmed marketing list.',exact=False).wait_for()
  print('Browser lookup, scheduling and preview passed')
  b.close()

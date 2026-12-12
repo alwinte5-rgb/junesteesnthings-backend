@@ -31,9 +31,12 @@ function campaign(start, end, today) {
 function reconcile(account, orders, windows, today, totals) {
   let balance = 0;
   const ledger = [];
-  function qualifying(asOf) {
+  // A personal purchase keeps its original earning rules after a transfer.
+  // It cannot change the business rate on an earlier or subsequent order.
+  const personal=new Map();
+  function qualifying(asOf,group) {
     const cutoff = priorYear(asOf);
-    return ledger.reduce((sum,x) => sum + (x.date > cutoff && x.date <= asOf ? x.spend : 0),0);
+    return ledger.reduce((sum,x) => sum + (personal.get(x.code)===group && x.date > cutoff && x.date <= asOf ? x.spend : 0),0);
   }
   // SQL supplies delivery order, with undelivered reservations last.
   for (const q of orders) {
@@ -48,8 +51,9 @@ function reconcile(account, orders, windows, today, totals) {
       paid >= money(t.total) && money(t.total)>0 && !Number(q.written_off);
     const spend = eligible ? Math.max(0,money(t.subtotal)-money(t.discount)-refund) : 0;
     const double = windows.some(w => w.starts <= date && date <= w.ends);
+    if (q.personal_email) personal.set(q.code,q.personal_email);
     const earned = spend ? policy.rewardCents({
-      account, qualifyingCents:qualifying(completed), netEligibleCents:spend,
+      account:q.personal_email?'retail':account, qualifyingCents:qualifying(completed,personal.get(q.code)), netEligibleCents:spend,
       orderDate:date, paidInFull:true, completed:true, excluded:false, doubleRewards:double
     }) : 0;
     const used = !voided && q.benefit === 'redeem' ? q.cents : 0;
@@ -112,6 +116,13 @@ const schema = `
     code text PRIMARY KEY REFERENCES quotes(code), account text NOT NULL,
     benefit text NOT NULL CHECK(benefit IN ('redeem','welcome','JTEES25')),
     cents integer NOT NULL CHECK(cents>0), created_at timestamptz DEFAULT now()
+  );
+  CREATE TABLE IF NOT EXISTS jt_notice_state (
+    email text PRIMARY KEY REFERENCES jt_members(email), account text NOT NULL,
+    tier text NOT NULL, last_month text, draft_day date, draft jsonb
+  );
+  CREATE TABLE IF NOT EXISTS jt_personal_orders (
+    code text PRIMARY KEY, email text NOT NULL REFERENCES jt_members(email)
   );
   CREATE TABLE IF NOT EXISTS jt_history (
     id bigserial PRIMARY KEY, account text NOT NULL, code text NOT NULL,
@@ -182,6 +193,12 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
         AND d.status NOT IN ('won','warning_closed')) AS disputed
       FROM jt_studio_rewards s WHERE s.account=$1 ORDER BY s.created_at,s.ref`,[account]);
     orders.push(...online);
+    if (type==='business') {
+      const {rows}=await db.query(`SELECT p.code,p.email FROM jt_personal_orders p
+        JOIN jt_members m USING(email) WHERE m.account=$1`,[account]);
+      const prior=new Map(rows.map(p=>[p.code,p.email]));
+      for (const o of orders) o.personal_email=prior.get(o.code);
+    }
     orders.sort((a,b)=>(a.delivered_at ? +new Date(a.delivered_at) : Infinity)-
       (b.delivered_at ? +new Date(b.delivered_at) : Infinity));
     const {rows:windows} = await db.query('SELECT starts::text,ends::text FROM jt_double');
@@ -222,7 +239,7 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
 
   // Only the authenticated designer server supplies identity. A customer
   // response deliberately contains neither capability URLs nor order codes.
-  async function profile({email,business,owner=false,action='view',verified,order,requestId,account,amount,reason,direction}) {
+  async function profile({email,business,owner=false,action='view',verified,order,requestId,account,amount,reason,direction,transfer}) {
     email=String(email||'').trim().toLowerCase();
     let match;
     if (action==='match') {
@@ -250,7 +267,7 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
         const partner=directory?.businesses?.find(b=>String(b.id)===business);
         if (!partner || directory.error || partner.dup_of || partner.status!=='active' || verified!=='yes' ||
             !partner.members?.some(x=>String(x.email).trim().toLowerCase()===email)) throw new Error('Verify membership');
-        await link(db,m.account,email,business);
+        await link(db,m.account,email,business,today,transfer==='yes');
         m.account='business:'+business;
       }
       if (owner && ['pause','resume'].includes(action)) {
@@ -291,7 +308,7 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
             if (delta<0 && state.balance+delta<0) throw new Error('Insufficient credit');
             info.balance+=delta;
           }
-        } else if (['pause','resume','link','include','exclude','enroll','match'].includes(action)) {
+        } else if (['pause','resume','include','exclude','enroll','match'].includes(action)) {
           await db.query('INSERT INTO jt_reward_events(request_id,account,email,action,reason,delta) VALUES($1,$2,$3,$4,$5,0)',
             [require('node:crypto').randomUUID(),m.account,email,action,order?'Studio '+order:'']);
         }
@@ -313,14 +330,32 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
     });
   }
 
-  async function link(db,account,email,business) {
-    if (!/^[1-9]\d{0,12}$/.test(business) || account.startsWith('business:')) throw new Error('Invalid business');
-    const {rows}=await db.query(`SELECT 1 FROM jt_benefits WHERE account=$1
+  async function link(db,account,email,business,today,transfer=false) {
+    if (!/^[1-9]\d{0,12}$/.test(business) || account!=='retail:'+email) throw new Error('Invalid business');
+    const target='business:'+business;
+    const {orders,state}=await sync(db,account,today);
+    const existing=await db.query(`SELECT 1 FROM jt_benefits WHERE account=$1
       UNION ALL SELECT 1 FROM jt_reward_events WHERE account=$1 AND delta<>0
       UNION ALL SELECT 1 FROM jt_history WHERE account=$1
       UNION ALL SELECT 1 FROM jt_studio_rewards WHERE account=$1 AND cancelled_at IS NULL LIMIT 1`,[account]);
-    if (rows.length) throw new Error('Existing ledger');
-    await db.query('UPDATE jt_members SET account=$1 WHERE email=$2',['business:'+business,email]);
+    if (existing.rows.length && !transfer) throw new Error('Confirm transfer');
+    if (state.balance<0 || orders.some(o=>!o.cancelled_at && (o.ref ? !o.order_id || !o.delivered_at :
+        o.rewards_closing || (o.benefit && !o.delivered_at)))) throw new Error('Resolve open orders');
+    const destination=await sync(db,target,today);
+    const used=list=>list.some(o=>!o.cancelled_at && o.benefit===CHRISTMAS.code);
+    if (destination.state.balance<0 || (used(orders) && used(destination.orders))) throw new Error('Review accounts');
+    const codes=orders.filter(o=>o.delivered_at || o.benefit).map(o=>o.code);
+    if (codes.length) await db.query('INSERT INTO jt_personal_orders(code,email) SELECT unnest($1::text[]),$2',[codes,email]);
+    for (const table of ['jt_history','jt_benefits','jt_studio_rewards','jt_reward_events']) {
+      await db.query('UPDATE '+table+' SET account=$1 WHERE account=$2',[target,account]);
+    }
+    await db.query('UPDATE jt_members SET account=$1 WHERE email=$2',[target,email]);
+    const merged=await sync(db,target,today);
+    if (merged.state.balance!==destination.state.balance+state.balance ||
+        merged.state.spend!==destination.state.spend) throw new Error('Transfer mismatch');
+    await db.query(`INSERT INTO jt_reward_events(request_id,account,email,action,reason,delta)
+      VALUES($1,$2,$3,'link',$4,0)`,[require('node:crypto').randomUUID(),target,email,
+      'Personal credit shared $'+(state.balance/100).toFixed(2)]);
   }
 
   async function welcomeOpen(db,account,addresses) {
@@ -518,13 +553,13 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
       }
       if (action==='business') {
         if (!/^[1-9]\d{0,12}$/.test(business) || verified!=='yes' || account.startsWith('business:')) throw new Error('Verify business');
-        await link(db,account,email,business);
+        await link(db,account,email,business,today);
         account='business:'+business;
       }
       if (action==='allow' || action==='exclude') {
         await db.query('UPDATE quotes SET rewards_allowed=$1 WHERE code=$2',[action==='allow',code]);
       }
-      if (['allow','exclude','business'].includes(action)) {
+      if (['allow','exclude'].includes(action)) {
         await db.query('INSERT INTO jt_reward_events(request_id,account,email,action,reason,delta) VALUES($1,$2,$3,$4,$5,0)',
           [require('node:crypto').randomUUID(),account,email,action,code]);
       }
@@ -573,14 +608,55 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
         catch { failures++; }
       }
       if (failures) throw new Error('Reconciliation incomplete');
+      await prepareNotices();
     } catch { throw new Error('Rewards sweep incomplete. Review the rewards ledger.'); }
   }
-  async function overview() {
+  // Drafts only. Advance the baseline on a successful sweep, never on a page view.
+  async function prepareNotices() {
+    if (day(clock())<START) return;
+    const {notices}=require('./rewards-messages');
+    await transaction(async(db,today)=>{
+      const {members}=await overview(db);
+      const prior=new Map((await db.query('SELECT *,draft_day::text AS prepared FROM jt_notice_state')).rows.map(r=>[r.email,r]));
+      const changes=[];
+      for (const m of members) {
+        const old=prior.get(m.email);
+        const shared=m.account.startsWith('business:');
+        const previous=old && {tier:old.tier,shared:old.account.startsWith('business:'),lastReminder:old.last_month};
+        const same=old?.account===m.account && old.tier===m.tier;
+        const already=old?.prepared===today;
+        const draft=already && same ? (!m.paused && (!old.draft?.balanceNotice || m.balance>=500) ? old.draft : null)
+          : notices(today,{...m,shared},previous)[0] || null;
+        const balanceNotice=draft && !already && same;
+        if (balanceNotice) draft.balanceNotice=true;
+        if (same && draft===old.draft) continue;
+        changes.push({email:m.email,account:m.account,tier:m.tier,
+          last_month:balanceNotice?today.slice(0,7):old?.last_month||null,
+          draft_day:already || draft ? today : null,draft});
+      }
+      if (changes.length) await db.query(`INSERT INTO jt_notice_state(email,account,tier,last_month,draft_day,draft)
+        SELECT * FROM jsonb_to_recordset($1::jsonb) AS x(email text,account text,tier text,last_month text,draft_day date,draft jsonb)
+        ON CONFLICT(email) DO UPDATE SET account=excluded.account,tier=excluded.tier,last_month=excluded.last_month,
+          draft_day=excluded.draft_day,draft=excluded.draft`,[JSON.stringify(changes)]);
+    });
+  }
+  async function noticeDrafts() {
     const today=day(clock());
-    const {rows}=await pool.query(`WITH latest AS (
+    const {rows}=await pool.query(`SELECT n.email,n.tier,n.account,n.draft FROM jt_notice_state n
+      JOIN jt_members m USING(email,account) WHERE n.draft_day=$1 AND n.draft IS NOT NULL AND NOT m.paused`,[today]);
+    if (!rows.length) return [];
+    const members=new Map((await overview()).members.map(m=>[m.email,m]));
+    return rows.filter(r=>{
+      const m=members.get(r.email);
+      return m && !m.paused && r.account===m.account && r.tier===m.tier && (!r.draft.balanceNotice || m.balance>=500);
+    });
+  }
+  async function overview(db=pool) {
+    const today=day(clock());
+    const {rows}=await db.query(`WITH latest AS (
       SELECT DISTINCT ON(account,code) account,code,earned,used,spend,completed FROM jt_history ORDER BY account,code,id DESC
     ), totals AS (
-      SELECT account,sum(earned-used) AS balance,sum(spend) FILTER(WHERE completed>$1 AND completed<=$2) AS spend
+      SELECT account,sum(earned-used) AS balance,sum(spend) FILTER(WHERE NOT EXISTS(SELECT 1 FROM jt_personal_orders p WHERE p.code=latest.code) AND completed>$1 AND completed<=$2) AS spend
       FROM latest GROUP BY account
     ), adjustments AS (SELECT account,sum(delta) AS net FROM jt_reward_events GROUP BY account)
     SELECT m.email,m.account,m.paused,EXISTS(SELECT 1 FROM jt_studio_rewards s
@@ -595,6 +671,6 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
     }
     return {members:rows,outstanding:[...accounts.values()].reduce((sum,n)=>sum+Math.max(0,n),0)};
   }
-  return {overview,run,sweep,attachCheckout,profile,studio,refreshStudio};
+  return {noticeDrafts,overview,run,sweep,attachCheckout,profile,studio,refreshStudio};
 }
 module.exports={enabled,holiday,day,campaign,campaignPreview,reconcile,schema,service};

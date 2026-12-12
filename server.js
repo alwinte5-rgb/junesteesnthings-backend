@@ -7845,12 +7845,12 @@ app.post('/api/rewards', requireInternalKey, async(req,res)=>{
 
 app.post('/admin/customer/rewards',requireAdmin,async(req,res)=>{
   if (!REWARDS.enabled() || currentActor()?.kind!=='owner') return res.sendStatus(404);
-  const {email,action,verified,business,order,code,requestId,account,amount,direction,reason}=req.body || {};
+  const {email,action,verified,business,order,code,requestId,account,amount,direction,reason,transfer}=req.body || {};
   if (typeof email!=='string' || !isValidEmail(email) || email.length>254) return res.sendStatus(400);
   const back='/admin/customer?q='+encodeURIComponent(email);
   try {
     if (['enroll','link','pause','resume','include','exclude','adjust','match'].includes(action)) {
-      await rewards.profile({email,owner:true,action,verified,business,order,requestId,account,amount,direction,reason});
+      await rewards.profile({email,owner:true,action,verified,business,order,requestId,account,amount,direction,reason,transfer});
     } else if (['allow','excludeQuote','welcome','redeem'].includes(action)) {
       await rewards.run({action:action==='excludeQuote'?'exclude':action,code,verified,customer:email});
     } else return res.sendStatus(400);
@@ -7895,9 +7895,11 @@ async function customerRewards(email,failed) {
         ${m.history.map(h=>`<p>${new Date(h.recorded_at).toLocaleString('en-US',{timeZone:'America/Chicago'})} ·
           ${escHtml(h.label)} · <strong>${Number(h.delta)>0?'+':''}${money(Number(h.delta)/100)}</strong></p>`).join('')}
       </details>
-      ${m.shared?'':`<details><summary>Link a verified business before the first reward</summary>${form}
+      ${m.shared?'':`<details><summary>Link a verified business</summary>${form}
         <label>Business ID <input name="business" required pattern="[1-9][0-9]{0,12}"></label>
         <label><input type="checkbox" required name="verified" value="yes"> Membership verified</label>
+        <p>All personal credit becomes available to the whole business. Earlier personal purchases keep their original rates and do not count toward business tiers. This cannot be undone here.</p>
+        <label><input type="checkbox" required name="transfer" value="yes"> Customer approved sharing the balance and activity</label>
         <button name="action" value="link">Link business</button></form></details>`}
       ${m.pending?'<p role="status">Online reservations waiting for an order match · '+m.pending+'. Check the designer order before making any adjustment.</p>'+form+
         '<label>Studio order number <input name="order" required pattern="[1-9][0-9]{0,9}"></label> <button name="action" value="match">Verify and match order</button></form>':''}
@@ -7922,10 +7924,15 @@ async function rewardsPage(req,res) {
   try {
     const b=req.body || {};
     let summary='';
+    const notices=await rewards.noticeDrafts();
     if (req.method==='POST' && b.action==='preview') {
-      const message=REWARD_MAIL.holiday.find(m=>m.id===b.message);
+      const reminders=b.message==='member-notices';
+      const message=reminders ? {id:'rewards-'+REWARDS.day(new Date()),subject:'Member notifications'} :
+        REWARD_MAIL.holiday.find(m=>m.id===b.message);
       if (!message) return res.sendStatus(400);
-      const {rows:[limits]}=await pool.query(`WITH used AS (
+      const {rows:[limits]}=reminders ? await pool.query(`SELECT ARRAY(
+        SELECT email FROM email_optouts UNION SELECT email FROM campaign_emails WHERE campaign=$1
+      ) AS suppressed`,[message.id]) : await pool.query(`WITH used AS (
         SELECT b.account FROM jt_benefits b JOIN quotes q USING(code)
           WHERE b.benefit='JTEES25' AND q.cancelled_at IS NULL
         UNION ALL SELECT account FROM jt_studio_rewards
@@ -7942,12 +7949,14 @@ async function rewardsPage(req,res) {
         FROM campaign_emails WHERE created_at>=date_trunc('month',now() AT TIME ZONE 'America/Chicago')
           AT TIME ZONE 'America/Chicago'`);
       const contacts=await brevoAllContacts();
-      const preview=REWARDS.campaignPreview(contacts,blocked,process.env.JT_REWARDS_CONSENT_LIST_ID,
+      const due=new Set(notices.map(n=>n.email));
+      const audience=reminders ? contacts.filter(c=>due.has(String(c.email||'').trim().toLowerCase())) : contacts;
+      const preview=REWARDS.campaignPreview(audience,blocked,process.env.JT_REWARDS_CONSENT_LIST_ID,
         usage.month_used,usage.day_used,Number(process.env.JT_CAMPAIGN_EMAILS_PER_DAY || 200));
-      summary=`<p><strong>${escHtml(message.subject)}</strong> · ${Math.max(0,1000-limits.used)} offer uses remaining.</p>
+      summary=`<p><strong>${escHtml(message.subject)}</strong>${reminders?'':' · '+Math.max(0,1000-limits.used)+' offer uses remaining.'}</p>
         <p>${preview.contacts} unique contacts after suppressions.
         ${preview.configured ? preview.approved+' on the confirmed marketing list.' : 'No confirmed marketing list configured.'}
-        Up to ${Math.min(preview.batch,Math.max(0,1000-limits.used))} in today’s batch based on logged campaign usage.
+        Up to ${reminders?preview.batch:Math.min(preview.batch,Math.max(0,1000-limits.used))} in today’s batch based on logged campaign usage.
         ${contacts.length>=20000 ? 'Preview limited to the first 20,000 records.' : ''}
         Check the provider’s remaining allowance for other email activity. No email sent.</p>`;
     } else if (req.method==='POST') {
@@ -7975,7 +7984,11 @@ async function rewardsPage(req,res) {
         <label>Audience preview <select name="message">${REWARD_MAIL.holiday.map(m=>`<option value="${escHtml(m.id)}">${escHtml(m.date)}</option>`).join('')}</select></label>
         <button name="action" value="preview">Count potential recipients</button>
       </form>
-      <h2>Rewards notifications</h2><p>Sample member details for welcome, balance and tier changes.</p>
+      <h2>Rewards notifications</h2><p>${notices.length} member drafts today before consent checks. Prepared hourly. No automatic delivery.</p>
+      ${[...new Map(notices.map(n=>[n.draft.subject,n.draft])).values()].map(draft).join('')}
+      <form method="post" action="/admin/rewards"><input type="hidden" name="message" value="member-notices">
+        <button name="action" value="preview">Check consent and capacity for member drafts</button></form>
+      <p>Sample member details for welcome, balance and tier changes.</p>
       ${REWARD_MAIL.examples().map(draft).join('')}
       <h2>Quarterly email ideas</h2>${REWARD_MAIL.quarters.map(draft).join('')}
       <h2>Double rewards</h2><p>All eligible items, inclusive Chicago dates. Overlaps never multiply again.</p>
