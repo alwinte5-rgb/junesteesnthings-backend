@@ -10277,6 +10277,9 @@ const SUPPLIER_PRODUCT_RE = /^(big head cutout|full body cutout|vinyl banner|ret
    shop, do not). */
 const SIGNS365_FREIGHT_RE = new RegExp('^(big head cutout|vinyl banner|retractable banner stand|poster|window graphic|wall graphic|vehicle graphic|vehicle magnet|acrylic panel|canvas print|business cards|flyers|all-in — (?:' +
   PARTYFAVORS.signs365Prefixes().join('|') + '))\\b', 'i');
+/* Every party favor's price list, by its whole name (tools/lib/party-favors.js):
+   the favors carry the order's one design charge (favor_design below). */
+const FAVOR_METHOD_RE = new RegExp('^all-in — (?:' + PARTYFAVORS.designPrefixes().join('|') + ')\\b', 'i');
 const DIGITIZING_METHOD_RE = /digitiz/i;
 
 /** The digitizing fees the catalogue offers, cheapest first. */
@@ -10410,6 +10413,19 @@ const ADDONS = [
   { code: 'design_revision', label: 'Design — extra revision round', appliesTo: ANY_METHOD_RE,
     kind: 'once', rate: 25, runShared: true,
     note: 'One round of changes beyond those included above. Add it once per additional round.' },
+  /* DESIGN FOR PARTY FAVORS (owner, 2026-12-09: "go with $30 once per
+     order"). A favor is printed from a template made for it, so the design
+     is putting the customer's photo, names and colors on each kind: charged
+     ONCE an order however many sets or kinds of favors are on it, the same
+     $30 as a design setup, and attached by the favor itself, so no favor
+     order goes out without it and none pays it twice. Its own row on the
+     customer's quote (design work keeps rows), and never inside a package's
+     discount (tools/lib/grad-packages.js). A separate order pays its own;
+     a reorder of favors already designed is the owner's to take off with a
+     discount. */
+  { code: 'favor_design', label: 'Design — party favors', appliesTo: FAVOR_METHOD_RE,
+    kind: 'once', rate: 30, orderShared: true, auto: 'method',
+    note: 'Your photo, names and colors put on the favors, once for the whole order however many kinds of favors are on it. Includes one round of changes.' },
 
   /* Cutout freight. `once`, and that is the whole point of it being here rather
      than inside the four size ladders: Signs365 charges shipping once an ORDER,
@@ -13016,7 +13032,7 @@ function contractPicker(eItems, canPrice) {
   const contractPickHtml = contractChoices.length ? `
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 10px">
           <label for="contractpick" style="margin:0">Contract pricing</label>
-          <select name="contract" id="contractpick" style="width:auto;padding:5px 7px;font-size:13px"${
+          <select name="contract" id="contractpick" style="width:auto;max-width:100%;box-sizing:border-box;padding:5px 7px;font-size:13px"${
             canPrice ? '' : ' disabled title="Only the owner can pick a contract price"'}>
             <option value="">None — price list</option>
             ${contractChoices.map((c) => `<option value="${val(c.key)}" data-emails="${val(c.emails.join(','))}"${
@@ -13124,6 +13140,8 @@ app.get(['/admin/quote/new', '/admin/quote/:code/edit'], requireAdmin, async (re
      now, at the designer's price). */
   const agreed = isEdit && !!(existing.accepted_at || Number(existing.paid_amount || 0) > 0);
   const ALL_IN = allInMethods(catalog, agreed ? E.items : null);
+  /* Packages on the form (packagesFor): none while they are off. */
+  const { deals: pkgDeals, pick: pkgPick } = packagesFor(catalog);
   const eItems = ((E.items && E.items.length) ? E.items : [null])
     .map((it) => (agreed ? it : withoutRetired(it, catalog)));
   const val = (v) => v == null ? '' : escEmail(String(v));
@@ -13571,6 +13589,12 @@ function productGroupOf(name) {
              list from this (pcatApply). Inert, so never posted or matched. -->
         <template id="pmaster">${prodOpts(null, null)}</template>
         <button type="button" class="btn btn-ghost" style="padding:9px 18px;font-size:14px" onclick="addLine()">+ Add another item</button>
+        ${pkgPick.length ? `<select id="addpkg" aria-label="Add a package"
+                style="width:auto;max-width:calc(100% - 8px);box-sizing:border-box;margin:6px 0 0 8px;padding:8px 10px;font-size:14px">
+          <option value="">+ Add a package</option>${[...new Set(pkgPick.map((p) => p.group))].map((g) =>
+            `<optgroup label="${escEmail(g)}">${pkgPick.filter((p) => p.group === g).map((p) =>
+              `<option value="${escEmail(p.id)}">${escEmail(p.name)}${p.pct ? ` (${p.pct}% off the items)` : ''}</option>`).join('')}</optgroup>`).join('')}
+        </select>` : ''}
         <table style="width:100%;margin-top:14px;border-top:1px solid #e3e8f2;padding-top:10px">
           <!-- Screens are a one-time setup cost, not part of the per-piece
                price, and a customer who cannot see them reads the whole job as
@@ -13624,7 +13648,11 @@ function productGroupOf(name) {
               <input name="discount_note" value="${val(E.discount_note)}" maxlength="120"
                      placeholder="Reason — they see this"
                      style="flex:1 1 130px;min-width:110px;padding:5px 7px;font-size:13px">
-            </div></td>
+              <!-- "package" when the discount is a package price the form filled
+                   in itself (pkgSync); typing in any discount box clears it. -->
+              <input type="hidden" name="discount_auto" value="${/^Package prices?: /.test(String(E.discount_note || '')) ? 'package' : ''}">
+            </div>
+            <div id="pkghint" style="display:none;font-size:11.5px;margin-top:3px;text-transform:none;letter-spacing:0;color:#166534"></div></td>
             <td class="num" id="disc" style="color:#166534">—</td></tr>
           <tr><td class="muted"><label style="display:inline;margin:0;text-transform:none;letter-spacing:0;font-size:14px;font-weight:400">
             <input type="checkbox" name="taxable" value="1" ${(!isEdit && !reorderOf) || quoteTaxable(E) ? 'checked' : ''} style="width:auto;margin-right:6px" onchange="calc()"${
@@ -13757,6 +13785,13 @@ function productGroupOf(name) {
         });
       }
       var SIGN_OPTS = ${JSON.stringify(QSIGNS.sizerOptions())};
+      /* PACKAGES (tools/lib/grad-packages.js): the discounted ones a quote can
+         be priced as, the list "Add a package" offers, and the matcher the
+         save route runs too, as its own source, so the two cannot disagree.
+         Empty while packages are off, and on an agreed quote. */
+      var PKG_DEALS = ${JSON.stringify(agreed ? [] : pkgDeals).replace(/</g, '\\u003c')};
+      var PKG_PICK = ${JSON.stringify(agreed ? [] : pkgPick).replace(/</g, '\\u003c')};
+      var matchDeals = ${GRADPKG.matchDeals.toString()};
       /* A shop product is never a sign (server.js sizedKindOf): the party
          favors' names ("Photo Magnets") read like one. */
       function isSignProduct(prod){ return !!(prod && prod.supplier !== 'shop' && SIGN_RE.test(String(prod.name || ''))); }
@@ -13998,7 +14033,11 @@ function productGroupOf(name) {
               }
             }
           }
-          /* Another print place, in the same method. */
+          /* Another print place, in the same method. Never on an all-in item
+             (mugs, stoles, party favors): its one price already includes the
+             printing, so a "back print" would charge it twice and take a
+             favor out of its package (found 2026-12-12). */
+          if (ALL_IN[String(x.prod.id)]) return;
           var locs = x.prints.map(function(p){ return p.loc; });
           var first = x.prints[0];
           var opts = first.method.colour_options || [];
@@ -15144,6 +15183,8 @@ ${quotePricingSource()}
         /* Mirrors quoteDiscount() on the server, clamps included. If these two
            ever disagree the form shows one number and the customer is charged
            another, so keep them in step. */
+        /* A package's price goes into the discount before it is read. */
+        try { pkgSync(upInfo); } catch (e) { console.error('package price', e); }
         var dk = document.querySelector('[name=discount_kind]').value;
         var dv = parseFloat(document.querySelector('[name=discount_value]').value);
         if (!isFinite(dv) || dv <= 0) dv = 0;
@@ -15207,6 +15248,88 @@ ${quotePricingSource()}
         var ocEl = document.getElementById('optcount');
         if (ocEl) ocEl.textContent = optCount === 1 ? '1 item' : optCount + ' items';
       }
+      /* PACKAGE PRICE (owner, 2026-12-09: "they should auto calculate"). The
+         quote's required lines, read as the save route reads them
+         (dealLineOf), through the same matchDeals. A saving goes into the
+         discount unless one was typed there; it follows the lines as they
+         change, and goes when they stop holding a package. */
+      function pkgSync(info){
+        var auto = document.querySelector('[name=discount_auto]');
+        var hint = document.getElementById('pkghint');
+        if (!auto || !PKG_DEALS.length) return;
+        var lines = [];
+        info.forEach(function(x){
+          if (x.isOpt || !(x.lt > 0) || !(x.qty > 0)) return;
+          var once = 0;
+          ((x.r && x.r.addonLines) || []).forEach(function(a){ if (a.kind === 'once') once += Number(a.total) || 0; });
+          var ms = [];
+          if (x.cutMeth) ms.push(x.cutMeth.id);
+          (x.prints || []).forEach(function(p){ if (p && p.method) ms.push(p.method.id); });
+          var mf = x.L.querySelector('.m');
+          if (mf && mf.value) ms.push(mf.value);
+          lines.push({ product: x.prod ? x.prod.id : null, methods: ms, qty: x.qty, value: Math.round((x.lt - once) * 100) / 100 });
+        });
+        var pk = matchDeals(lines, PKG_DEALS);
+        var dk = document.querySelector('[name=discount_kind]'), dv = document.querySelector('[name=discount_value]'),
+            dn = document.querySelector('[name=discount_note]');
+        var typed = auto.value !== 'package' && parseFloat(dv.value) > 0;
+        if (pk.saving > 0 && !typed) {
+          dk.value = 'amt'; dv.value = pk.saving.toFixed(2); dn.value = pk.note; auto.value = 'package';
+        } else if (!(pk.saving > 0) && auto.value === 'package') {
+          dv.value = ''; dn.value = ''; auto.value = '';
+        }
+        if (hint) {
+          hint.style.display = pk.saving > 0 ? '' : 'none';
+          hint.textContent = !(pk.saving > 0) ? ''
+            : typed ? 'These items make ' + pk.names.join(', ') + ': the package price would be ' + m2(pk.saving) +
+                      ' off. The discount typed here is used instead; clear it to use the package price.'
+            : 'Package price, worked out from the items: ' + m2(pk.saving) + ' off.';
+        }
+      }
+      ['discount_kind', 'discount_value', 'discount_note'].forEach(function(nm){
+        var el = document.querySelector('[name=' + nm + ']');
+        if (!el) return;
+        var typedIn = function(){ var a = document.querySelector('[name=discount_auto]'); if (a) a.value = ''; };
+        el.addEventListener('input', typedIn);
+        el.addEventListener('change', typedIn);
+      });
+      /* ADD A PACKAGE: its items as lines, each picked as staff would pick it,
+         so the form prices them as any line. A package with no favor gets its
+         design setup on its first line (a favor brings its own). */
+      function addPackage(id){
+        var pk = PKG_PICK.filter(function(p){ return p.id === id; })[0];
+        if (!pk) return;
+        var box = document.getElementById('lines');
+        pk.lines.forEach(function(ln){
+          var L = box.lastElementChild;
+          var blank = box.children.length === 1 && !L.querySelector('.p').value &&
+            !String(L.querySelector('.d').value || '').trim();
+          if (!blank) { addLine(); L = box.lastElementChild; }
+          var sel = L.querySelector('.p');
+          var cat = sel.previousElementSibling;
+          if (cat && cat.classList && cat.classList.contains('pcat') && cat.value) { cat.value = ''; pcatApply(sel, ''); }
+          if (ln.sign) { var bs = L.querySelector('.bsz'); if (bs) { bs.dataset.sign = JSON.stringify(ln.sign); delete bs.dataset.kind; } }
+          if (ln.design) L.dataset.savedAddons = ln.design;
+          sel.value = ln.p;
+          if (sel.value !== ln.p) return;
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+          if (ln.method) {
+            var pm = L.querySelector('.ploc[data-loc="front"] .pm');
+            if (pm) { pm.value = ln.method; pm.dispatchEvent(new Event('change', { bubbles: true })); }
+          }
+          var q = L.querySelector('.q');
+          if (q) { q.value = String(ln.qty); q.dispatchEvent(new Event('input', { bubbles: true })); }
+        });
+        calc();
+        box.lastElementChild.scrollIntoView({ block: 'center' });
+      }
+      /* A listener, not an onchange attribute: the form gives every input and
+         select onchange = calc as it starts, which replaced the attribute and
+         left the picker doing nothing (found by the browser run, 2026-12-12). */
+      (function(){
+        var ap = document.getElementById('addpkg');
+        if (ap) ap.addEventListener('change', function(){ var id = ap.value; ap.value = ''; if (id) addPackage(id); });
+      })();
       function addLine(){
         var tpl = document.getElementById('lines').firstElementChild.cloneNode(true);
         /* A retired item kept on the line it was copied from is not offered
@@ -16181,7 +16304,11 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
       const runGroup = runOf(i);
       for (let k = lineAddons.length - 1; k >= 0; k--) {
         const a = lineAddons[k];
-        if (!a || !a.orderShared) continue;
+        /* By CODE: the add-ons above are copied without their flags, so
+           `a.orderShared` was never set here and every line carrying the
+           delivery paid it, while the form (which keeps the flag) showed it
+           once (found 2026-12-09; there since 2026-09-23). */
+        if (!a || !ORDER_SHARED_CODES.includes(a.code)) continue;
         if (orderSharedSeen.has(a.code)) lineAddons.splice(k, 1);
         /* An option keeps its own copy of a charge no required line pays: it is
            priced as if taken on its own, and applyOptionChoice() drops the copy
@@ -16567,11 +16694,11 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
        lines later re-applies the same deal; the dollar figure is derived here
        and again in quoteTotals(), which is what the customer page, the deposit
        and the Stripe charge all read. */
-    const discountKind = one(b.discount_kind) === 'pct' ? 'pct' : 'amt';
+    let discountKind = one(b.discount_kind) === 'pct' ? 'pct' : 'amt';
     let discountValue = Number(one(b.discount_value));
     if (!Number.isFinite(discountValue) || discountValue < 0) discountValue = 0;
     if (discountKind === 'pct') discountValue = Math.min(discountValue, 100);
-    const discountNote = String(one(b.discount_note) || '').trim().slice(0, 120);
+    let discountNote = String(one(b.discount_note) || '').trim().slice(0, 120);
 
     /* Rush, as agreed on this quote. The tier table only SUGGESTS a figure —
        what is stored is what the person quoting accepted, so clearing the box
@@ -16631,9 +16758,6 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
     const rush = round2(subtotal * rushPct / 100);
     const gross = round2(subtotal + rush);
 
-    const discount = quoteDiscount(gross, discountKind, discountValue);
-    const net = round2(gross - discount);
-
     /* The quote as it stands, for a helper's tax and the edit locks below. */
     const saver = currentActor() || OWNER_ACTOR;
     const priorCode = String(req.params.code || '').toUpperCase();
@@ -16652,6 +16776,29 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
     };
     const reorderOf = reorderSrc && sameCustomer(reorderSrc, { email, phone }) ? reorderSrc : null;
     const basis = prior || reorderOf;
+    /* PACKAGE PRICES (owner, 2026-12-09: "they should auto calculate or allow
+       a package to be added"). A quote holding every item of a discounted
+       package is priced as the package, however its lines got there: the
+       saving is worked out HERE, from the lines just priced and the page's
+       packages (GRADPKG.matchDeals, the source the form runs too), never
+       taken from the posted figure, and stored in the quote's ordinary
+       discount, which every total, the deposit and the Stripe charge read.
+       The form marks a discount it filled in itself discount_auto=package;
+       one the owner typed instead stands. An agreed quote keeps what it was
+       agreed at. Being the owner's own price rule, it is no helper's price
+       change (the lock below). */
+    let packagePriced = false;
+    if (!(prior && (prior.accepted_at || Number(prior.paid_amount || 0) > 0))) {
+      const deal = GRADPKG.matchDeals(items.filter((it) => !it.optional).map(dealLineOf), packageDeals(catalog));
+      const auto = String(one(b.discount_auto) || '') === 'package';
+      if (deal.saving > 0 && (auto || !(discountValue > 0))) {
+        discountKind = 'amt'; discountValue = deal.saving; discountNote = deal.note; packagePriced = true;
+      } else if (auto) {
+        discountKind = 'amt'; discountValue = 0; discountNote = '';
+      }
+    }
+    const discount = quoteDiscount(gross, discountKind, discountValue);
+    const net = round2(gross - discount);
     /* PRICE LOCK (owner, 2026-10-08: "no price changes only me unless I grant
        full access to the helper"). Without quotes.price a helper cannot type
        an each price, change the garment cost or give a discount. Re-saving a
@@ -16672,7 +16819,7 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
       const priorContract = (priorItems.find((it) => it && it.contract) || {}).contract || '';
       const contractChanged = !!contractKey && contractKey !== priorContract;
       const priorDiscount = prior ? round2(Number(prior.discount_value || 0)) : 0;
-      const discountChanged = round2(Number(discountValue) || 0) > 0 &&
+      const discountChanged = !packagePriced && round2(Number(discountValue) || 0) > 0 &&
         (round2(Number(discountValue) || 0) !== priorDiscount || String(discountKind) !== String((prior && prior.discount_kind) || discountKind));
       if (changed.length || discountChanged || contractChanged) {
         logActivity(saver, 'price change refused', { type: 'quote', id: priorCode || null },
@@ -23652,7 +23799,45 @@ require('./tools/lib/studio-controls').registerStudioControls(app,{requireAdmin,
 /* Grad packages (owner, 2026-12-07): priced by the quote form's own engine.
    /admin/grad-packages shows the owner the math now; /api/grad-packages
    answers only once the graduation page's packages block is switched on. */
-GRADPKG.register(app, { requireAdmin, isOwner, adminPage, pageHeader, getCatalog, priceLine, addonsFor, blankTiers: BLANK_TIERS, rateLimit: gradPriceRateLimit });
+GRADPKG.register(app, { requireAdmin, isOwner, adminPage, pageHeader, getCatalog, priceLine, addonsFor, blankTiers: BLANK_TIERS,
+  design: ADDONS.find((a) => a.code === 'design_setup'), rateLimit: gradPriceRateLimit });
+
+/* PACKAGES ON THE QUOTE FORM (tools/lib/grad-packages.js). Both only while
+   the graduation page's packages are switched on, and worked out once a
+   catalogue (the catalogue and the page data are both cached objects). */
+let packageCache = { catalog: null, blk: null, deals: [], pick: [] };
+function packagesFor(catalog) {
+  try {
+    const blk = GRADPKG.block();
+    if (packageCache.catalog === catalog && packageCache.blk === blk) return packageCache;
+    const on = !!(blk && blk.live === true && !GRADPKG.validate(blk).length && catalog && !catalog.failed);
+    const isCut = (m) => SUPPLIER_PRODUCT_RE.test(String(m.title || ''));
+    const signProduct = (kind) => {
+      const p = (catalog.products || []).find((x) => sizedKindOf(x) === kind);
+      return p ? p.id : null;
+    };
+    packageCache = { catalog, blk,
+      deals: on ? GRADPKG.dealsFor(blk.list, catalog, isCut) : [],
+      pick: on ? GRADPKG.pickerFor(blk.list, catalog, { isCut, signProduct }) : [] };
+    return packageCache;
+  } catch (err) {
+    console.error('packages on the quote form:', err.message);
+    return { deals: [], pick: [] };
+  }
+}
+/** The discounted packages a quote can be priced as (GRADPKG.dealsFor). */
+function packageDeals(catalog) { return packagesFor(catalog).deals; }
+/** A saved quote line as GRADPKG.matchDeals reads it: its product, every
+ *  decoration on it, its pieces, and its total less the once-an-order
+ *  charges (delivery, design) no package discounts. */
+function dealLineOf(it) {
+  const methods = [it.method_id, it.method2_id, ...(Array.isArray(it.prints) ? it.prints.map((p) => p && p.method_id) : [])]
+    .filter((m) => m != null);
+  const once = (Array.isArray(it.addons) ? it.addons : [])
+    .filter((a) => a && a.kind === 'once').reduce((s, a) => s + (Number(a.total) || 0), 0);
+  return { product: it.product_id == null ? null : it.product_id, methods, qty: Number(it.qty) || 0,
+    value: round2(Number(it.line_total || 0) - once) };
+}
 require('./tools/lib/design-library').registerDesignLibrary(app, {
   requireAdmin, isOwner, adminPage, pageHeader, esc: escEmail, studioFetch, getCatalog,
   requireInternalKey, notifyAdd, sendEmail, NOTIFY_EMAIL, pool, rawBody: express.raw,

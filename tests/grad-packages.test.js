@@ -41,6 +41,9 @@ const W = vm.runInThisContext('(function(){' + src[1] + ';return {priceLine:pric
 const SHIP = { code: 'cutout_ship', label: 'Supplier delivery to our shop', appliesTo: /^big head cutout/i,
   kind: 'once', rate: 10, orderShared: true, auto: 'method' };
 const addonsFor = (title) => [SHIP].filter((a) => a.appliesTo.test(String(title || '')));
+/* The design a package with no favor is charged (server.js design_setup,
+   pinned below): $30, once (owner, 2026-12-09: "$30 once per order"). */
+const DESIGN = { code: 'design_setup', label: 'Design — setup', kind: 'once', rate: 30 };
 
 const ladder = (o) => ({ front: Object.entries(o).map(([q, p]) => ({ min_qty: Number(q), price: p })) });
 const method = (id, title, bands, extra = {}) => ({ id, title, active: 1, use_for_quoting: 1, positions: ladder(bands), ...extra });
@@ -60,7 +63,7 @@ const CATALOG = {
     method(8, '3in Button — Personalised (every button different)', { 1: '6.00', 5: '5.50', 1000: '2.75' }),
   ],
 };
-const env = (catalog = CATALOG) => ({ catalog, priceLine: W.priceLine, addonsFor, blankTiers: [] });
+const env = (catalog = CATALOG) => ({ catalog, priceLine: W.priceLine, addonsFor, blankTiers: [], design: DESIGN });
 const pkg = (items) => ({ id: 'test', name: 'Test', group: 'Family', blurb: 'A test package.', items });
 const one = (items, catalog) => GP.priceAll([pkg(items)], env(catalog))[0];
 
@@ -133,7 +136,10 @@ test('a package costs what the quote form charges for its items, by the quote fo
   assert.strictEqual(tee.total, 92.48);                          // 4 x (5.12 blank + 18.00 DTF at 2-5)
   assert.strictEqual(tee.how, 'Gildan 5000 Unisex Heavy Cotton Tee · DTF Printing');
   assert.strictEqual(buttons.total, 22);                         // 4 x 5.50
-  assert.strictEqual(p.total, 159.48);
+  /* No favor in it, so its design is a design setup, once (owner, 2026-12-09). */
+  assert.deepStrictEqual([p.lines[3].key, p.lines[3].total, p.lines[3].fees], ['design', 30, 30]);
+  assert.strictEqual(p.lines[3].how, 'Design — setup, once an order');
+  assert.strictEqual(p.total, 189.48);
   /* Exactly the engine's own figure for each line. */
   const tees = W.priceLine({ product: CATALOG.products[1], method: CATALOG.methods[1], qty: 4, addons: [], blankTiers: [],
     prints: [{ loc: 'front', method: CATALOG.methods[1], colours: '' }] });
@@ -164,7 +170,7 @@ test('Signs365 delivery is charged once a package, as the quote form charges it 
   assert.strictEqual(signs.complete, true);
   assert.strictEqual(signs.lines[0].total, 80);                  // 70 + 10 delivery
   assert.strictEqual(signs.lines[1].total, 130);                 // no second delivery
-  assert.strictEqual(signs.total, 210);
+  assert.strictEqual(signs.total, 240);                          // and one $30 design
 });
 
 test('an item the quote form cannot price leaves the package unpriced, named and explained, never $0', () => {
@@ -183,13 +189,14 @@ test('an item the quote form cannot price leaves the package unpriced, named and
   assert.match(off.lines[0].why, /switched off for quotes/);
   const failed = one([['stole', 1], ['tee', 1]], { products: [], methods: [], failed: true });
   assert.strictEqual(failed.total, null);
-  assert.ok(failed.lines.every((l) => !l.ok && l.why));
+  /* Every catalogue item says why; the design comes from the add-on table, not the catalogue. */
+  assert.ok(failed.lines.filter((l) => l.key !== 'design').every((l) => !l.ok && l.why));
 });
 
 test('the page sees complete packages only, and nothing while the packages are off', () => {
   const priced = GP.priceAll([pkg([['stole', 1]]), { ...pkg([['arch', 1]]), id: 'later' }], env());
   assert.strictEqual(GP.publicPayload({ live: false }, priced), null);
-  assert.deepStrictEqual(GP.publicPayload({ live: true }, priced), { packages: [{ id: 'test', price: '45.00' }] });
+  assert.deepStrictEqual(GP.publicPayload({ live: true }, priced), { packages: [{ id: 'test', price: '75.00' }] });
 });
 
 test('the owner page is owner-only and the price feed is a 404 while the packages are off', async () => {
@@ -198,7 +205,7 @@ test('the owner page is owner-only and the price feed is a 404 while the package
   const requireAdmin = (req, res, next) => next();
   let owner = false;
   GP.register(app, { requireAdmin, isOwner: () => owner, adminPage: (t, b) => b, pageHeader: (t) => t,
-    getCatalog: async () => CATALOG, priceLine: W.priceLine, addonsFor, blankTiers: [] });
+    getCatalog: async () => CATALOG, priceLine: W.priceLine, addonsFor, blankTiers: [], design: DESIGN });
   assert.strictEqual(routes['/admin/grad-packages'][0], requireAdmin, 'behind the back-office sign-in');
   const res = () => { const r = { code: 200, body: null, headers: {} };
     r.status = (c) => { r.code = c; return r; }; r.send = (b) => { r.body = b; return r; };
@@ -235,7 +242,7 @@ test('the price feed, once on: rate limited, priced once for requests that arriv
     const gate = new Promise((r) => { release = r; });
     GP.register(app, { requireAdmin: (q, s, n) => n(), isOwner: () => true, adminPage: (t, b) => b, pageHeader: (t) => t,
       getCatalog: async () => { calls += 1; await gate; return CATALOG; }, priceLine: W.priceLine, addonsFor, blankTiers: [],
-      rateLimit: limit, dataFile: file });
+      design: DESIGN, rateLimit: limit, dataFile: file });
     assert.strictEqual(routes['/api/grad-packages'][0], limit, 'its own per-IP budget runs first');
     const api = routes['/api/grad-packages'][1];
     const res = () => { const r = { code: 200, body: null, headers: {} };
@@ -246,7 +253,7 @@ test('the price feed, once on: rate limited, priced once for requests that arriv
     release();
     await Promise.all(waiting);
     assert.strictEqual(calls, 1, 'one pricing for three requests');
-    for (const r of rs) assert.deepStrictEqual(r.body, { packages: [{ id: 'test', price: '45.00' }] });
+    for (const r of rs) assert.deepStrictEqual(r.body, { packages: [{ id: 'test', price: '75.00' }] });
     assert.strictEqual(rs[0].headers['Cache-Control'], 'public, max-age=300');
     /* Switched off again: the next request is a 404 straight away, the
        cached prices are not served. */
@@ -261,7 +268,8 @@ test('the price feed, once on: rate limited, priced once for requests that arriv
 });
 
 test('server.js registers the routes with the quote form engine, and the add-on this mirrors is unchanged', () => {
-  assert.match(SERVER, /GRADPKG\.register\(app, \{ requireAdmin, isOwner, adminPage, pageHeader, getCatalog, priceLine, addonsFor, blankTiers: BLANK_TIERS, rateLimit: gradPriceRateLimit \}\)/);
+  assert.match(SERVER, /GRADPKG\.register\(app, \{ requireAdmin, isOwner, adminPage, pageHeader, getCatalog, priceLine, addonsFor, blankTiers: BLANK_TIERS,\s*design: ADDONS\.find\(\(a\) => a\.code === 'design_setup'\), rateLimit: gradPriceRateLimit \}\)/);
+  assert.match(SERVER, /\{ code: 'design_setup', label: 'Design — setup', appliesTo: ANY_METHOD_RE,\s*kind: 'once', rate: 30, runShared: true,/);
   assert.match(SERVER, /const gradPriceRateLimit = makeRateLimit\(120, 60 \* 60 \* 1000\);/);
   assert.match(SERVER, /\{ code: 'cutout_ship', label: 'Supplier delivery to our shop', appliesTo: SIGNS365_FREIGHT_RE,\s*kind: 'once', rate: 10, orderShared: true, inItemPrice: true, auto: 'method',/);
   assert.match(SERVER, /const SIGNS365_FREIGHT_RE = new RegExp\('\^\(big head cutout\|/);
@@ -269,25 +277,27 @@ test('server.js registers the routes with the quote form engine, and the add-on 
 
 /* Favor packages (owner, 2026-12-09): "best value" is "10% off the items". */
 test('a package with a discount takes that percent off its items, never off the delivery, rounded down to the dollar', () => {
-  /* $45 stole + $40 big head (incl. the $10 delivery) + 4 x $25 heads = $185 on a quote. */
+  /* $45 stole + $40 big head (incl. the $10 delivery) + 4 x $25 heads + $30
+     design = $215 on a quote. */
   const items = [['stole', 1], ['big_head', 1], ['big_head', 4]];
   const plain = one(items);
-  assert.strictEqual(plain.total, 185);
+  assert.strictEqual(plain.total, 215);
   assert.strictEqual(plain.discount, 0);
   const [d] = GP.priceAll([{ ...pkg(items), discount: 10 }], env());
-  assert.strictEqual(d.subtotal, 185);
+  assert.strictEqual(d.subtotal, 215);
   assert.strictEqual(d.lines[1].fees, 10, 'the delivery is known on its line');
-  assert.strictEqual(d.total, 167, '185 - 10% of the $175 of items = 167.50, rounded down');
+  assert.strictEqual(d.lines[3].fees, 30, 'and the design on its own');
+  assert.strictEqual(d.total, 197, '215 - 10% of the $175 of items = 197.50, rounded down');
   assert.strictEqual(d.saving, 18);
-  assert.ok(d.saving >= 0.1 * (d.subtotal - 10), 'never under the percent');
+  assert.ok(d.saving >= 0.1 * (d.subtotal - 40), 'never under the percent');
   /* The page sees the discounted price. */
-  assert.deepStrictEqual(GP.publicPayload({ live: true }, [d]), { packages: [{ id: 'test', price: '167.00' }] });
+  assert.deepStrictEqual(GP.publicPayload({ live: true }, [d]), { packages: [{ id: 'test', price: '197.00' }] });
   /* The owner's page shows the items, the saving and the price. */
   const html = GP.sheetHtml({ live: false }, [d], false);
-  assert.match(html, /Items on a quote<\/td><td[^>]*>\$185\.00/);
-  assert.match(html, /10% off the items \(delivery not discounted\)/);
+  assert.match(html, /Items on a quote<\/td><td[^>]*>\$215\.00/);
+  assert.match(html, /10% off the items \(delivery and design not discounted\)/);
   assert.match(html, /&minus;\$18\.00/);
-  assert.match(html, /\$167\.00/);
+  assert.match(html, /\$197\.00/);
   /* An incomplete package still has no price, discount or not. */
   const [x] = GP.priceAll([{ ...pkg([['stole', 1], ['arch', 1]]), discount: 10 }], env());
   assert.strictEqual(x.total, null);
@@ -300,9 +310,15 @@ test('a package with a discount takes that percent off its items, never off the 
 
 test('a discount must be a whole percent from 1 to 30', () => {
   const base = JSON.parse(JSON.stringify(grad.packages));
-  const bad = (v) => { const b = JSON.parse(JSON.stringify(base)); b.list[0].discount = v; return GP.validate(b).join('\n'); };
+  const at = base.list.findIndex((p) => p.id === 'snack-table');
+  const bad = (v) => { const b = JSON.parse(JSON.stringify(base)); b.list[at].discount = v; return GP.validate(b).join('\n'); };
   for (const v of [0, 31, 10.5, '10', -5, null]) assert.match(bad(v), /discount .* must be a whole percent from 1 to 30/, String(v));
   for (const v of [1, 10, 30]) assert.strictEqual(bad(v), '', String(v));
+  /* A sized sign is known on a quote by its size, not its product, so a
+     discounted package cannot hold one (matchDeals could not find it). */
+  const sign = JSON.parse(JSON.stringify(base));
+  sign.list[0].discount = 10;
+  assert.match(GP.validate(sign).join('\n'), /a package with a discount cannot hold a sized sign/);
 });
 
 test('the favor packages are 10% off and hold only favors the quote form can price', () => {
