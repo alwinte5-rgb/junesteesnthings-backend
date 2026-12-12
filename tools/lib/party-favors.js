@@ -43,7 +43,7 @@
  * set's price is its `base` (the cost x2 rule above, the figure she approved)
  * plus DESIGN_FEE, flat, not doubled. So a favor carries no separate design
  * charge: one set ordered on its own pays $8 for its design, not $30. The
- * $30 design setup is for everything else on a grad order, once
+ * $30 setup fee is for everything else on a grad order, once
  * (tools/lib/grad-packages.js).
  *
  * HOW EACH IS DESIGNED (owner, 2026-12-08, "Mixed"): the magnets and the
@@ -263,10 +263,10 @@ const LIBRARY = {
   spray_string:   ['Spray String Can Wraps', '1.8 oz spray string cans', [['vinyl', 6, 3.63]], 0.25, 0.25, ['spray string cans', 1.50, 'estimate, Dollar Tree', true]],
   jump_rope:      ['Jump Rope Handle Labels', 'jump ropes', [['vinyl', 4, 3, true]], 0.25, 0.25, ['jump ropes', 1.50, 'estimate, Dollar Tree', true]],
   // Cups with a vinyl label (owner, 2026-12-12: "add the plastic and styrofoam
-  // cups. people are willing to buy those for almost $2/each"). A 2.75 in
-  // square label, 12 to one billed square foot; the size is mine (no template).
-  plastic_cups:   ['Plastic Cup Labels', '18 oz plastic party cups', [['vinyl', 2.75, 2.75, true]], 0.25, 0.25, ['18 oz plastic party cups', 0.05, "Sam's Club Member's Mark heavy-duty, 240 for $12.98"]],
-  foam_cups:      ['Foam Cup Labels', '16 oz foam cups', [['vinyl', 2.75, 2.75, true]], 0.25, 0.25, ['16 oz foam cups', 0.04, "Sam's Club Dart, 1000 for $35.98"]],
+  // cups. people are willing to buy those for almost $2/each"; "its a 3in
+  // label").
+  plastic_cups:   ['Plastic Cup Labels', '18 oz plastic party cups', [['vinyl', 3, 3]], 0.25, 0.25, ['18 oz plastic party cups', 0.05, "Sam's Club Member's Mark heavy-duty, 240 for $12.98"]],
+  foam_cups:      ['Foam Cup Labels', '16 oz foam cups', [['vinyl', 3, 3]], 0.25, 0.25, ['16 oz foam cups', 0.04, "Sam's Club Dart, 1000 for $35.98"]],
   // Bags and boxes: printed, cut, folded and glued.
   chip_bags:      ['Chip Bags', 'a 1 oz bag of chips poured in', [[W, 11, 8.5]], 1, 0.5, ['1 oz bags of chips', 0.37, "Sam's Club Frito-Lay, 50 for $18.48"]],
   snack_bags:     ['Snack Bags', 'peanuts, popcorn or candy', [[W, 6, 8]], 1, 0.5, ['peanuts or popcorn', 0.30, 'estimate', true]],
