@@ -118,6 +118,13 @@ const schema = `
     spend bigint NOT NULL, earned bigint NOT NULL, used bigint NOT NULL,
     recorded_at timestamptz DEFAULT now()
   );
+  ALTER TABLE jt_history ADD COLUMN IF NOT EXISTS completed date;
+  CREATE TABLE IF NOT EXISTS jt_reward_events (
+    request_id uuid PRIMARY KEY, account text NOT NULL, email text NOT NULL,
+    action text NOT NULL, reason text NOT NULL, delta integer NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
+  );
+  CREATE INDEX IF NOT EXISTS jt_events_account ON jt_reward_events(account);
   CREATE INDEX IF NOT EXISTS jt_history_latest ON jt_history(account,code,id DESC);
   CREATE OR REPLACE FUNCTION jt_lock_benefit() RETURNS trigger LANGUAGE plpgsql AS $$
   BEGIN
@@ -180,16 +187,18 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
     const {rows:windows} = await db.query('SELECT starts::text,ends::text FROM jt_double');
     const state = reconcile(type,orders,windows,today,q=>q.ref ?
       {subtotal:q.net/100,discount:0,total:q.total/100} : quoteTotals(q));
-    const {rows:last} = await db.query(`SELECT DISTINCT ON(code) code,spend,earned,used FROM jt_history
+    const {rows:last} = await db.query(`SELECT DISTINCT ON(code) code,spend,earned,used,completed::text FROM jt_history
       WHERE account=$1 ORDER BY code,id DESC`,[account]);
     const previous = new Map(last.map(x=>[x.code,x]));
     for (const line of state.ledger) {
       const old = previous.get(line.code);
       if (!old && !line.spend && !line.used) continue;
-      if (old && ['spend','earned','used'].every(k=>Number(old[k])===line[k])) continue;
-      await db.query('INSERT INTO jt_history(account,code,spend,earned,used) VALUES($1,$2,$3,$4,$5)',
-        [account,line.code,line.spend,line.earned,line.used]);
+      if (old && old.completed===(line.date||null) && ['spend','earned','used'].every(k=>Number(old[k])===line[k])) continue;
+      await db.query('INSERT INTO jt_history(account,code,spend,earned,used,completed) VALUES($1,$2,$3,$4,$5,$6)',
+        [account,line.code,line.spend,line.earned,line.used,line.date||null]);
     }
+    const {rows:[events]}=await db.query('SELECT COALESCE(sum(delta),0) AS net FROM jt_reward_events WHERE account=$1',[account]);
+    state.balance+=Number(events.net);
     return {state,orders,type};
   }
 
@@ -213,13 +222,16 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
 
   // Only the authenticated designer server supplies identity. A customer
   // response deliberately contains neither capability URLs nor order codes.
-  async function profile({email,business,owner=false,action='view',verified,order}) {
+  async function profile({email,business,owner=false,action='view',verified,order,requestId,account,amount,reason,direction}) {
     email=String(email||'').trim().toLowerCase();
     const directory=owner && action==='link' ? await partners() : null;
     return transaction(async(db,today)=>{
       if (!owner && !isValidEmail(email)) throw new Error('Invalid identity');
       const m=await member(db,email,!owner || action==='enroll');
-      if (!m) return null;
+      if (!m) {
+        if (action==='adjust') throw new Error('Account unavailable');
+        return null;
+      }
       if (owner && action==='link') {
         const partner=directory?.businesses?.find(b=>String(b.id)===business);
         if (!partner || directory.error || partner.dup_of || partner.status!=='active' || verified!=='yes' ||
@@ -246,6 +258,35 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
         activity:state.ledger.filter(x=>x.used || x.spend).slice(-8).reverse()
           .map(({date,earned,used})=>({date,earned,used}))};
       if (owner) {
+        if (action==='adjust') {
+          if (verified!=='yes' || account!==m.account || typeof amount!=='string' ||
+              !/^\d{1,7}(?:[.]\d{1,2})?$/.test(amount) || !money(amount) ||
+              !['credit','debit'].includes(direction) || typeof reason!=='string' ||
+              !reason.trim() || reason.length>300 || typeof requestId!=='string' ||
+              !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(requestId))
+            throw new Error('Invalid adjustment');
+          const delta=money(amount)*(direction==='credit'?1:-1);
+          const result=await db.query(`INSERT INTO jt_reward_events(request_id,account,email,action,reason,delta)
+            VALUES($1,$2,$3,'adjust',$4,$5) ON CONFLICT DO NOTHING RETURNING delta`,
+            [requestId,m.account,email,reason.trim(),delta]);
+          if (!result.rows.length) {
+            const prior=await db.query(`SELECT 1 FROM jt_reward_events WHERE request_id=$1 AND account=$2
+              AND email=$3 AND reason=$4 AND delta=$5 AND action='adjust'`,[requestId,m.account,email,reason.trim(),delta]);
+            if (!prior.rows.length) throw new Error('Request already used');
+          } else {
+            if (delta<0 && state.balance+delta<0) throw new Error('Insufficient credit');
+            info.balance+=delta;
+          }
+        } else if (['pause','resume','link','include','exclude','enroll'].includes(action)) {
+          await db.query('INSERT INTO jt_reward_events(request_id,account,email,action,reason,delta) VALUES($1,$2,$3,$4,$5,0)',
+            [require('node:crypto').randomUUID(),m.account,email,action,order?'Studio '+order:'']);
+        }
+        info.requestId=require('node:crypto').randomUUID();
+        info.history=(await db.query(`SELECT recorded_at,code AS label,
+            earned-used-lag(earned-used,1,0) OVER(PARTITION BY code ORDER BY id) AS delta
+          FROM jt_history WHERE account=$1
+          UNION ALL SELECT recorded_at,action||' · '||email||' '||reason,delta FROM jt_reward_events
+          WHERE account=$1 ORDER BY recorded_at DESC`,[m.account])).rows;
         info.account=m.account;
         info.pending=orders.filter(o=>o.ref && !o.order_id && !o.cancelled_at && o.email===email).length;
         const byCode=new Map(state.ledger.map(l=>[l.code,l]));
@@ -261,6 +302,7 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
   async function link(db,account,email,business) {
     if (!/^[1-9]\d{0,12}$/.test(business) || account.startsWith('business:')) throw new Error('Invalid business');
     const {rows}=await db.query(`SELECT 1 FROM jt_benefits WHERE account=$1
+      UNION ALL SELECT 1 FROM jt_reward_events WHERE account=$1 AND delta<>0
       UNION ALL SELECT 1 FROM jt_history WHERE account=$1
       UNION ALL SELECT 1 FROM jt_studio_rewards WHERE account=$1 AND cancelled_at IS NULL LIMIT 1`,[account]);
     if (rows.length) throw new Error('Existing ledger');
@@ -465,6 +507,10 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
       if (action==='allow' || action==='exclude') {
         await db.query('UPDATE quotes SET rewards_allowed=$1 WHERE code=$2',[action==='allow',code]);
       }
+      if (['allow','exclude','business'].includes(action)) {
+        await db.query('INSERT INTO jt_reward_events(request_id,account,email,action,reason,delta) VALUES($1,$2,$3,$4,$5,0)',
+          [require('node:crypto').randomUUID(),account,email,action,code]);
+      }
       const {state,type,orders} = await sync(db,account,today);
       if (['lookup','allow','exclude','business'].includes(action)) return {...state,account};
       if (q.status==='expired' || q.past_due || day(q.created_at)>today || q.rewards_allowed!==true || q.cancelled_at || q.accepted_at || q.stripe_session || q.rewards_closing ||
@@ -512,6 +558,26 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
       if (failures) throw new Error('Reconciliation incomplete');
     } catch { throw new Error('Rewards sweep incomplete. Review the rewards ledger.'); }
   }
-  return {run,sweep,attachCheckout,profile,studio,refreshStudio};
+  async function overview() {
+    const today=day(clock());
+    const {rows}=await pool.query(`WITH latest AS (
+      SELECT DISTINCT ON(account,code) account,code,earned,used,spend,completed FROM jt_history ORDER BY account,code,id DESC
+    ), totals AS (
+      SELECT account,sum(earned-used) AS balance,sum(spend) FILTER(WHERE completed>$1 AND completed<=$2) AS spend
+      FROM latest GROUP BY account
+    ), adjustments AS (SELECT account,sum(delta) AS net FROM jt_reward_events GROUP BY account)
+    SELECT m.email,m.account,m.paused,EXISTS(SELECT 1 FROM jt_studio_rewards s
+      WHERE s.email=m.email AND s.order_id IS NULL AND s.cancelled_at IS NULL) AS pending,coalesce(balance,0)+coalesce(net,0) AS balance,coalesce(spend,0) AS spend
+    FROM jt_members m LEFT JOIN totals USING(account) LEFT JOIN adjustments USING(account) ORDER BY m.email`,
+    [priorYear(today),today]);
+    const accounts=new Map();
+    for (const r of rows) {
+      r.balance=Number(r.balance);
+      r.tier=policy.tierFor(r.account.startsWith('business:')?'business':'retail',Number(r.spend)).name;
+      accounts.set(r.account,r.balance);
+    }
+    return {members:rows,outstanding:[...accounts.values()].reduce((sum,n)=>sum+Math.max(0,n),0)};
+  }
+  return {overview,run,sweep,attachCheckout,profile,studio,refreshStudio};
 }
 module.exports={enabled,holiday,day,campaign,campaignPreview,reconcile,schema,service};

@@ -7845,12 +7845,12 @@ app.post('/api/rewards', requireInternalKey, async(req,res)=>{
 
 app.post('/admin/customer/rewards',requireAdmin,async(req,res)=>{
   if (!REWARDS.enabled() || currentActor()?.kind!=='owner') return res.sendStatus(404);
-  const {email,action,verified,business,order,code}=req.body || {};
+  const {email,action,verified,business,order,code,requestId,account,amount,direction,reason}=req.body || {};
   if (typeof email!=='string' || !isValidEmail(email) || email.length>254) return res.sendStatus(400);
   const back='/admin/customer?q='+encodeURIComponent(email);
   try {
-    if (['enroll','link','pause','resume','include','exclude'].includes(action)) {
-      await rewards.profile({email,owner:true,action,verified,business,order});
+    if (['enroll','link','pause','resume','include','exclude','adjust'].includes(action)) {
+      await rewards.profile({email,owner:true,action,verified,business,order,requestId,account,amount,direction,reason});
     } else if (['allow','excludeQuote','welcome','redeem'].includes(action)) {
       await rewards.run({action:action==='excludeQuote'?'exclude':action,code,verified,customer:email});
     } else return res.sendStatus(400);
@@ -7872,7 +7872,7 @@ async function customerRewards(email,failed) {
   if (!REWARDS.enabled() || currentActor()?.kind!=='owner' || !isValidEmail(email)) return '';
   const form=`<form method="post" action="/admin/customer/rewards">
     <input type="hidden" name="email" value="${escHtml(email)}">`;
-  const error=failed ? '<p role="alert">Check eligibility, membership and verification before trying again.</p>' : '';
+  const error=failed ? '<p role="alert">Check the balance, history, eligibility and verification before trying again.</p>' : '';
   try {
     const m=await rewards.profile({email,owner:true});
     if (!m) return `<section class="card" id="rewards"><h2>Rewards</h2>${error}${form}
@@ -7882,6 +7882,19 @@ async function customerRewards(email,failed) {
       <strong>${money(m.balance/100)}</strong> · ${money(m.spend/100)} qualifying spend</p>
       <p>${m.next?money(m.remaining/100)+' to '+escHtml(m.next):'Highest tier'} · ${m.paused?'Redemption paused':'Active'}</p>
       ${form}<button class="btn btn-ghost" name="action" value="${m.paused?'resume':'pause'}">${m.paused?'Resume':'Pause'} redemption for this member</button></form>
+      <details><summary>Adjust ${m.shared?'shared business':'personal'} credit</summary>${form}
+        <input type="hidden" name="requestId" value="${m.requestId}">
+        <input type="hidden" name="account" value="${escHtml(m.account)}">
+        <label>Change <select name="direction"><option value="credit">Add</option><option value="debit">Deduct</option></select></label>
+        <label>Dollars <input type="number" min="0.01" step="0.01" name="amount" required></label>
+        <label>Reason <input name="reason" maxlength="300" required></label>
+        <label><input type="checkbox" required name="verified" value="yes"> I verified the account and amount</label>
+        <button name="action" value="adjust">Apply adjustment</button></form></details>
+      <details><summary>Account history · ${m.history.length} entries</summary>
+        <p>Changes to available credit, including reservations and reversals. Times in Chicago.</p>
+        ${m.history.map(h=>`<p>${new Date(h.recorded_at).toLocaleString('en-US',{timeZone:'America/Chicago'})} ·
+          ${escHtml(h.label)} · <strong>${Number(h.delta)>0?'+':''}${money(Number(h.delta)/100)}</strong></p>`).join('')}
+      </details>
       ${m.shared?'':`<details><summary>Link a verified business before the first reward</summary>${form}
         <label>Business ID <input name="business" required pattern="[1-9][0-9]{0,12}"></label>
         <label><input type="checkbox" required name="verified" value="yes"> Membership verified</label>
@@ -24633,22 +24646,41 @@ const GOOTEN = require('./tools/lib/gooten-orders').registerGooten(app, {
 app.get('/admin/customers', requireAdmin, async (_req, res) => {
   try {
     const { people, studio } = await allCustomers();
+    const byEmail=new Map();
+    let summary="",tier="";
     if (REWARDS.enabled() && currentActor()?.kind==='owner') {
       const existing=new Set(people.map(p=>p.email));
-      const {rows:members}=await pool.query('SELECT email FROM jt_members ORDER BY email');
+      res.set('Cache-Control','private, no-store');
+      const {members,outstanding}=await rewards.overview();
+      for (const m of members) byEmail.set(m.email,m);
+      const tiers=['Pending order match','Paused','Negative balance',...new Set(members.map(m=>m.tier))];
+      if (tiers.includes(_req.query.tier)) tier=_req.query.tier;
+      summary=`<section class="card"><strong>${money(outstanding/100)} outstanding credit</strong> · ${members.length} members
+        <p>All accounts at last reconciliation, after reservations. Shared balances counted once.</p>
+        <form method="get"><label>Rewards filter <select name="tier"><option value="">All customers</option>
+          ${tiers.map(t=>`<option ${tier===t?'selected':''}>${escHtml(t)}</option>`).join('')}
+        </select></label> <button>Filter</button></form></section>`;
       for (const {email} of members) if (!existing.has(email)) people.push({email,source:'member'});
     }
     const chip = { member:['Rewards','#e7f6ec','#166534'], quotes: ['Quotes', '#eef2fd', '#1848B8'],
                    studio: ['Studio', '#eef1f8', '#46505f'],
                    both:   ['Both',   '#e7f6ec', '#166534'] };
 
-    const rows = people.map((c) => {
+    const rows = people.filter(c=>{
+      const member=byEmail.get(c.email);
+      if (tier==='Pending order match') return member?.pending;
+      if (tier==='Paused') return member?.paused;
+      if (tier==='Negative balance') return member?.balance<0;
+      return !tier || member?.tier===tier;
+    }).map((c) => {
+      const member=byEmail.get(c.email);
       const [label, bg, fg] = chip[c.source];
       return `<tr>
         <td style="padding:9px 6px;border-bottom:1px solid #eef1f8">
           <a href="/admin/customer?q=${encodeURIComponent(c.email)}" style="color:#1848B8;font-weight:600;text-decoration:none">${
             escEmail(c.name || c.email)}</a>
-          <div class="muted" style="font-size:12.5px">${escEmail(c.email)}</div></td>
+          <div class="muted" style="font-size:12.5px">${escEmail(c.email)}</div>
+          ${member?`<div>${escEmail(member.tier)} · ${money(member.balance/100)}${member.account.startsWith('business:')?' shared':''}${member.paused?' · paused':''}${member.pending?' · pending order match':''}</div>`:''}</td>
         <td style="padding:9px 6px;border-bottom:1px solid #eef1f8">
           <span class="chip" style="background:${bg};color:${fg}">${label}</span></td>
         <td style="padding:9px 6px;border-bottom:1px solid #eef1f8;text-align:right;white-space:nowrap">${
@@ -24662,10 +24694,10 @@ app.get('/admin/customers', requireAdmin, async (_req, res) => {
       </tr>`;
     }).join('');
 
-    res.send(adminPage('Customers', `<h1>Customers</h1>
+    res.send(adminPage('Customers', `<h1>Customers</h1>${summary}
       <div class="sub">${people.length} in total &middot; quote customers and studio customers, merged on email${
         studio.error ? ' &middot; <b style="color:#b91c1c">studio list unavailable, showing quotes only</b>' : ''}</div>
-      ${people.length ? `<div class="card" style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:14px">
+      ${rows ? `<div class="card" style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:14px">
         <thead><tr style="text-align:left">
           <th style="padding:6px">Customer</th><th style="padding:6px">Seen in</th>
           <th style="padding:6px;text-align:right">Quotes</th>
@@ -24673,7 +24705,7 @@ app.get('/admin/customers', requireAdmin, async (_req, res) => {
           <th style="padding:6px;text-align:right">Quoted</th>
           <th style="padding:6px;text-align:right">Paid</th></tr></thead>
         <tbody>${rows}</tbody></table></div>`
-        : '<div class="card"><p class="muted">No customers yet.</p></div>'}`, 'customers'));
+        : '<div class="card"><p class="muted">No matching customers.</p></div>'}`, 'customers'));
   } catch (err) {
     console.error('customers list failed:', err.message);
     res.status(500).send(adminPage('Error',

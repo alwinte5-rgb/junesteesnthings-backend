@@ -168,6 +168,26 @@ async function main() {
     assert.equal(offers.filter(x=>x.status==='fulfilled').length,1);
     assert.equal(offers.find(x=>x.status==='rejected').reason.message,'Unavailable');
     console.log('Unclaimed expiry, abort, legacy MAIL15 and shared business welcome checks passed');
+    const startReport=await businessSvc.overview();
+    const change={email:a,owner:true,action:'adjust',verified:'yes',direction:'credit',amount:'15.01',
+      account:'business:31',reason:'Private correction',requestId:require('node:crypto').randomUUID()};
+    await Promise.all([businessSvc.profile(change),businessSvc.profile(change)]);
+    const endReport=await businessSvc.overview();
+    assert.equal(endReport.outstanding-startReport.outstanding,1501);
+    assert.equal(endReport.members.find(x=>x.email===b).balance,1501);
+    const sharedView=await businessSvc.profile({email:b,business:'31'});
+    assert.equal(sharedView.balance,1501);
+    assert.equal(sharedView.spend,0);
+    assert.equal(sharedView.history,undefined);
+    await assert.rejects(businessSvc.profile({...change,amount:'16'}));
+    for (const bad of [{amount:'1.009'},{amount:'0'},{reason:'  '},{account:'business:32'},{verified:''},
+      {direction:'debit',amount:'15.02'}])
+      await assert.rejects(businessSvc.profile({...change,...bad,requestId:require('node:crypto').randomUUID()}));
+    const debit=await businessSvc.profile({...change,direction:'debit',requestId:require('node:crypto').randomUUID()});
+    assert.equal(debit.balance,0);
+    assert.equal(debit.history.filter(x=>x.label.includes('Private correction')).length,2);
+    assert.equal((await businessSvc.overview()).outstanding,startReport.outstanding);
+    console.log('Shared liability, adjustment validation, replay and privacy passed');
     if (process.argv.includes('--browser')) {
       const app=require('express')();
       app.use(require('express').urlencoded({extended:false}));

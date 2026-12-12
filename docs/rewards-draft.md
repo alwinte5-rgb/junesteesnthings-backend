@@ -37,3 +37,11 @@ The campaign page contains suggested December 14, January 17 and January 29 mess
 Run tests/integration/rewards-designer.mjs from the backend root against the disposable local PostgreSQL instance above. Use the same clean test environment and enable both test switches and JT_LOCAL_REWARDS_TEST=yes. Point JT_DESIGNER_DIR to the matching designer draft. Supply @php-wasm/node and @php-wasm/universal (both 2.0.15) from a temporary installation through NODE_PATH. No production packages or credentials are required.
 
 The test runs the PHP dashboard and the reward portions of the order writer against an isolated Express route and PostgreSQL. It checks internal authorization, account separation, credit reservation, order completion and a full refund. It replaces the login, MySQL insert, feed transport and payment events with synthetic fixtures. A pass does not verify the deployed services, email delivery or payment processor.
+
+### Owner controls in Customers
+
+The list totals positive available balances once per account after reservations. Negative balances are reported separately through the filter. Tier and balance use the last reconciled order snapshots. Run the normal sweep after upgrading so older snapshots have completion dates. Opening a member refreshes that account. Pending matches include checkout reservations and do not establish whether payment occurred.
+
+To correct a balance, check the account and history, select Add or Deduct, enter dollars and a private reason, and confirm. The change applies to the entire shared account when linked. Corrections change available credit only. To reverse a mistake, enter a compensating adjustment with a reason. A repeated submission of the same form is idempotent. A fresh form creates a separate entry. Do not use a correction to release a pending order. Verify it against the designer first.
+
+History tracks order balance changes from recorded snapshots and owner actions from this upgrade forward. The customer dashboard shows the corrected balance and recent order activity. Private notes stay in Customers.
