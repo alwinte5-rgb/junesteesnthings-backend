@@ -7816,6 +7816,7 @@ async function partnersInviteCard(contacts, brevoErr, cap) {
 }
 
 const REWARDS = require('./tools/lib/rewards');
+const REWARD_MAIL = require('./tools/lib/rewards-messages');
 const rewards = REWARDS.service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners:fetchPartners,
   studioOrders:email=>fetchStudioOrdersFor(email,true),studioFeed:async fields=>{
     const r=await studioPost('jt-rewards-feed.php',fields,10000);
@@ -7828,14 +7829,17 @@ const rewards = REWARDS.service({pool,quoteTotals,quoteWithDiscount,isValidEmail
 app.post('/api/rewards', requireInternalKey, async(req,res)=>{
   res.set('Cache-Control','private, no-store');
   if (!REWARDS.enabled()) return res.sendStatus(404);
-  const {email,business,action,benefit,subtotal,expected,ref,order,total,net,verified}=req.body || {};
+  const {email,business,addresses,action,benefit,subtotal,expected,ref,order,total,net,verified}=req.body || {};
   try {
     if (action==='dashboard') {
       if (verified!==true) return res.sendStatus(403);
       return res.json(await rewards.profile({email,business}));
     }
-    if (!['preview','reserve','bind'].includes(action)) return res.sendStatus(400);
-    return res.json(await rewards.studio({email,business,action,benefit,subtotal,expected,ref,order,total,net,verified}));
+    // Older designers insert immediately on reserve. Reject them until
+    // the claim-capable checkout is deployed alongside this service.
+    if (action==='reserve' && req.body.protocol!==2) return res.sendStatus(409);
+    if (!['preview','reserve','claim','bind','abort'].includes(action)) return res.sendStatus(400);
+    return res.json(await rewards.studio({email,business,addresses,action,benefit,subtotal,expected,ref,order,total,net,verified}));
   } catch { return res.status(409).json({error:'Rewards unavailable. Refresh and try again.'}); }
 });
 
@@ -7905,8 +7909,19 @@ async function rewardsPage(req,res) {
     const b=req.body || {};
     let summary='';
     if (req.method==='POST' && b.action==='preview') {
-      const {rows:blocked}=await pool.query(`SELECT email FROM email_optouts
-        UNION SELECT email FROM campaign_emails WHERE campaign='jtees25-2026'`);
+      const message=REWARD_MAIL.holiday.find(m=>m.id===b.message);
+      if (!message) return res.sendStatus(400);
+      const {rows:[limits]}=await pool.query(`WITH used AS (
+        SELECT b.account FROM jt_benefits b JOIN quotes q USING(code)
+          WHERE b.benefit='JTEES25' AND q.cancelled_at IS NULL
+        UNION ALL SELECT account FROM jt_studio_rewards
+          WHERE benefit='JTEES25' AND cancelled_at IS NULL)
+        SELECT (SELECT count(*)::int FROM used) AS used, ARRAY(
+          SELECT email FROM email_optouts
+          UNION SELECT email FROM campaign_emails WHERE campaign=$1
+          UNION SELECT email FROM jt_members WHERE account IN (SELECT account FROM used)
+        ) AS suppressed`,[message.id]);
+      const blocked=limits.suppressed.map(email=>({email}));
       const {rows:[usage]}=await pool.query(`SELECT count(*)::int AS month_used,
         (count(*) FILTER(WHERE created_at>=date_trunc('day',now() AT TIME ZONE 'America/Chicago')
           AT TIME ZONE 'America/Chicago'))::int AS day_used
@@ -7915,9 +7930,10 @@ async function rewardsPage(req,res) {
       const contacts=await brevoAllContacts();
       const preview=REWARDS.campaignPreview(contacts,blocked,process.env.JT_REWARDS_CONSENT_LIST_ID,
         usage.month_used,usage.day_used,Number(process.env.JT_CAMPAIGN_EMAILS_PER_DAY || 200));
-      summary=`<p>${preview.contacts} unique contacts after suppressions.
+      summary=`<p><strong>${escHtml(message.subject)}</strong> · ${Math.max(0,1000-limits.used)} offer uses remaining.</p>
+        <p>${preview.contacts} unique contacts after suppressions.
         ${preview.configured ? preview.approved+' on the confirmed marketing list.' : 'No confirmed marketing list configured.'}
-        Up to ${preview.batch} in today’s batch based on logged campaign usage.
+        Up to ${Math.min(preview.batch,Math.max(0,1000-limits.used))} in today’s batch based on logged campaign usage.
         ${contacts.length>=20000 ? 'Preview limited to the first 20,000 records.' : ''}
         Check the provider’s remaining allowance for other email activity. No email sent.</p>`;
     } else if (req.method==='POST') {
@@ -7929,6 +7945,9 @@ async function rewardsPage(req,res) {
     const {rows:pending}=await pool.query(`SELECT code,email FROM quotes WHERE email IS NOT NULL AND rewards_allowed IS NULL AND cancelled_at IS NULL
       AND created_at >= '2026-12-14 00:00 America/Chicago' AND status NOT IN ('draft','held')
       ORDER BY id LIMIT 50`);
+    const draft=m=>`<details style="margin:12px 0"><summary>${m.date?escHtml(m.date)+' · ':''}${escHtml(m.subject)}</summary>
+      <p>${escHtml(m.text)}</p><p><a href="${escHtml(m.url)}">${escHtml(m.action)}</a></p>
+      <p>June’s Tees &amp; Things · Your Vision. Our Craft.</p></details>`;
     res.send(adminPage('Rewards',`
       <h1>Rewards</h1>${summary}
       <p><a href="/admin/customers">Manage accounts in Customers</a></p>
@@ -7936,9 +7955,15 @@ async function rewardsPage(req,res) {
         ${pending.map(q=>`<li><a href="/admin/customer?q=${encodeURIComponent(q.email)}#rewards">${escHtml(q.code)} · ${escHtml(q.email)}</a></li>`).join('')||'<li>None</li>'}
       </ul></details>
       <h2>Christmas offer preview</h2>
-      <p>Thank you for supporting June’s Tees &amp; Things! Use JTEES25 for $25 off an eligible quote of $100 or more
-      from December 14, 2026 through January 31, 2027. One per customer, up to 1,000 uses. Cannot be combined with other discounts.</p>
-      <form method="post" action="/admin/rewards"><button name="action" value="preview">Count potential recipients</button></form>
+      <p>Drafts only. Dates are suggested for Chicago. No email is scheduled.</p>
+      ${REWARD_MAIL.holiday.map(draft).join('')}
+      <form method="post" action="/admin/rewards">
+        <label>Audience preview <select name="message">${REWARD_MAIL.holiday.map(m=>`<option value="${escHtml(m.id)}">${escHtml(m.date)}</option>`).join('')}</select></label>
+        <button name="action" value="preview">Count potential recipients</button>
+      </form>
+      <h2>Rewards notifications</h2><p>Sample member details for welcome, balance and tier changes.</p>
+      ${REWARD_MAIL.examples().map(draft).join('')}
+      <h2>Quarterly email ideas</h2>${REWARD_MAIL.quarters.map(draft).join('')}
       <h2>Double rewards</h2><p>All eligible items, inclusive Chicago dates. Overlaps never multiply again.</p>
       <ul>${rows.map(w=>`<li>${escHtml(w.starts)} through ${escHtml(w.ends)}</li>`).join('')}</ul>
       <form method="post" action="/admin/rewards">
@@ -8231,6 +8256,10 @@ async function dropQuoteCheckout(code, session) {
  *  quote took on by itself (a Business Partner's), which says so on the page. */
 async function applyQuoteCode(q, check, auto) {
   if (REWARDS.enabled() && q.rewards_allowed) return 'notnow';
+  // Once the shared welcome policy starts, an unreviewed legacy quote
+  // must not bypass the business reservation in Customers.
+  if (REWARDS.enabled() && String(check.code).toUpperCase()==='MAIL15' &&
+      REWARDS.day(Date.now())>='2027-01-01') return 'notnow';
   const code = q.code;
   /* A one-time code is spent when a quote is paid, so until then it could sit
      on two quotes at once. Kept off a second OPEN quote of the same person or

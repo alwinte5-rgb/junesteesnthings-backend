@@ -97,6 +97,10 @@ const schema = `
     paid integer NOT NULL DEFAULT 0,refunded integer NOT NULL DEFAULT 0,eligible boolean DEFAULT true,
     created_at timestamptz NOT NULL, delivered_at timestamptz,cancelled_at timestamptz,checked_at timestamptz
   );
+  -- NULL is also the safe default for reservations from the older checkout.
+  ALTER TABLE jt_studio_rewards ADD COLUMN IF NOT EXISTS claim_by timestamptz;
+  CREATE INDEX IF NOT EXISTS jt_studio_claim_by ON jt_studio_rewards(claim_by)
+    WHERE claim_by IS NOT NULL AND cancelled_at IS NULL;
   CREATE TABLE IF NOT EXISTS jt_studio_cursor(id integer PRIMARY KEY,last_id integer NOT NULL);
   INSERT INTO jt_studio_cursor VALUES(1,0) ON CONFLICT DO NOTHING;
   CREATE INDEX IF NOT EXISTS jt_studio_account ON jt_studio_rewards(account);
@@ -141,6 +145,11 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
       await db.query('BEGIN');
       // One short checkout section across all replicas, including the global holiday cap.
       await db.query('SELECT pg_advisory_xact_lock(6222027)');
+      // A preflight cannot be used to create an order until claim succeeds.
+      // A claimed reservation never expires on a timer.
+      await db.query(`UPDATE jt_studio_rewards SET cancelled_at=$1
+        WHERE claim_by IS NOT NULL AND claim_by <= $1 AND order_id IS NULL
+        AND cancelled_at IS NULL`,[clock()]);
       const result = await fn(db,day(clock()));
       await db.query('COMMIT');
       return result;
@@ -253,22 +262,56 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
     if (!/^[1-9]\d{0,12}$/.test(business) || account.startsWith('business:')) throw new Error('Invalid business');
     const {rows}=await db.query(`SELECT 1 FROM jt_benefits WHERE account=$1
       UNION ALL SELECT 1 FROM jt_history WHERE account=$1
-      UNION ALL SELECT 1 FROM jt_studio_rewards WHERE account=$1 LIMIT 1`,[account]);
+      UNION ALL SELECT 1 FROM jt_studio_rewards WHERE account=$1 AND cancelled_at IS NULL LIMIT 1`,[account]);
     if (rows.length) throw new Error('Existing ledger');
     await db.query('UPDATE jt_members SET account=$1 WHERE email=$2',['business:'+business,email]);
   }
 
-  async function studio({email,business,action,benefit,subtotal,expected,ref,order,total,net,verified}) {
+  async function welcomeOpen(db,account,addresses) {
+    if (!account.startsWith('business:') || !Array.isArray(addresses) || !addresses.length ||
+        addresses.some(e=>typeof e!=='string' || !isValidEmail(e))) return false;
+    const {rows}=await db.query(`SELECT 1 FROM quotes q LEFT JOIN jt_benefits b ON b.code=q.code
+      WHERE q.cancelled_at IS NULL AND (
+        (b.account=$1 AND b.benefit='welcome') OR
+        (q.promo_code='MAIL15' AND q.promo_business_id::text=$2) OR
+        (lower(trim(q.email))=ANY($3::text[]) AND (q.paid_amount>0 OR q.promo_code='MAIL15')))
+      UNION ALL SELECT 1 FROM jt_studio_rewards WHERE account=$1 AND cancelled_at IS NULL
+        AND (paid>0 OR benefit='welcome') LIMIT 1`,
+      [account,account.slice(9),addresses.map(e=>e.trim().toLowerCase())]);
+    return rows.length===0;
+  }
+
+  async function studio({email,business,addresses,action,benefit,subtotal,expected,ref,order,total,net,verified}) {
     email=String(email||'').trim().toLowerCase();
     return transaction(async(db,today)=>{
+      if (action==='abort') {
+        // Only the authenticated order writer can report a pre-insert abort
+        // or confirmed failed insert. Never undo a bound or imported order.
+        const stopped=await db.query(`UPDATE jt_studio_rewards SET cancelled_at=COALESCE(cancelled_at,$3)
+          WHERE ref=$1 AND email=$2 AND order_id IS NULL AND paid=0 AND delivered_at IS NULL
+          RETURNING ref`,[ref,email,clock()]);
+        if (!stopped.rows.length) throw new Error('Reservation already used');
+        return {ok:true};
+      }
+      if (action==='claim') {
+        const r=await db.query(`UPDATE jt_studio_rewards s SET claim_by=NULL
+          FROM jt_members m WHERE s.ref=$1 AND s.email=$2 AND s.email=m.email
+          AND s.account=m.account AND NOT m.paused AND s.cancelled_at IS NULL
+          AND s.claim_by>$3 AND s.order_id IS NULL AND s.cents=$4 AND s.total=$5
+          AND s.benefit=$6 AND (s.benefit='JTEES25' OR ($7::boolean AND
+            (s.account NOT LIKE 'business:%' OR s.account=$8))) RETURNING s.ref`,
+          [ref,email,clock(),expected,total,benefit,verified===true,'business:'+business]);
+        if (!r.rows.length) throw new Error('Reservation unavailable');
+        return {ok:true};
+      }
       if (action==='bind') {
         if (!/^[1-9]\d{0,8}$/.test(String(order))) throw new Error('Invalid order');
         const r=await db.query(`UPDATE jt_studio_rewards SET order_id=$1 WHERE ref=$2 AND email=$3
-          AND (order_id IS NULL OR order_id=$1) RETURNING ref`,[order,ref,email]);
+          AND claim_by IS NULL AND cancelled_at IS NULL AND (order_id IS NULL OR order_id=$1) RETURNING ref`,[order,ref,email]);
         if (!r.rows.length) throw new Error('Unknown reservation');
         return {ok:true};
       }
-      if (!['preview','reserve'].includes(action) || !['','redeem',CHRISTMAS.code].includes(benefit) ||
+      if (!['preview','reserve'].includes(action) || !['redeem','welcome',CHRISTMAS.code].includes(benefit) ||
           !Number.isSafeInteger(subtotal) || subtotal<1 || subtotal>999999999) throw new Error('Invalid request');
       const {account,paused}=await member(db,email);
       let cents=0;
@@ -278,6 +321,10 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
             (!account.startsWith('business:') || account==='business:'+business)) {
           const {state}=await sync(db,account,today);
           cents=policy.redemptionLimitCents(subtotal,Math.max(0,state.balance));
+        } else if (benefit==='welcome' && verified===true && today>=START &&
+            account==='business:'+business && Array.isArray(addresses) && addresses.includes(email) &&
+            await welcomeOpen(db,account,addresses)) {
+          cents=policy.firstBusinessDiscountCents(subtotal);
         } else if (benefit===CHRISTMAS.code && await holidayAvailable(db,account,today,subtotal)) {
           cents=CHRISTMAS.value*100;
         }
@@ -289,8 +336,8 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
         throw new Error('Reprice');
       }
       const token=require('node:crypto').randomUUID();
-      await db.query(`INSERT INTO jt_studio_rewards(ref,email,account,benefit,cents,net,total,created_at)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,[token,email,account,benefit,cents,net,total,clock()]);
+      await db.query(`INSERT INTO jt_studio_rewards(ref,email,account,benefit,cents,net,total,created_at,claim_by)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8::timestamptz + interval '5 minutes')`,[token,email,account,benefit,cents,net,total,clock()]);
       return {ref:token,cents};
     });
   }
@@ -321,7 +368,7 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
           const updated=await db.query(`UPDATE jt_studio_rewards SET order_id=$1,paid=$2,refunded=$3,
             delivered_at=CASE WHEN $4 THEN COALESCE(delivered_at,$10) ELSE NULL END,
             cancelled_at=CASE WHEN $5 THEN COALESCE(cancelled_at,$10) ELSE NULL END,checked_at=now()
-            WHERE email=$6 AND net=$7 AND total=$8 AND
+            WHERE email=$6 AND net=$7 AND total=$8 AND claim_by IS NULL AND (order_id IS NOT NULL OR cancelled_at IS NULL) AND
             (($9::uuid IS NULL AND order_id=$1 AND benefit='') OR (ref=$9 AND (order_id IS NULL OR order_id=$1)))
             RETURNING ref`,[o.id,money(o.paid),money(o.refunded),done,cancelled,email,net,total,ref||null,clock()]);
           if (!updated.rows.length) throw new Error('Order mismatch');
@@ -368,7 +415,7 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
     const prior=await pool.query(`SELECT 1 FROM quotes WHERE lower(trim(email))=ANY($1::text[])
       AND paid_amount>0 AND cancelled_at IS NULL LIMIT 1`,[[...addresses]]);
     if (prior.rows.length) throw new Error('Existing customer');
-    return member.account;
+    return {account:member.account,addresses:[...addresses]};
   }
 
   // A card page can take seconds to create. Only expose it if the quote still
@@ -430,7 +477,8 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
         cents=CHRISTMAS.value*100;
       } else if (verified==='yes' && today>=START && action==='redeem') {
         cents=policy.redemptionLimitCents(subtotal,Math.max(0,state.balance));
-      } else if (verified==='yes' && today>=START && action==='welcome' && type==='business' && first===account &&
+      } else if (verified==='yes' && today>=START && action==='welcome' && type==='business' && first?.account===account &&
+          await welcomeOpen(db,account,first.addresses) &&
           !orders.some(o=>!o.cancelled_at && (Number(o.paid_amount)>0 || o.benefit==='welcome'))) {
         cents=policy.firstBusinessDiscountCents(subtotal);
       }

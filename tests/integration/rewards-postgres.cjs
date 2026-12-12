@@ -92,7 +92,8 @@ async function main() {
     const plain={id:21,meta:{ref:'',email,net:50000,created:'2027-01-02T06:00:00Z'},
       total:550,paid:550,refunded:0,status:'complete'};
     const feed=[plain];
-    const svc=R.service({pool,...pricing,isValidEmail:e=>e.includes('@'),clock:()=>new Date('2027-01-10T12:00Z'),
+    let now=new Date('2027-01-10T12:00Z');
+    const svc=R.service({pool,...pricing,isValidEmail:e=>e.includes('@'),clock:()=>now,
       studioFeed:async({after,ids})=>feed.filter(o=>ids?ids.split(',').includes(String(o.id)):o.id>after)});
     const member=()=>svc.profile({email});
     assert.equal((await member()).balance,0);
@@ -110,11 +111,31 @@ async function main() {
     await assert.rejects(svc.studio(reserve));
     await svc.profile({email,owner:true,action:'resume'});
     await assert.rejects(svc.studio({...reserve,expected:1400}));
+    const lost=await svc.studio(reserve);
+    const claim=ref=>({...reserve,ref,action:'claim'});
+    await assert.rejects(svc.studio({...claim(lost.ref),email:'other@example.test'}));
+    await assert.rejects(svc.studio({email,action:'bind',order:22,ref:lost.ref}));
+    now=new Date('2027-01-10T12:05Z');
+    assert.equal((await member()).balance,1500);
+    await assert.rejects(svc.studio(claim(lost.ref)));
+    const failed=await svc.studio(reserve);
+    await svc.studio(claim(failed.ref));
+    const abort={email,action:'abort',ref:failed.ref};
+    await assert.rejects(svc.studio({...abort,email:'other@example.test'}));
+    await svc.studio(abort);
+    await svc.studio(abort);
+    assert.equal((await member()).balance,1500);
+    await assert.rejects(svc.studio({email,action:'bind',order:22,ref:failed.ref}));
     const hold=await svc.studio(reserve);
+    await assert.rejects(svc.studio({...claim(hold.ref),expected:1000}));
+    const claims=await Promise.allSettled([svc.studio(claim(hold.ref)),svc.studio(claim(hold.ref))]);
+    assert.equal(claims.filter(x=>x.status==='fulfilled').length,1);
+    now=new Date('2027-01-10T13:00Z');
     await assert.rejects(svc.studio(reserve));
     assert.equal((await member()).balance,0);
     feed.push({id:22,meta:{ref:hold.ref,email,net:8500,created:plain.meta.created},total:85,paid:85,refunded:0,status:'complete'});
     await svc.refreshStudio();
+    await assert.rejects(svc.studio({...abort,ref:hold.ref}));
     assert.equal((await member()).balance,425);
     feed[1].refunded=85;
     await svc.refreshStudio();
@@ -129,15 +150,35 @@ async function main() {
     const holiday={email:'guest@example.test',action:'preview',benefit:'JTEES25',subtotal:10000};
     await assert.rejects(svc.studio(holiday));
     console.log('Dashboard isolation, studio refunds, checkout competition and account management passed');
+    const a='one@company.test',b='two@company.test';
+    const businessSvc=R.service({pool,...pricing,isValidEmail:e=>e.includes('@'),clock:()=>now,
+      studioOrders:async()=>({orders:[]}),partners:async()=>({businesses:[{id:31,status:'active',members:[{email:a},{email:b}]}]})});
+    await pool.query("INSERT INTO quotes(code,email,created_at,rewards_allowed) VALUES('BIZ001',$1,'2027-01-06T12:00Z',true)",[a]);
+    for (const address of [a,b]) {
+      await businessSvc.profile({email:address});
+      await businessSvc.profile({email:address,owner:true,action:'link',business:'31',verified:'yes'});
+    }
+    const welcome={email:b,business:'31',addresses:[a,b],verified:true,benefit:'welcome',subtotal:50000,action:'reserve',expected:7500,total:42500,net:42500};
+    await assert.rejects(businessSvc.studio({...welcome,verified:false}));
+    await assert.rejects(businessSvc.studio({...welcome,net:40000}));
+    await pool.query("UPDATE quotes SET promo_code='MAIL15',promo_business_id=31 WHERE code='BIZ001'");
+    await assert.rejects(businessSvc.studio(welcome));
+    await pool.query("UPDATE quotes SET promo_code=NULL,promo_business_id=NULL WHERE code='BIZ001'");
+    const offers=await Promise.allSettled([businessSvc.run({action:'welcome',code:'BIZ001',verified:'yes'}),businessSvc.studio(welcome)]);
+    assert.equal(offers.filter(x=>x.status==='fulfilled').length,1);
+    assert.equal(offers.find(x=>x.status==='rejected').reason.message,'Unavailable');
+    console.log('Unclaimed expiry, abort, legacy MAIL15 and shared business welcome checks passed');
     if (process.argv.includes('--browser')) {
       const app=require('express')();
       app.use(require('express').urlencoded({extended:false}));
       let role='owner';
       const handler=vm.runInNewContext('async '+lift('rewardsPage')+'; rewardsPage',{
-        REWARDS:R,rewards,pool,currentActor:()=>({kind:role}),adminPage:(_,html)=>html,
-        escHtml:s=>String(s),QUOTE_CODE_RE:/^[A-Z0-9]{6}$/,brevoAllContacts:async()=>[],process:{env:{}}
+        REWARDS:R,REWARD_MAIL:require('../../tools/lib/rewards-messages'),rewards,pool,currentActor:()=>({kind:role}),adminPage:(_,html)=>html,
+        escHtml:s=>String(s),QUOTE_CODE_RE:/^[A-Z0-9]{6}$/,brevoAllContacts:async()=>['guest','free','blocked','sent'].map(name=>({
+          email:name+'@example.test',emailBlacklisted:false,listIds:[9]})),process:{env:{JT_REWARDS_CONSENT_LIST_ID:'9'}}
       });
       await pool.query('CREATE TABLE email_optouts(email text); CREATE TABLE campaign_emails(email text,campaign text,created_at timestamptz)');
+      await pool.query("INSERT INTO email_optouts VALUES ('blocked@example.test'); INSERT INTO campaign_emails VALUES('sent@example.test','jtees25-2026',now())");
       role='staff';
       let denied;
       await handler({method:'GET'},{sendStatus:n=>{denied=n;}});
