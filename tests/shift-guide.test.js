@@ -95,3 +95,10 @@ test('weekly priorities are scoped to Chicago weeks and roles, can be cleared an
  await guide.setPriority(pool,{...input,clear:'1'},monday);
  assert.equal(await guide.getPriority(pool,monday),null);
 });
+
+test('weekly publishing, content dependency and Friday review',()=>{
+ const sales=guide.plan(true,'2026-12-18').flat().join(' ');
+ assert.match(sales,/21 total/);assert.match(sales,/AI write captions/);assert.match(sales,/paid order/);
+ assert.match(guide.plan(false,'2026-12-18').flat().join(' '),/Before 11/);
+ assert.match(guide.plan(false,'2026-12-14').flat().join(' '),/ElevenLabs exclusively/);
+});
