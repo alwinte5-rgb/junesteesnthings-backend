@@ -62,9 +62,9 @@ test('the to-do list shows five and folds the rest; projects fold too', () => {
 });
 
 test('money and how-we-are-doing are the owner\'s only', () => {
-  assert.match(DASH, /reports \? safe\(moneyThisAndLast\(\), null, 'money in and out'\) : Promise\.resolve\(undefined\)/);
+  assert.match(DASH, /owner \? safe\(moneyThisAndLast\(\), null, 'money in and out'\) : Promise\.resolve\(undefined\)/);
   assert.match(DASH, /reports \? safe\(howWeAreDoing\(\), null, 'how we are doing'\) : Promise\.resolve\(undefined\)/);
-  assert.match(DASH, /\$\{money2 === undefined \? '' :/);
+  assert.match(DASH, /\$\{!reports \|\| money2 === undefined \? '' :/);
   assert.match(DASH, /\$\{doing === undefined \? '' :/);
 });
 
@@ -199,4 +199,10 @@ test('only the owner can request detailed business reports', () => {
   assert.match(DASH, /id="recent-activity"/);
   assert.match(DASH, /owner \? safe\(SHIFT_GUIDE.owner/);
   assert.match(DASH, /if \(!shown.length && !why.length\) return ''/);
+});
+
+test('owner sees financials and hours before approval rows',()=>{
+  assert.ok(DASH.includes('id="financials"') && DASH.indexOf('id="financials"')<DASH.indexOf('id="needs"'));
+  assert.match(DASH,/owner \? safe\(SHIFT_GUIDE.hours/);
+  assert.match(DASH,/owner \? .<script>.*dashboardCleanup/);
 });
