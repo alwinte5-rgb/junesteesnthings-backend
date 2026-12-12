@@ -62,8 +62,8 @@ test('the to-do list shows five and folds the rest; projects fold too', () => {
 });
 
 test('money and how-we-are-doing are the owner\'s only', () => {
-  assert.match(DASH, /owner \? safe\(moneyThisAndLast\(\), null, 'money in and out'\) : Promise\.resolve\(undefined\)/);
-  assert.match(DASH, /owner \? safe\(howWeAreDoing\(\), null, 'how we are doing'\) : Promise\.resolve\(undefined\)/);
+  assert.match(DASH, /reports \? safe\(moneyThisAndLast\(\), null, 'money in and out'\) : Promise\.resolve\(undefined\)/);
+  assert.match(DASH, /reports \? safe\(howWeAreDoing\(\), null, 'how we are doing'\) : Promise\.resolve\(undefined\)/);
   assert.match(DASH, /\$\{money2 === undefined \? '' :/);
   assert.match(DASH, /\$\{doing === undefined \? '' :/);
 });
@@ -190,4 +190,13 @@ test('the mailbox lists each new conversation once, and every one of them', () =
   assert.match(m, /const unreadAll = threads\.filter\(\(t\) => t\.unread\)\.slice\(0, 20\);/);
   assert.match(m, /const unreadThreads = unreadAll\.map/);
   assert.match(DASH, /mail\.readRows \?/, 'the Mailbox card lists the rest, not the new ones again');
+});
+
+test('only the owner can request detailed business reports', () => {
+  assert.match(DASH, /const owner = isOwner\(\);\s+const reports = owner && req.query.view === 'reports'/);
+  assert.match(DASH, /reports \? safe\(GOOGLE_ADS.overview/);
+  assert.match(DASH, /reports \? safe\(GOOGLE_ANALYTICS.overview/);
+  assert.match(DASH, /id="recent-activity"/);
+  assert.match(DASH, /owner \? safe\(SHIFT_GUIDE.owner/);
+  assert.match(DASH, /if \(!shown.length && !why.length\) return ''/);
 });
