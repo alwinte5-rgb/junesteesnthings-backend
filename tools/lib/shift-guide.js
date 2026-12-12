@@ -20,16 +20,16 @@ function plan(sales, d) {
  if (!sales) return [
  ['8 AM','Email June your plan. Check paid artwork and deadline risks.'],
  ['8:10–11','Protected creative time. Prioritize customer work, graphics or the next video.'],
- ['11–11:15','Team meeting. Set the marketing priority and brief Myra.'],
- ['11:15–12:40','Flexible block. Manage profiles, review analytics, upload assets to COS and test improvements.'],
+ ['11–11:30','Team meeting. Set the marketing priority and brief Myra.'],
+ ['11:30–12:40','Flexible block. Manage profiles, review analytics, upload assets to COS and test improvements.'],
  ['12:40–1','Handoff to Myra. Send June results, links and blockers before signing off.']
  ];
  return [
  ['10–10:10','Review JTees and email June your priorities and blockers.'],
  ['10:10–10:45','Triage inquiries. Use the playbook and draft responses for review.'],
  ['10:45–11','Check Meta and TikTok. Bring one question and results to the meeting.'],
- ['11–11:15','Team meeting. Confirm today’s priorities with June and Ely.'],
- ['11:15–12','Engage with local accounts. Reply to ordinary public comments only.'],
+ ['11–11:30','Team meeting. Confirm today’s priorities with June and Ely.'],
+ ['11:30–12','Engage with local accounts. Reply to ordinary public comments only.'],
  ['12–12:40','Use COS. Prepare captions and organize approved graphics for Ely.'],
  ['12:40–1','Follow up with Ely on uploads, content gaps and next steps.'],
  ['1–1:45',focus],
@@ -116,7 +116,7 @@ async function owner(pool,roster,now=new Date()){
  const d=day(now), people=roster.filter(s=>s.active&&!s.archived_at&&role(s.name));
  const ids=people.map(p=>p.id);
  const [help,logs,work]=await Promise.allSettled([
- pool.query(`SELECT t.id,t.created_by,m.body,t.created_at FROM mail_threads t
+ pool.query(`SELECT t.id,t.created_by,m.body,t.created_at,t.last_message_at FROM mail_threads t
  JOIN LATERAL (SELECT body FROM mail_messages WHERE thread_id=t.id AND author=t.created_by ORDER BY id LIMIT 1) m ON true
  WHERE t.subject='Team help request' AND t.status='open' AND t.deleted_at IS NULL
  AND t.created_by LIKE 'staff:%' ORDER BY t.created_at`),
@@ -160,13 +160,93 @@ async function owner(pool,roster,now=new Date()){
  </details>`;
  }).join('');
  return css+`<section class="card shiftbox" id="team-support"><h2 class="card-title">Your team needs you · ${requests?requests.length:'unavailable'}</h2>
- ${requests?requests.map(t=>`<details><summary>${esc(roster.find(p=>'staff:'+p.id===t.created_by)?.name||'Team')} · ${esc(t.body.split('\n')[0])} · ${esc(t.body.match(/^Needed by: (.*)$/m)?.[1]||'Check timing')}</summary><pre>${esc(t.body)}</pre>${link(t,'Reply or mark done in Mailbox')}</details>`).join('')||'<small>No open help requests.</small>':'<a href="/admin/mailbox">Could not load requests. Check Mailbox.</a>'}
+ ${requests?requests.map(t=>`<details data-help="help:${Number(t.id)}:${Number(new Date(t.last_message_at))}"><summary>${esc(roster.find(p=>'staff:'+p.id===t.created_by)?.name||'Team')} · ${esc(t.body.split('\n')[0])} · ${esc(t.body.match(/^Needed by: (.*)$/m)?.[1]||'Check timing')}</summary><pre>${esc(t.body)}</pre>${link(t,'Reply or mark done in Mailbox')}</details>`).join('')||'<small>No open help requests.</small>':'<a href="/admin/mailbox">Could not load requests. Check Mailbox.</a>'}
  <details><summary>My flexible list · pick what matters today</summary>
  <p>Unblock the team • <a href="/admin/approvals">Review approvals</a> • Check paid orders and deadlines • Capture a clip or answer a question • Pick one business priority.</p>
- <p>11 AM Chicago · Confirm the priority, review one customer decision, and agree on the next handoff. Friday review results and the next video date.</p>
+ <p>11–11:30 AM Chicago · Extend if needed. Confirm the priority, review one customer decision, and agree on the next handoff. Friday review results and the next video date.</p>
  <a href="#todo">My to-do list</a></details>
  <details><summary>Team progress · 30-day comparison</summary>
  ${!logs.value||!work.value?'Some performance records could not load.':''}
  ${scores||'No matching active Myra or Ely profile. Check staff names.'}</details></section>`;
 }
-module.exports={owner,staff,plan,totals,role};
+async function hours(pool,roster,week,today,clock){
+ const people=roster.filter(p=>p.active&&!p.archived_at&&role(p.name));
+ if(!people.length)return '<a href="/admin/timeclock">Check staff hours</a>';
+ const {rows}=await pool.query(`SELECT staff_id, started_at, ended_at FROM staff_shifts
+ WHERE staff_id=ANY($1::int[]) AND started_at >= ($2::date::timestamp AT TIME ZONE 'America/Chicago')
+ AND started_at < (($2::date+7)::timestamp AT TIME ZONE 'America/Chicago')`,[people.map(p=>p.id),week]);
+ const fmt=mins=>Math.floor(mins/60)+'h '+String(mins%60).padStart(2,'0')+'m';
+ return `<section class="card" id="staff-hours"><div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><b>Staff hours</b>
+ <a href="/admin/work-schedule">Schedule</a><a href="/admin/timeclock">Review week</a><a href="/admin/team">Team</a><a href="/admin/commission">Pay</a></div>
+ <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:8px">${people.map(p=>{
+   const shifts=rows.filter(s=>Number(s.staff_id)===Number(p.id));
+   const sum=list=>fmt(list.reduce((n,s)=>n+clock.shiftMinutes(s),0));
+   return `<div style="flex:1 1 220px"><a href="/admin/timeclock?staff=${Number(p.id)}"><b>${esc(p.name)}</b></a> · ${shifts.some(s=>!s.ended_at)?'Clocked in':'Off clock'}<br>
+   Today <b>${sum(shifts.filter(s=>clock.dayOf(new Date(s.started_at))===today))}</b> · Week <b>${sum(shifts)}</b></div>`;
+ }).join('')}</div>
+ <details><summary>Weekly closeout and 11 AM follow-up</summary>Review the clock and any missing shifts with each person. Compare the weekly TimeProof total, resolve differences and approve the week once. Approval writes hours to pay. Check Team for existing manual hours before replacing any. At 11–11:30 AM review support requests, one inquiry and the next creative handoff.</details></section>`;
+}
+function dashboardCleanup(){
+ const bar=document.getElementById('dashboard-clean');
+ if(!bar)return;
+ const [all,clear,restore]=bar.querySelectorAll('button');
+ const status=bar.querySelector('small');
+ const key='jtees.owner.removed.v1';
+ const read=k=>{try{const a=JSON.parse(localStorage.getItem(k)||'[]');return new Set(Array.isArray(a)?a:[]);}catch{return new Set();}};
+ let removed=read(key);
+ const hash=s=>{let n=2166136261;for(const c of s)n=Math.imul(n^c.charCodeAt(0),16777619);return (n>>>0).toString(36);};
+ const groups=['#needs .row-i','#todo [data-clear-key]','#pin-notes [data-clear-key]','#team-support [data-help]','#recent-activity .row-i'];
+ const items=[];
+ for(const row of document.querySelectorAll(groups.join(','))){
+   if(row.parentElement.closest('.row-i'))continue;
+   const title=(row.querySelector('b,summary')||row).textContent.trim().slice(0,85);
+   const id=row.dataset.clearKey||row.dataset.help||'item:'+hash([row.closest('[id]')?.id,row.getAttribute('href'),row.querySelector('form')?.action,row.textContent.trim()].join('|'));
+   const box=document.createElement('input');
+   box.type='checkbox';box.setAttribute('aria-label','Select '+title);
+   box.style.cssText='width:20px;height:20px;flex:none;cursor:pointer;margin:10px 8px 10px 0';
+   const wrap=document.createElement('div');
+   wrap.style.cssText='display:flex;align-items:flex-start;min-width:0';
+   row.before(wrap);wrap.append(box,row);row.style.flex='1 1 0';row.style.minWidth='0';
+   items.push({box,wrap,id,row});box.onchange=render;
+   const remove=document.createElement('button');
+   remove.type='button';remove.textContent='×';remove.title='Remove from this dashboard';
+   remove.setAttribute('aria-label','Remove from this dashboard '+title);
+   remove.style.cssText='cursor:pointer;flex:none;margin:4px 0;padding:4px 10px;background:transparent;border:0;color:inherit;font-size:21px';
+   remove.onclick=()=>save(new Set([...removed,id]));
+   wrap.append(remove);
+ }
+ if(!items.length)return;
+ bar.hidden=false;
+ function render(){
+   let count=0,selected=0;
+   for(const x of items){
+     const hide=removed.has(x.id);
+     x.wrap.style.display=hide?'none':'flex';
+     if(hide){x.box.checked=false;count++;}
+     if(x.box.checked)selected++;
+   }
+   for(const [selector,label] of [['#todo .card-title .muted',''],['#pin-notes .pin-title','Job messages for you'],['#team-support .card-title','Your team needs you']]){
+     const node=document.querySelector(selector);
+     if(!node)continue;
+     const rows=items.filter(x=>x.row.closest(selector.split(' ')[0]));
+     if(rows.length)node.textContent=(label?label+' · ':'')+rows.filter(x=>!removed.has(x.id)).length;
+   }
+   bar.style.cssText=selected?'position:sticky;top:64px;z-index:5;background:var(--card,#fff)':'';
+   clear.textContent='Remove selected ('+selected+')';clear.disabled=!selected;
+   restore.textContent='Restore hidden ('+count+')';restore.disabled=!count;
+   status.textContent='This browser only. Removing items leaves records, approvals and assignments unchanged. Alert totals include hidden items.';
+ }
+ function save(next){
+   try{localStorage.setItem(key,JSON.stringify(Array.from(next).slice(-3000)));}catch{status.textContent='Browser storage unavailable. No changes saved.';return;}
+   removed=next;render();
+ }
+ all.onclick=()=>{
+   const visible=items.filter(x=>x.wrap.getClientRects().length);
+   const check=visible.some(x=>!x.box.checked);
+   visible.forEach(x=>{x.box.checked=check;});render();
+ };
+ clear.onclick=()=>save(new Set([...removed,...items.filter(x=>x.box.checked).map(x=>x.id)]));
+ restore.onclick=()=>save(new Set());
+ render();
+}
+module.exports={owner,staff,plan,totals,role,hours,dashboardCleanup};
