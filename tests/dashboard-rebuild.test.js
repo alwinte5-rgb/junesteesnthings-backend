@@ -33,9 +33,9 @@ const DASH = route("app.get('/admin/dashboard', requireAdmin");
 
 /* ── The order of the page ──────────────────────────────────────────────── */
 
-test('the page runs: needs you now, money, how we are doing, production, to-do, then leads and payments', () => {
+test('all numbers before action lists', () => {
   const at = (s) => { const i = DASH.indexOf(s); assert.notStrictEqual(i, -1, s); return i; };
-  const order = ['id="needs"', 'id="money"', 'id="doing"', 'id="production"', 'id="todo"', 'Latest leads', 'Recent payments'];
+  const order = ['id="financials"', 'id="ads-summary"', 'id="money"', 'id="doing"', 'id="production"', 'id="needs"', 'id="todo"', 'Latest leads', 'Recent payments'];
   for (let i = 1; i < order.length; i++) assert.ok(at(order[i - 1]) < at(order[i]), `${order[i - 1]} before ${order[i]}`);
 });
 
@@ -63,8 +63,8 @@ test('the to-do list shows five and folds the rest; projects fold too', () => {
 
 test('money and how-we-are-doing are the owner\'s only', () => {
   assert.match(DASH, /owner \? safe\(moneyThisAndLast\(\), null, 'money in and out'\) : Promise\.resolve\(undefined\)/);
-  assert.match(DASH, /reports \? safe\(howWeAreDoing\(\), null, 'how we are doing'\) : Promise\.resolve\(undefined\)/);
-  assert.match(DASH, /\$\{!reports \|\| money2 === undefined \? '' :/);
+  assert.match(DASH, /owner \? safe\(howWeAreDoing\(\), null, 'how we are doing'\) : Promise\.resolve\(undefined\)/);
+  assert.match(DASH, /\$\{money2 === undefined \? '' :/);
   assert.match(DASH, /\$\{doing === undefined \? '' :/);
 });
 
@@ -122,7 +122,7 @@ test('in, out and kept, this month and last', async () => {
     months: { now: '2026-11', last: '2026-10' },
     finance: { 2026: [{ period: '2026-11', collected: '1500', quotes_collected: '1200', costs: '400' },
                       { period: '2026-10', collected: '900', quotes_collected: '900', costs: '0' }] },
-    expense: { 2026: [{ period: '2026-11', total: '700', staff: '300' }] },
+    expense: { 2026: [{ period: '2026-11', total: '700', staff: '300', marketing: '80' }] },
   });
   const { now, last } = await f();
   assert.strictEqual(now.in.total, 1500);
@@ -133,6 +133,7 @@ test('in, out and kept, this month and last', async () => {
   assert.strictEqual(now.out.overheads, 400, 'other costs leave staff pay out, so it is not counted twice');
   assert.strictEqual(now.out.total, 1100);
   assert.strictEqual(now.kept, 400);
+  assert.strictEqual(now.marketing,80);
   assert.strictEqual(last.in.total, 900);
   assert.strictEqual(last.out.total, 0, 'a month with nothing booked is $0 out');
   assert.strictEqual(last.kept, 900);
@@ -193,9 +194,9 @@ test('the mailbox lists each new conversation once, and every one of them', () =
 });
 
 test('only the owner can request detailed business reports', () => {
-  assert.match(DASH, /const owner = isOwner\(\);\s+const reports = owner && req.query.view === 'reports'/);
-  assert.match(DASH, /reports \? safe\(GOOGLE_ADS.overview/);
-  assert.match(DASH, /reports \? safe\(GOOGLE_ANALYTICS.overview/);
+  assert.match(DASH, /const owner = isOwner\(\);/);
+  assert.match(DASH, /owner \? safe\(GOOGLE_ADS.overview/);
+  assert.match(DASH, /owner \? safe\(GOOGLE_ANALYTICS.overview/);
   assert.match(DASH, /id="recent-activity"/);
   assert.match(DASH, /owner \? safe\(SHIFT_GUIDE.owner/);
   assert.match(DASH, /if \(!shown.length && !why.length\) return ''/);
