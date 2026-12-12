@@ -60,8 +60,33 @@ function reconcile(account, orders, windows, today, totals) {
   return {ledger, balance, spend, tier:policy.tierFor(account,spend)};
 }
 
+// Preview only. The shop's ordinary contact list includes quote requests,
+// so only a separately confirmed marketing list counts as permission.
+function campaignPreview(contacts,suppressed,listId,monthUsed,dayUsed,dailyLimit) {
+  const id=Number(listId);
+  const configured=Number.isSafeInteger(id) && id>0;
+  const blocked=new Set(suppressed.map(r=>String(r.email).trim().toLowerCase()));
+  const candidates=new Set();
+  const approved=new Set();
+  for (const c of contacts) {
+    const email=String(c?.email || '').trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+[.][^@\s]+$/.test(email)) continue;
+    if (c.emailBlacklisted!==false) blocked.add(email);
+    candidates.add(email);
+    if (configured && Array.isArray(c.listIds) && c.listIds.includes(id)) approved.add(email);
+  }
+  for (const email of blocked) {
+    candidates.delete(email);
+    approved.delete(email);
+  }
+  const room=[monthUsed,dayUsed,dailyLimit].every(n=>Number.isSafeInteger(n) && n>=0)
+    ? Math.max(0,Math.min(10000-monthUsed,dailyLimit-dayUsed)) : 0;
+  return {configured,contacts:candidates.size,approved:approved.size,batch:Math.min(room,approved.size)};
+}
+
 const schema = `
   ALTER TABLE quotes ADD COLUMN IF NOT EXISTS rewards_allowed boolean;
+  ALTER TABLE quotes ADD COLUMN IF NOT EXISTS rewards_closing text;
   CREATE TABLE IF NOT EXISTS jt_members (
     email text PRIMARY KEY, account text NOT NULL, enrolled_at timestamptz DEFAULT now()
   );
@@ -99,7 +124,7 @@ const schema = `
   CREATE TRIGGER jt_lock_benefit BEFORE UPDATE ON quotes FOR EACH ROW EXECUTE FUNCTION jt_lock_benefit();
 `;
 
-function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,clock=()=>new Date()}) {
+function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studioOrders,clock=()=>new Date()}) {
   async function transaction(fn) {
     const db = await pool.connect();
     try {
@@ -140,9 +165,47 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,clock
     return {state,orders,type};
   }
 
+  // Do not keep a SQL lock while another service answers. Recheck the
+  // account after acquiring the lock so a reassignment cannot inherit approval.
+  async function firstOrderAccount(code,directory) {
+    const {rows:[member]}=await pool.query(`SELECT m.account FROM quotes q JOIN jt_members m
+      ON m.email=lower(trim(q.email)) WHERE q.code=$1`,[code]);
+    const partner=directory?.businesses?.find(b=>'business:'+b.id===member?.account);
+    if (!partner || directory.error || partner.status==='removed' || partner.dup_of ||
+        !Array.isArray(partner.members) || !partner.members.length) throw new Error('Verify business');
+    const addresses=new Set(partner.members.map(m=>String(m.email||'').trim().toLowerCase()));
+    for (const address of addresses) {
+      if (!isValidEmail(address) || address.length>254) throw new Error('Verify membership');
+      const result=await studioOrders(address);
+      if (result?.error || !Array.isArray(result?.orders) || result.orders.length>=500 ||
+          result.orders.some(o=>o?.paid==null || !/^0+(?:[.]0+)?$/.test(String(o.paid)))) {
+        throw new Error('First order unconfirmed');
+      }
+    }
+    const prior=await pool.query(`SELECT 1 FROM quotes WHERE lower(trim(email))=ANY($1::text[])
+      AND paid_amount>0 AND cancelled_at IS NULL LIMIT 1`,[[...addresses]]);
+    if (prior.rows.length) throw new Error('Existing customer');
+    return member.account;
+  }
+
+  // A card page can take seconds to create. Only expose it if the quote still
+  // matches the price and payment state used to build that page.
+  async function attachCheckout(q,session) {
+    const result=await pool.query(`UPDATE quotes SET stripe_session=$1
+      WHERE id=$2 AND stripe_session IS NULL AND rewards_closing IS NULL AND cancelled_at IS NULL AND requested_items IS NULL
+      AND status NOT IN ('held','draft','expired')
+      AND (items,discount_kind,discount_value,rush_pct,tax,shipping_fee,delivery_fee,paid_amount,written_off)
+      IS NOT DISTINCT FROM ($3::jsonb,$4::text,$5::numeric,$6::numeric,$7::numeric,$8::numeric,
+        $9::numeric,$10::numeric,$11::numeric) RETURNING id`,
+      [session,q.id,JSON.stringify(q.items),q.discount_kind,q.discount_value,q.rush_pct,q.tax,
+       q.shipping_fee,q.delivery_fee,q.paid_amount,q.written_off]);
+    return result.rows.length===1;
+  }
+
   async function run({action,code,business,start,end,verified}) {
     // Fetch outside the transaction. A partner outage must never grant a benefit.
     const directory=['business','redeem','welcome'].includes(action) && partners ? await partners() : null;
+    const first=action==='welcome' && verified==='yes' ? await firstOrderAccount(code,directory) : null;
     return transaction(async (db,today)=>{
       if (action==='schedule' || action==='unschedule') {
         campaign(start,end,today);
@@ -176,7 +239,7 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,clock
       }
       const {state,type,orders} = await sync(db,account,today);
       if (['lookup','allow','exclude','business'].includes(action)) return {...state,account};
-      if (q.status==='expired' || q.past_due || day(q.created_at)>today || q.rewards_allowed!==true || q.cancelled_at || q.accepted_at || q.stripe_session ||
+      if (q.status==='expired' || q.past_due || day(q.created_at)>today || q.rewards_allowed!==true || q.cancelled_at || q.accepted_at || q.stripe_session || q.rewards_closing ||
           q.requested_items || q.promo_code || Number(q.discount_value) || Number(q.paid_amount) ||
           ['held','draft'].includes(q.status) || q.items.some(i=>i.optional) ||
           orders.some(o=>o.code===code && (o.benefit || o.disputed || Number(o.refunds)))) throw new Error('Unavailable');
@@ -190,7 +253,7 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,clock
         if (!Number(counts.personal) && Number(counts.uses)<CHRISTMAS.max_uses) cents=CHRISTMAS.value*100;
       } else if (verified==='yes' && today>=START && action==='redeem') {
         cents=policy.redemptionLimitCents(subtotal,Math.max(0,state.balance));
-      } else if (verified==='yes' && today>=START && action==='welcome' && type==='business' &&
+      } else if (verified==='yes' && today>=START && action==='welcome' && type==='business' && first===account &&
           !orders.some(o=>!o.cancelled_at && (Number(o.paid_amount)>0 || o.benefit==='welcome'))) {
         cents=policy.firstBusinessDiscountCents(subtotal);
       }
@@ -223,6 +286,6 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,clock
       if (failures) throw new Error('Reconciliation incomplete');
     } catch { throw new Error('Rewards sweep incomplete. Review the rewards ledger.'); }
   }
-  return {run,sweep};
+  return {run,sweep,attachCheckout};
 }
-module.exports={enabled,holiday,day,campaign,reconcile,schema,service};
+module.exports={enabled,holiday,day,campaign,campaignPreview,reconcile,schema,service};

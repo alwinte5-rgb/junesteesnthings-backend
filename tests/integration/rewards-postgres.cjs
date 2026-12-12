@@ -1,0 +1,114 @@
+'use strict';
+// Disposable local database only. Never import the production server or its network clients.
+const fs=require('node:fs');
+const path=require('node:path');
+const vm=require('node:vm');
+const assert=require('node:assert/strict');
+const R=require('../../tools/lib/rewards');
+const {Pool}=require('pg');
+const src=fs.readFileSync(path.join(__dirname,'../../server.js'),'utf8');
+function lift(name) {
+  const start=src.indexOf('function '+name+'(');
+  assert.ok(start>=0,name);
+  return src.slice(start,src.indexOf('\n}',start)+2);
+}
+const pricing=vm.runInNewContext(`
+  const TAX_RATE=0.1025, DEPOSIT_FULL_UNDER=100, DEPOSIT_PC=0.5;
+  const round2=n=>Math.round((Number(n)||0)*100)/100;
+  ${['depositFor','quoteDiscount','quoteTotals','quoteTax','quoteTaxable','totalsForItems','quoteWithDiscount'].map(lift).join('\n')}
+  ({quoteTotals,quoteWithDiscount})
+`);
+async function main() {
+  assert.equal(process.env.JT_LOCAL_REWARDS_TEST,'yes');
+  const schema='trial_'+require('node:crypto').randomBytes(8).toString('hex');
+  const pool=new Pool({host:'127.0.0.1',port:56228,user:require('node:os').userInfo().username,
+    database:'postgres',ssl:false,options:'-c search_path='+schema});
+  try {
+    await pool.query('CREATE SCHEMA '+schema);
+    const fixture=fs.readFileSync(path.join(__dirname,'rewards-fixture.sql'),'utf8');
+    await pool.query(fixture);
+    await pool.query(`ALTER TABLE quote_payments ADD COLUMN stripe_session text; ALTER TABLE quotes ADD COLUMN taxable boolean DEFAULT false,
+      ADD COLUMN shipping_fee numeric, ADD COLUMN delivery_fee numeric, ADD COLUMN written_off numeric DEFAULT 0,
+      ADD COLUMN requested_items jsonb, ADD COLUMN stripe_session text`);
+    await pool.query(R.schema);
+    await pool.query(`INSERT INTO quotes(code,email,created_at)
+      SELECT 'TEST0'||i,CASE WHEN i<=3 THEN 'retail@example.test' ELSE 'guest@example.test' END,
+      '2027-01-01 12:00Z' FROM generate_series(1,6) i;
+      UPDATE quotes SET rewards_allowed=true;
+      UPDATE quotes SET paid_amount=500,delivered_at='2027-01-02 12:00Z' WHERE code='TEST01';
+      UPDATE quotes SET taxable=true,shipping_fee=10,delivery_fee=5 WHERE code IN ('TEST02','TEST03')`);
+    const rewards=R.service({pool,...pricing,isValidEmail:e=>e.includes('@'),clock:()=>new Date('2027-01-10T12:00Z')});
+    const get=async code=>(await pool.query('SELECT * FROM quotes WHERE code=$1',[code])).rows[0];
+    const before=await Promise.all(['TEST02','TEST03'].map(get));
+    for (const [codes,action] of [[['TEST02','TEST03'],'redeem'],[['TEST04','TEST05'],'JTEES25']]) {
+      const results=await Promise.allSettled(codes.map(code=>rewards.run({code,action,verified:'yes'})));
+      assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+      assert.equal(results.find(r=>r.status==='rejected').reason.message,'Unavailable');
+    }
+    const winner=(await pool.query("SELECT * FROM quotes WHERE discount_note='Rewards credit'")).rows[0];
+    assert.deepEqual([winner.discount_value,winner.tax,winner.total,winner.deposit].map(Number),[15,49.71,549.71,274.86]);
+    assert.equal(await rewards.attachCheckout(before.find(q=>q.id===winner.id),'stale'),false);
+    const attached=await Promise.all(['page1','page2'].map(id=>rewards.attachCheckout(winner,id)));
+    assert.equal(attached.filter(Boolean).length,1);
+    await pool.query("INSERT INTO stripe_disputes VALUES ('TEST01','needs_response')");
+    const balance=async()=>(await rewards.run({code:'TEST01',action:'lookup'})).balance;
+    assert.equal(await balance(),-1500);
+    await pool.query("UPDATE stripe_disputes SET status='won'");
+    assert.equal(await balance(),0);
+    // Exercise the actual payment handler with a local processor double.
+    const start=src.indexOf("app.get(['/q/:code/pay/card'");
+    const block=src.slice(start,src.indexOf('\n});',start)+4);
+    let card, charged, status='complete';
+    const sandbox={
+      app:{get:(_,fn)=>{card=fn;}},pool,REWARDS:R,rewards,quoteTotals:pricing.quoteTotals,
+      QUOTE_CODE_RE:/^[A-Z0-9]{6}$/,quoteMissBudget:{exhausted:()=>false},
+      TAXCERT:{quoteNeedsCertificate:()=>false},PUBLIC_BASE_URL:'https://example.test',
+      process:{env:{STRIPE_SECRET_KEY:'fixture'}},URLSearchParams,AbortSignal,
+      round2:n=>Math.round(n*100)/100,CARD_FEE:0.03,cardFee:n=>n*0.03,
+      expireCheckoutSession:async()=>false,
+      fetch:async(url,opts)=>({ok:true,json:async()=>{
+        if (opts.method!=='POST') return {status,client_reference_id:'TEST06',payment_status:'paid'};
+        charged=new URLSearchParams(opts.body).get('line_items[0][price_data][unit_amount]');
+        return {id:'replacement',url:'https://example.test/pay'};
+      }})
+    };
+    vm.runInNewContext(block,sandbox);
+    await pool.query("UPDATE quotes SET stripe_session='deposit',paid_amount=250 WHERE code='TEST06'");
+    const pay=async()=>{
+      let dest;
+      await card({params:{code:'TEST06'},path:'/q/TEST06/pay/balance'},
+        {redirect:(...args)=>{dest=args.at(-1);}});
+      return dest;
+    };
+    assert.equal(await pay(),'/q/TEST06');
+    assert.equal(charged,undefined);
+    await pool.query("INSERT INTO quote_payments(quote_code,amount,stripe_session) VALUES('TEST06',250,'deposit')");
+    assert.equal(await pay(),'https://example.test/pay');
+    assert.equal(charged,'25000');
+    status='expired';
+    assert.equal(await pay(),'https://example.test/pay');
+    console.log('PostgreSQL race, quote pricing, session and dispute checks passed');
+    if (process.argv.includes('--browser')) {
+      const app=require('express')();
+      app.use(require('express').urlencoded({extended:false}));
+      let role='owner';
+      const handler=vm.runInNewContext('async '+lift('rewardsPage')+'; rewardsPage',{
+        REWARDS:R,rewards,pool,currentActor:()=>({kind:role}),adminPage:(_,html)=>html,
+        escHtml:s=>String(s),QUOTE_CODE_RE:/^[A-Z0-9]{6}$/,brevoAllContacts:async()=>[],process:{env:{}}
+      });
+      await pool.query('CREATE TABLE email_optouts(email text); CREATE TABLE campaign_emails(email text,campaign text,created_at timestamptz)');
+      role='staff';
+      let denied;
+      await handler({method:'GET'},{sendStatus:n=>{denied=n;}});
+      assert.equal(denied,404);
+      role='owner';
+      app.all('/admin/rewards',handler);
+      const server=app.listen(56229,'127.0.0.1');
+      try { await new Promise((resolve,reject)=>{
+        const child=require('node:child_process').spawn('python',['-u',path.join(__dirname,'rewards-browser.py')],{stdio:'inherit'});
+        child.on('exit',n=>n===0?resolve():reject(new Error('Browser test failed')));
+      }); } finally {server.close();}
+    }
+  } finally {await pool.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE');await pool.end();}
+}
+main().catch(e=>{console.error(e.message);process.exitCode=1;});

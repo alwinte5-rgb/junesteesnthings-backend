@@ -7816,7 +7816,8 @@ async function partnersInviteCard(contacts, brevoErr, cap) {
 }
 
 const REWARDS = require('./tools/lib/rewards');
-const rewards = REWARDS.service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners:fetchPartners});
+const rewards = REWARDS.service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners:fetchPartners,
+  studioOrders:email=>fetchStudioOrdersFor(email,true)});
 
 async function rewardsPage(req,res) {
   if (!REWARDS.enabled() || currentActor()?.kind !== 'owner') return res.sendStatus(404);
@@ -7826,11 +7827,21 @@ async function rewardsPage(req,res) {
     let summary='';
     let code='';
     if (req.method==='POST' && b.action==='preview') {
-      const {rows:optouts}=await pool.query('SELECT lower(trim(email)) AS email FROM email_optouts');
+      const {rows:blocked}=await pool.query(`SELECT email FROM email_optouts
+        UNION SELECT email FROM campaign_emails WHERE campaign='jtees25-2026'`);
+      const {rows:[usage]}=await pool.query(`SELECT count(*)::int AS month_used,
+        (count(*) FILTER(WHERE created_at>=date_trunc('day',now() AT TIME ZONE 'America/Chicago')
+          AT TIME ZONE 'America/Chicago'))::int AS day_used
+        FROM campaign_emails WHERE created_at>=date_trunc('month',now() AT TIME ZONE 'America/Chicago')
+          AT TIME ZONE 'America/Chicago'`);
       const contacts=await brevoAllContacts();
-      const audience=PARTNERS_INVITE.audience(contacts,new Set(optouts.map(o=>o.email)));
-      summary=`<p>Up to ${audience.length} unique contacts after opt-outs and Brevo blocks.
-        Confirm marketing permission and remaining monthly allowance before sending. No email sent.</p>`;
+      const preview=REWARDS.campaignPreview(contacts,blocked,process.env.JT_REWARDS_CONSENT_LIST_ID,
+        usage.month_used,usage.day_used,Number(process.env.JT_CAMPAIGN_EMAILS_PER_DAY || 200));
+      summary=`<p>${preview.contacts} unique contacts after suppressions.
+        ${preview.configured ? preview.approved+' on the confirmed marketing list.' : 'No confirmed marketing list configured.'}
+        Up to ${preview.batch} in today’s batch based on logged campaign usage.
+        ${contacts.length>=20000 ? 'Preview limited to the first 20,000 records.' : ''}
+        Check the provider’s remaining allowance for other email activity. No email sent.</p>`;
     } else if (req.method==='POST') {
       code=String(b.code || '').trim().toUpperCase();
       const action=String(b.action || '');
@@ -19157,7 +19168,35 @@ app.get(['/q/:code/pay/card', '/q/:code/pay/balance', '/q/:code/pay/full'], asyn
        one exists, so two open pages cannot both take the same money. It is
        forgotten first, so the expiry Stripe reports for it reads as replaced
        rather than as a customer who gave up (checkout.session.expired). */
-    if (q.stripe_session) {
+    if (REWARDS.enabled() && (q.stripe_session || q.rewards_closing)) {
+      // Remove the old page from the abandonment webhook's view. Keep
+      // discounts locked until expiry is confirmed, even across a retry.
+      const old=q.rewards_closing || q.stripe_session;
+      if (!q.rewards_closing) {
+        const claim=await pool.query(`UPDATE quotes SET stripe_session = NULL, rewards_closing=$2
+          WHERE id=$1 AND stripe_session=$2 AND rewards_closing IS NULL RETURNING id`,[q.id,old]);
+        if (!claim.rowCount) return res.redirect(303,'/q/'+code);
+      }
+      if (!await expireCheckoutSession(old)) {
+        const check=await fetch('https://api.stripe.com/v1/checkout/sessions/'+encodeURIComponent(old),{
+          headers:{Authorization:'Bearer '+secret},signal:AbortSignal.timeout(8000)
+        });
+        const previous=check.ok && await check.json();
+        if (!previous || previous.client_reference_id!==code) return res.redirect(303,'/q/'+code);
+        if (previous.status!=='expired') {
+          // Banked deposits retain the completed session ID. Do not treat an
+          // unbooked payment as a deposit or allow a second charge.
+          if (previous.status!=='complete' || previous.payment_status!=='paid' || alreadyPaid<=0)
+            return res.redirect(303,'/q/'+code);
+          const booked=await pool.query('SELECT 1 FROM quote_payments WHERE quote_code=$1 AND stripe_session=$2 AND amount>0',[code,old]);
+          if (!booked.rowCount) return res.redirect(303,'/q/'+code);
+        }
+      }
+      const released=await pool.query(`UPDATE quotes SET rewards_closing=NULL,
+        stripe_session=CASE WHEN stripe_session=$2 THEN NULL ELSE stripe_session END
+        WHERE id=$1 AND rewards_closing=$2 RETURNING id`,[q.id,old]);
+      if (!released.rowCount) return res.redirect(303,'/q/'+code);
+    } else if (q.stripe_session) {
       await pool.query('UPDATE quotes SET stripe_session = NULL WHERE id = $1', [q.id]).catch(() => {});
       await expireCheckoutSession(q.stripe_session);
     }
@@ -19183,7 +19222,14 @@ app.get(['/q/:code/pay/card', '/q/:code/pay/balance', '/q/:code/pay/full'], asyn
         <p style="margin-top:12px"><a class="btn btn-ghost" href="/q/${q.code}">Back to the quote</a></p></div>`));
     }
 
-    await pool.query('UPDATE quotes SET stripe_session=$1 WHERE id=$2', [d.id, q.id]).catch(() => {});
+    if (REWARDS.enabled()) {
+      if (!await rewards.attachCheckout(q,d.id).catch(()=>false)) {
+        await expireCheckoutSession(d.id);
+        return res.redirect(303,'/q/'+code);
+      }
+    } else {
+      await pool.query('UPDATE quotes SET stripe_session=$1 WHERE id=$2', [d.id, q.id]).catch(() => {});
+    }
     res.redirect(303, d.url);
   } catch (err) {
     console.error('card pay failed:', err.message);
@@ -25145,7 +25191,7 @@ async function fetchStudioOrders() {
  *  feed ignores ?email= and answers with everyone's orders, and those must
  *  never land on this person's page. A failure says so (`error`), so the
  *  profile never shows "no studio orders" for orders it could not read. */
-async function fetchStudioOrdersFor(email) {
+async function fetchStudioOrdersFor(email,strict=false) {
   const want = String(email || '').trim().toLowerCase();
   /* The studio's own check (orders_feed.php): one @, no spaces or control
      characters, 254 at most. Anything else is not looked up, so it never
@@ -25156,6 +25202,8 @@ async function fetchStudioOrdersFor(email) {
     const r = await studioFetch(`${STUDIO_BASE}/orders_feed.php?email=${encodeURIComponent(want)}`);
     if (!r.ok) throw new Error(`feed answered ${r.status}`);
     const d = await r.json();
+    if (strict && (!Array.isArray(d.orders) || d.orders.some(o=>
+      String(o?.email || '').trim().toLowerCase() !== want))) return {orders:[],error:'Incomplete feed'};
     const orders = (Array.isArray(d.orders) ? d.orders : [])
       .filter((o) => o && String(o.email || '').trim().toLowerCase() === want);
     return { orders, error: null };

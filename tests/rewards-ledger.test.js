@@ -31,3 +31,14 @@ test('campaign dates reject impossible, retroactive and reversed periods',()=>{
     assert.throws(()=>R.campaign(s,e,'2027-01-01'));
   R.campaign('2028-02-29','2028-02-29','2027-01-01');
 });
+test('campaign preview separates consent, suppression and remaining capacity',()=>{
+  const person=(name,listIds=[7])=>({email:name+'@example.test',emailBlacklisted:false,listIds});
+  const contacts=[person('a'),person('A'),person('b'),person('c',[]),person('d'),
+    {...person('D'),emailBlacklisted:true},person('e')];
+  const suppressed=[{email:' E@example.test '}];
+  assert.deepEqual(R.campaignPreview(contacts,suppressed,'7',9999,0,200),
+    {configured:true,contacts:3,approved:2,batch:1});
+  assert.equal(R.campaignPreview(contacts,suppressed,undefined,0,0,200).batch,0);
+  assert.equal(R.campaignPreview(contacts,suppressed,'7',0,200,200).batch,0);
+  assert.equal(R.campaignPreview(contacts,suppressed,'7',10000,0,200).batch,0);
+});

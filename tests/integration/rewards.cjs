@@ -3,17 +3,13 @@ const R=require('../../tools/lib/rewards');
 const assert=require('node:assert/strict');
 (async()=>{
  const db=new PGlite();
- await db.exec(`CREATE TABLE quotes(id serial,code text primary key,email text,created_at timestamptz,delivered_at timestamptz,
-  valid_until date,status text default 'sent',discount_kind text,discount_value numeric default 0,discount_note text,items jsonb default '[{"line_total":500}]',
-  subtotal numeric default 500, total numeric default 500, tax numeric default 0, deposit numeric, paid_amount numeric default 0,
-  promo_code text, cancelled_at timestamptz,rush_pct numeric);
-  CREATE TABLE quote_payments(quote_code text,kind text,ext_ref text,amount numeric);
-  CREATE TABLE stripe_disputes(quote_code text,status text);`);
+ await db.exec(require('node:fs').readFileSync(require('node:path').join(__dirname,'rewards-fixture.sql'),'utf8'));
  await db.exec(R.schema);
  await db.exec(R.schema);
  const pool={query:db.query.bind(db), connect:async()=>({query:db.query.bind(db),release(){}})};
  const totals=q=>({subtotal:500,discount:+q.discount_value,total:500-q.discount_value,tax:0,deposit:100});
- const service=R.service({pool,partners:async()=>({businesses:[{id:12,members:[{email:'b@example.test'},{email:'c@example.test'}]}]}),quoteTotals:totals,quoteWithDiscount:(q,d)=>totals({...q,discount_value:d.value}),isValidEmail:e=>e.includes('@'),clock:()=>new Date('2027-01-10T12:00Z')});
+ let studio={orders:[]};
+ const service=R.service({pool,studioOrders:async()=>studio,partners:async()=>({businesses:[{id:12,members:[{email:'b@example.test'},{email:'c@example.test'}]}]}),quoteTotals:totals,quoteWithDiscount:(q,d)=>totals({...q,discount_value:d.value}),isValidEmail:e=>e.includes('@'),clock:()=>new Date('2027-01-10T12:00Z')});
  const run=(code,action,params={})=>service.run({code,action,...params});
  const sql=s=>db.exec(s);
  await sql(`INSERT INTO quotes(code,email,created_at) SELECT 'TEST0'||n,CASE WHEN n<=3 THEN 'A@example.test' ELSE 'b@example.test' END,'2027-01-01T12:00Z' FROM generate_series(1,6) n;
@@ -35,6 +31,10 @@ const assert=require('node:assert/strict');
  await run('TEST03','JTEES25');
  await assert.rejects(run('TEST03','JTEES25'));
  await run('TEST04','business',{verified:'yes',business:'12'});
+ for (studio of [{error:'offline',orders:[]},{orders:[{paid:100}]},{orders:[{}]}]) {
+   await assert.rejects(run('TEST04','welcome',{verified:'yes'}));
+ }
+ studio={orders:[]};
  await run('TEST04','welcome',{verified:'yes'});
  await assert.rejects(run('TEST05','welcome',{verified:'yes'}));
  await run('TEST05','JTEES25');
