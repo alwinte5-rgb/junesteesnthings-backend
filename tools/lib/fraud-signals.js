@@ -32,9 +32,10 @@ function isTeamContact({ email, phone }, team) {
 
 /* Ways to be paid that bypass the shop: an app, a personal handle, or plain
    words asking for it. Card links and the quote page are the shop's own, so
-   "pay on your quote page" never trips this. Zelle is the shop's own too
-   (mark-paid takes it), so only Zelle to a number or address in the same
-   message counts. */
+   "pay on your quote page" never trips this. The shop no longer offers Zelle
+   (owner 2026-12-12), but a bare mention is not held, so a helper can still
+   say "we don't take Zelle any more": what moves money is Zelle to a number or
+   address, or "my Zelle", and those count. */
 const OUTSIDE_PAYMENT = [
   /\bcash\s*app\b/i,
   /\$cashtag\b|(^|\s)\$[a-z][a-z0-9_]{2,}/i,

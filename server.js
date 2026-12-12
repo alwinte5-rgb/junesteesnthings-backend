@@ -32941,7 +32941,7 @@ async function sendDepositReminders() {
               <a href="${quoteLink(q.code)}" style="background:#1848B8;color:#fff;padding:13px 28px;
                  border-radius:100px;text-decoration:none;font-weight:700">Pay ${money(t.deposit)} deposit</a></p>
             <p style="color:#374151;line-height:1.6">Card, Apple Pay or cash — whichever suits.
-               Already paid in cash? Thank you — just reply and we'll mark it received.
+               Already paid? Thank you — just reply and we'll mark it received.
                Questions? Reply or text ${SHOP_PHONE}.</p>
             <p style="color:#9ca3af;font-size:12px;margin-top:22px">${SHOP_NAME} &middot; ${SHOP_SIGNER}</p>
           </div>`,
@@ -33006,7 +33006,7 @@ async function sendBalanceReminders() {
             <p style="text-align:center;margin:22px 0">
               <a href="${quoteLink(q.code)}" style="background:#1848B8;color:#fff;padding:13px 28px;
                  border-radius:100px;text-decoration:none;font-weight:700">Pay the balance</a></p>
-            <p style="color:#374151;line-height:1.6">Prefer cash? Pay in person at pickup.</p>
+            <p style="color:#374151;line-height:1.6">Prefer cash? Text ${SHOP_PHONE} to arrange it.</p>
             <p style="color:#9ca3af;font-size:12px;margin-top:22px">${SHOP_NAME} &middot; ${SHOP_SIGNER} &middot; ${SHOP_PHONE}</p>
           </div>`,
         });

@@ -109,7 +109,7 @@ test('it says the deposit secures their place and a late one may delay the order
   assert.match(e.html, /Pay \$200\.00 deposit/);
   assert.match(e.html, /Card, Apple Pay or cash/);
   assert.doesNotMatch(e.html, /Zelle/i, 'Zelle is no longer offered (owner 2026-12-12)');
-  assert.match(e.html, /Already paid in cash\?/, 'a customer who paid in a way we have not recorded is not scolded');
+  assert.match(e.html, /Already paid\? Thank you/, 'a customer who paid in a way we have not recorded (an older quote\'s Zelle too) is not scolded');
   const t = c.sms[0];
   assert.strictEqual(t.kind, 'transactional');
   assert.match(t.msg.body, /secures your place in our order cycle; a late deposit may delay your order/);
