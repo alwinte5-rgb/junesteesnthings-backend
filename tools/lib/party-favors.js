@@ -285,15 +285,15 @@ const LIBRARY = {
   // Cups with a vinyl label (owner, 2026-12-12: "add the plastic and styrofoam
   // cups. people are willing to buy those for almost $2/each"; then "Lets do
   // 2.75": a 2.75 in label, 12 to one billed square foot).
-  plastic_cups:   ['Plastic Cup Labels', '18 oz plastic party cups', [['vinyl', 2.75, 2.75]], 0.25, 0.25, ['18 oz plastic party cups', 0.05, "Sam's Club Member's Mark heavy-duty, 240 for $12.98"], [], { fillWord: 'labels put on' }],
-  foam_cups:      ['Foam Cup Labels', '16 oz foam cups', [['vinyl', 2.75, 2.75]], 0.25, 0.25, ['16 oz foam cups', 0.04, "Sam's Club Dart, 1000 for $35.98"], [], { fillWord: 'labels put on' }],
+  plastic_cups:   ['Plastic Cup Labels', '18 oz plastic party cups', [['vinyl', 2.75, 2.75]], 0.25, 0.25, ['18 oz plastic party cups', 0.05, "Sam's Club Member's Mark heavy-duty, 240 for $12.98"], [], { fillWord: 'labels put on', youAdd: 'You put them on your own cups.' }],
+  foam_cups:      ['Foam Cup Labels', '16 oz foam cups', [['vinyl', 2.75, 2.75]], 0.25, 0.25, ['16 oz foam cups', 0.04, "Sam's Club Dart, 1000 for $35.98"], [], { fillWord: 'labels put on', youAdd: 'You put them on your own cups.' }],
   // Adult parties (owner, 2026-12-12: "3 levels strictly for adult parties";
   // "liquor bottle labels. And stickers"; a bucket that is cheap, "quick and
   // local ... We're just throwing a sticker on it"). Liquor labels are labels
   // only: the shop never supplies the alcohol. Sizes: a 50 ml bottle takes a
   // 2 x 3 in label (Sttark, Minted, Zazzle), a 750 ml bottle 3.5 x 4 in
   // (4OVER4); the shot glass label is mine.
-  shot_glasses:   ['Shot Glass Labels', '2 oz plastic shot glasses', [['vinyl', 1.25, 1.25, true]], 0.25, 0.25, ['2 oz clear plastic shot glasses', 0.10, 'Walmart, 100 for $9.99'], [], { fillWord: 'labels put on' }],
+  shot_glasses:   ['Shot Glass Labels', '2 oz plastic shot glasses', [['vinyl', 1.25, 1.25, true]], 0.25, 0.25, ['2 oz clear plastic shot glasses', 0.10, 'Walmart, 100 for $9.99'], [], { fillWord: 'labels put on', youAdd: 'You put them on your own shot glasses.' }],
   mini_liquor:    ['Mini Liquor Bottle Labels', '50 ml mini bottles', [['vinyl', 2, 3]], 0.25, 0, null, [], { youAdd: 'You put them on your bottles.' }],
   liquor_bottle:  ['Liquor Bottle Labels', '750 ml liquor and wine bottles', [['vinyl', 3.5, 4]], 0.25, 0, null, [], { n: 6, youAdd: 'You put them on your bottles.' }],
   stickers:       ['Die-Cut Stickers', 'phones, water bottles and favor bags', [['vinyl_cut', 3, 3]], 0.1, 0, null, [], { fileMin: 5, cutWord: 'peeled and sorted', youAdd: 'Each one is cut to its own shape.' }],

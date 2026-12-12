@@ -265,6 +265,9 @@ test('adult party favors: cups at 2.75 in, liquor labels only, stickers cut by S
   assert.strictEqual(F.mini_liquor_filled, undefined);
   assert.strictEqual(F.liquor_bottle_filled, undefined);
   assert.match(F.mini_liquor.description, /You put them on your bottles\./);
+  /* Nobody adds treats to a label (code review). */
+  assert.match(F.shot_glasses.description, /You put them on your own shot glasses\.$/);
+  assert.match(F.plastic_cups.description, /You put them on your own cups\.$/);
   assert.strictEqual(F.liquor_bottle.pieces, 6);
   assert.strictEqual(F.liquor_bottle.product, 'Liquor Bottle Labels — set of 6');
   assert.deepStrictEqual([F.mini_liquor.price, F.liquor_bottle.price, F.shot_glasses_filled.price], [18, 16, 26]);
