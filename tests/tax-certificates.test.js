@@ -171,7 +171,7 @@ test('the card route refuses a quote whose certificate is missing, refused or ex
 test('the quote page shows the upload instead of every way to pay while locked', () => {
   const page = route("app.get('/q/:code'");
   assert.match(page, /const certLock = needsCert && TAXCERT\.quotePayLocked\(q, cert\);/);
-  assert.match(page, /\(paid && balanceDue > 0 && !stopAsking && !certLock\)/, 'the balance card, card and Zelle alike');
+  assert.match(page, /\(paid && balanceDue > 0 && !stopAsking && !certLock\)/, 'the balance card, card and cash alike');
   assert.match(page, /: accepted \? certLock \? '' : `/, 'the deposit card');
   assert.match(page, /\$\{certCard\}/);
   assert.match(page, /certificateFor\(q\)\.catch\(\(\) => null\)/, 'a failed lookup keeps payment waiting, never the page down');

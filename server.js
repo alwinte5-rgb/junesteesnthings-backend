@@ -9147,11 +9147,6 @@ const TAX_RATE   = Number(process.env.JT_TAX_RATE || 0.1025);   // Chicago combi
 const CARD_FEE   = Number(process.env.JT_CARD_FEE || 0.04);     // 4% card surcharge
 const DEPOSIT_PC = Number(process.env.JT_DEPOSIT_PCT || 0.5);   // 50% deposit
 const DEPOSIT_FULL_UNDER = Number(process.env.JT_DEPOSIT_FULL_UNDER || 100); // pay in full below this
-const ZELLE_HANDLE = process.env.JT_ZELLE || '(773) 849-1854';
-/* Zelle shows the ACCOUNT HOLDER's name at confirmation, which is the legal
-   name, not the shop name. Saying so up front stops customers stalling when
-   "Andrea Winters" appears instead of "June" or "June's Tees". */
-const ZELLE_NAME = process.env.JT_ZELLE_NAME || 'Andrea Winters';
 // When the remaining balance is expected. Wording only — nothing enforces it.
 const BALANCE_WHEN = process.env.JT_BALANCE_WHEN || 'on pickup or before delivery';
 
@@ -17489,7 +17484,6 @@ function quotePrintModel(q, ctx) {
     : !accepted ? [`To order, accept this quote online: ${quoteLink(q.code)}. You then choose how to pay the deposit.`]
     : [
       `Online by card: ${quoteLink(q.code)} (${money(round2(due + cardFee(due)))} with the ${round2(CARD_FEE * 100)}% card fee)`,
-      `Zelle ${money(due)} to ${ZELLE_HANDLE} (${ZELLE_NAME}) with ${q.code} in the memo`,
       `Cash at pickup. Any balance is due ${BALANCE_WHEN}.`,
     ];
   return {
@@ -18621,13 +18615,6 @@ app.get('/q/:code', async (req, res) => {
         </a>
         <p class="muted" style="margin:-4px 0 14px;font-size:12px">Includes the ${Math.round(CARD_FEE*100)}% card processing fee (${money(cardFee(balanceDue))}).</p>
 
-        <div style="border:1px solid #e3e8f2;border-radius:10px;padding:12px;margin-bottom:10px">
-          <b>Zelle — ${money(balanceDue)}</b>
-            <span style="background:#1a9c6b;color:#fff;border-radius:20px;padding:2px 10px;font-size:11px;font-weight:700;letter-spacing:.04em">SAVE ${money(cardFee(balanceDue))}</span>
-            <span class="muted" style="display:block;margin-top:4px;font-size:12.5px">No ${Math.round(CARD_FEE*100)}% card fee.</span>
-          <p class="muted" style="margin-top:4px">Send to <b>${escEmail(ZELLE_HANDLE)}</b>, memo <b>${escEmail(q.code)}</b>.<br>
-            It will show as <b>${escEmail(ZELLE_NAME)}</b> — that's us.</p>
-        </div>
         <div style="border:1px solid #e3e8f2;border-radius:10px;padding:12px">
           <b>Cash on pickup — ${money(balanceDue)}</b> <span class="muted">(no fee)</span>
         </div>
@@ -18652,20 +18639,8 @@ app.get('/q/:code', async (req, res) => {
           <p class="muted" style="margin:4px 0 8px;font-size:12.5px">Nothing left to pay at pickup.</p>
           <a class="btn-ghost" style="display:block;text-align:center;padding:9px"
              href="/q/${q.code}/pay/full">Pay in full by card — ${money(round2(t.total + cardFee(t.total)))}</a>
-          <p class="muted" style="margin:8px 0 0;font-size:12px">Or send the full ${money(t.total)} by Zelle
-            to <b>${escEmail(ZELLE_HANDLE)}</b>, memo <b>${escEmail(q.code)}</b> — no card fee.</p>
         </div>` : ''}
 
-        <div style="border:2px solid #1a9c6b;border-radius:10px;padding:12px;margin-bottom:10px;background:#f2fbf7">
-          <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap">
-            <b>Zelle — ${money(t.deposit)}</b>
-            <span style="background:#1a9c6b;color:#fff;border-radius:20px;padding:2px 10px;font-size:11px;font-weight:700;letter-spacing:.04em">SAVE ${money(cardFee(t.deposit))}</span>
-          </div>
-          <p class="muted" style="margin-top:5px">No ${Math.round(CARD_FEE*100)}% card fee — you pay the quoted
-            ${money(t.deposit)} instead of ${money(round2(t.deposit + cardFee(t.deposit)))}.</p>
-          <p class="muted" style="margin-top:6px">Send to <b>${escEmail(ZELLE_HANDLE)}</b> and put <b>${escEmail(q.code)}</b> in the memo.<br>
-            It will show as <b>${escEmail(ZELLE_NAME)}</b> — that's us.</p>
-        </div>
         <div style="border:1px solid #e3e8f2;border-radius:10px;padding:12px">
           <b>Cash in person — ${money(t.deposit)}</b> <span class="muted">(no fee)</span>
           <p class="muted" style="margin-top:4px">Text ${SHOP_SIGNER} at ${SHOP_PHONE} to arrange.</p>
@@ -18742,7 +18717,7 @@ app.get('/q/:code', async (req, res) => {
         <div style="border-top:1px solid #e3e8f2;margin-top:14px;padding-top:12px">
           <div class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px">How you can pay</div>
           <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap">
-            <span><b>Zelle or cash</b> — <span id="qpayz">${money(t.deposit)}</span></span>
+            <span><b>Cash in person</b> — <span id="qpayz">${money(t.deposit)}</span></span>
             <span style="background:#1a9c6b;color:#fff;border-radius:20px;padding:2px 10px;font-size:11px;font-weight:700;letter-spacing:.04em">SAVE <span id="qpaysave">${money(cardFee(t.deposit))}</span></span>
           </div>
           <div class="muted" style="margin-top:6px">Card or Apple&nbsp;Pay — <span id="qpayc">${money(round2(t.deposit + cardFee(t.deposit)))}</span>
@@ -19228,7 +19203,7 @@ app.get(['/q/:code/pay/card', '/q/:code/pay/balance', '/q/:code/pay/full'], asyn
         <div class="card">
           <div class="warn">This quote totals ${money(t.total)}, which is below the ${money(0.5)} minimum
             a card payment can process.</div>
-          <p class="muted">Zelle to <b>${escEmail(ZELLE_HANDLE)}</b> or cash works for an amount this small,
+          <p class="muted">Cash in person works for an amount this small,
              or ask ${SHOP_SIGNER} to update the quote.</p>
           <p style="margin-top:12px"><a class="btn btn-ghost" href="/q/${q.code}">Back to the quote</a></p>
         </div>`));
@@ -19301,10 +19276,10 @@ app.get(['/q/:code/pay/card', '/q/:code/pay/balance', '/q/:code/pay/full'], asyn
       console.error('stripe session failed:', d.error ? d.error.message : r.status);
       /* 200, not 502 — Cloudflare swaps any 5xx for its own error page, so a
          customer clicking "Pay by card" would see a raw gateway error instead
-         of being pointed at Zelle. */
+         of being told how else to pay. */
       return res.status(200).send(quotePage('Card payment unavailable', `
         <div class="card"><div class="warn">Card payment isn't available right now.</div>
-        <p class="muted">Zelle to <b>${escEmail(ZELLE_HANDLE)}</b> works, or text ${SHOP_SIGNER} at ${SHOP_PHONE}.</p>
+        <p class="muted">Please try again in a few minutes, or text ${SHOP_SIGNER} at ${SHOP_PHONE}.</p>
         <p style="margin-top:12px"><a class="btn btn-ghost" href="/q/${q.code}">Back to the quote</a></p></div>`));
     }
 
@@ -20673,7 +20648,7 @@ async function bookChargeNow(charge, via = 'webhook') {
      ${why}
      <p>It is in the books as a payment that belongs to no quote, with its sales tax not known yet.</p>
      <p><b>If it is for a quote:</b> open that quote on the <a href="${PUBLIC_BASE_URL}/admin/quotes">Quotes board</a>,
-        press <b>Record a payment</b>, and apply this payment there. Do not record it again as Zelle, cash or
+        press <b>Record a payment</b>, and apply this payment there. Do not record it again as cash or
         other: that counts the same money twice.</p>
      <p><b>If it is not for a quote:</b> settle its sales tax on the
         <a href="${PUBLIC_BASE_URL}${FINANCES_PATH}#settle-tax">Finances page</a>.</p>
@@ -21305,8 +21280,6 @@ app.post('/q/:code/accept', orderRateLimit, async (req, res) => {
           <p style="margin:0 0 6px"><b>${tt.deposit >= tt.total ? 'Payment due' : 'Deposit to start (50%)'}: ${money(tt.deposit)}</b></p>
           <p style="margin:0;color:#6b7280;font-size:14px">
             Card or Apple Pay: <a href="${quoteLink(q.code)}">${quoteLink(q.code)}</a> (adds ${Math.round(CARD_FEE*100)}% processing)<br>
-            Zelle to <b>${escEmail(ZELLE_HANDLE)}</b>, memo <b>${q.code}</b> — no fee
-              <span style="color:#9ca3af">(shows as ${escEmail(ZELLE_NAME)})</span><br>
             Cash in person — no fee
           </p>
         </div>`;
@@ -21615,8 +21588,10 @@ app.post('/q/:code/changes', orderRateLimit, async (req, res) => {
   res.redirect('/q/' + code + (res.locals.quoteEvent === 'changes' ? '?ev=changes&r=' + Date.now().toString(36) : ''));
 });
 
-/* Record a payment that arrived outside Stripe — Zelle, cash, a bank transfer.
-   Without this a customer who pays by Zelle stays "unpaid" forever, the deposit
+/* Record a payment that arrived outside Stripe — cash, a bank transfer.
+   (Zelle is no longer offered, owner 2026-12-12; 'zelle' is still accepted so
+   a page opened before then records what it says.)
+   Without this a customer who pays in cash stays "unpaid" forever, the deposit
    reminder keeps chasing them, and the balance never reflects reality. */
 app.post('/admin/quote/:code/mark-paid', requireAdmin, async (req, res) => {
   const code = String(req.params.code || '').toUpperCase();
@@ -25949,10 +25924,9 @@ async function renderBoard(VIEW, req, res) {
         <form id="mp-${q.code}" method="POST" action="/admin/quote/${q.code}/mark-paid"
               style="display:none;margin-top:10px;background:#f7f9fc;border:1px solid #e3e8f2;border-radius:10px;padding:12px">
           <div class="muted" style="font-size:12.5px;margin-bottom:8px">
-            Money received outside the card checkout — Zelle, cash, bank transfer.</div>
+            Money received outside the card checkout — cash, bank transfer.</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
             <select name="method" style="flex:0 0 130px;padding:9px">
-              <option value="zelle">Zelle</option>
               <option value="cash">Cash</option>
               <option value="transfer">Bank transfer</option>
               <option value="other">Other</option>
@@ -25963,12 +25937,12 @@ async function renderBoard(VIEW, req, res) {
             <button type="submit" style="padding:9px 20px;font-size:14px"
                     onclick="var f=this.form;setTimeout(function(){f.querySelector('button[type=submit]').disabled=true},0)">Record</button>
           </div>
-          <input name="note" maxlength="200" placeholder="Zelle confirmation / reference (optional but worth it)"
+          <input name="note" maxlength="200" placeholder="Receipt or transfer reference (optional but worth it)"
                  style="width:100%;margin-top:8px;padding:9px">
           <div class="muted" style="font-size:12px;margin-top:6px">
             Leave the amount blank for ${money(paid ? outstanding : Number(q.deposit || 0))}
             (${paid ? 'the remaining balance' : 'the deposit'}). Outstanding: ${money(outstanding)}.
-            The reference is what lets you match this to your Zelle statement later.</div>
+            The reference is what lets you match this to your bank statement later.</div>
         </form>` : ''}
         <div class="panels">
         ${(() => {
@@ -32966,9 +32940,8 @@ async function sendDepositReminders() {
             <p style="text-align:center;margin:22px 0">
               <a href="${quoteLink(q.code)}" style="background:#1848B8;color:#fff;padding:13px 28px;
                  border-radius:100px;text-decoration:none;font-weight:700">Pay ${money(t.deposit)} deposit</a></p>
-            <p style="color:#374151;line-height:1.6">Card, Apple Pay, Zelle to <b>${escEmail(ZELLE_HANDLE)}</b>
-               (shows as ${escEmail(ZELLE_NAME)}) with memo <b>${q.code}</b>, or cash — whichever suits.
-               Already paid by Zelle or cash? Thank you — just reply and we'll mark it received.
+            <p style="color:#374151;line-height:1.6">Card, Apple Pay or cash — whichever suits.
+               Already paid? Thank you — just reply and we'll mark it received.
                Questions? Reply or text ${SHOP_PHONE}.</p>
             <p style="color:#9ca3af;font-size:12px;margin-top:22px">${SHOP_NAME} &middot; ${SHOP_SIGNER}</p>
           </div>`,
@@ -33033,7 +33006,7 @@ async function sendBalanceReminders() {
             <p style="text-align:center;margin:22px 0">
               <a href="${quoteLink(q.code)}" style="background:#1848B8;color:#fff;padding:13px 28px;
                  border-radius:100px;text-decoration:none;font-weight:700">Pay the balance</a></p>
-            <p style="color:#374151;line-height:1.6">Prefer Zelle? Send to ${SHOP_PHONE} and reply to let me know.</p>
+            <p style="color:#374151;line-height:1.6">Prefer cash? Text ${SHOP_PHONE} to arrange it.</p>
             <p style="color:#9ca3af;font-size:12px;margin-top:22px">${SHOP_NAME} &middot; ${SHOP_SIGNER} &middot; ${SHOP_PHONE}</p>
           </div>`,
         });
@@ -49124,8 +49097,8 @@ const PAY_GUIDE_BODY_10PCT = `Everything you do for June's Tees happens here, an
 `You only see what your level allows. **Training** and **Design training**: the owner approves your quotes and messages before a customer sees them. **Supervised**: you send quotes up to $500; discounts still go to the owner. **Trusted**: you run sales day to day. Something that needs the owner shows as **waiting for approval**. That is normal; it is not an error.\n\n` +
 `**Money rules**\n` +
 `- Sales tax is set automatically on your quotes\n` +
-`- Customers pay the shop only: by the payment link on their quote, or cash or Zelle that you record. A message asking a customer to pay any other way is held for the owner\n` +
-`- Cash or Zelle you record shows **not confirmed** until the owner confirms it arrived, and counts for nothing until then\n` +
+`- Customers pay the shop only: by the payment link on their quote, or cash that you record. A message asking a customer to pay any other way is held for the owner\n` +
+`- Cash you record shows **not confirmed** until the owner confirms it arrived, and counts for nothing until then\n` +
 `- Refunds, corrections, write-offs, discounts beyond your level and sales credit are the owner's\n` +
 `- You cannot change a customer's name, email or phone on a quote that has been sent. Ask the owner\n\n` +
 `## How you are paid\n\n` +
@@ -49178,8 +49151,8 @@ const PAY_GUIDE_BODY_EASYPAY = `Everything you do for June's Tees happens here, 
 `You only see what your level allows. **Training** and **Design training**: the owner approves your quotes and messages before a customer sees them. **Supervised**: you send quotes up to $500; discounts still go to the owner. **Trusted**: you run sales day to day. Something that needs the owner shows as **waiting for approval**. That is normal; it is not an error.\n\n` +
 `**Money rules**\n` +
 `- Sales tax is set automatically on your quotes\n` +
-`- Customers pay the shop only: by the payment link on their quote, or cash or Zelle that you record. A message asking a customer to pay any other way is held for the owner\n` +
-`- Cash or Zelle you record shows **not confirmed** until the owner confirms it arrived, and counts for nothing until then\n` +
+`- Customers pay the shop only: by the payment link on their quote, or cash that you record. A message asking a customer to pay any other way is held for the owner\n` +
+`- Cash you record shows **not confirmed** until the owner confirms it arrived, and counts for nothing until then\n` +
 `- Refunds, corrections, write-offs, discounts beyond your level and sales credit are the owner's\n` +
 `- You cannot change a customer's name, email or phone on a quote that has been sent. Ask the owner\n\n` +
 `## How you are paid\n\n` +
@@ -50539,7 +50512,7 @@ function validateEnv() {
       `release ${monitoringRelease() || 'UNKNOWN (RAILWAY_GIT_COMMIT_SHA not set)'}` +
       (monitoringEnabled() ? '' : ' — BUT THE SDK DID NOT START, see the warning above'));
   }
-  /* Warn-only, because the shop still takes Zelle and cash and the storefront
+  /* Warn-only, because the shop still takes cash and the storefront
      must not be held down by a payment provider. But it is said at BOOT rather
      than left to a log line per request, because both of these fail quietly in
      the direction that costs money and nothing else announces them.

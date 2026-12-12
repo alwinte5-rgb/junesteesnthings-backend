@@ -1022,7 +1022,7 @@ Review requests are sent automatically after an order. Never offer anything in r
 
 - The system sends payment reminders automatically. Your job is the human touch
 - Check the Quotes board for "accepted but deposit unpaid": text or call once, friendly, with the quote link, and log it
-- Customers pay the shop only: the payment link on their quote, or cash or Zelle that you record. Recorded cash or Zelle shows "not confirmed" until June confirms it arrived
+- Customers pay the shop only: the payment link on their quote, or cash that you record. Recorded cash shows "not confirmed" until June confirms it arrived
 - Never offer a discount to get paid; ask June
 
 **Artwork and proofs**
@@ -1081,9 +1081,9 @@ Before you sign off, post it in Team chat, as in Team basics: leads answered, qu
         { id: 'deposit', q: 'A quote is accepted but the deposit is unpaid. What do you do?',
           choices: ['Nothing, reminders are automatic', 'Text or call once, friendly, with the quote link, and log it', 'Start production anyway', 'Offer 10% off to pay today'],
           answer: 1, article: A.money, why: 'The system reminds; you add one friendly human touch, logged.' },
-        { id: 'zelle', q: 'A customer says they paid by Zelle. What shows after you record it?',
+        { id: 'zelle', q: 'A customer says they paid in cash. What shows after you record it?',
           choices: ['Paid', '"Not confirmed" until June confirms it arrived', 'Refunded', 'Nothing'],
-          answer: 1, article: A.money, why: 'Cash and Zelle you record wait for June to confirm the money arrived.' },
+          answer: 1, article: A.money, why: 'Cash you record waits for June to confirm the money arrived.' },
         { id: 'approved', q: 'When can a job\'s proof be marked approved?',
           choices: ['When you send it', 'When they say yes on the phone', 'Only with approval in writing (email, text or chat), logged as a note', 'After 24 hours with no reply'],
           answer: 2, article: A.money, why: 'Written approval, logged, before anything prints.' },
@@ -1180,7 +1180,7 @@ const FINAL = {
       { id: 'f34', q: 'A teammate asks for the Canva login by text. You…',
         choices: ['Text it', 'Tell them to ask June to share it on Resources', 'Email it', 'Post it in Team chat'], answer: 1, article: A.tour, why: 'June shares each login on Resources, once per person.' },
       { id: 'f35', q: 'You record $200 cash from a customer. On the quote it shows…',
-        choices: ['Paid', 'Not confirmed until June confirms it arrived', 'Refunded', 'Nothing'], answer: 1, article: A.money, why: 'Recorded cash or Zelle waits for June\'s confirmation.' },
+        choices: ['Paid', 'Not confirmed until June confirms it arrived', 'Refunded', 'Nothing'], answer: 1, article: A.money, why: 'Recorded cash waits for June\'s confirmation.' },
       { id: 'f36', q: 'Which goes in your end-of-day note?',
         choices: ['Leads answered, quotes sent, follow-ups done, what is stuck, and your first task tomorrow', 'Only hours worked', 'A list of every email', 'Nothing'], answer: 0, article: A.money, why: 'A clear summary so June starts with a list.' },
       { id: 'f37', q: 'A big order for a business needs a decision you cannot make. The customer is waiting. You…',
