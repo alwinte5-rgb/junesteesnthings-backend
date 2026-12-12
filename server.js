@@ -28076,7 +28076,7 @@ async function jobNotesPinCard(actor, backTo) {
   const roster = await staffRoster();
   return `<div class="card pin" id="pin-notes"><div class="pin-title">&#128172; Job messages for you (${list.length})</div>
     <div class="muted" style="font-size:12.5px">Each stays here until you mark it addressed. A reply goes back to the sender the same way.</div>
-    ${list.map((n) => `<div class="row-i"><span class="row-main" style="white-space:normal">
+    ${list.map((n) => `<div class="row-i" data-clear-key="note:${Number(n.id)}:${Number(new Date(n.edited_at || n.created_at))}"><span class="row-main" style="white-space:normal">
         From <b>${escEmail(readerName(roster, n.author))}</b> about
         <a href="${escEmail(jobLinkFor(actor, n.quote_code))}#team-notes"><b>${escEmail(n.quote_code)}</b></a> ${escEmail(firstNameOf(n.name))}
         <span class="muted">&middot; ${escEmail(whenShort(n.created_at))}</span>
@@ -31185,7 +31185,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
   const TASKS_SHOWN = 5;
   const taskRow = (t) => {
     const due = t.due_on ? new Date(t.due_on).toISOString().slice(0, 10) : '';
-    return `<div class="row-i" style="flex-wrap:wrap"><span class="row-main" style="white-space:normal"><b>${escEmail(t.title)}</b>
+    return `<div class="row-i" data-clear-key="task:${Number(t.id)}:${Number(new Date(t.started_at || 0))}:${Number(new Date(t.due_on || 0))}" style="flex-wrap:wrap"><span class="row-main" style="white-space:normal"><b>${escEmail(t.title)}</b>
       <div class="row-sub">${due ? `due ${escEmail(fmtDate(t.due_on))}` : 'no date'}${
         t.assigned_to != null ? ` &middot; ${escEmail(nameOf(roster, t.assigned_to))}` : ' &middot; anyone'}${
         t.started_at ? ` &middot; started ${escEmail(whenShort(t.started_at))}` : t.assigned_to != null ? ' &middot; <b style="color:#b45309">not started</b>' : ''}</div>
@@ -31277,6 +31277,63 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
         <details style="margin-top:10px"><summary><b>Add a task</b> <span class="muted">with the details, files and an order</span></summary>
           ${addTaskForm}</details>
       </div>${TASK_CSS}${TASK_UPLOAD_JS}
+      ${owner ? `<script>(function () {
+  for (const [selector, kind] of [['#todo','task'], ['#pin-notes','note']]) {
+    const root = document.querySelector(selector);
+    if (!root) continue;
+    const items = Array.from(root.querySelectorAll('[data-clear-key]'));
+    if (!items.length) continue;
+    const key = 'jtees.owner.dashboard.hidden.' + kind;
+    let saved;
+    try { saved = JSON.parse(localStorage.getItem(key) || '[]'); } catch (_) { continue; }
+    if (!Array.isArray(saved)) continue;
+    let hidden = new Set(saved);
+    const bar = document.createElement('div');
+    bar.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0';
+    const clear = document.createElement('button'), restore = document.createElement('button');
+    const status = document.createElement('small');
+    status.setAttribute('role','status');
+    for (const b of [clear, restore]) { b.type = 'button'; b.className = 'btn btn-ghost'; bar.append(b); }
+    bar.append(status);
+    root.querySelector('.card-title,.pin-title').after(bar);
+    const checks = items.map(row => {
+      const c = document.createElement('input');
+      c.type = 'checkbox';
+      c.setAttribute('aria-label', 'Select ' + kind + ' ' + row.querySelector('.row-main').textContent.trim().slice(0,80));
+      c.onchange = render;
+      row.prepend(c);
+      return c;
+    });
+    function render() {
+      let count = 0;
+      items.forEach((row,i) => {
+        const hide = hidden.has(row.dataset.clearKey);
+        row.style.display = hide ? 'none' : '';
+        if (hide) { count++; checks[i].checked = false; }
+      });
+      const selected = checks.filter(c => c.checked).length;
+      clear.textContent = 'Clear selected (' + selected + ')';
+      clear.disabled = !selected;
+      restore.hidden = !count;
+      restore.style.display = count ? '' : 'none';
+      restore.textContent = 'Restore hidden (' + count + ')';
+      status.textContent = 'Dashboard only on this browser. ' + (kind === 'task' ? 'Tasks stay open.' : 'Messages stay unaddressed.');
+    }
+    function save(next) {
+      try { localStorage.setItem(key, JSON.stringify(Array.from(next).slice(-2000))); }
+      catch (_) { status.textContent = 'Could not save. Allow browser storage and retry.'; return; }
+      hidden = next;
+      render();
+    }
+    clear.onclick = () => {
+      const next = new Set(hidden);
+      items.forEach((row,i) => { if (checks[i].checked) next.add(row.dataset.clearKey); });
+      save(next);
+    };
+    restore.onclick = () => save(new Set());
+    render();
+  }
+})();</script>` : ''}
       ${projectsBoard.open ? `<div class="card" id="projects">${PROJECT_CSS}
         <details><summary class="card-title" style="cursor:pointer">Projects <span class="muted">${projectsBoard.open}</span> <a href="/admin/projects">all projects &rarr;</a></summary>
         ${projectsBoard.html}</details></div>` : ''}
