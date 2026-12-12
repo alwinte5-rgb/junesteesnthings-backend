@@ -7,7 +7,7 @@ test('shift plans, 11 AM meeting and handoff in Chicago',()=>{
   const now = new Date('2026-12-15T01:00:00Z');
   const [a,b] = people.map(p=>guide.staff(p,now));
   for(const html of [a,b]){
-    assert.match(html,/11–11:15/);
+    assert.match(html,/11–11:30/);
     assert.match(html,/Request from June/);
     assert.match(html,/2026-12-14/);
     assert.match(html,/12:40–1/);
@@ -30,4 +30,15 @@ test('owner separates task records, report counts and escaped requests',async()=
 });
 test('zero differs from no report and note text cannot add counts',()=>{
  assert.deepEqual(guide.totals([{body:'A: 0\nNotes: example\nB: 4'}],['A','B']),[0,'—']);
+});
+
+test('one read for staff clock totals and no payroll write',async()=>{
+ const clock={shiftMinutes:()=>120,dayOf:()=> '2026-12-14'};
+ let reads=0;
+ const html=await guide.hours({query:async sql=>{reads++;assert.match(sql,/^SELECT/);return {rows:[{staff_id:1,started_at:new Date()}]}}}, people,'2026-12-14','2026-12-14',clock);
+ assert.equal(reads,1);
+ assert.match(html,/2h 00m/);
+ assert.match(html,/0h 00m/);
+ assert.match(html,/Clocked in/);
+ assert.match(html,/Off clock/);
 });
