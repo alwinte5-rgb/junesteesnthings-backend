@@ -215,13 +215,11 @@ test('the save reads a stored line as the form does, less its once-an-order char
 test('the save works the package price out itself; the owner\'s typed discount stands; agreed quotes keep theirs', () => {
   const at = SERVER.indexOf('/* PACKAGE PRICES (owner, 2026-12-09');
   const save = SERVER.slice(at, SERVER.indexOf('const net = round2(gross - discount);', at));
-  /* Only while packages are on (packageDeals is empty otherwise): a package
-     quote re-saved while they are off keeps its discount (code review). */
-  assert.match(save, /const deals = packageDeals\(catalog\);\s*if \(deals\.length && !\(prior && \(prior\.accepted_at \|\| Number\(prior\.paid_amount \|\| 0\) > 0\)\)\)/);
-  /* A contract price is its own deal. */
-  assert.match(save, /const deal = contractKey \? \{ saving: 0 \}\s*: GRADPKG\.matchDeals\(items\.filter\(\(it\) => !it\.optional\)\.map\(dealLineOf\), deals\);/);
-  assert.ok(SERVER.indexOf('const contractKey = contractPicked ? contractPicked.key') < at, 'the contract is read before the package price');
-  assert.match(save, /if \(deal\.saving > 0 && \(auto \|\| !\(discountValue > 0\)\)\) \{\s*discountKind = 'amt'; discountValue = deal\.saving; discountNote = deal\.note; packagePriced = true;/);
+  /* The wiring only; what the rule does is the test below. Agreed quotes
+     keep theirs, and a line priced on a contract is never in a package. */
+  assert.match(save, /if \(!\(prior && \(prior\.accepted_at \|\| Number\(prior\.paid_amount \|\| 0\) > 0\)\)\) \{\s*const p = GRADPKG\.applyPackagePrice\(items\.filter\(\(it\) => !it\.optional && !it\.on_contract\)\.map\(dealLineOf\), packageDeals\(catalog\),/);
+  assert.match(save, /discountKind = p\.kind; discountValue = p\.value; discountNote = p\.note; packagePriced = p\.priced;/);
+  assert.ok(SERVER.indexOf('on_contract: !!priced.contract') < at, 'each line knows whether its contract priced it before the package price is worked out');
   assert.match(save, /const discount = quoteDiscount\(gross, discountKind, discountValue\);/);
   /* Worked out before the price lock, and no helper's price change. */
   assert.ok(SERVER.indexOf('/* PACKAGE PRICES (owner, 2026-12-09') < SERVER.indexOf('const discountChanged = !packagePriced &&'));
@@ -230,6 +228,30 @@ test('the save works the package price out itself; the owner\'s typed discount s
   assert.match(pf, /blk\.live === true && !GRADPKG\.validate\(blk\)\.length && catalog && !catalog\.failed/);
   assert.match(SERVER, /var matchDeals = \$\{GRADPKG\.matchDeals\.toString\(\)\};/);
   assert.match(SERVER, /var PKG_DEALS = \$\{JSON\.stringify\(agreed \? \[\] : pkgDeals\)\.replace\(\/<\/g, '\\\\u003c'\)\};/);
+});
+
+test('the save\'s rule: package saving, a typed discount, packages off, a set short', () => {
+  const snack = LIST.find((p) => p.id === 'snack-table');
+  const lines = snack.items.map(([k, q]) => ({ product: prodOf(k).id, methods: [], qty: q, value: PF.FAVORS[k].price * q }));
+  const saving = GP.matchDeals(lines, DEALS).saving;
+  const none = { kind: 'amt', value: 0, note: '' };
+  const filled = { kind: 'amt', value: 99, note: 'Package price: Snack Table (10% off the items)' };
+  /* The package price replaces an empty discount, or one the form filled in (the posted figure is never used). */
+  assert.deepStrictEqual(GP.applyPackagePrice(lines, DEALS, false, none),
+    { kind: 'amt', value: saving, note: 'Package price: Snack Table (10% off the items)', priced: true });
+  assert.strictEqual(GP.applyPackagePrice(lines, DEALS, true, filled).value, saving);
+  /* A discount the owner typed stands. */
+  assert.deepStrictEqual(GP.applyPackagePrice(lines, DEALS, false, { kind: 'pct', value: 5, note: 'Friends' }),
+    { kind: 'pct', value: 5, note: 'Friends', priced: false });
+  /* A set short: a filled-in package price goes; a typed one stays. */
+  const short = lines.slice(1);
+  assert.deepStrictEqual(GP.applyPackagePrice(short, DEALS, true, filled), { kind: 'amt', value: 0, note: '', priced: false });
+  assert.strictEqual(GP.applyPackagePrice(short, DEALS, false, { kind: 'amt', value: 20, note: 'x' }).value, 20);
+  /* Packages off (or the catalogue down): the discount the quote was saved with stands, filled in or not (code review). */
+  assert.deepStrictEqual(GP.applyPackagePrice(lines, [], true, filled), { ...filled, priced: false });
+  assert.deepStrictEqual(GP.applyPackagePrice(short, [], true, filled), { ...filled, priced: false });
+  /* A line priced on a contract is left out by the save (on_contract), so the rest is no package. */
+  assert.strictEqual(GP.applyPackagePrice(lines.slice(0, 3), DEALS, true, filled).value, 0);
 });
 
 /* The form's own code, lifted out of the page and run against a stand-in
@@ -243,9 +265,7 @@ test('the form fills the package price into the discount, follows the lines, and
   const el = (name, value = '') => (fields[name] = { value, listeners: {}, addEventListener(t, f) { this.listeners[t] = f; } });
   el('discount_kind', 'amt'); el('discount_value'); el('discount_note'); el('discount_auto');
   const hint = { style: {}, textContent: '' };
-  const contract = { value: '' };
-  const document = { querySelector: (q) => fields[q.match(/\[name=(\w+)\]/)[1]],
-    getElementById: (id) => (id === 'contractpick' ? contract : hint) };
+  const document = { querySelector: (q) => fields[q.match(/\[name=(\w+)\]/)[1]], getElementById: () => hint };
   const ctx = { document, PKG_DEALS: DEALS, matchDeals: GP.matchDeals, m2: (n) => '$' + n.toFixed(2), console };
   vm.runInNewContext(code + '; this.pkgSync = pkgSync;', ctx);
   const snack = LIST.find((p) => p.id === 'snack-table');
@@ -257,14 +277,13 @@ test('the form fills the package price into the discount, follows the lines, and
   assert.strictEqual(fields.discount_value.value, priced.saving.toFixed(2));
   assert.strictEqual(fields.discount_note.value, 'Package price: Snack Table (10% off the items)');
   assert.strictEqual(fields.discount_auto.value, 'package');
-  /* A contract price is its own deal: the package price leaves (code review). */
-  contract.value = 'some-contract';
-  ctx.pkgSync(info);
+  /* A line priced on a contract is its own deal (code review): without it,
+     no package. A contract picked that prices no line changes nothing. */
+  ctx.pkgSync(info.map((x, i) => (i === 2 ? { ...x, r: { ...x.r, contract: true } } : x)));
   assert.strictEqual(fields.discount_value.value, '');
   assert.strictEqual(fields.discount_auto.value, '');
-  contract.value = '';
-  ctx.pkgSync(info);
-  assert.strictEqual(fields.discount_value.value, priced.saving.toFixed(2), 'and comes back without one');
+  ctx.pkgSync(info.map((x) => ({ ...x, r: { ...x.r, contract: false } })));
+  assert.strictEqual(fields.discount_value.value, priced.saving.toFixed(2), 'and comes back when no line is on the contract');
   /* An optional line is not in the job. */
   ctx.pkgSync(info.map((x, i) => (i === 1 ? { ...x, isOpt: true } : x)));
   assert.strictEqual(fields.discount_value.value, '');

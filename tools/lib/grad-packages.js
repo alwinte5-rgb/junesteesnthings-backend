@@ -404,6 +404,28 @@ function matchDeals(lines, deals) {
   return { saving: r2(saving), names: names, note: note.length > 120 ? note.slice(0, 119) + '…' : note };
 }
 
+/** The quote's discount once its package price is worked out: the save
+ *  route's rule (the form's pkgSync mirrors it as the quote is typed).
+ *    lines: matchDeals' lines, for the quote's REQUIRED lines that are not
+ *           priced on a contract (a contract price is its own deal);
+ *    deals: dealsFor(), EMPTY while packages are off or the catalogue is
+ *           down, and then the posted discount stands as it is (a package
+ *           quote re-saved meanwhile keeps the discount it was sent with);
+ *    auto:  the form filled the discount in itself (discount_auto=package);
+ *    discount: { kind, value, note } as posted.
+ *  A package saving replaces a discount the form filled in or an empty one;
+ *  one the owner typed stands. A filled-in one whose lines no longer make a
+ *  package goes. { kind, value, note, priced }: priced, the saving is the
+ *  package's, worked out here (no helper's price change). */
+function applyPackagePrice(lines, deals, auto, discount) {
+  const as = { kind: discount.kind, value: discount.value, note: discount.note, priced: false };
+  if (!Array.isArray(deals) || !deals.length) return as;
+  const deal = matchDeals(lines, deals);
+  if (deal.saving > 0 && (auto || !(Number(discount.value) > 0))) return { kind: 'amt', value: deal.saving, note: deal.note, priced: true };
+  if (auto) return { kind: 'amt', value: 0, note: '', priced: false };
+  return as;
+}
+
 /** The quote form's "Add a package" list: every package whose items the
  *  form can hold, each item as the form fills a line in:
  *  [{ id, name, group, pct, lines: [{ p, method?, sign?, design?, qty, name }] }].
@@ -532,4 +554,4 @@ function register(app, deps) {
 }
 
 module.exports = { ITEMS, PAGE, MAX_QTY, MAX_DISCOUNT, itemText, discounted, validate, block, packageNames, resolve, priceItem, priceAll,
-  dealsFor, matchDeals, pickerFor, publicPayload, sheetHtml, register };
+  dealsFor, matchDeals, applyPackagePrice, pickerFor, publicPayload, sheetHtml, register };

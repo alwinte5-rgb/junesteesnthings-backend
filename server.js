@@ -15259,11 +15259,10 @@ ${quotePricingSource()}
         var hint = document.getElementById('pkghint');
         if (!auto || !PKG_DEALS.length) return;
         var lines = [];
-        /* A contract price is its own deal: no package price on top (the save
-           does the same). */
-        var cp = document.getElementById('contractpick');
-        if (!(cp && cp.value)) info.forEach(function(x){
-          if (x.isOpt || !(x.lt > 0) || !(x.qty > 0)) return;
+        info.forEach(function(x){
+          /* A line priced on a contract is its own deal, never part of a
+             package (the save does the same: on_contract). */
+          if (x.isOpt || !(x.lt > 0) || !(x.qty > 0) || (x.r && x.r.contract)) return;
           var once = 0;
           ((x.r && x.r.addonLines) || []).forEach(function(a){ if (a.kind === 'once') once += Number(a.total) || 0; });
           var ms = [];
@@ -15309,8 +15308,8 @@ ${quotePricingSource()}
            offer would be skipped, leaving part of a package and no word of it.
            The page's whole list (#pmaster) is what every line can pick from. */
         var master = document.getElementById('pmaster');
-        var missing = pk.lines.filter(function(ln){
-          var list = master ? master.content : box.querySelector('select.p');
+        var list = master ? master.content : box.querySelector('select.p');
+        var missing = !list ? [] : pk.lines.filter(function(ln){
           return !Array.prototype.some.call(list.querySelectorAll('option'), function(o){ return o.value === String(ln.p); });
         });
         if (msg) {
@@ -15319,6 +15318,9 @@ ${quotePricingSource()}
             (missing.length === 1 ? ' is' : ' are') + ' not on the product list. Add the items by hand.' : '';
         }
         if (missing.length) return;
+        /* A line that still cannot take its product is named, never dropped
+           without a word. */
+        var skipped = [];
         pk.lines.forEach(function(ln){
           var L = box.lastElementChild;
           var blank = box.children.length === 1 && !L.querySelector('.p').value &&
@@ -15328,7 +15330,7 @@ ${quotePricingSource()}
           var cat = sel.previousElementSibling;
           if (cat && cat.classList && cat.classList.contains('pcat') && cat.value) { cat.value = ''; pcatApply(sel, ''); }
           sel.value = ln.p;
-          if (sel.value !== ln.p) return;
+          if (sel.value !== ln.p) { skipped.push(ln.name); return; }
           if (ln.sign) { var bs = L.querySelector('.bsz'); if (bs) { bs.dataset.sign = JSON.stringify(ln.sign); delete bs.dataset.kind; } }
           if (ln.design) L.dataset.savedAddons = ln.design;
           sel.dispatchEvent(new Event('change', { bubbles: true }));
@@ -15339,6 +15341,11 @@ ${quotePricingSource()}
           var q = L.querySelector('.q');
           if (q) { q.value = String(ln.qty); q.dispatchEvent(new Event('input', { bubbles: true })); }
         });
+        if (msg && skipped.length) {
+          msg.style.display = '';
+          msg.textContent = 'Part of ' + pk.name + ' could not be added: ' + skipped.join(', ') + '. Add ' +
+            (skipped.length === 1 ? 'it' : 'them') + ' by hand.';
+        }
         calc();
         box.lastElementChild.scrollIntoView({ block: 'center' });
       }
@@ -16806,21 +16813,15 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
        one the owner typed instead stands. An agreed quote keeps what it was
        agreed at. Being the owner's own price rule, it is no helper's price
        change (the lock below).
-       Only while packages are on and the catalogue loaded (packageDeals is
-       empty otherwise): a quote priced as a package and re-saved while they
-       are off keeps the discount it was sent with, never loses it (code
-       review). A contract price is its own deal: no package price on top. */
+       The rule is GRADPKG.applyPackagePrice: only while packages are on and
+       the catalogue loaded (a package quote re-saved while they are off
+       keeps the discount it was sent with), and a line priced on a contract
+       is its own deal, never part of a package (code review). */
     let packagePriced = false;
-    const deals = packageDeals(catalog);
-    if (deals.length && !(prior && (prior.accepted_at || Number(prior.paid_amount || 0) > 0))) {
-      const deal = contractKey ? { saving: 0 }
-        : GRADPKG.matchDeals(items.filter((it) => !it.optional).map(dealLineOf), deals);
-      const auto = String(one(b.discount_auto) || '') === 'package';
-      if (deal.saving > 0 && (auto || !(discountValue > 0))) {
-        discountKind = 'amt'; discountValue = deal.saving; discountNote = deal.note; packagePriced = true;
-      } else if (auto) {
-        discountKind = 'amt'; discountValue = 0; discountNote = '';
-      }
+    if (!(prior && (prior.accepted_at || Number(prior.paid_amount || 0) > 0))) {
+      const p = GRADPKG.applyPackagePrice(items.filter((it) => !it.optional && !it.on_contract).map(dealLineOf), packageDeals(catalog),
+        String(one(b.discount_auto) || '') === 'package', { kind: discountKind, value: discountValue, note: discountNote });
+      discountKind = p.kind; discountValue = p.value; discountNote = p.note; packagePriced = p.priced;
     }
     const discount = quoteDiscount(gross, discountKind, discountValue);
     const net = round2(gross - discount);
