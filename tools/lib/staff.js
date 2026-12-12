@@ -496,6 +496,7 @@ const ROUTES = {
   'POST /admin/leads/find': 'leads.view',
   'POST /admin/leads/call': 'leads.view',
   'POST /admin/quote/:code/note': 'quotes.view',
+  'POST /admin/weekly-priority': 'owner',
   'GET /admin/tasks': 'owner',
   'POST /admin/tasks': 'any',
   'POST /admin/tasks/:id/done': 'any',
