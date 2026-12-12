@@ -30959,7 +30959,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
 
 
   /* The rest of what the page needs, read side by side. */
-  const [studioFeed, hidden, approvals, money2, doing, alerts, supportCard, projectsBoard] = await Promise.all([
+  const [studioFeed, hidden, approvals, money2, doing, alerts, supportCard, projectsBoard, staffHoursCard] = await Promise.all([
     safe(fetchStudioOrders(), { orders: [], abandoned: [], error: null }, 'studio orders'),
     hiddenStudio(),
     /* The same list as /admin/approvals: pending, and any interrupted by a
@@ -30967,12 +30967,13 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
     owner ? many(`SELECT *, (status = 'processing') AS interrupted FROM staff_approvals
                    WHERE status = 'pending' OR (status = 'processing' AND COALESCE(claimed_at, created_at) < NOW() - INTERVAL '10 minutes')
                    ORDER BY created_at LIMIT 20`, 'team approvals') : Promise.resolve([]),
-    reports ? safe(moneyThisAndLast(), null, 'money in and out') : Promise.resolve(undefined),
+    owner ? safe(moneyThisAndLast(), null, 'money in and out') : Promise.resolve(undefined),
     reports ? safe(howWeAreDoing(), null, 'how we are doing') : Promise.resolve(undefined),
     /* Hours, training, team, art and library (owner-alerts.js): the same list
        the bell and the menu badges are made from. */
     owner ? safe(ownerAlerts({ stale: true }), null, 'team alerts') : Promise.resolve(null),
     owner ? safe(SHIFT_GUIDE.owner(pool, roster), '', 'team support') : '',
+    owner ? safe(SHIFT_GUIDE.hours(pool, roster, TEAM.weekOf(new Date()), TIMECLOCK.dayOf(new Date()), TIMECLOCK), '<a href="/admin/timeclock">Review hours</a>', 'staff hours') : '',
     safe(projectCards(me, roster), { html: '', open: 0 }, 'projects'),
   ]);
   /* No studio key here (a local copy) is the studio being off, not a fault. */
@@ -31202,19 +31203,41 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       <span class="row-end">${taskActionForm(t, '/admin/dashboard#todo', me != null)}</span></div>`;
   };
 
+  const shopTiles = statTiles([
+      { label: 'Money in this month', tone: 'green', href: FINANCES_PATH,
+        value: failed.includes('money in') ? '—' : money(Number(takings.quotes_month || 0) + Number(takings.other_month || 0)),
+        sub: failed.includes('money in') ? 'couldn&rsquo;t load' : Number(takings.other_month || 0)
+          ? `quotes ${money(takings.quotes_month)} &middot; studio &amp; other ${money(takings.other_month)}`
+          : `last month ${money(takings.last_month)}` },
+      { label: 'Owed to you', value: failed.includes('owed') ? '—' : money(owed.owed), tone: 'amber', href: '/admin/orders',
+        sub: failed.includes('owed') ? 'couldn&rsquo;t load' : `on ${owed.jobs || 0} job${owed.jobs === 1 ? '' : 's'} in hand` +
+             (owed.delivered ? ` and ${owed.delivered} delivered` : '') },
+      { label: 'Quotes out', value: failed.includes('quotes out') ? '—' : String(out.n || 0), tone: 'blue', href: '/admin/quotes',
+        sub: failed.includes('quotes out') ? 'couldn&rsquo;t load' : `${money(out.value)} waiting on a yes` },
+      { label: 'Leads to answer', value: failed.includes('leads') ? '—' : String(waiting.length), href: '/admin/leads',
+        tone: waiting.length ? 'amber' : 'green',
+        sub: failed.includes('leads') ? 'couldn&rsquo;t load' : lastLead ? `last one ${escEmail(ageInWords(lastLead.created_at))} (${escEmail(lastSrc)})` : 'none yet' },
+      { label: 'Tax to set aside', value: tax ? money(tax.setAside) : '—', tone: 'gold', href: FINANCES_PATH,
+        sub: !tax ? 'couldn&rsquo;t load' : tax.undeterminedPayments ? `${tax.undeterminedPayments} still to work out` : 'sales tax held for the state' },
+    ]);
   res.send(adminPage('Dashboard', `
     ${pageHeader(hello + ', ' + SHOP_SIGNER, `${escEmail(today)} &middot; <span class="muted">updated ${escEmail(updatedAt)}</span>`,
       '<a class="btn" href="/admin/quote/new">New quote</a><a class="btn btn-ghost" href="/admin/production">Production</a>')}
     ${failed.length ? `<div class="warn"><b>Couldn&rsquo;t load: ${escEmail([...new Set(failed)].join(', '))}.</b>
       Numbers below may be incomplete. Refresh to try again.</div>` : ''}
     ${flash(req.query)}
+    ${owner ? `<section id="financials" aria-label="Financials this month" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:8px">
+    ${[['Collected',money2?.now.in.total],['Recorded costs',money2?.now.out.total],['Kept this month',money2?.now.kept],['Staff pay included',money2?.now.out.staff],['Owed to you',failed.includes('owed') ? null : Number(owed.owed || 0)],['Quotes outstanding',failed.includes('quotes out') ? null : Number(out.value || 0)]].map(([label,value],i)=>`<a class="card" style="display:block;padding:14px;margin:0;text-decoration:none" href="${i===4?'/admin/orders':i===5?'/admin/quotes':FINANCES_PATH}"><small>${label}</small><b style="display:block;font-size:clamp(19px,2vw,26px);overflow-wrap:anywhere;color:${value<0?'#b91c1c':'inherit'}">${value==null?'—':(value<0?'&minus;':'')+money(Math.abs(value))}</b></a>`).join('')}</section>
+    <details class="card"><summary style="cursor:pointer">Tax, lead count and other totals</summary>${shopTiles}</details>
+    ${staffHoursCard}` : shopTiles}
+    ${owner ? `<section id="dashboard-clean" hidden class="card"><div style="display:flex;flex-wrap:wrap;gap:8px"><button type="button" class="btn btn-ghost">Select all visible</button><button type="button" class="btn">Remove selected</button><button type="button" class="btn btn-ghost">Restore hidden</button></div><small role="status"></small></section>` : ''}
     ${owner ? `<nav class="card" aria-label="Daily shortcuts" style="display:flex;flex-wrap:wrap;gap:14px;align-items:center">
       <a href="#needs">Customers</a><a href="#team">Approvals &amp; messages</a>
       <a href="#team-support">Team requests</a><a href="#todo">To-do</a>
       <a href="/admin/dashboard${reports ? '' : '?view=reports#reports'}">${reports ? 'Back to daily view' : 'Business reports'}</a>
       <details style="flex-basis:100%"><summary style="cursor:pointer">How to run your day</summary>
         <p><b>Start</b> Check customer deadlines, payments and replies. Read each approval before sending. Send back a draft with instructions when it needs work.</p>
-        <p><b>11 AM Chicago</b> Resolve team requests, review one inquiry with Myra and agree on Ely’s next delivery. Reply in Mailbox and mark Done once resolved.</p>
+        <p><b>11–11:30 AM Chicago</b> Resolve team requests, review one inquiry with Myra and agree on Ely’s next delivery. Reply in Mailbox and mark Done once resolved.</p>
         <p><b>Wrap up</b> Review shift results and choose one priority for tomorrow. On Friday compare team progress and business reports.</p>
         <p><a href="/admin/tasks">Tasks</a> track work. <a href="/admin/projects">Projects</a> group longer campaigns. <a href="/admin/approvals">Approvals</a> authorize actions. <a href="/admin/playbook">Playbook</a> holds answers and policies.</p>
       </details></nav>` : ''}
@@ -31242,26 +31265,8 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       <button type="submit">Open</button>
     </form>
 
-    ${statTiles([
-      { label: 'Money in this month', tone: 'green', href: FINANCES_PATH,
-        value: failed.includes('money in') ? '—' : money(Number(takings.quotes_month || 0) + Number(takings.other_month || 0)),
-        sub: failed.includes('money in') ? 'couldn&rsquo;t load' : Number(takings.other_month || 0)
-          ? `quotes ${money(takings.quotes_month)} &middot; studio &amp; other ${money(takings.other_month)}`
-          : `last month ${money(takings.last_month)}` },
-      { label: 'Owed to you', value: failed.includes('owed') ? '—' : money(owed.owed), tone: 'amber', href: '/admin/orders',
-        sub: failed.includes('owed') ? 'couldn&rsquo;t load' : `on ${owed.jobs || 0} job${owed.jobs === 1 ? '' : 's'} in hand` +
-             (owed.delivered ? ` and ${owed.delivered} delivered` : '') },
-      { label: 'Quotes out', value: failed.includes('quotes out') ? '—' : String(out.n || 0), tone: 'blue', href: '/admin/quotes',
-        sub: failed.includes('quotes out') ? 'couldn&rsquo;t load' : `${money(out.value)} waiting on a yes` },
-      { label: 'Leads to answer', value: failed.includes('leads') ? '—' : String(waiting.length), href: '/admin/leads',
-        tone: waiting.length ? 'amber' : 'green',
-        sub: failed.includes('leads') ? 'couldn&rsquo;t load' : lastLead ? `last one ${escEmail(ageInWords(lastLead.created_at))} (${escEmail(lastSrc)})` : 'none yet' },
-      { label: 'Tax to set aside', value: tax ? money(tax.setAside) : '—', tone: 'gold', href: FINANCES_PATH,
-        sub: !tax ? 'couldn&rsquo;t load' : tax.undeterminedPayments ? `${tax.undeterminedPayments} still to work out` : 'sales tax held for the state' },
-    ])}
-
     ${reports ? '<h2 id="reports">Business reports</h2>' : ''}
-    ${money2 === undefined ? '' : `<div class="card" id="money">
+    ${!reports || money2 === undefined ? '' : `<div class="card" id="money">
       <h2 class="card-title">Money <a href="${FINANCES_PATH}">finances &rarr;</a></h2>
       ${money2 ? `<div style="display:flex;gap:24px;flex-wrap:wrap">${moneyCol(money2.now)}${moneyCol(money2.last)}</div>
         <p class="muted" style="font-size:12px;margin:8px 0 0">In is money collected. Out is the costs entered on the month&rsquo;s jobs, staff pay and every other cost on Finances. Kept is in less out.</p>`
@@ -31299,65 +31304,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
         <details style="margin-top:10px"><summary><b>Add a task</b> <span class="muted">with the details, files and an order</span></summary>
           ${addTaskForm}</details>
       </div>${TASK_CSS}${TASK_UPLOAD_JS}
-      ${owner ? `<script>(function () {
-  for (const [selector, kind] of [['#todo','task'], ['#pin-notes','note']]) {
-    const root = document.querySelector(selector);
-    if (!root) continue;
-    const items = Array.from(root.querySelectorAll('[data-clear-key]'));
-    if (!items.length) continue;
-    const key = 'jtees.owner.dashboard.hidden.' + kind;
-    let saved;
-    try { saved = JSON.parse(localStorage.getItem(key) || '[]'); } catch (_) { continue; }
-    if (!Array.isArray(saved)) continue;
-    let hidden = new Set(saved);
-    const bar = document.createElement('div');
-    bar.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0';
-    const clear = document.createElement('button'), restore = document.createElement('button');
-    const status = document.createElement('small');
-    status.setAttribute('role','status');
-    for (const b of [clear, restore]) { b.type = 'button'; b.className = 'btn btn-ghost'; bar.append(b); }
-    bar.append(status);
-    root.querySelector('.card-title,.pin-title').after(bar);
-    const checks = items.map(row => {
-      const c = document.createElement('input');
-      c.type = 'checkbox';
-      c.setAttribute('aria-label', 'Select ' + kind + ' ' + row.querySelector('.row-main').textContent.trim().slice(0,80));
-      c.onchange = render;
-      row.prepend(c);
-      return c;
-    });
-    function render() {
-      let count = 0;
-      items.forEach((row,i) => {
-        const hide = hidden.has(row.dataset.clearKey);
-        row.style.display = hide ? 'none' : '';
-        if (hide) { count++; checks[i].checked = false; }
-      });
-      const selected = checks.filter(c => c.checked).length;
-      clear.textContent = 'Clear selected (' + selected + ')';
-      clear.disabled = !selected;
-      restore.hidden = !count;
-      restore.style.display = count ? '' : 'none';
-      restore.textContent = 'Restore hidden (' + count + ')';
-      if (kind === 'task') root.querySelector('.card-title .muted').textContent = String(items.length - count);
-      else root.querySelector('.pin-title').textContent = 'Job messages for you (' + (items.length - count) + ')';
-      status.textContent = 'Dashboard only on this browser. ' + (kind === 'task' ? 'Tasks stay open.' : 'Messages stay unaddressed.');
-    }
-    function save(next) {
-      try { localStorage.setItem(key, JSON.stringify(Array.from(next).slice(-2000))); }
-      catch (_) { status.textContent = 'Could not save. Allow browser storage and retry.'; return; }
-      hidden = next;
-      render();
-    }
-    clear.onclick = () => {
-      const next = new Set(hidden);
-      items.forEach((row,i) => { if (checks[i].checked) next.add(row.dataset.clearKey); });
-      save(next);
-    };
-    restore.onclick = () => save(new Set());
-    render();
-  }
-})();</script>` : ''}
+
       ${projectsBoard.open ? `<div class="card" id="projects">${PROJECT_CSS}
         <details><summary class="card-title" style="cursor:pointer">Projects <span class="muted">${projectsBoard.open}</span> <a href="/admin/projects">all projects &rarr;</a></summary>
         ${projectsBoard.html}</details></div>` : ''}
@@ -31397,6 +31344,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       </details>
       ${traffic === undefined ? '' : googleAnalyticsCard(traffic)}
       ${ads === undefined ? '' : googleAdsCard(ads)}
+      ${owner ? `<script>(${SHIFT_GUIDE.dashboardCleanup.toString()})()</script>` : ''}
     </div>`, 'dashboard'));
 });
 
