@@ -5,7 +5,7 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;',
 const day = date => new Intl.DateTimeFormat('sv-SE', {timeZone:'America/Chicago'}).format(date);
 const role = name => /^myra\b/i.test(name.trim()) ? 'sales' : /^(ely|eli|ellie|eleazr)\b/i.test(name.trim()) ? 'creative' : '';
 const fields = {
-  sales: ['Meaningful interactions','Inquiries helped','Qualified organic leads','Quote drafts','Posts prepared','Stories prepared','Blog drafts','Orders confirmed','Decisions reviewed with June','Correct first decisions'],
+  sales: ['Meaningful interactions','Inquiries helped','Qualified organic leads','Quote drafts','Posts prepared','Posts published','Stories published','Social inquiries','Blog drafts','Orders confirmed','Decisions reviewed with June','Correct first decisions'],
   creative: ['Graphics uploaded','Videos delivered','Profiles improved','Experiments run','Website clicks','Organic inquiries attributed','Profile visits','Daily reach (sum)']
 };
 const cases = [
@@ -15,14 +15,14 @@ const cases = [
  ['Please quote the attached complete specs. All details are confirmed.', 'Check the playbook and specifications. Prepare a draft for June only.'],
  ['My order arrived with a mistake.', 'Acknowledge the issue in a draft, collect order details and escalate. Never promise a refund.']
 ];
-function plan(sales, d) {
+function plan(sales, d,priority=null) {
  const w = (new Date(d+'T12:00Z').getUTCDay()+6)%7;
  const focus = ['Plan this week with Ely. Agree on a topic and request assets.', 'Write or revise one blog section and check product links.', 'Find a local event or vendor application. Record the next legitimate step.', 'Review repeat order opportunities and draft a personal check-in.', 'Share results with Ely and propose one change for next week.'][w] || 'Review the active campaign with June.';
  if (!sales) return [
  ['8 AM','Email June your plan. Check paid artwork and deadline risks.'],
  ['8:10–11','Protected creative time. Prioritize customer work, graphics or the next video.'],
  ['11–11:30','Team meeting. Set the marketing priority and brief Myra.'],
- ['11:30–12:40','Flexible block. Manage profiles, review analytics, upload assets to COS and test improvements.'],
+ ['11:30–12:40',priority?priorityWork(false,w,priority):'Flexible block. Manage profiles, review analytics, upload assets to COS and test improvements.'],
  ['12:40–1','Handoff to Myra. Send June results, links and blockers before signing off.']
  ];
  return [
@@ -31,10 +31,11 @@ function plan(sales, d) {
  ['10:45–11','Check Meta and TikTok. Bring one question and results to the meeting.'],
  ['11–11:30','Team meeting. Confirm today’s priorities with June and Ely.'],
  ['11:30–12','Engage with local accounts. Reply to ordinary public comments only.'],
- ['12–12:40','Use COS. Prepare captions and organize approved graphics for Ely.'],
+ ['12–12:20','Prepare captions in COS and confirm the asset and time with Ely.'],
+ ['12:20–12:40','Publish or schedule approved Facebook, Instagram and TikTok content due today. Verify each live post and record its link. If nothing is due, mark Not needed.'],
  ['12:40–1','Follow up with Ely on uploads, content gaps and next steps.'],
- ['1–1:45',focus],
- ['1:45–2:20','Check inquiries, reorders and comments. Prepare follow-ups for approval.'],
+ ['1–1:45',priority?priorityWork(true,w,priority):focus],
+ ['1:45–2:20','Follow up on engagement on today’s posts. Answer ordinary comments, log inquiries and draft private replies for June.'],
  ['2:20–2:45','Practice one decision below, update COS and flag anything waiting on June.'],
  ['2:45–3','Send June the end-of-shift email and record results.']
  ];
@@ -60,8 +61,9 @@ function client(){
    request.querySelector('button').disabled=true;
  };
  request.querySelector('button').disabled=false;
- const key = 'jtees.shift.'+root.dataset.person+'.'+root.dataset.day;
+ const key = 'jtees.shift.'+root.dataset.person+'.'+root.dataset.day+'.'+root.dataset.version;
  root.querySelectorAll('[data-check]').forEach((el,i)=>{
+   if(el.closest('label').hasAttribute('data-focus'))i='focus.'+root.dataset.revision;
    try { el.checked=localStorage.getItem(key+'.'+i)==='1'; } catch {}
    const choice=el.closest('label').nextElementSibling;
    try{choice.value=localStorage.getItem(key+'.status.'+i)||'Unmarked';}catch{}
@@ -97,13 +99,15 @@ function staff(actor,now=new Date(),context={}){
  <small>One submission saves your shift report and emails June. Checked work is included in results. Leave customer details out.</small>
 
  <button class="btn" disabled>Submit to June</button></form></details>`;
- return css+`<section id="shift-guide" class="card shiftbox" data-person="${Number(actor.id)}" data-day="${d}">
+ return css+`<section id="shift-guide" class="card shiftbox" data-person="${Number(actor.id)}" data-day="${d}" data-version="2" data-revision="${Number(context.priority?.revision||0)}">
  <a href="/admin/shift-reports">My shift reports</a> ${requestForm()}
  ${context.off?`<p>${esc(context.off)}</p>`:r?`<h2 class="card-title">${sales?'Community engagement & customer support':'Marketing lead & graphic design'} · ${d}</h2>
  <small>Chicago time · On scheduled shifts only. Checks are personal to this browser. Urgent customer needs come first.</small>
+ ${context.priority?`<p><b>Weekly priority</b> ${esc(context.priority.goal)}</p>`:''}
+ <a href="https://coscreatorstudio.com/analytics" target="_blank" rel="noopener">Open COS analytics</a>
  ${context.notice||""}
  ${report(false)}
- ${plan(sales,d).map(([time,task])=>`<label><input type="checkbox" data-check> <span><b>${time}</b> ${task}</span></label><select aria-label="Status for ${time}" style="margin-bottom:6px"><option>Unmarked</option><option>Blocked</option><option>Not needed</option><option>Deferred</option></select>`).join('')}
+ ${plan(sales,d,context.priority).map(([time,task])=>`<label ${time==='1–1:45'||time==='11:30–12:40'?'data-focus':''}><input type="checkbox" data-check> <span><b>${time}</b> ${esc(task)}</span></label><select aria-label="Status for ${time}" style="margin-bottom:6px"><option>Unmarked</option><option>Blocked</option><option>Not needed</option><option>Deferred</option></select>`).join('')}
  ${sales?`<details><summary>Before a quote • practice today’s decision</summary>
  <p>Does the customer need information, clarification, a quote or June? <a href="/admin/playbook">Look up the relevant article</a>. Include its title and your reasoning with the draft. If guidance is missing, ask June.</p>
  <p>${question}</p><details><summary>Check your answer</summary>${answer}</details>
@@ -280,7 +284,8 @@ async function daily(pool,actor,rows,tasks,now=new Date()){
  }
  const notice='<p>'+reminder+'</p>'+(active.length?'<b>Next assigned deadlines</b>'+active.map(t=>'<div>'+esc(new Date(t.due_on).toISOString().slice(0,10))+' · '+esc(t.title)+'</div>').join(''):'')+
  (shifts.weekdayOfDate(d)===5?'<p>Friday check-in • Include one result and one improvement for next week.</p>':'');
- return staff(actor,now,{sent,notice});
+ const priority=await getPriority(pool,now).catch(()=>null);
+ return staff(actor,now,{sent,notice,priority});
 }
 function readReports(pool,d,ids){
  return pool.query(`SELECT DISTINCT ON (staff_id,action,subject_id)
@@ -323,4 +328,33 @@ async function history(pool,actor,people,now=new Date()){
  }).join('')+'</div></section>').join('')||'<p>No shift reports yet.</p>')+
  '</section><script>const reportTarget=document.getElementById(location.hash.slice(1));if(reportTarget?.matches("details[id^=report-]"))reportTarget.open=true;</script>';
 }
-module.exports={history,saveReport,daily,deliver,owner,staff,plan,totals,role,hours,dashboardCleanup};
+function priorityWork(sales,w,p){
+ const steps=sales?['Plan approved posts and request assets from Ely','Turn a customer question into a post or blog section','Engage with relevant local accounts and log useful conversations','Review comments and prepare warm follow-ups','Summarize posts, inquiries and the next opportunity']:['Set the creative direction and brief Myra','Produce graphics for the approved posts','Review account trends in COS and adjust creative','Finish assets or video and hand off to Myra','Compare results with last week and recommend one test'];
+ return (steps[w]||'Review progress with June')+' — '+p.goal+(p[sales?'myra':'ely']?' · '+p[sales?'myra':'ely']:'');
+}
+const weekKey=(now,next=false)=>shifts.addDays(shifts.mondayOf(now,'America/Chicago'),next?7:0);
+async function getPriority(pool,now,next=false){
+ const x=await pool.query("SELECT value FROM shop_settings WHERE key=$1",['team-priority:'+weekKey(now,next)]);
+ const p=x.rows[0]?.value;
+ return p?.goal?p:null;
+}
+async function setPriority(pool,input,now=new Date()){
+ if(![weekKey(now),weekKey(now,true)].includes(input.week))throw Error('week');
+ const key='team-priority:'+input.week;
+ if(input.clear==='1')return pool.query("DELETE FROM shop_settings WHERE key=$1",[key]);
+ const p={revision:now.getTime()};
+ for(const k of ['goal','myra','ely'])p[k]=String(input[k]||'').replace(/\s+/g,' ').trim().slice(0,180);
+ if(!p.goal)throw Error('goal');
+ return pool.query("INSERT INTO shop_settings(key,value) VALUES ($1,$2::jsonb) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()",[key,JSON.stringify(p)]);
+}
+async function priorityCard(pool,now=new Date()){
+ const forms=await Promise.all([false,true].map(async next=>{
+ const p=await getPriority(pool,now,next),week=weekKey(now,next);
+ return `<details><summary>${next?'Next week':'This week'} · ${week} · ${esc(p?.goal||'Regular routine')}</summary>
+ <form method="post" action="/admin/weekly-priority"><input type="hidden" name="week" value="${week}">
+ ${[['goal','Team priority'],['myra','Myra’s deliverable (optional)'],['ely','Ely’s deliverable (optional)']].map(([k,label])=>`<label>${label}<input name="${k}" maxlength="180" ${k==='goal'?'required':''} value="${esc(p?.[k])}"></label>`).join('')}
+ <button class="btn">Save priority</button> ${p?'<button class="btn btn-ghost" name="clear" value="1" formnovalidate>Use regular routine</button>':''}</form></details>`;
+ }));
+ return `<section id="weekly-priority" class="card shiftbox"><h2 class="card-title">Weekly priority</h2>${forms.join('')}<small>Monday–Sunday Chicago. Refresh My Day after changes. Customer work keeps priority.</small> <a href="https://coscreatorstudio.com/analytics" target="_blank" rel="noopener">Open COS analytics</a></section>`;
+}
+module.exports={getPriority,setPriority,priorityCard,history,saveReport,daily,deliver,owner,staff,plan,totals,role,hours,dashboardCleanup};
