@@ -42,3 +42,35 @@ test('one read for staff clock totals and no payroll write',async()=>{
  assert.match(html,/Clocked in/);
  assert.match(html,/Off clock/);
 });
+
+const monday=new Date('2026-12-14T17:00:00Z');
+const myra={kind:'staff',id:1,name:'Myra'};
+test('saved shifts take precedence, unscheduled days have no routine',async()=>{
+ const db={query:async()=>({rows:[]})};
+ const schedule=[{weekday:1,start_min:600,end_min:900,zone:'America/Chicago'}];
+ assert.match(await guide.daily(db,myra,schedule,[],monday),/data-check/);
+ assert.doesNotMatch(await guide.daily(db,myra,schedule,[],new Date('2026-12-15T17:00:00Z')),/<input type="checkbox"/);
+ assert.match(await guide.daily(db,myra,[],[],monday),/Blog drafts reported/);
+ assert.equal(guide.role('Eleazr Daniel'),'creative');
+});
+test('history scopes by authenticated id, owner gets both, report text escaped',async()=>{
+ const db={query:async(sql,params)=>({rows:people.map(p=>({staff_id:p.id,subject:'Shift results',day:'2026-12-14',body:p.name+' <script>alert(1)</script>'}))})};
+ const mine=await guide.history(db,myra,people,monday);
+ assert.match(mine,/Myra &lt;script&gt;/);assert.doesNotMatch(mine,/Ely/);
+ assert.match(await guide.history(db,{kind:'owner'},people,monday),/Ely/);
+});
+test('duplicate report does not trigger delivery, stale date and wrong user rejected',async()=>{
+ let seen=0;
+ const pool={connect:async()=>({query:async sql=>{assert.doesNotMatch(sql,/mail_threads|mail_messages/);return {rowCount:sql.includes('INSERT INTO')?Number(!seen++):0}},release(){}})};
+ const input={day:'2026-12-14',subject:'Shift results',body:'notes'};
+ assert.ok(await guide.saveReport(pool,myra,input,monday));
+ assert.equal(await guide.saveReport(pool,myra,input,monday),null);
+ await assert.rejects(guide.saveReport(pool,myra,{...input,day:'2026-12-10'},monday));
+ await assert.rejects(guide.saveReport(pool,{...myra,kind:'owner'},input,monday));
+});
+test('email only to configured recipient with escaped report',async()=>{
+ let message;
+ await guide.deliver(x=>{message=x},'owner@example.test','Myra','Shift plan','<script>bad</script>');
+ assert.equal(message.to,'owner@example.test');assert.doesNotMatch(message.html,/<script>/);
+ assert.equal(message.promo,false);
+});
