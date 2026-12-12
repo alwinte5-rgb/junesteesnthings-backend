@@ -55,19 +55,19 @@ function previewVariants(rows) {
 // Match the shop's reintroduction campaign. The shared sendEmail function
 // owns recipient-specific unsubscribe links, opt-outs and postal footers.
 const themes={
-  'jtees25-2026':['A holiday thank-you','embroidery','family-reunion','tumblers'],
+  'jtees25-2026':['A holiday thank-you','embroidery','family-aint','tumblers'],
   'jtees25-2027-01-17':['Your January offer','work-kennedy','school-team','embroidery'],
   'jtees25-2027-01-29':['Final weekend','work-stacks','tumblers','work-meaq'],
   January:['Business essentials','embroidery','work-kennedy','work-meaq'],
   April:['Graduation season','school-kinder','designer-print','school-team'],
-  July:['Reunion season','family-reunion','family-aint','print-press'],
+  July:['Reunion season','work-meaq','family-aint','print-press'],
   October:['Holiday gifts','work-meaq','tumblers','embroidery']
 };
 const descriptions={
   'work-kennedy':'Company hoodies','school-team':'School team apparel','work-stacks':'Printed apparel order',
   'work-meaq':'Coordinated branded apparel',
   embroidery:'Embroidery','school-kinder':'Kindergarten design',
-  'designer-print':'Printed owl mascot','family-reunion':'Family reunion shirt',
+  'designer-print':'Printed owl mascot',
   'family-aint':'Family design',tumblers:'Custom tumblers','print-press':'Printing at June’s Tees'
 };
 function render(message) {
