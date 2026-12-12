@@ -53,7 +53,7 @@ const waiting = Object.keys(PF.FAVORS).filter((key) => !PF.isApproved(key));
 for (const [key, f] of Object.entries(WRITE)) {
   const cost = PF.costOf(key);
   if (!(f.price > 0) || f.price < cost) { console.error('  !! ' + key + ': price $' + f.price + ' is under the cost $' + cost + ' — refusing'); process.exit(1); }
-  console.log('  ' + f.product.padEnd(50) + ('$' + f.price.toFixed(2)).padStart(8) + ' a set   cost $' + cost.toFixed(2) +
+  console.log('  ' + f.product.padEnd(50) + ('$' + f.price.toFixed(2)).padStart(8) + ' a set (incl. $' + PF.DESIGN_FEE + ' design)   cost $' + cost.toFixed(2) +
     (f.signs365 ? '   + the order\'s $10 Signs365 delivery' : ''));
 }
 

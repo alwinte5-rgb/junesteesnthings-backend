@@ -21,12 +21,17 @@
  *     - a sized sign (yard sign, banner, floor graphic) by quote-signs.js
  *       priceSign(), the save path's own call, with Signs365 delivery on the
  *       first sign only.
- *   DESIGN (owner, 2026-12-09: "go with $30 once per order"). Every package
- *   is designed for the customer (the page says so), so every package holds
- *   one $30 design charge: the favors' own (server.js favor_design, attached
- *   by any favor, once an order) or, in a package with no favor, a design
- *   setup ($30) on its first line, as the quote form's "Add a package" puts
- *   it there.
+ *   DESIGN (owner, 2026-12-12: "can we add it once per the whole grad
+ *   order? I think we should add a small fee inside the party favors").
+ *   Every package is designed for the customer (the page says so):
+ *     - a party favor carries its design inside its own set price, $8 a set
+ *       (tools/lib/party-favors.js DESIGN_FEE), so a favor ordered on its
+ *       own never pays $30;
+ *     - everything else (shirts, stoles, signs, big heads) takes ONE $30
+ *       design setup, on the package's first item that is not a favor, as
+ *       the quote form's "Add a package" puts it there. A package of favors
+ *       only has none. On a quote it is once for the whole grad order: "Add
+ *       a package" leaves it off when the quote already has design work.
  *   A package with a `discount` (owner, 2026-12-09: favor packages are "10%
  *   off the items") takes that percent off its items; the once-an-order
  *   charges inside them (delivery, design) are passed on as they are, and the
@@ -77,8 +82,9 @@ const PAGE = 'occasions/graduation-prom-chicago.html';
  *   sign/spec: a sized sign, priced from its size by quote-signs.js.
  * An item with none of these is not on the quote form yet: the owner adds it
  * to the designer first (owner, 2026-12-07), then names it here. */
-/** A party favor set, priced by its own all-in price list. `favor`: it
- *  carries the favors' design charge itself (server.js favor_design). */
+/** A party favor set, priced by its own all-in price list. `favor`: its
+ *  design is inside that price (party-favors.js DESIGN_FEE), so it takes no
+ *  design setup. */
 function favor(key) {
   const f = PF.FAVORS[key];
   return { one: f.one, many: f.many, product: { name: f.product }, method: f.method, favor: true };
@@ -303,15 +309,16 @@ function discounted(lines, pct) {
  *  discount, subtotal, saving, total }]. total is what the package sells for.
  *  env: { catalog, priceLine, addonsFor, blankTiers, design, priceSign? };
  *  design is the quote form's design setup add-on ({ label, rate }), the
- *  design a package with no favor is charged. */
+ *  design a package with anything but favors is charged. */
 function priceAll(list, env) {
   const e = { priceSign: QSIGNS.priceSign, ...env };
   return list.map((p) => {
     const state = { signFreight: false, shared: new Set() };
     const lines = p.items.map(([key, qty]) => priceItem(key, qty, e, state));
-    /* One design a package (owner, 2026-12-09, $30 once an order): a favor
-       brings its own; any other package takes a design setup. */
-    if (!p.items.some(([key]) => ITEMS[key].favor)) {
+    /* One design setup a package, for its items that are not favors (owner,
+       2026-12-12): a favor's design is inside its price, so a package of
+       favors only takes none. */
+    if (p.items.some(([key]) => !ITEMS[key].favor)) {
       const d = e.design;
       lines.push(d && Number(d.rate) > 0
         ? { key: 'design', qty: 1, text: 'Design: the photo, names and colors put on everything', ok: true, each: Number(d.rate),
@@ -412,14 +419,17 @@ function matchDeals(lines, deals) {
  *           down, and then the posted discount stands as it is (a package
  *           quote re-saved meanwhile keeps the discount it was sent with);
  *    auto:  the form filled the discount in itself (discount_auto=package);
- *    discount: { kind, value, note } as posted.
+ *    discount: { kind, value, note } as posted;
+ *    off:   the quote's "No package price" box (owner, 2026-12-12).
  *  A package saving replaces a discount the form filled in or an empty one;
  *  one the owner typed stands. A filled-in one whose lines no longer make a
- *  package goes. { kind, value, note, priced }: priced, the saving is the
- *  package's, worked out here (no helper's price change). */
-function applyPackagePrice(lines, deals, auto, discount) {
+ *  package goes, and so does one on a quote with its package price off.
+ *  { kind, value, note, priced }: priced, the saving is the package's, worked
+ *  out here (no helper's price change). */
+function applyPackagePrice(lines, deals, auto, discount, off = false) {
   const as = { kind: discount.kind, value: discount.value, note: discount.note, priced: false };
   if (!Array.isArray(deals) || !deals.length) return as;
+  if (off) return auto ? { kind: 'amt', value: 0, note: '', priced: false } : as;
   const deal = matchDeals(lines, deals);
   if (deal.saving > 0 && (auto || !(Number(discount.value) > 0))) return { kind: 'amt', value: deal.saving, note: deal.note, priced: true };
   if (auto) return { kind: 'amt', value: 0, note: '', priced: false };
@@ -432,7 +442,8 @@ function applyPackagePrice(lines, deals, auto, discount) {
  *  p is the product list's value (an id, or cut:<method id> for a cutout);
  *  method a garment's decoration on the front; sign the sizer's saved choice
  *  ({ kind, size | w, h, mat, hang?, up }); design the design tier a package
- *  with no favor puts on its first line; name the item as the page words it
+ *  puts on its first item that is not a favor (none in a package of favors
+ *  only); name the item as the page words it
  *  ("2 chip bags ..."), for the form to say which is missing. opts: { isCut(method),
  *  signProduct(kind) -> a product id for that sized sign, or null }. */
 function pickerFor(list, catalog, opts) {
@@ -456,7 +467,8 @@ function pickerFor(list, catalog, opts) {
           : { p: String(r.prod.id), method: String(r.method.id), qty, name });
     }
     if (lines.length !== p.items.length) continue;
-    if (!p.items.some(([key]) => ITEMS[key].favor)) lines[0].design = 'design_setup';
+    const first = p.items.findIndex(([key]) => !ITEMS[key].favor);
+    if (first !== -1) lines[first].design = 'design_setup';
     out.push({ id: p.id, name: p.name, group: p.group, pct: p.discount || 0, lines });
   }
   return out;
@@ -473,7 +485,7 @@ function publicPayload(blk, priced) {
 function sheetHtml(blk, priced, catalogFailed) {
   const state = blk.live ? '<b style="color:#047857">ON</b>: the graduation page shows these packages and prices.'
     : '<b>OFF</b>: nothing here shows on the website yet.';
-  const intro = `<p>${state} Each price is what the quote form charges for the same items today, worked out by the quote form's own engine, with one $30 design charge, less the package's discount where it has one. A package with an item the quote form cannot price has no price until that item is added.</p>
+  const intro = `<p>${state} Each price is what the quote form charges for the same items today, worked out by the quote form's own engine, with one $30 design setup for a package's shirts, stoles, signs and big heads (a party favor's design is inside its set price, $${PF.DESIGN_FEE} a set, so a package of favors only has no $30), less the package's discount where it has one. A package with an item the quote form cannot price has no price until that item is added.</p>
     <p>On the quote form, "Add a package" puts a package's items on the quote, and a quote holding every item of a discounted package gets the package price by itself, whether or not it was added as a package (only while packages are switched on).</p>
     <p>To change a package, edit the <code>packages</code> block of the graduation page in <code>public/assets/data/occasion-pages.json</code>. To change how an item is priced, edit <code>ITEMS</code> in <code>tools/lib/grad-packages.js</code>.</p>`;
   const warn = catalogFailed ? '<p style="color:#B91C1C"><b>The quote form\'s catalogue could not be loaded just now,</b> so catalogue items show as missing. Reload in a minute.</p>' : '';
@@ -486,7 +498,7 @@ function sheetHtml(blk, priced, catalogFailed) {
           ? `<tr><td>${esc(l.text)}</td><td>${esc(l.how)}${l.note ? `<br><small>${esc(l.note)}</small>` : ''}</td><td style="text-align:right">${money(l.each)}</td><td style="text-align:right">${money(l.total)}</td></tr>`
           : `<tr style="background:#FEF2F2"><td>${esc(l.text)}</td><td colspan="3"><b>No price:</b> ${esc(l.why)}</td></tr>`).join('')}</tbody>
         <tfoot>${p.complete && p.discount ? `<tr><td colspan="3" style="text-align:right">Items on a quote</td><td style="text-align:right">${money(p.subtotal)}</td></tr>
-          <tr><td colspan="3" style="text-align:right">${p.discount}% off the items (delivery and design not discounted), rounded down to the dollar</td><td style="text-align:right">&minus;${money(p.saving)}</td></tr>` : ''}
+          <tr><td colspan="3" style="text-align:right">${p.discount}% off the items (delivery and design setup not discounted), rounded down to the dollar</td><td style="text-align:right">&minus;${money(p.saving)}</td></tr>` : ''}
           <tr><th colspan="3" style="text-align:right">Package price</th><th style="text-align:right">${p.complete ? money(p.total) : '<span style="color:#B91C1C">not priced yet</span>'}</th></tr></tfoot>
       </table>
     </div>`).join('\n');
