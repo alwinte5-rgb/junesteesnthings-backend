@@ -43,7 +43,7 @@ const SHIP = { code: 'cutout_ship', label: 'Supplier delivery to our shop', appl
 const addonsFor = (title) => [SHIP].filter((a) => a.appliesTo.test(String(title || '')));
 /* The design a package with no favor is charged (server.js design_setup,
    pinned below): $30, once (owner, 2026-12-09: "$30 once per order"). */
-const DESIGN = { code: 'design_setup', label: 'Design — setup', kind: 'once', rate: 30 };
+const DESIGN = { code: 'design_setup', label: 'Setup fee', kind: 'once', rate: 30 };
 
 const ladder = (o) => ({ front: Object.entries(o).map(([q, p]) => ({ min_qty: Number(q), price: p })) });
 const method = (id, title, bands, extra = {}) => ({ id, title, active: 1, use_for_quoting: 1, positions: ladder(bands), ...extra });
@@ -138,7 +138,8 @@ test('a package costs what the quote form charges for its items, by the quote fo
   assert.strictEqual(buttons.total, 22);                         // 4 x 5.50
   /* No favor in it, so its design is a design setup, once (owner, 2026-12-09). */
   assert.deepStrictEqual([p.lines[3].key, p.lines[3].total, p.lines[3].fees], ['design', 30, 30]);
-  assert.strictEqual(p.lines[3].how, 'Design — setup, once an order');
+  assert.strictEqual(p.lines[3].how, 'Setup fee, once an order');
+  assert.strictEqual(p.lines[3].text, 'Setup fee: the photo, names and colors put on everything');
   assert.strictEqual(p.total, 189.48);
   /* Exactly the engine's own figure for each line. */
   const tees = W.priceLine({ product: CATALOG.products[1], method: CATALOG.methods[1], qty: 4, addons: [], blankTiers: [],
@@ -269,7 +270,7 @@ test('the price feed, once on: rate limited, priced once for requests that arriv
 
 test('server.js registers the routes with the quote form engine, and the add-on this mirrors is unchanged', () => {
   assert.match(SERVER, /GRADPKG\.register\(app, \{ requireAdmin, isOwner, adminPage, pageHeader, getCatalog, priceLine, addonsFor, blankTiers: BLANK_TIERS,\s*design: ADDONS\.find\(\(a\) => a\.code === 'design_setup'\), rateLimit: gradPriceRateLimit \}\)/);
-  assert.match(SERVER, /\{ code: 'design_setup', label: 'Design — setup', appliesTo: ANY_METHOD_RE,\s*kind: 'once', rate: 30, runShared: true,/);
+  assert.match(SERVER, /\{ code: 'design_setup', label: 'Setup fee', appliesTo: ANY_METHOD_RE,\s*kind: 'once', rate: 30, runShared: true,/);
   assert.match(SERVER, /const gradPriceRateLimit = makeRateLimit\(120, 60 \* 60 \* 1000\);/);
   assert.match(SERVER, /\{ code: 'cutout_ship', label: 'Supplier delivery to our shop', appliesTo: SIGNS365_FREIGHT_RE,\s*kind: 'once', rate: 10, orderShared: true, inItemPrice: true, auto: 'method',/);
   assert.match(SERVER, /const SIGNS365_FREIGHT_RE = new RegExp\('\^\(big head cutout\|/);
@@ -295,7 +296,8 @@ test('a package with a discount takes that percent off its items, never off the 
   /* The owner's page shows the items, the saving and the price. */
   const html = GP.sheetHtml({ live: false }, [d], false);
   assert.match(html, /Items on a quote<\/td><td[^>]*>\$215\.00/);
-  assert.match(html, /10% off the items \(delivery and design setup not discounted\)/);
+  assert.match(html, /10% off the items \(delivery and setup fee not discounted\)/);
+  assert.match(html, /with one \$30 setup fee for a package's shirts/, 'owner, 2026-12-12: "Call the $30 a setup fee"');
   assert.match(html, /&minus;\$18\.00/);
   assert.match(html, /\$197\.00/);
   /* An incomplete package still has no price, discount or not. */

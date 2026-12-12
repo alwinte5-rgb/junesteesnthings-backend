@@ -10401,7 +10401,9 @@ const ADDONS = [
   { code: 'design_tweak', label: 'Design — tweak', appliesTo: ANY_METHOD_RE,
     kind: 'once', rate: 10, runShared: true,
     note: 'A small change to print-ready artwork: resize, recolour, swap a name, centre it, or convert the file. No revision rounds — it is one edit.' },
-  { code: 'design_setup', label: 'Design — setup', appliesTo: ANY_METHOD_RE,
+  /* "Setup fee" (owner, 2026-12-12: "Call the $30 a setup fee"): the name
+     the customer reads on the quote. The code stays design_setup. */
+  { code: 'design_setup', label: 'Setup fee', appliesTo: ANY_METHOD_RE,
     kind: 'once', rate: 30, runShared: true,
     note: 'Usable artwork that needs work before it can print: background removal, redrawing a low-resolution logo, laying out a name and number list, or building a simple text design from a description. Includes one round of revisions.' },
   { code: 'design_commission', label: 'Design — commission', appliesTo: ANY_METHOD_RE,
@@ -15301,7 +15303,7 @@ ${quotePricingSource()}
         el.addEventListener('change', typedIn);
       });
       /* ADD A PACKAGE: its items as lines, each picked as staff would pick it,
-         so the form prices them as any line. A package's design setup goes on
+         so the form prices them as any line. A package's $30 setup fee goes on
          its first item that is not a favor (a favor's design is inside its
          price), and only when the quote has no design work yet: once for the
          whole grad order however many packages are added (owner, 2026-12-12). */

@@ -28,7 +28,8 @@
  *       (tools/lib/party-favors.js DESIGN_FEE), so a favor ordered on its
  *       own never pays $30;
  *     - everything else (shirts, stoles, signs, big heads) takes ONE $30
- *       design setup, on the package's first item that is not a favor, as
+ *       setup fee (server.js design_setup; owner, 2026-12-12: "Call the $30
+ *       a setup fee"), on the package's first item that is not a favor, as
  *       the quote form's "Add a package" puts it there. A package of favors
  *       only has none. On a quote it is once for the whole grad order: "Add
  *       a package" leaves it off when the quote already has design work.
@@ -84,7 +85,7 @@ const PAGE = 'occasions/graduation-prom-chicago.html';
  * to the designer first (owner, 2026-12-07), then names it here. */
 /** A party favor set, priced by its own all-in price list. `favor`: its
  *  design is inside that price (party-favors.js DESIGN_FEE), so it takes no
- *  design setup. */
+ *  setup fee. */
 function favor(key) {
   const f = PF.FAVORS[key];
   return { one: f.one, many: f.many, product: { name: f.product }, method: f.method, favor: true };
@@ -308,22 +309,22 @@ function discounted(lines, pct) {
 /** Every package priced: [{ id, name, group, blurb, lines, complete,
  *  discount, subtotal, saving, total }]. total is what the package sells for.
  *  env: { catalog, priceLine, addonsFor, blankTiers, design, priceSign? };
- *  design is the quote form's design setup add-on ({ label, rate }), the
+ *  design is the quote form's setup fee add-on (design_setup: { label, rate }), the
  *  design a package with anything but favors is charged. */
 function priceAll(list, env) {
   const e = { priceSign: QSIGNS.priceSign, ...env };
   return list.map((p) => {
     const state = { signFreight: false, shared: new Set() };
     const lines = p.items.map(([key, qty]) => priceItem(key, qty, e, state));
-    /* One design setup a package, for its items that are not favors (owner,
+    /* One setup fee a package, for its items that are not favors (owner,
        2026-12-12): a favor's design is inside its price, so a package of
        favors only takes none. */
     if (p.items.some(([key]) => !ITEMS[key].favor)) {
       const d = e.design;
       lines.push(d && Number(d.rate) > 0
-        ? { key: 'design', qty: 1, text: 'Design: the photo, names and colors put on everything', ok: true, each: Number(d.rate),
+        ? { key: 'design', qty: 1, text: 'Setup fee: the photo, names and colors put on everything', ok: true, each: Number(d.rate),
             total: round2(Number(d.rate)), how: `${d.label}, once an order`, fees: round2(Number(d.rate)), note: '' }
-        : { key: 'design', qty: 1, text: 'Design', ok: false, why: 'The quote form has no design setup charge to price it with.' });
+        : { key: 'design', qty: 1, text: 'Setup fee', ok: false, why: 'The quote form has no setup fee to price it with.' });
     }
     const complete = lines.every((l) => l.ok);
     const pct = p.discount || 0;
@@ -485,7 +486,7 @@ function publicPayload(blk, priced) {
 function sheetHtml(blk, priced, catalogFailed) {
   const state = blk.live ? '<b style="color:#047857">ON</b>: the graduation page shows these packages and prices.'
     : '<b>OFF</b>: nothing here shows on the website yet.';
-  const intro = `<p>${state} Each price is what the quote form charges for the same items today, worked out by the quote form's own engine, with one $30 design setup for a package's shirts, stoles, signs and big heads (a party favor's design is inside its set price, $${PF.DESIGN_FEE} a set, so a package of favors only has no $30), less the package's discount where it has one. A package with an item the quote form cannot price has no price until that item is added.</p>
+  const intro = `<p>${state} Each price is what the quote form charges for the same items today, worked out by the quote form's own engine, with one $30 setup fee for a package's shirts, stoles, signs and big heads (a party favor's design is inside its set price, $${PF.DESIGN_FEE} a set, so a package of favors only has no $30), less the package's discount where it has one. A package with an item the quote form cannot price has no price until that item is added.</p>
     <p>On the quote form, "Add a package" puts a package's items on the quote, and a quote holding every item of a discounted package gets the package price by itself, whether or not it was added as a package (only while packages are switched on).</p>
     <p>To change a package, edit the <code>packages</code> block of the graduation page in <code>public/assets/data/occasion-pages.json</code>. To change how an item is priced, edit <code>ITEMS</code> in <code>tools/lib/grad-packages.js</code>.</p>`;
   const warn = catalogFailed ? '<p style="color:#B91C1C"><b>The quote form\'s catalogue could not be loaded just now,</b> so catalogue items show as missing. Reload in a minute.</p>' : '';
@@ -498,7 +499,7 @@ function sheetHtml(blk, priced, catalogFailed) {
           ? `<tr><td>${esc(l.text)}</td><td>${esc(l.how)}${l.note ? `<br><small>${esc(l.note)}</small>` : ''}</td><td style="text-align:right">${money(l.each)}</td><td style="text-align:right">${money(l.total)}</td></tr>`
           : `<tr style="background:#FEF2F2"><td>${esc(l.text)}</td><td colspan="3"><b>No price:</b> ${esc(l.why)}</td></tr>`).join('')}</tbody>
         <tfoot>${p.complete && p.discount ? `<tr><td colspan="3" style="text-align:right">Items on a quote</td><td style="text-align:right">${money(p.subtotal)}</td></tr>
-          <tr><td colspan="3" style="text-align:right">${p.discount}% off the items (delivery and design setup not discounted), rounded down to the dollar</td><td style="text-align:right">&minus;${money(p.saving)}</td></tr>` : ''}
+          <tr><td colspan="3" style="text-align:right">${p.discount}% off the items (delivery and setup fee not discounted), rounded down to the dollar</td><td style="text-align:right">&minus;${money(p.saving)}</td></tr>` : ''}
           <tr><th colspan="3" style="text-align:right">Package price</th><th style="text-align:right">${p.complete ? money(p.total) : '<span style="color:#B91C1C">not priced yet</span>'}</th></tr></tfoot>
       </table>
     </div>`).join('\n');

@@ -71,7 +71,7 @@ const CATALOG = {
 };
 const SHIP = { code: 'cutout_ship', label: 'Supplier delivery to our shop', appliesTo: FREIGHT_RE, kind: 'once', rate: 10, orderShared: true, auto: 'method' };
 const addonsFor = (t) => [SHIP].filter((a) => a.appliesTo.test(String(t || '')));
-const DESIGN = { code: 'design_setup', label: 'Design — setup', kind: 'once', rate: 30 };
+const DESIGN = { code: 'design_setup', label: 'Setup fee', kind: 'once', rate: 30 };
 const env = { catalog: CATALOG, priceLine: W.priceLine, addonsFor, blankTiers: [], design: DESIGN };
 const isCut = (m) => /^big head cutout/i.test(m.title);
 const prodOf = (key) => CATALOG.products.find((p) => p.name === PF.FAVORS[key].product);
@@ -94,7 +94,7 @@ test('a favor\'s design is inside its price; a package\'s other items take one $
   /* No add-on charges a favor a design any more. */
   assert.doesNotMatch(SERVER, /code: 'favor_design'/);
   assert.doesNotMatch(SERVER, /FAVOR_METHOD_RE/);
-  assert.match(SERVER, /\{ code: 'design_setup', label: 'Design — setup', appliesTo: ANY_METHOD_RE,\s*kind: 'once', rate: 30,/);
+  assert.match(SERVER, /\{ code: 'design_setup', label: 'Setup fee', appliesTo: ANY_METHOD_RE,\s*kind: 'once', rate: 30,/);
   /* Favors only: no $30, each set at its own price (its $8 design inside). */
   const favors = GP.priceAll([{ id: 't', name: 'T', group: 'G', blurb: 'B', items: [['candy_bar_filled', 2], ['chip_bags', 1]] }], env)[0];
   assert.strictEqual(favors.complete, true);
