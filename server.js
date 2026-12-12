@@ -134,6 +134,7 @@ const CLOCKNOTE = require('./tools/lib/clockin-note');
 const NOTIFY = require('./tools/lib/notifications');
 const OWNER_ALERTS = require('./tools/lib/owner-alerts');
 const FLOW = require('./tools/lib/task-flow');
+const SHIFT_GUIDE = require('./tools/lib/shift-guide');
 const { NEXT_PRESET, CHANNEL_TRACKS, TRACKS: JOB_TRACKS } = require('./tools/lib/tracks');
 const CHATFILES = require('./tools/lib/team-chat-files');
 const JOBNOTES = require('./tools/lib/job-notes');
@@ -12346,6 +12347,7 @@ const ADMIN_NAV = [
   { key: 'blog',       href: '/admin/blog',          label: 'Blog',       icon: 'edit' },
   /* No badge here: the bell carries the count, and a Today total would count messages twice. */
   { key: 'notifications', href: '/admin/notifications', label: 'Notifications', icon: 'bell' },
+  { key: 'shiftreports', href: '/admin/shift-reports', label: 'Shift Reports', icon: 'clock' },
   { key: 'mailbox',    href: '/admin/mailbox',       label: 'Mailbox',    icon: 'mail',   badge: 'mail' },
   { key: 'chat',       href: '/admin/team-chat',     label: 'Team chat',  icon: 'chat',   badge: 'chat' },
   { key: 'playbook',   href: '/admin/playbook',      label: 'Playbook',   icon: 'book' },
@@ -12372,7 +12374,7 @@ const ADMIN_NAV = [
    tests/admin-nav-sections.test.js fails when a page or an entry has no home. */
 const ADMIN_SECTIONS = [
   { key: 'mine',      label: 'My work',   icon: 'check',  items: ['myday', 'design', 'schedule', 'earnings', 'mystats', 'clock', 'myschedule'] },
-  { key: 'today',     label: 'Today',     icon: 'grid',   items: ['dashboard', 'notifications', 'tasks', 'mailbox', 'chat'] },
+  { key: 'today',     label: 'Today',     icon: 'grid',   items: ['dashboard', 'notifications', 'tasks', 'shiftreports', 'mailbox', 'chat'] },
   { key: 'sales',     label: 'Sales',     icon: 'inbox',  items: ['leads', 'quotes', 'customers', 'softleads'] },
   { key: 'jobs',      label: 'Jobs',      icon: 'layers', items: ['production','orders','shipping','gooten','delivery','deliveryset'] },
   { key: 'designs', label: 'Designs & studio', icon: 'edit', items: ['artwork','design-library','design-requests','studio-controls','studio-products','studio-pricing','studio-fonts','studio-collections','studio-ai','studio-uploads'] },
@@ -21899,7 +21901,8 @@ async function expenseMonths(year) {
   const { rows } = await pool.query(
     `SELECT to_char(date_trunc('month', spent_on), 'YYYY-MM') AS period,
             COALESCE(SUM(amount),0) AS total,
-            COALESCE(SUM(amount) FILTER (WHERE category = 'Contract labor'),0) AS staff
+            COALESCE(SUM(amount) FILTER (WHERE category = 'Contract labor'),0) AS staff,
+            COALESCE(SUM(amount) FILTER (WHERE category = 'Marketing'),0) AS marketing
        FROM expenses WHERE EXTRACT(YEAR FROM spent_on) = $1
       GROUP BY 1`, [year]);
   return rows;
@@ -21927,7 +21930,7 @@ async function moneyThisAndLast() {
     const staff = round2(Number(ex.staff || 0));
     const out = { costs: round2(Number(fm.costs || 0)), staff, overheads: round2(Number(ex.total || 0) - staff) };
     out.total = round2(out.costs + out.staff + out.overheads);
-    return { ym, label: EXP.monthLabel(ym), in: { quotes, other: round2(total - quotes), total }, out, kept: round2(total - out.total) };
+    return { ym, marketing: round2(Number(ex.marketing || 0)), label: EXP.monthLabel(ym), in: { quotes, other: round2(total - quotes), total }, out, kept: round2(total - out.total) };
   };
   return { now: month(ymNow), last: month(ymLast) };
 }
@@ -28098,13 +28101,13 @@ function addressForm(n, backTo) {
 }
 
 /** The pinned box of job messages waiting on this person. */
-async function jobNotesPinCard(actor, backTo) {
+async function jobNotesPinCard(actor, backTo, knownRoster) {
   const list = await openJobNotes(JOBNOTES.readerOf(actor));
   if (!list.length) return '';
-  const roster = await staffRoster();
+  const roster = knownRoster || await staffRoster();
   return `<div class="card pin" id="pin-notes"><div class="pin-title">&#128172; Job messages for you (${list.length})</div>
     <div class="muted" style="font-size:12.5px">Each stays here until you mark it addressed. A reply goes back to the sender the same way.</div>
-    ${list.map((n) => `<div class="row-i"><span class="row-main" style="white-space:normal">
+    ${list.map((n) => `<div class="row-i" data-clear-key="note:${Number(n.id)}:${Number(new Date(n.edited_at || n.created_at))}"><span class="row-main" style="white-space:normal">
         From <b>${escEmail(readerName(roster, n.author))}</b> about
         <a href="${escEmail(jobLinkFor(actor, n.quote_code))}#team-notes"><b>${escEmail(n.quote_code)}</b></a> ${escEmail(firstNameOf(n.name))}
         <span class="muted">&middot; ${escEmail(whenShort(n.created_at))}</span>
@@ -30916,6 +30919,8 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
   /* Paid orders waiting to go out (the Shipping page), read beside the rest
      and failing on its own like every panel here. */
   const shipP = safe(shippingQueues().then(shippingWaiting), null, 'shipping');
+  const owner = isOwner();
+
   const me = (currentActor() || OWNER_ACTOR).kind === 'staff' ? currentActor().id : null;
   const [takings, owed, out, leads, jobs, reviewsWaiting, changes, disputes, unapplied, badTexts, recent, tax,
          certsWaiting, deliveredOwing, ads, traffic, replies, tasks, tasksDone, roster] =
@@ -30969,8 +30974,8 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       many(`SELECT code, name, total, paid_amount, written_off, delivered_at FROM quotes
              WHERE ${OWING_JOBS_WHERE} AND delivered_at IS NOT NULL
              ORDER BY delivered_at LIMIT 8`, 'delivered owing'),
-      isOwner() ? safe(GOOGLE_ADS.overview(), null, 'google ads') : Promise.resolve(undefined),
-      isOwner() ? safe(GOOGLE_ANALYTICS.overview(), null, 'google analytics') : Promise.resolve(undefined),
+      owner ? safe(GOOGLE_ADS.overview(), null, 'google ads') : Promise.resolve(undefined),
+      owner ? safe(GOOGLE_ANALYTICS.overview(), null, 'google analytics') : Promise.resolve(undefined),
       many(UNANSWERED_REPLIES_SQL, 'customer replies'),
       /* The to-do list: the owner sees every open task, a helper theirs and anyone's. */
       many(`SELECT *, ${TASK_PROJECT_COLS} FROM staff_tasks WHERE done_at IS NULL AND ($1::int IS NULL OR assigned_to = $1 OR assigned_to IS NULL)
@@ -30981,9 +30986,10 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
              ORDER BY done_at DESC LIMIT 50`, 'tasks done', [me]),
       safe(staffRoster(), [], 'roster'),
     ]);
-  const owner = isOwner();
+
+
   /* The rest of what the page needs, read side by side. */
-  const [studioFeed, hidden, approvals, money2, doing, alerts] = await Promise.all([
+  const [studioFeed, hidden, approvals, money2, doing, alerts, supportCard, projectsBoard, staffHoursCard, priorityCard] = await Promise.all([
     safe(fetchStudioOrders(), { orders: [], abandoned: [], error: null }, 'studio orders'),
     hiddenStudio(),
     /* The same list as /admin/approvals: pending, and any interrupted by a
@@ -30996,10 +31002,14 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
     /* Hours, training, team, art and library (owner-alerts.js): the same list
        the bell and the menu badges are made from. */
     owner ? safe(ownerAlerts({ stale: true }), null, 'team alerts') : Promise.resolve(null),
+    owner ? safe(SHIFT_GUIDE.owner(pool, roster, new Date(), true), '', 'team support') : '',
+    owner ? safe(SHIFT_GUIDE.priorityCard(pool), '<p>Weekly priority unavailable.</p>', 'weekly priority') : '',
+    owner ? safe(SHIFT_GUIDE.hours(pool, roster, TEAM.weekOf(new Date()), TIMECLOCK.dayOf(new Date()), TIMECLOCK), '<a href="/admin/timeclock">Review hours</a>', 'staff hours') : '',
+    safe(projectCards(me, roster), { html: '', open: 0 }, 'projects'),
   ]);
   /* No studio key here (a local copy) is the studio being off, not a fault. */
   if (studioFeed.error && studioFeed.error !== 'JT_INTERNAL_KEY not set') failed.push('studio orders');
-  const projectsBoard = await safe(projectCards(me, roster), { html: '', open: 0 }, 'projects');
+
 
   /* The Leads page's "To answer" (LEADBOARD), longest waiting first. */
   const waiting = LEADBOARD.toAnswer(leads, isFoundLead);
@@ -31100,12 +31110,14 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
   const [lastSrc] = lastLead ? (LEAD_SOURCES[lastLead.source] || LEAD_SOURCES.form) : [''];
 
   res.set('Cache-Control', 'no-store');
-  const addTaskForm = await taskAddForm({ back: '/admin/dashboard#todo', roster, owner: isOwner() })
-    .catch((e) => { console.error('dashboard: task form failed:', e.message); failed.push('task form'); return ''; });
-  const notesPin = await jobNotesPinCard(currentActor() || OWNER_ACTOR, '/admin/dashboard')
-    .catch((e) => { console.error('dashboard: job notes failed:', e.message); failed.push('job notes'); return ''; });
-  const mail = await mailDashboard(currentActor() || OWNER_ACTOR)
-    .catch((e) => { console.error('dashboard mailbox failed:', e.message); failed.push('mailbox'); return null; });
+  const [addTaskForm, notesPin, mail] = await Promise.all([
+    taskAddForm({ back: '/admin/dashboard#todo', roster, owner })
+    .catch((e) => { console.error('dashboard: task form failed:', e.message); failed.push('task form'); return ''; }),
+    jobNotesPinCard(currentActor() || OWNER_ACTOR, '/admin/dashboard', roster)
+    .catch((e) => { console.error('dashboard: job notes failed:', e.message); failed.push('job notes'); return ''; }),
+    mailDashboard(currentActor() || OWNER_ACTOR, 8, roster)
+    .catch((e) => { console.error('dashboard mailbox failed:', e.message); failed.push('mailbox'); return null; }),
+  ]);
 
   /* What could not be read, by the names a person knows them by. */
   const CUSTOMER_PARTS = ['customer replies', 'disputes', 'jobs', 'shipping', 'leads', 'change requests', 'delivered owing',
@@ -31167,6 +31179,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
   const alertSection = (g, list) => {
     const why = alertFailed.filter((f) => SECTION_SOURCES[g].includes(f) || f === 'team alerts');
     const shown = list.map(alertRow);
+    if (!shown.length && !why.length) return '';
     return `<h3 class="dgroup" style="margin:14px 0 6px" id="needs-${g}">${escEmail(OWNER_ALERTS.GROUPS[g].label)} <span class="muted">${shown.length || ''}</span></h3>
       ${why.length ? couldNot(why) : ''}
       ${shown.length ? `<div class="rows">${shown.slice(0, 8).join('')}</div>${shown.length > 8
@@ -31193,6 +31206,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       <tr><td>Out &middot; staff pay</td><td class="num">${money(m.out.staff)}</td></tr>
       <tr><td>Out &middot; other costs</td><td class="num">${money(m.out.overheads)}</td></tr>
       <tr><td><b>Money out</b></td><td class="num"><b>${money(m.out.total)}</b></td></tr>
+      <tr><td>Marketing within other costs</td><td class="num">${money(m.marketing)}</td></tr>
       <tr><td><b>Kept</b></td><td class="num" style="color:${m.kept < 0 ? '#b91c1c' : '#166534'}"><b>${m.kept < 0 ? '&minus;' : ''}${money(Math.abs(m.kept))}</b></td></tr>
     </tbody></table></div>`;
 
@@ -31213,7 +31227,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
   const TASKS_SHOWN = 5;
   const taskRow = (t) => {
     const due = t.due_on ? new Date(t.due_on).toISOString().slice(0, 10) : '';
-    return `<div class="row-i" style="flex-wrap:wrap"><span class="row-main" style="white-space:normal"><b>${escEmail(t.title)}</b>
+    return `<div class="row-i" data-clear-key="task:${Number(t.id)}:${Number(new Date(t.started_at || 0))}:${Number(new Date(t.due_on || 0))}" style="flex-wrap:wrap"><span class="row-main" style="white-space:normal"><b>${escEmail(t.title)}</b>
       <div class="row-sub">${due ? `due ${escEmail(fmtDate(t.due_on))}` : 'no date'}${
         t.assigned_to != null ? ` &middot; ${escEmail(nameOf(roster, t.assigned_to))}` : ' &middot; anyone'}${
         t.started_at ? ` &middot; started ${escEmail(whenShort(t.started_at))}` : t.assigned_to != null ? ' &middot; <b style="color:#b45309">not started</b>' : ''}</div>
@@ -31221,35 +31235,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       <span class="row-end">${taskActionForm(t, '/admin/dashboard#todo', me != null)}</span></div>`;
   };
 
-  res.send(adminPage('Dashboard', `
-    ${pageHeader(hello + ', ' + SHOP_SIGNER, `${escEmail(today)} &middot; <span class="muted">updated ${escEmail(updatedAt)}</span>`,
-      '<a class="btn" href="/admin/quote/new">New quote</a><a class="btn btn-ghost" href="/admin/production">Production</a>')}
-    ${failed.length ? `<div class="warn"><b>Couldn&rsquo;t load: ${escEmail([...new Set(failed)].join(', '))}.</b>
-      Numbers below may be incomplete. Refresh to try again.</div>` : ''}
-    ${flash(req.query)}
-    ${notesPin ? PIN_CSS + notesPin : ''}
-    <div class="card" id="needs">
-      <h2 class="card-title">Needs you now <span class="muted">${attention.length + custExtra.length + teamRows.length + fromTeamExtra.length + ownerExtraCount || ''}</span></h2>
-      <h3 class="dgroup" style="margin:6px 0">Customers <span class="muted">${attention.length + custExtra.length || ''}</span></h3>
-      ${customersFailed.length ? couldNot(customersFailed) : ''}
-      ${attention.length + custExtra.length ? `<div class="rows">${[...attention.map(row), ...custExtra].slice(0, 12).join('')}</div>${attention.length + custExtra.length > 12
-        ? `<details style="margin-top:6px"><summary class="muted">${attention.length + custExtra.length - 12} more</summary><div class="rows">${[...attention.map(row), ...custExtra].slice(12).join('')}</div></details>` : ''}`
-        : customersFailed.length ? '' : emptyState('All clear. No customer is waiting on you.')}
-      <h3 class="dgroup" style="margin:14px 0 6px" id="team">${owner ? 'Approvals and messages from your team' : 'From your team'} <span class="muted">${teamRows.length + fromTeamExtra.length || ''}</span></h3>
-      ${teamFailed.length ? couldNot(teamFailed) : ''}
-      ${owner && artFailed.length ? couldNot(artFailed.map((f) => (f === 'team alerts' ? 'art and library approvals' : f))) : ''}
-      ${teamRows.length + fromTeamExtra.length ? `<div class="rows">${teamRows.join('')}${fromTeamExtra.join('')}</div>`
-        : teamFailed.length ? '' : emptyState(owner ? 'Nothing from the team is waiting on you.' : 'No new messages from the team.')}
-      ${ownerSections}
-    </div>
-
-    <form method="get" action="/admin/find" class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:12px 14px">
-      <label for="findq" style="margin:0;white-space:nowrap">Find an order</label>
-      <input id="findq" name="q" maxlength="120" placeholder="Quote code, name, phone or email" style="flex:1 1 220px;min-width:0" required>
-      <button type="submit">Open</button>
-    </form>
-
-    ${statTiles([
+  const shopTiles = statTiles([
       { label: 'Money in this month', tone: 'green', href: FINANCES_PATH,
         value: failed.includes('money in') ? '—' : money(Number(takings.quotes_month || 0) + Number(takings.other_month || 0)),
         sub: failed.includes('money in') ? 'couldn&rsquo;t load' : Number(takings.other_month || 0)
@@ -31265,8 +31251,23 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
         sub: failed.includes('leads') ? 'couldn&rsquo;t load' : lastLead ? `last one ${escEmail(ageInWords(lastLead.created_at))} (${escEmail(lastSrc)})` : 'none yet' },
       { label: 'Tax to set aside', value: tax ? money(tax.setAside) : '—', tone: 'gold', href: FINANCES_PATH,
         sub: !tax ? 'couldn&rsquo;t load' : tax.undeterminedPayments ? `${tax.undeterminedPayments} still to work out` : 'sales tax held for the state' },
-    ])}
-
+    ]);
+  res.send(adminPage('Dashboard', `
+    ${pageHeader(hello + ', ' + SHOP_SIGNER, `${escEmail(today)} &middot; <span class="muted">updated ${escEmail(updatedAt)}</span>`,
+      '<a class="btn" href="/admin/quote/new">New quote</a><a class="btn btn-ghost" href="/admin/production">Production</a>')}
+    ${failed.length ? `<div class="warn"><b>Couldn&rsquo;t load: ${escEmail([...new Set(failed)].join(', '))}.</b>
+      Numbers below may be incomplete. Refresh to try again.</div>` : ''}
+    ${flash(req.query)}
+    ${owner ? `<section id="financials" aria-label="Financials this month" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:8px">
+    ${[['Collected',money2?.now.in.total],['Recorded costs',money2?.now.out.total],['Kept this month',money2?.now.kept],['Staff pay included',money2?.now.out.staff],['Owed to you',failed.includes('owed') ? null : Number(owed.owed || 0)],['Quotes outstanding',failed.includes('quotes out') ? null : Number(out.value || 0)],['Marketing recorded · month',money2?.now.marketing],['Google Ads · 30 days',ads?.ok ? ads.spend : null]].map(([label,value],i)=>`<a class="card" style="display:block;padding:14px;margin:0;text-decoration:none" href="${i===7?'#ads-summary':i===4?'/admin/orders':i===5?'/admin/quotes':FINANCES_PATH}"><small>${label}</small><b style="display:block;font-size:clamp(19px,2vw,26px);overflow-wrap:anywhere;color:${value<0?'#b91c1c':'inherit'}">${value==null?'—':(value<0?'&minus;':'')+money(Math.abs(value))}</b></a>`).join('')}</section>
+    <div style="display:flex;flex-wrap:wrap;gap:12px;margin:8px 0"><a href="#needs">Jump to customer and team actions ↓</a><a href="#team-support">Requests</a><a href="#todo">Tasks</a></div>
+    <section id="reports"><div class="panels-2" id="ads-summary">
+    ${ads === undefined ? '' : googleAdsCard(ads)}
+    ${traffic === undefined ? '' : googleAnalyticsCard(traffic)}
+    </div><small>Google Ads reports platform spend. Recorded marketing is already included in costs. Meta and TikTok spend are not synced here.</small>
+    ${shopTiles}</section>
+    ` : shopTiles}
+    <div class="panels-2">
     ${money2 === undefined ? '' : `<div class="card" id="money">
       <h2 class="card-title">Money <a href="${FINANCES_PATH}">finances &rarr;</a></h2>
       ${money2 ? `<div style="display:flex;gap:24px;flex-wrap:wrap">${moneyCol(money2.now)}${moneyCol(money2.last)}</div>
@@ -31282,6 +31283,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
         <div class="row-i"><span class="row-main"><b>Leads answered within a day</b></span><span class="row-end">${trend(doing.now.answered, doing.before.answered, pct)}</span></div>
       </div>` : couldNot(['how we are doing'])}</div>`}
 
+    </div>
     <div class="card" id="production">
       <h2 class="card-title">Production <a href="/admin/production">the board &rarr;</a></h2>
       ${failed.includes('jobs') ? couldNot(['jobs']) : `<div style="display:flex;gap:10px;flex-wrap:wrap">${laneCounts.map((l) => `
@@ -31289,6 +31291,43 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
           <span class="muted" style="font-size:12.5px">${escEmail(l.label)}</span><b style="font-size:22px">${l.n}</b></a>`).join('')}</div>
         ${studioFeed.error ? '<p class="muted" style="font-size:12px;margin:6px 0 0">Studio orders could not be loaded, so they may be missing here.</p>' : ''}`}
     </div>
+    ${staffHoursCard}
+    ${supportCard.progress || ''}
+    ${priorityCard}
+    ${owner ? `<section id="dashboard-clean" hidden class="card"><div style="display:flex;flex-wrap:wrap;gap:8px"><button type="button" class="btn btn-ghost">Select all visible</button><button type="button" class="btn">Remove selected</button><button type="button" class="btn btn-ghost">Restore hidden</button></div><small role="status"></small></section>` : ''}
+    ${owner ? `<nav class="card" aria-label="Daily shortcuts" style="display:flex;flex-wrap:wrap;gap:14px;align-items:center">
+      <a href="#needs">Customers</a><a href="#team">Approvals &amp; messages</a>
+      <a href="#team-support">Team requests</a><a href="#todo">To-do</a>
+      <a href="#financials">Back to numbers ↑</a>
+      <details style="flex-basis:100%"><summary style="cursor:pointer">How to run your day</summary>
+        <p><b>Start</b> Check customer deadlines, payments and replies. Read each approval before sending. Send back a draft with instructions when it needs work.</p>
+        <p><b>11–11:30 AM Chicago</b> Resolve team requests, review one inquiry with Myra and agree on Ely’s next delivery. Reply in Mailbox and mark Done once resolved.</p>
+        <p><b>Wrap up</b> Review shift results and choose one priority for tomorrow. On Friday compare team progress and business reports.</p>
+        <p><a href="/admin/tasks">Tasks</a> track work. <a href="/admin/projects">Projects</a> group longer campaigns. <a href="/admin/approvals">Approvals</a> authorize actions. <a href="/admin/playbook">Playbook</a> holds answers and policies.</p>
+      </details></nav>` : ''}
+
+    <div class="card" id="needs">
+      <h2 class="card-title">Needs you now <span class="muted">${attention.length + custExtra.length + teamRows.length + fromTeamExtra.length + ownerExtraCount || ''}</span></h2>
+      <h3 class="dgroup" style="margin:6px 0">Customers <span class="muted">${attention.length + custExtra.length || ''}</span></h3>
+      ${customersFailed.length ? couldNot(customersFailed) : ''}
+      ${attention.length + custExtra.length ? `<div class="rows">${[...attention.map(row), ...custExtra].slice(0, 12).join('')}</div>${attention.length + custExtra.length > 12
+        ? `<details style="margin-top:6px"><summary class="muted">${attention.length + custExtra.length - 12} more</summary><div class="rows">${[...attention.map(row), ...custExtra].slice(12).join('')}</div></details>` : ''}`
+        : customersFailed.length ? '' : emptyState('All clear. No customer is waiting on you.')}
+      <h3 class="dgroup" style="margin:14px 0 6px" id="team">${owner ? 'Approvals and messages from your team' : 'From your team'} <span class="muted">${teamRows.length + fromTeamExtra.length || ''}</span></h3>
+      ${teamFailed.length ? couldNot(teamFailed) : ''}
+      ${owner && artFailed.length ? couldNot(artFailed.map((f) => (f === 'team alerts' ? 'art and library approvals' : f))) : ''}
+      ${teamRows.length + fromTeamExtra.length ? `<div class="rows">${[...teamRows, ...fromTeamExtra].slice(0, 4).join('')}${teamRows.length + fromTeamExtra.length > 4 ? `<details><summary>Show ${teamRows.length + fromTeamExtra.length - 4} more team items</summary>${[...teamRows, ...fromTeamExtra].slice(4).join('')}</details>` : ''}</div>`
+        : teamFailed.length ? '' : emptyState(owner ? 'Nothing from the team is waiting on you.' : 'No new messages from the team.')}
+      ${ownerSections}
+    </div>
+    ${supportCard.requests || supportCard}
+    ${notesPin ? PIN_CSS + notesPin : ''}
+
+    <form method="get" action="/admin/find" class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:12px 14px">
+      <label for="findq" style="margin:0;white-space:nowrap">Find an order</label>
+      <input id="findq" name="q" maxlength="120" placeholder="Quote code, name, phone or email" style="flex:1 1 220px;min-width:0" required>
+      <button type="submit">Open</button>
+    </form>
 
     <div class="panels-2">
       <div class="card" id="todo">
@@ -31305,9 +31344,11 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
         <details style="margin-top:10px"><summary><b>Add a task</b> <span class="muted">with the details, files and an order</span></summary>
           ${addTaskForm}</details>
       </div>${TASK_CSS}${TASK_UPLOAD_JS}
+
       ${projectsBoard.open ? `<div class="card" id="projects">${PROJECT_CSS}
         <details><summary class="card-title" style="cursor:pointer">Projects <span class="muted">${projectsBoard.open}</span> <a href="/admin/projects">all projects &rarr;</a></summary>
         ${projectsBoard.html}</details></div>` : ''}
+      <details class="card" id="recent-activity"><summary style="cursor:pointer"><b>Recent activity</b> · Open conversations, leads and payments</summary>
       ${mail ? `<div class="card" id="mailbox">
         <h2 class="card-title">Mailbox <span class="muted">${mail.unread ? `${mail.unread} with something new, listed under From your team` : mail.open ? `${mail.open} open` : ''}</span> <a href="/admin/mailbox">all conversations &rarr;</a></h2>
         ${mail.readRows ? `<div class="rows">${mail.readRows}</div>` : mail.unread ? '' : emptyState('No open conversations. Mark one Done and it leaves here.', '<a class="btn btn-ghost" href="/admin/mailbox/new">New conversation</a>')}
@@ -31340,8 +31381,10 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
           return href ? `<a class="row-i" href="${href}">${inner}</a>` : `<div class="row-i">${inner}</div>`;
         }).join('')}</div>` : failed.includes('recent payments') ? couldNot(['recent payments']) : emptyState('No payments yet.')}
       </div>
-      ${traffic === undefined ? '' : googleAnalyticsCard(traffic)}
-      ${ads === undefined ? '' : googleAdsCard(ads)}
+      </details>
+
+
+      ${owner ? `<script>(${SHIFT_GUIDE.dashboardCleanup.toString()})()</script>` : ''}
     </div>`, 'dashboard'));
 });
 
@@ -41443,8 +41486,8 @@ function shiftLines(o, { zone = null } = {}) {
 }
 
 /** A helper's own week for My Day, with the next shift picked out. */
-async function myShiftsCard(staffId, zone = SHIFTS.DEFAULT_STAFF_ZONE) {
-  const rows = await shiftRows(staffId);
+async function myShiftsCard(staffId, zone = SHIFTS.DEFAULT_STAFF_ZONE, savedRows) {
+  const rows = savedRows || await shiftRows(staffId);
   if (!rows.length) return '';
   const now = new Date();
   const monday = SHIFTS.mondayOf(now, 'America/Chicago');
@@ -43759,7 +43802,7 @@ async function mailOrderCard(code, actor) {
  *  it), ones with something new first. Unread counts come from one query; only
  *  the rows shown load their messages, for the read/replied pills.
  *  { rows: html, unread: conversations with something new, open }. */
-async function mailDashboard(actor, limit = 8) {
+async function mailDashboard(actor, limit = 8, knownRoster) {
   const reader = CHAN.readerKey(actor);
   const { rows: threads } = await pool.query(
     `WITH mine AS (
@@ -43773,7 +43816,7 @@ async function mailDashboard(actor, limit = 8) {
   const unreadAll = threads.filter((t) => t.unread).slice(0, 20);
   const readFirst = threads.filter((t) => !t.unread).slice(0, limit);
   const ids = [...new Set([...shown, ...unreadAll, ...readFirst].map((t) => t.id))];
-  const [{ parts, msgs, seen }, roster] = await Promise.all([mailDetails(ids), staffRoster()]);
+  const [{ parts, msgs, seen }, roster] = await Promise.all([mailDetails(ids), knownRoster || staffRoster()]);
   const rowOf = (t) => `<a class="row-i" href="/admin/mailbox/${t.id}"><span class="row-main"><b>${escEmail(t.subject)}</b>
       <div class="row-sub">with ${escEmail(MB.others(reader, parts.get(t.id)).map((k) => mailNameOf(roster, k)).join(', ') || 'nobody else')}${
         t.quote_code ? ` &middot; order ${escEmail(t.quote_code)}` : ''} &middot; ${escEmail(whenShort(t.last_message_at))}</div></span>
@@ -45425,6 +45468,35 @@ app.post('/admin/notifications/settings', requireAdmin, async (req, res) => {
 
 /* ── My Day ───────────────────────────────────────────────────────────────── */
 
+app.post('/admin/weekly-priority',requireAdmin,async(req,res)=>{
+  if(!isOwner())return res.sendStatus(403);
+  try{
+    await SHIFT_GUIDE.setPriority(pool,req.body||{});
+    return back(res,'/admin/dashboard#weekly-priority','ok','Priority updated. Refresh My Day to see the new focus.');
+  }catch{return back(res,'/admin/dashboard#weekly-priority','err','Could not save this week. Refresh and check the priority.');}
+});
+app.get('/admin/shift-reports', requireAdmin, async (req,res)=>{
+  const actor=currentActor()||OWNER_ACTOR;
+  res.set('Cache-Control','no-store');
+  try{
+    const people=isOwner()?listedStaff(await staffRoster()):[];
+    const html=await SHIFT_GUIDE.history(pool,actor,people);
+    return res.send(adminPage('Shift Reports',pageHeader('Shift Reports','Morning plans and end-of-shift results')+flash(req.query)+html,'shiftreports'));
+  }catch{return res.status(500).send(adminPage('Shift Reports','Could not load reports. Please retry.','shiftreports'));}
+});
+app.post('/admin/shift-reports', requireAdmin, async (req,res)=>{
+  const actor=currentActor();
+  if(actor?.kind!=='staff'||!SHIFT_GUIDE.role(actor.name||''))return res.sendStatus(403);
+  let report;
+  try{report=await SHIFT_GUIDE.saveReport(pool,actor,req.body||{});}
+  catch{return back(res,'/admin/my-day','err','Could not confirm this report. Check Shift Reports and reload My Day before trying again.');}
+  if(!report)return back(res,'/admin/shift-reports','ok','Already submitted for today.');
+  try{
+    await SHIFT_GUIDE.deliver(sendEmail,emailOfReader([], 'owner'),actor.name,report.subject,report.body);
+    return back(res,'/admin/shift-reports','ok','Saved and submitted for email delivery.');
+  }catch{return back(res,'/admin/shift-reports','err','Report saved. Email could not be confirmed. June can read it here.');}
+});
+
 app.get('/admin/my-day', requireAdmin, async (req, res) => {
   try {
     const actor = currentActor() || OWNER_ACTOR;
@@ -45481,7 +45553,9 @@ app.get('/admin/my-day', requireAdmin, async (req, res) => {
     // A helper's training until it is done, and the owner's latest note (two weeks).
     const art = await artQueues(actor);
     const addTaskForm = await taskAddForm({ back: '/admin/my-day', roster, owner: actor.kind !== 'staff' });
-    const shiftsCard = me ? (actor.timeZone ? '' : askTimeZoneCard()) + await myShiftsCard(me, actor.timeZone || SHIFTS.DEFAULT_STAFF_ZONE).catch((e) => { console.error('my day shifts failed:', e.message); return ''; }) : '';
+    const shiftPlanRows = me ? await shiftRows(me).catch(() => null) : [];
+    const shiftsCard = me ? (actor.timeZone ? '' : askTimeZoneCard()) + (shiftPlanRows ? await myShiftsCard(me, actor.timeZone || SHIFTS.DEFAULT_STAFF_ZONE, shiftPlanRows).catch(() => '') : '<div class="warn">Schedule unavailable. Check Work Schedule.</div>') : '';
+    const dayGuide = me ? await SHIFT_GUIDE.daily(pool,actor,shiftPlanRows,tasks.rows).catch(() => '<div class="warn">Daily guide unavailable. Check your tasks below.</div>') : '';
     const pins = PIN_CSS + artPinCard(await artUnacked(actor).catch(() => []), '/admin/my-day')
       + await jobNotesPinCard(actor, '/admin/my-day').catch((e) => { console.error('my day job notes failed:', e.message); return ''; });
     const training = me ? await Promise.all([trainingFor(me), coachingNotes(me, 1)])
@@ -45517,12 +45591,13 @@ app.get('/admin/my-day', requireAdmin, async (req, res) => {
       tourFor(actor).catch((e) => { console.error('My Day tour failed:', e.message); return null; }),
       projectCards(me, roster).catch((e) => { console.error('My Day projects failed:', e.message); return { html: '', open: 0 }; })]);
     res.send(adminPage('My Day', `
-      ${pageHeader(`My Day${actor.kind === 'staff' ? ` — ${actor.name}` : ''}`, 'Oldest first. Answer leads, then follow-ups, then the jobs.',
+      ${pageHeader(`My Day${actor.kind === 'staff' ? ` — ${actor.name}` : ''}`, 'Check urgent work first. Follow your shift plan and ask June when blocked.',
         '<a class="btn btn-ghost" href="/admin/playbook">Playbook</a>')}
       ${flash(req.query)}
       ${alertsBar(false)}
       ${pins}
       ${shiftsCard}
+      ${dayGuide}
       ${(() => {
         /* Ordered by what needs doing first (owner, 2026-10-18: "make sure
            employee dashboards are optimized"): people waiting on you, then
