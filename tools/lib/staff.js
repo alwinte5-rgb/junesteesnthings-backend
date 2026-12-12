@@ -375,6 +375,9 @@ const ROUTES = {
   'POST /admin/quote/:code/receipt': 'customers.message',
   'GET /admin/customers': 'customers.view',
   'GET /admin/customer': 'customers.view',
+  'POST /admin/customer/rewards': 'owner',
+  'GET /admin/rewards': 'owner',
+  'POST /admin/rewards': 'owner',
   /* Find an order: a quote code opens its job page, else a customer search. */
   'GET /admin/find': 'customers.view',
   'GET /admin/orders': 'orders.view',

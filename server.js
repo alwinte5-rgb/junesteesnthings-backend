@@ -1363,6 +1363,7 @@ async function initDB() {
     )`);
   await pool.query(`CREATE INDEX IF NOT EXISTS blog_posts_live_idx ON blog_posts (published_at DESC) WHERE status = 'published'`);
 
+  if (REWARDS.enabled()) await pool.query(REWARDS.schema);
   console.log('Database ready.');
 }
 
@@ -7814,6 +7815,197 @@ async function partnersInviteCard(contacts, brevoErr, cap) {
   </div>`;
 }
 
+const REWARDS = require('./tools/lib/rewards');
+const REWARD_MAIL = require('./tools/lib/rewards-messages');
+const rewards = REWARDS.service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners:fetchPartners,
+  studioOrders:email=>fetchStudioOrdersFor(email,true),studioFeed:async fields=>{
+    const r=await studioPost('jt-rewards-feed.php',fields,10000);
+    if (!r.ok) throw new Error('Rewards feed unavailable');
+    return (await r.json()).orders;
+  }});
+
+// Only the designer's verified session may select a customer. Never accept a
+// customer-supplied role, account id, or management action over this endpoint.
+app.post('/api/rewards', requireInternalKey, async(req,res)=>{
+  res.set('Cache-Control','private, no-store');
+  if (!REWARDS.enabled()) return res.sendStatus(404);
+  const {email,business,addresses,action,benefit,subtotal,expected,ref,order,total,net,verified}=req.body || {};
+  try {
+    if (action==='dashboard') {
+      if (verified!==true) return res.sendStatus(403);
+      return res.json(await rewards.profile({email,business}));
+    }
+    // Older designers insert immediately on reserve. Reject them until
+    // the claim-capable checkout is deployed alongside this service.
+    if (action==='reserve' && req.body.protocol!==2) return res.sendStatus(409);
+    if (!['preview','reserve','claim','bind','abort'].includes(action)) return res.sendStatus(400);
+    return res.json(await rewards.studio({email,business,addresses,action,benefit,subtotal,expected,ref,order,total,net,verified}));
+  } catch { return res.status(409).json({error:'Rewards unavailable. Refresh and try again.'}); }
+});
+
+app.post('/admin/customer/rewards',requireAdmin,async(req,res)=>{
+  if (!REWARDS.enabled() || currentActor()?.kind!=='owner') return res.sendStatus(404);
+  const {email,action,verified,business,order,code,requestId,account,amount,direction,reason,transfer}=req.body || {};
+  if (typeof email!=='string' || !isValidEmail(email) || email.length>254) return res.sendStatus(400);
+  const back='/admin/customer?q='+encodeURIComponent(email);
+  try {
+    if (['enroll','link','pause','resume','include','exclude','adjust','match'].includes(action)) {
+      await rewards.profile({email,owner:true,action,verified,business,order,requestId,account,amount,direction,reason,transfer});
+    } else if (['allow','excludeQuote','welcome','redeem'].includes(action)) {
+      await rewards.run({action:action==='excludeQuote'?'exclude':action,code,verified,customer:email});
+    } else return res.sendStatus(400);
+    return res.redirect(303,back+'#rewards');
+  } catch { return res.redirect(303,back+'&rewardError=1#rewards'); }
+});
+
+async function rewardsOnlyProfile(req,res,email) {
+  if (!REWARDS.enabled() || currentActor()?.kind!=='owner' || !email) return false;
+  if (!(await pool.query('SELECT 1 FROM jt_members WHERE email=$1',[email])).rowCount) return false;
+  res.set('Cache-Control','private, no-store');
+  res.send(adminPage('Customer',`<h1>${escHtml(email)}</h1>
+    ${await customerRewards(email,req.query.rewardError==='1')}
+    <a href="/admin/quote/new?customer=${encodeURIComponent(email)}">New quote</a>`,'customers'));
+  return true;
+}
+
+async function customerRewards(email,failed) {
+  if (!REWARDS.enabled() || currentActor()?.kind!=='owner' || !isValidEmail(email)) return '';
+  const form=`<form method="post" action="/admin/customer/rewards">
+    <input type="hidden" name="email" value="${escHtml(email)}">`;
+  const error=failed ? '<p role="alert">Check the balance, history, eligibility and verification before trying again.</p>' : '';
+  try {
+    const m=await rewards.profile({email,owner:true});
+    if (!m) return `<section class="card" id="rewards"><h2>Rewards</h2>${error}${form}
+      <button class="btn" name="action" value="enroll">Enroll in rewards</button></form></section>`;
+    return `<section class="card" id="rewards"><h2>Rewards · ${escHtml(m.tier)} · ${m.rate}%</h2>${error}
+      <p>${escHtml(email)} · ${m.shared?'Shared business balance':'Personal balance'} ·
+      <strong>${money(m.balance/100)}</strong> · ${money(m.spend/100)} qualifying spend</p>
+      <p>${m.next?money(m.remaining/100)+' to '+escHtml(m.next):'Highest tier'} · ${m.paused?'Redemption paused':'Active'}</p>
+      ${form}<button class="btn btn-ghost" name="action" value="${m.paused?'resume':'pause'}">${m.paused?'Resume':'Pause'} redemption for this member</button></form>
+      <details><summary>Adjust ${m.shared?'shared business':'personal'} credit</summary>${form}
+        <input type="hidden" name="requestId" value="${m.requestId}">
+        <input type="hidden" name="account" value="${escHtml(m.account)}">
+        <label>Change <select name="direction"><option value="credit">Add</option><option value="debit">Deduct</option></select></label>
+        <label>Dollars <input type="number" min="0.01" step="0.01" name="amount" required></label>
+        <label>Reason <input name="reason" maxlength="300" required></label>
+        <label><input type="checkbox" required name="verified" value="yes"> I verified the account and amount</label>
+        <button name="action" value="adjust">Apply adjustment</button></form></details>
+      <details><summary>Account history · ${m.history.length} entries</summary>
+        <p>Changes to available credit, including reservations and reversals. Times in Chicago.</p>
+        ${m.history.map(h=>`<p>${new Date(h.recorded_at).toLocaleString('en-US',{timeZone:'America/Chicago'})} ·
+          ${escHtml(h.label)} · <strong>${Number(h.delta)>0?'+':''}${money(Number(h.delta)/100)}</strong></p>`).join('')}
+      </details>
+      ${m.shared?'':`<details><summary>Link a verified business</summary>${form}
+        <label>Business ID <input name="business" required pattern="[1-9][0-9]{0,12}"></label>
+        <label><input type="checkbox" required name="verified" value="yes"> Membership verified</label>
+        <p>All personal credit becomes available to the whole business. Earlier personal purchases keep their original rates and do not count toward business tiers. This cannot be undone here.</p>
+        <label><input type="checkbox" required name="transfer" value="yes"> Customer approved sharing the balance and activity</label>
+        <button name="action" value="link">Link business</button></form></details>`}
+      ${m.pending?'<p role="status">Online reservations waiting for an order match · '+m.pending+'. Check the designer order before making any adjustment.</p>'+form+
+        '<label>Studio order number <input name="order" required pattern="[1-9][0-9]{0,9}"></label> <button name="action" value="match">Verify and match order</button></form>':''}
+      <h3>Order eligibility and credit</h3>
+      <p>Exclude wholesale and negotiated low-margin work. Confirm the customer’s authority before applying a benefit. Cancel and reissue to change locked pricing.</p>
+      ${m.orders.map(o=>`${form}<p><strong>${o.studio?'Studio #'+Number(o.studio):escHtml(o.code)}</strong>
+        · ${o.eligible===null?'Awaiting review':o.eligible?'Eligible':'Excluded'}
+        · Earned ${money(o.earned/100)} · Used or reserved ${money(o.used/100)}
+        <input type="hidden" name="${o.studio?'order':'code'}" value="${o.studio?Number(o.studio):escHtml(o.code)}">
+        <button name="action" value="${o.studio?'include':'allow'}">Include</button>
+        <button name="action" value="${o.studio?'exclude':'excludeQuote'}">Exclude</button>
+        ${o.studio||!o.eligible||m.paused||!o.open?'':`<label><input type="checkbox" name="verified" value="yes"> Customer verified</label>
+        <button name="action" value="redeem">Apply available credit</button>
+        ${m.shared?'<button name="action" value="welcome">Apply welcome discount</button>':''}`}
+      </p></form>`).join('')||'<p>No orders yet.</p>'}</section>`;
+  } catch { return '<p id="rewards">Rewards temporarily unavailable.</p>'; }
+}
+
+async function rewardsPage(req,res) {
+  if (!REWARDS.enabled() || currentActor()?.kind !== 'owner') return res.sendStatus(404);
+  res.set('Cache-Control','no-store');
+  try {
+    const b=req.body || {};
+    let summary='';
+    const notices=await rewards.noticeDrafts();
+    if (req.method==='POST' && b.action==='preview') {
+      const reminders=b.message==='member-notices';
+      const message=reminders ? {id:'rewards-'+REWARDS.day(new Date()),subject:'Member notifications'} :
+        REWARD_MAIL.holiday.find(m=>m.id===b.message);
+      if (!message) return res.sendStatus(400);
+      const {rows:[limits]}=reminders ? await pool.query(`SELECT ARRAY(
+        SELECT email FROM email_optouts UNION SELECT email FROM campaign_emails WHERE campaign=$1
+      ) AS suppressed`,[message.id]) : await pool.query(`WITH used AS (
+        SELECT b.account FROM jt_benefits b JOIN quotes q USING(code)
+          WHERE b.benefit='JTEES25' AND q.cancelled_at IS NULL
+        UNION ALL SELECT account FROM jt_studio_rewards
+          WHERE benefit='JTEES25' AND cancelled_at IS NULL)
+        SELECT (SELECT count(*)::int FROM used) AS used, ARRAY(
+          SELECT email FROM email_optouts
+          UNION SELECT email FROM campaign_emails WHERE campaign=$1
+          UNION SELECT email FROM jt_members WHERE account IN (SELECT account FROM used)
+        ) AS suppressed`,[message.id]);
+      const blocked=limits.suppressed.map(email=>({email}));
+      const {rows:[usage]}=await pool.query(`SELECT count(*)::int AS month_used,
+        (count(*) FILTER(WHERE created_at>=date_trunc('day',now() AT TIME ZONE 'America/Chicago')
+          AT TIME ZONE 'America/Chicago'))::int AS day_used
+        FROM campaign_emails WHERE created_at>=date_trunc('month',now() AT TIME ZONE 'America/Chicago')
+          AT TIME ZONE 'America/Chicago'`);
+      const contacts=await brevoAllContacts();
+      const due=new Set(notices.map(n=>n.email));
+      const audience=reminders ? contacts.filter(c=>due.has(String(c.email||'').trim().toLowerCase())) : contacts;
+      const preview=REWARDS.campaignPreview(audience,blocked,process.env.JT_REWARDS_CONSENT_LIST_ID,
+        usage.month_used,usage.day_used,Number(process.env.JT_CAMPAIGN_EMAILS_PER_DAY || 200));
+      summary=`<p><strong>${escHtml(message.subject)}</strong>${reminders?'':' · '+Math.max(0,1000-limits.used)+' offer uses remaining.'}</p>
+        <p>${preview.contacts} unique contacts after suppressions.
+        ${preview.configured ? preview.approved+' on the confirmed marketing list.' : 'No confirmed marketing list configured.'}
+        Up to ${reminders?preview.batch:Math.min(preview.batch,Math.max(0,1000-limits.used))} in today’s batch based on logged campaign usage.
+        ${contacts.length>=20000 ? 'Preview limited to the first 20,000 records.' : ''}
+        Check the provider’s remaining allowance for other email activity. No email sent.</p>`;
+    } else if (req.method==='POST') {
+      if (!['schedule','unschedule'].includes(b.action)) return res.sendStatus(400);
+      await rewards.run({action:b.action,start:b.start,end:b.end});
+      summary='<p>Campaign calendar updated.</p>';
+    }
+    const {rows}=await pool.query('SELECT starts::text,ends::text FROM jt_double ORDER BY starts');
+    const {rows:pending}=await pool.query(`SELECT code,email FROM quotes WHERE email IS NOT NULL AND rewards_allowed IS NULL AND cancelled_at IS NULL
+      AND created_at >= '2026-12-14 00:00 America/Chicago' AND status NOT IN ('draft','held')
+      ORDER BY id LIMIT 50`);
+    const draft=m=>`<details style="margin:12px 0"><summary>${m.date?escHtml(m.date)+' · ':''}${escHtml(m.subject)}</summary>
+      <p>${escHtml(m.text)}</p><p><a href="${escHtml(m.url)}">${escHtml(m.action)}</a></p>
+      <p>June’s Tees &amp; Things · Your Vision. Our Craft.</p></details>`;
+    res.send(adminPage('Rewards',`
+      <h1>Rewards</h1>${summary}
+      <p><a href="/admin/customers">Manage accounts in Customers</a></p>
+      <details><summary>Quotes awaiting review (first 50)</summary><ul>
+        ${pending.map(q=>`<li><a href="/admin/customer?q=${encodeURIComponent(q.email)}#rewards">${escHtml(q.code)} · ${escHtml(q.email)}</a></li>`).join('')||'<li>None</li>'}
+      </ul></details>
+      <h2>Christmas offer preview</h2>
+      <p>Drafts only. Dates are suggested for Chicago. No email is scheduled.</p>
+      ${REWARD_MAIL.holiday.map(draft).join('')}
+      <form method="post" action="/admin/rewards">
+        <label>Audience preview <select name="message">${REWARD_MAIL.holiday.map(m=>`<option value="${escHtml(m.id)}">${escHtml(m.date)}</option>`).join('')}</select></label>
+        <button name="action" value="preview">Count potential recipients</button>
+      </form>
+      <h2>Rewards notifications</h2><p>${notices.length} member drafts today before consent checks. Prepared hourly. No automatic delivery.</p>
+      ${REWARD_MAIL.previewVariants(notices).map(draft).join('')}
+      <form method="post" action="/admin/rewards"><input type="hidden" name="message" value="member-notices">
+        <button name="action" value="preview">Check consent and capacity for member drafts</button></form>
+      <p>Sample member details for welcome, balance and tier changes.</p>
+      ${REWARD_MAIL.examples().map(draft).join('')}
+      <h2>Quarterly email ideas</h2>${REWARD_MAIL.quarters.map(draft).join('')}
+      <h2>Double rewards</h2><p>All eligible items, inclusive Chicago dates. Overlaps never multiply again.</p>
+      <ul>${rows.map(w=>`<li>${escHtml(w.starts)} through ${escHtml(w.ends)}</li>`).join('')}</ul>
+      <form method="post" action="/admin/rewards">
+        <label>Start <input type="date" name="start" required></label>
+        <label>End <input type="date" name="end" required></label>
+        <button name="action" value="schedule">Schedule</button>
+        <button name="action" value="unschedule">Remove exact dates</button>
+      </form>`,'rewards'));
+  } catch {
+    res.status(409).send('Rewards request unavailable. Check the quote, eligibility, dates and verification. Return to Rewards and check the balance before retrying.');
+  }
+}
+app.get('/admin/rewards', requireAdmin, rewardsPage);
+app.post('/admin/rewards', requireAdmin, rewardsPage);
+
 app.get('/admin/campaign', requireAdmin, async (req, res) => {
   if (!isOwner()) return res.redirect('/admin/dashboard');
   try {
@@ -7838,6 +8030,7 @@ app.get('/admin/campaign', requireAdmin, async (req, res) => {
     const msg = String(req.query.msg || ''), err = String(req.query.err || '');
     res.send(adminPage('Campaign', `
       <h1>Reintroduction campaign</h1>
+      ${REWARDS.enabled() ? '<a href="/admin/rewards">Rewards and double-reward dates</a>' : ''}
       <div class="sub">Say hello to everyone, the safe way. <a href="/admin/discounts" style="color:#1848B8">Discounts</a></div>
       <form method="POST" action="/admin/campaign/test" style="margin:10px 0 0" onsubmit="this.querySelector('button').disabled=true">
         <button type="submit" class="btn btn-ghost">Send me a test (the email to my inbox, the text to the shop phone)</button>
@@ -8089,6 +8282,11 @@ async function dropQuoteCheckout(code, session) {
  *  Returns 'ok' or a PARTNERS.PROMO_MESSAGES key. `auto` marks a code the
  *  quote took on by itself (a Business Partner's), which says so on the page. */
 async function applyQuoteCode(q, check, auto) {
+  if (REWARDS.enabled() && q.rewards_allowed) return 'notnow';
+  // Once the shared welcome policy starts, an unreviewed legacy quote
+  // must not bypass the business reservation in Customers.
+  if (REWARDS.enabled() && String(check.code).toUpperCase()==='MAIL15' &&
+      REWARDS.day(Date.now())>='2027-01-01') return 'notnow';
   const code = q.code;
   /* A one-time code is spent when a quote is paid, so until then it could sit
      on two quotes at once. Kept off a second OPEN quote of the same person or
@@ -8388,13 +8586,18 @@ app.post('/q/:code/proof/changes', quoteToolRateLimit, async (req, res) => {
 
 app.post('/q/:code/promo', orderRateLimit, async (req, res) => {
   const code = String(req.params.code || '').toUpperCase();
-  if (!PARTNERS.on() || !QUOTE_CODE_RE.test(code)) return res.status(404).send('Not found');
+  if ((!PARTNERS.on() && !REWARDS.holiday()) || !QUOTE_CODE_RE.test(code)) return res.status(404).send('Not found');
   const back = (k) => res.redirect(303, `/q/${code}?promo=${k}#promo`);
   const given = String((req.body && req.body.promo) || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 32);
   try {
     const { rows } = await pool.query(`SELECT * FROM quotes WHERE code = $1 AND status NOT IN ('held', 'draft')`, [code]);
     const q = rows[0];
     if (!q) return res.status(404).send('Not found');
+    if (REWARDS.enabled() && given === 'JTEES25' && !req.body?.remove) {
+      try { await rewards.run({action:given,code}); return back('ok'); }
+      catch { return back('notnow'); }
+    }
+    if (!PARTNERS.on() || (REWARDS.enabled() && q.rewards_allowed && !req.body?.remove)) return back('notnow');
     if (req.body && req.body.remove) {
       if (!PARTNERS.canEnterCode(q) || !q.promo_code) return back('notnow');
       const tt = quoteWithDiscount(q, { kind: 'amt', value: 0 });
@@ -12342,6 +12545,7 @@ const ADMIN_NAV = [
   { key: 'discounts',  href: '/admin/discounts',     label: 'Discounts',  icon: 'tag' },
   { key: 'partners',   href: '/admin/partners',      label: 'Partners',   icon: 'users', when: () => PARTNERS.on() },
   { key: 'calendar',   href: '/admin/marketing-calendar', label: 'Marketing calendar', icon: 'clock' },
+  { key: 'rewards',    href: '/admin/rewards',       label: 'Rewards campaigns', icon: 'star', when: () => process.env.JT_REWARDS === 'on' },
   { key: 'campaign',   href: '/admin/campaign',      label: 'Reintro campaign', icon: 'mail' },
   { key: 'blog',       href: '/admin/blog',          label: 'Blog',       icon: 'edit' },
   /* No badge here: the bell carries the count, and a Today total would count messages twice. */
@@ -12376,7 +12580,7 @@ const ADMIN_SECTIONS = [
   { key: 'sales',     label: 'Sales',     icon: 'inbox',  items: ['leads', 'quotes', 'customers', 'softleads'] },
   { key: 'jobs',      label: 'Jobs',      icon: 'layers', items: ['production','orders','shipping','gooten','delivery','deliveryset'] },
   { key: 'designs', label: 'Designs & studio', icon: 'edit', items: ['artwork','design-library','design-requests','studio-controls','studio-products','studio-pricing','studio-fonts','studio-collections','studio-ai','studio-uploads'] },
-  { key: 'marketing', label: 'Marketing', icon: 'star',   items: ['reviews', 'discounts', 'partners', 'calendar', 'campaign', 'blog'] },
+  { key: 'marketing', label: 'Marketing', icon: 'star',   items: ['reviews', 'discounts', 'partners', 'calendar', 'campaign', 'rewards', 'blog'] },
   { key: 'money',     label: 'Money',     icon: 'dollar', items: ['money', 'certificates', 'exports', 'pay'] },
   { key: 'team',      label: 'Team',      icon: 'team',   items: ['team', 'approvals', 'activity', 'timeclock', 'workschedule', 'staff', 'agreement', 'hiring'] },
   { key: 'learn',     label: 'Knowledge', icon: 'book',   items: ['playbook', 'resources', 'training', 'paths'] },
@@ -18133,7 +18337,8 @@ app.get('/q/:code', async (req, res) => {
     const promoNote = promoKey === 'ok' ? '<p style="margin:8px 0 0;color:#166534;font-weight:600">Code added. Your total is updated above.</p>'
       : promoKey === 'removed' ? '<p style="margin:8px 0 0" class="muted">Code removed.</p>'
       : promoKey ? `<p style="margin:8px 0 0;color:#b91c1c">${escEmail(PARTNERS.promoMessage(promoKey))}</p>` : '';
-    const promoCard = (!PARTNERS.on() || stopAsking || !PARTNERS.canEnterCode(q)
+    const offerCode = REWARDS.enabled() && q.rewards_allowed && !q.promo_code ? REWARDS.holiday() : PARTNERS.on();
+    const promoCard = (!offerCode || stopAsking || !PARTNERS.canEnterCode(q)
                        || (Number(q.discount_value) > 0 && !q.promo_code)) ? '' : `
       <div class="card" id="promo">
         ${q.promo_code ? `
@@ -19282,7 +19487,35 @@ app.get(['/q/:code/pay/card', '/q/:code/pay/balance', '/q/:code/pay/full'], asyn
        one exists, so two open pages cannot both take the same money. It is
        forgotten first, so the expiry Stripe reports for it reads as replaced
        rather than as a customer who gave up (checkout.session.expired). */
-    if (q.stripe_session) {
+    if (REWARDS.enabled() && (q.stripe_session || q.rewards_closing)) {
+      // Remove the old page from the abandonment webhook's view. Keep
+      // discounts locked until expiry is confirmed, even across a retry.
+      const old=q.rewards_closing || q.stripe_session;
+      if (!q.rewards_closing) {
+        const claim=await pool.query(`UPDATE quotes SET stripe_session = NULL, rewards_closing=$2
+          WHERE id=$1 AND stripe_session=$2 AND rewards_closing IS NULL RETURNING id`,[q.id,old]);
+        if (!claim.rowCount) return res.redirect(303,'/q/'+code);
+      }
+      if (!await expireCheckoutSession(old)) {
+        const check=await fetch('https://api.stripe.com/v1/checkout/sessions/'+encodeURIComponent(old),{
+          headers:{Authorization:'Bearer '+secret},signal:AbortSignal.timeout(8000)
+        });
+        const previous=check.ok && await check.json();
+        if (!previous || previous.client_reference_id!==code) return res.redirect(303,'/q/'+code);
+        if (previous.status!=='expired') {
+          // Banked deposits retain the completed session ID. Do not treat an
+          // unbooked payment as a deposit or allow a second charge.
+          if (previous.status!=='complete' || previous.payment_status!=='paid' || alreadyPaid<=0)
+            return res.redirect(303,'/q/'+code);
+          const booked=await pool.query('SELECT 1 FROM quote_payments WHERE quote_code=$1 AND stripe_session=$2 AND amount>0',[code,old]);
+          if (!booked.rowCount) return res.redirect(303,'/q/'+code);
+        }
+      }
+      const released=await pool.query(`UPDATE quotes SET rewards_closing=NULL,
+        stripe_session=CASE WHEN stripe_session=$2 THEN NULL ELSE stripe_session END
+        WHERE id=$1 AND rewards_closing=$2 RETURNING id`,[q.id,old]);
+      if (!released.rowCount) return res.redirect(303,'/q/'+code);
+    } else if (q.stripe_session) {
       await pool.query('UPDATE quotes SET stripe_session = NULL WHERE id = $1', [q.id]).catch(() => {});
       await expireCheckoutSession(q.stripe_session);
     }
@@ -19308,7 +19541,14 @@ app.get(['/q/:code/pay/card', '/q/:code/pay/balance', '/q/:code/pay/full'], asyn
         <p style="margin-top:12px"><a class="btn btn-ghost" href="/q/${q.code}">Back to the quote</a></p></div>`));
     }
 
-    await pool.query('UPDATE quotes SET stripe_session=$1 WHERE id=$2', [d.id, q.id]).catch(() => {});
+    if (REWARDS.enabled()) {
+      if (!await rewards.attachCheckout(q,d.id).catch(()=>false)) {
+        await expireCheckoutSession(d.id);
+        return res.redirect(303,'/q/'+code);
+      }
+    } else {
+      await pool.query('UPDATE quotes SET stripe_session=$1 WHERE id=$2', [d.id, q.id]).catch(() => {});
+    }
     res.redirect(303, d.url);
   } catch (err) {
     console.error('card pay failed:', err.message);
@@ -24659,17 +24899,41 @@ const GOOTEN = require('./tools/lib/gooten-orders').registerGooten(app, {
 app.get('/admin/customers', requireAdmin, async (_req, res) => {
   try {
     const { people, studio } = await allCustomers();
-    const chip = { quotes: ['Quotes', '#eef2fd', '#1848B8'],
+    const byEmail=new Map();
+    let summary="",tier="";
+    if (REWARDS.enabled() && currentActor()?.kind==='owner') {
+      const existing=new Set(people.map(p=>p.email));
+      res.set('Cache-Control','private, no-store');
+      const {members,outstanding}=await rewards.overview();
+      for (const m of members) byEmail.set(m.email,m);
+      const tiers=['Pending order match','Paused','Negative balance',...new Set(members.map(m=>m.tier))];
+      if (tiers.includes(_req.query.tier)) tier=_req.query.tier;
+      summary=`<section class="card"><strong>${money(outstanding/100)} outstanding credit</strong> · ${members.length} members
+        <p>All accounts at last reconciliation, after reservations. Shared balances counted once.</p>
+        <form method="get"><label>Rewards filter <select name="tier"><option value="">All customers</option>
+          ${tiers.map(t=>`<option ${tier===t?'selected':''}>${escHtml(t)}</option>`).join('')}
+        </select></label> <button>Filter</button></form></section>`;
+      for (const {email} of members) if (!existing.has(email)) people.push({email,source:'member'});
+    }
+    const chip = { member:['Rewards','#e7f6ec','#166534'], quotes: ['Quotes', '#eef2fd', '#1848B8'],
                    studio: ['Studio', '#eef1f8', '#46505f'],
                    both:   ['Both',   '#e7f6ec', '#166534'] };
 
-    const rows = people.map((c) => {
+    const rows = people.filter(c=>{
+      const member=byEmail.get(c.email);
+      if (tier==='Pending order match') return member?.pending;
+      if (tier==='Paused') return member?.paused;
+      if (tier==='Negative balance') return member?.balance<0;
+      return !tier || member?.tier===tier;
+    }).map((c) => {
+      const member=byEmail.get(c.email);
       const [label, bg, fg] = chip[c.source];
       return `<tr>
         <td style="padding:9px 6px;border-bottom:1px solid #eef1f8">
           <a href="/admin/customer?q=${encodeURIComponent(c.email)}" style="color:#1848B8;font-weight:600;text-decoration:none">${
             escEmail(c.name || c.email)}</a>
-          <div class="muted" style="font-size:12.5px">${escEmail(c.email)}</div></td>
+          <div class="muted" style="font-size:12.5px">${escEmail(c.email)}</div>
+          ${member?`<div>${escEmail(member.tier)} · ${money(member.balance/100)}${member.account.startsWith('business:')?' shared':''}${member.paused?' · paused':''}${member.pending?' · pending order match':''}</div>`:''}</td>
         <td style="padding:9px 6px;border-bottom:1px solid #eef1f8">
           <span class="chip" style="background:${bg};color:${fg}">${label}</span></td>
         <td style="padding:9px 6px;border-bottom:1px solid #eef1f8;text-align:right;white-space:nowrap">${
@@ -24683,10 +24947,10 @@ app.get('/admin/customers', requireAdmin, async (_req, res) => {
       </tr>`;
     }).join('');
 
-    res.send(adminPage('Customers', `<h1>Customers</h1>
+    res.send(adminPage('Customers', `<h1>Customers</h1>${summary}
       <div class="sub">${people.length} in total &middot; quote customers and studio customers, merged on email${
         studio.error ? ' &middot; <b style="color:#b91c1c">studio list unavailable, showing quotes only</b>' : ''}</div>
-      ${people.length ? `<div class="card" style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:14px">
+      ${rows ? `<div class="card" style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:14px">
         <thead><tr style="text-align:left">
           <th style="padding:6px">Customer</th><th style="padding:6px">Seen in</th>
           <th style="padding:6px;text-align:right">Quotes</th>
@@ -24694,7 +24958,7 @@ app.get('/admin/customers', requireAdmin, async (_req, res) => {
           <th style="padding:6px;text-align:right">Quoted</th>
           <th style="padding:6px;text-align:right">Paid</th></tr></thead>
         <tbody>${rows}</tbody></table></div>`
-        : '<div class="card"><p class="muted">No customers yet.</p></div>'}`, 'customers'));
+        : '<div class="card"><p class="muted">No matching customers.</p></div>'}`, 'customers'));
   } catch (err) {
     console.error('customers list failed:', err.message);
     res.status(500).send(adminPage('Error',
@@ -24775,6 +25039,7 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
     const sOrders = studio.orders;
     const studioWarn = studio.error && studio.error !== 'JT_INTERNAL_KEY not set';
     if (!found && !sOrders.length) {
+      if (await rewardsOnlyProfile(req,res,email)) return;
       return res.send(quotePage('Not found', `
         <div class="card"><h1>No history for that customer</h1>
         <p class="muted" style="margin-top:8px">${escEmail(q)}</p>
@@ -24782,7 +25047,7 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
         <p style="margin-top:12px"><a class="btn btn-ghost" href="/admin/quotes">All quotes</a></p></div>`));
     }
     const first = sOrders[0] || {};
-    const h = found || { name: first.name || '', email: first.email || '', phone: (first.ship_to && first.ship_to.phone) || '',
+    const h = found || { name: first.name || '', email: first.email || email || '', phone: (first.ship_to && first.ship_to.phone) || '',
       quotes: [], count: 0, accepted: 0, quoted: 0, spent: 0, byYear: {} };
     if (!h.name && first.name) h.name = first.name;
     if (!h.phone && first.ship_to && first.ship_to.phone) h.phone = first.ship_to.phone;
@@ -24873,8 +25138,10 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
           <td class="num"><b>${money(l.unit)}</b> ea</td>
           <td class="num muted" style="font-size:12px">${fmtDate(l.when)}</td></tr>`).join('');
 
+    if (REWARDS.enabled()) res.set('Cache-Control','private, no-store');
     res.send(adminPage(h.name || 'Customer', `
       <h1>${escEmail(h.name || h.phone || h.email)}</h1>
+      ${await customerRewards(email || h.email,req.query.rewardError==='1')}
       <div class="sub">
         ${h.email ? `<a href="mailto:${escEmail(h.email)}">${escEmail(h.email)}</a> &middot; ` : ''}
         ${h.phone ? `<a href="tel:${escEmail(String(h.phone).replace(/[^0-9+]/g,''))}">${escEmail(h.phone)}</a>` : ''}
@@ -25308,7 +25575,7 @@ async function fetchStudioOrders() {
  *  feed ignores ?email= and answers with everyone's orders, and those must
  *  never land on this person's page. A failure says so (`error`), so the
  *  profile never shows "no studio orders" for orders it could not read. */
-async function fetchStudioOrdersFor(email) {
+async function fetchStudioOrdersFor(email,strict=false) {
   const want = String(email || '').trim().toLowerCase();
   /* The studio's own check (orders_feed.php): one @, no spaces or control
      characters, 254 at most. Anything else is not looked up, so it never
@@ -25319,6 +25586,8 @@ async function fetchStudioOrdersFor(email) {
     const r = await studioFetch(`${STUDIO_BASE}/orders_feed.php?email=${encodeURIComponent(want)}`);
     if (!r.ok) throw new Error(`feed answered ${r.status}`);
     const d = await r.json();
+    if (strict && (!Array.isArray(d.orders) || d.orders.some(o=>
+      String(o?.email || '').trim().toLowerCase() !== want))) return {orders:[],error:'Incomplete feed'};
     const orders = (Array.isArray(d.orders) ? d.orders : [])
       .filter((o) => o && String(o.email || '').trim().toLowerCase() === want);
     return { orders, error: null };
@@ -35604,6 +35873,7 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT || p
     await step('google analytics', googleAnalyticsCheck);
     await step('google ads', googleAdsCheck);
     await step('broken links', brokenLinksCheck);
+    if (REWARDS.enabled()) await step('rewards', rewards.sweep);
     await step('error digest', sendErrorDigest);
     await step('supplier sync', runSupplierSync);
     /* Last, after every email the sweep itself writes, so they arrive inside it. */
