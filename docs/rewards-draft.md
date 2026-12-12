@@ -45,3 +45,5 @@ The list totals positive available balances once per account after reservations.
 To correct a balance, check the account and history, select Add or Deduct, enter dollars and a private reason, and confirm. The change applies to the entire shared account when linked. Corrections change available credit only. To reverse a mistake, enter a compensating adjustment with a reason. A repeated submission of the same form is idempotent. A fresh form creates a separate entry. Do not use a correction to release a pending order. Verify it against the designer first.
 
 History tracks order balance changes from recorded snapshots and owner actions from this upgrade forward. The customer dashboard shows the corrected balance and recent order activity. Private notes stay in Customers.
+
+For a pending order match, enter the Studio order number on the member card. This requests that order from the designer and applies the same validation as scheduled reconciliation. Only a claimed, unbound reservation with matching reference, member, account, net and total can be linked. Missing or mismatched records remain on hold for investigation.

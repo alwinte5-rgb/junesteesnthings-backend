@@ -7849,7 +7849,7 @@ app.post('/admin/customer/rewards',requireAdmin,async(req,res)=>{
   if (typeof email!=='string' || !isValidEmail(email) || email.length>254) return res.sendStatus(400);
   const back='/admin/customer?q='+encodeURIComponent(email);
   try {
-    if (['enroll','link','pause','resume','include','exclude','adjust'].includes(action)) {
+    if (['enroll','link','pause','resume','include','exclude','adjust','match'].includes(action)) {
       await rewards.profile({email,owner:true,action,verified,business,order,requestId,account,amount,direction,reason});
     } else if (['allow','excludeQuote','welcome','redeem'].includes(action)) {
       await rewards.run({action:action==='excludeQuote'?'exclude':action,code,verified,customer:email});
@@ -7899,7 +7899,8 @@ async function customerRewards(email,failed) {
         <label>Business ID <input name="business" required pattern="[1-9][0-9]{0,12}"></label>
         <label><input type="checkbox" required name="verified" value="yes"> Membership verified</label>
         <button name="action" value="link">Link business</button></form></details>`}
-      ${m.pending?'<p role="status">Online reservations waiting for an order match · '+m.pending+'. Check the designer order before making any adjustment.</p>':''}
+      ${m.pending?'<p role="status">Online reservations waiting for an order match · '+m.pending+'. Check the designer order before making any adjustment.</p>'+form+
+        '<label>Studio order number <input name="order" required pattern="[1-9][0-9]{0,9}"></label> <button name="action" value="match">Verify and match order</button></form>':''}
       <h3>Order eligibility and credit</h3>
       <p>Exclude wholesale and negotiated low-margin work. Confirm the customer’s authority before applying a benefit. Cancel and reissue to change locked pricing.</p>
       ${m.orders.map(o=>`${form}<p><strong>${o.studio?'Studio #'+Number(o.studio):escHtml(o.code)}</strong>

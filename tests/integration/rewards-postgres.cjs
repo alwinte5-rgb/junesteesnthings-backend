@@ -134,6 +134,16 @@ async function main() {
     await assert.rejects(svc.studio(reserve));
     assert.equal((await member()).balance,0);
     feed.push({id:22,meta:{ref:hold.ref,email,net:8500,created:plain.meta.created},total:85,paid:85,refunded:0,status:'complete'});
+    const recovery={owner:true,email,action:'match',order:'22'};
+    await assert.rejects(svc.profile({...recovery,owner:false}));
+    await assert.rejects(svc.profile({...recovery,email:'other@example.test'}));
+    await assert.rejects(svc.profile({...recovery,order:'21'}));
+    feed[1].total=86;
+    await assert.rejects(svc.profile(recovery));
+    assert.equal((await svc.profile({email,owner:true})).pending,1);
+    feed[1].total=85;
+    assert.equal((await svc.profile(recovery)).pending,0);
+    await assert.rejects(svc.profile(recovery));
     await svc.refreshStudio();
     await assert.rejects(svc.studio({...abort,ref:hold.ref}));
     assert.equal((await member()).balance,425);

@@ -224,13 +224,27 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
   // response deliberately contains neither capability URLs nor order codes.
   async function profile({email,business,owner=false,action='view',verified,order,requestId,account,amount,reason,direction}) {
     email=String(email||'').trim().toLowerCase();
+    let match;
+    if (action==='match') {
+      if (!owner || typeof order!=='string' || !/^[1-9]\d{0,9}$/.test(order)) throw new Error('Invalid order');
+      const batch=await studioFeed({ids:order});
+      if (!Array.isArray(batch) || batch.length!==1 || batch[0]?.id!==Number(order) ||
+          batch[0].meta?.email!==email || !batch[0].meta.ref) throw new Error('Order unavailable');
+      match=batch[0];
+    }
     const directory=owner && action==='link' ? await partners() : null;
     return transaction(async(db,today)=>{
       if (!owner && !isValidEmail(email)) throw new Error('Invalid identity');
       const m=await member(db,email,!owner || action==='enroll');
       if (!m) {
-        if (action==='adjust') throw new Error('Account unavailable');
+        if (match || action==='adjust') throw new Error('Account unavailable');
         return null;
+      }
+      if (match) {
+        const pending=await db.query(`SELECT 1 FROM jt_studio_rewards WHERE ref=$1 AND email=$2 AND account=$3
+          AND order_id IS NULL AND cancelled_at IS NULL AND claim_by IS NULL FOR UPDATE`,[match.meta.ref,email,m.account]);
+        if (!pending.rows.length) throw new Error('No pending match');
+        await applyStudioOrders(db,[match]);
       }
       if (owner && action==='link') {
         const partner=directory?.businesses?.find(b=>String(b.id)===business);
@@ -277,7 +291,7 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
             if (delta<0 && state.balance+delta<0) throw new Error('Insufficient credit');
             info.balance+=delta;
           }
-        } else if (['pause','resume','link','include','exclude','enroll'].includes(action)) {
+        } else if (['pause','resume','link','include','exclude','enroll','match'].includes(action)) {
           await db.query('INSERT INTO jt_reward_events(request_id,account,email,action,reason,delta) VALUES($1,$2,$3,$4,$5,0)',
             [require('node:crypto').randomUUID(),m.account,email,action,order?'Studio '+order:'']);
         }
@@ -384,6 +398,31 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
     });
   }
 
+  async function applyStudioOrders(db,batch) {
+    for (const o of batch) {
+      const {ref,email,net,created}=o.meta||{};
+      const total=money(o.total);
+      if (!Number.isSafeInteger(o.id) || o.id<=0 || typeof email!=='string' ||
+          email!==email.trim().toLowerCase() || !Number.isSafeInteger(net) || net<0 || net>total ||
+          !o.status || !Number.isFinite(Date.parse(created))) throw new Error('Invalid order');
+      const m=await member(db,email);
+      if (!ref) {
+        await db.query(`INSERT INTO jt_studio_rewards(ref,order_id,email,account,benefit,cents,net,total,created_at)
+          VALUES($1,$2,$3,$4,'',0,$5,$6,$7) ON CONFLICT(order_id) DO NOTHING`,
+          [require('node:crypto').randomUUID(),o.id,email,m.account,net,total,created]);
+      }
+      const done=['complete','completed'].includes(o.status);
+      const cancelled=['cancel','cancelled'].includes(o.status);
+      const updated=await db.query(`UPDATE jt_studio_rewards SET order_id=$1,paid=$2,refunded=$3,
+        delivered_at=CASE WHEN $4 THEN COALESCE(delivered_at,$10) ELSE NULL END,
+        cancelled_at=CASE WHEN $5 THEN COALESCE(cancelled_at,$10) ELSE NULL END,checked_at=now()
+        WHERE email=$6 AND net=$7 AND total=$8 AND claim_by IS NULL AND (order_id IS NOT NULL OR cancelled_at IS NULL) AND
+        (($9::uuid IS NULL AND order_id=$1 AND benefit='') OR (ref=$9 AND (order_id IS NULL OR order_id=$1)))
+        RETURNING ref`,[o.id,money(o.paid),money(o.refunded),done,cancelled,email,net,total,ref||null,clock()]);
+      if (!updated.rows.length) throw new Error('Order mismatch');
+    }
+  }
+
   async function refreshStudio() {
     if (!studioFeed) return 0;
     // Complete one pass of new records before moving the cursor. A retry
@@ -392,31 +431,9 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
     let after=cursor.last_id;
     async function apply(batch) {
       if (!Array.isArray(batch) || batch.length>100) throw new Error('Invalid feed');
-      await transaction(async(db)=>{
-        for (const o of batch) {
-          const {ref,email,net,created}=o.meta||{};
-          const total=money(o.total);
-          if (!Number.isSafeInteger(o.id) || o.id<=0 || typeof email!=='string' ||
-              email!==email.trim().toLowerCase() || !Number.isSafeInteger(net) || net<0 || net>total ||
-              !o.status || !Number.isFinite(Date.parse(created))) throw new Error('Invalid order');
-          const m=await member(db,email);
-          if (!ref) {
-            await db.query(`INSERT INTO jt_studio_rewards(ref,order_id,email,account,benefit,cents,net,total,created_at)
-              VALUES($1,$2,$3,$4,'',0,$5,$6,$7) ON CONFLICT(order_id) DO NOTHING`,
-              [require('node:crypto').randomUUID(),o.id,email,m.account,net,total,created]);
-          }
-          const done=['complete','completed'].includes(o.status);
-          const cancelled=['cancel','cancelled'].includes(o.status);
-          const updated=await db.query(`UPDATE jt_studio_rewards SET order_id=$1,paid=$2,refunded=$3,
-            delivered_at=CASE WHEN $4 THEN COALESCE(delivered_at,$10) ELSE NULL END,
-            cancelled_at=CASE WHEN $5 THEN COALESCE(cancelled_at,$10) ELSE NULL END,checked_at=now()
-            WHERE email=$6 AND net=$7 AND total=$8 AND claim_by IS NULL AND (order_id IS NOT NULL OR cancelled_at IS NULL) AND
-            (($9::uuid IS NULL AND order_id=$1 AND benefit='') OR (ref=$9 AND (order_id IS NULL OR order_id=$1)))
-            RETURNING ref`,[o.id,money(o.paid),money(o.refunded),done,cancelled,email,net,total,ref||null,clock()]);
-          if (!updated.rows.length) throw new Error('Order mismatch');
-        }
-      });
+      await transaction(db=>applyStudioOrders(db,batch));
     }
+
     for (let page=0;page<10;page++) {
       const batch=await studioFeed({after});
       if (!Array.isArray(batch) || !batch.length) {
