@@ -7971,7 +7971,7 @@ async function rewardsPage(req,res) {
         <label>End <input type="date" name="end" required></label>
         <button name="action" value="schedule">Schedule</button>
         <button name="action" value="unschedule">Remove exact dates</button>
-      </form>`,'campaign'));
+      </form>`,'rewards'));
   } catch {
     res.status(409).send('Rewards request unavailable. Check the quote, eligibility, dates and verification. Return to Rewards and check the balance before retrying.');
   }
@@ -12509,6 +12509,7 @@ const ADMIN_NAV = [
   { key: 'discounts',  href: '/admin/discounts',     label: 'Discounts',  icon: 'tag' },
   { key: 'partners',   href: '/admin/partners',      label: 'Partners',   icon: 'users', when: () => PARTNERS.on() },
   { key: 'calendar',   href: '/admin/marketing-calendar', label: 'Marketing calendar', icon: 'clock' },
+  { key: 'rewards',    href: '/admin/rewards',       label: 'Rewards campaigns', icon: 'star', when: () => process.env.JT_REWARDS === 'on' },
   { key: 'campaign',   href: '/admin/campaign',      label: 'Reintro campaign', icon: 'mail' },
   { key: 'blog',       href: '/admin/blog',          label: 'Blog',       icon: 'edit' },
   /* No badge here: the bell carries the count, and a Today total would count messages twice. */
@@ -12543,7 +12544,7 @@ const ADMIN_SECTIONS = [
   { key: 'sales',     label: 'Sales',     icon: 'inbox',  items: ['leads', 'quotes', 'customers', 'softleads'] },
   { key: 'jobs',      label: 'Jobs',      icon: 'layers', items: ['production','orders','shipping','gooten','delivery','deliveryset'] },
   { key: 'designs', label: 'Designs & studio', icon: 'edit', items: ['artwork','design-library','design-requests','studio-controls','studio-products','studio-pricing','studio-fonts','studio-collections','studio-ai','studio-uploads'] },
-  { key: 'marketing', label: 'Marketing', icon: 'star',   items: ['reviews', 'discounts', 'partners', 'calendar', 'campaign', 'blog'] },
+  { key: 'marketing', label: 'Marketing', icon: 'star',   items: ['reviews', 'discounts', 'partners', 'calendar', 'campaign', 'rewards', 'blog'] },
   { key: 'money',     label: 'Money',     icon: 'dollar', items: ['money', 'certificates', 'exports', 'pay'] },
   { key: 'team',      label: 'Team',      icon: 'team',   items: ['team', 'approvals', 'activity', 'timeclock', 'workschedule', 'staff', 'agreement', 'hiring'] },
   { key: 'learn',     label: 'Knowledge', icon: 'book',   items: ['playbook', 'resources', 'training', 'paths'] },
