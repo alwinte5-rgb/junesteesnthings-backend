@@ -173,8 +173,8 @@ test('deals and the "Add a package" list come from the page\'s packages, only fo
   /* The picker: each item as the form picks it. */
   const pick = GP.pickerFor(LIST, CATALOG, { isCut, signProduct: (kind) => (kind === 'yard_sign' ? 77 : null) });
   const party = pick.find((p) => p.id === 'party-table');
-  assert.deepStrictEqual(party.lines[0], { p: String(prodOf('chip_bags_filled').id), qty: 1 });
-  assert.deepStrictEqual(party.lines[3], { p: 'cut:9', qty: 10 });
+  assert.deepStrictEqual(party.lines[0], { p: String(prodOf('chip_bags_filled').id), qty: 1, name: '1 set of 12 chip bags, filled' });
+  assert.deepStrictEqual(party.lines[3], { p: 'cut:9', qty: 10, name: GP.itemText('paddle_fans', 10) });
   assert.ok(!party.lines.some((l) => l.design), 'favors bring their own design');
   assert.strictEqual(party.pct, 10);
   /* No tees, hoodies or buttons in this catalogue: those packages are not offered. */
@@ -183,8 +183,8 @@ test('deals and the "Add a package" list come from the page\'s packages, only fo
   const own = [{ id: 'x', name: 'X', group: 'G', blurb: 'B', items: [['stole', 1], ['yard_sign', 2]] }];
   const xs = GP.pickerFor(own, CATALOG, { isCut, signProduct: (kind) => (kind === 'yard_sign' ? 77 : null) })[0];
   assert.deepStrictEqual(xs.lines, [
-    { p: '539', qty: 1, design: 'design_setup' },
-    { p: '77', sign: { kind: 'yard_sign', up: ['stake'], size: '18x12', mat: '4s' }, qty: 2 },
+    { p: '539', qty: 1, name: '1 graduation stole', design: 'design_setup' },
+    { p: '77', sign: { kind: 'yard_sign', up: ['stake'], size: '18x12', mat: '4s' }, qty: 2, name: '2 yard signs with stakes, 18 x 12 in' },
   ]);
   assert.deepStrictEqual(GP.pickerFor(own, CATALOG, { isCut, signProduct: () => null }), [], 'no sign product: not offered');
   /* A garment with ONE ordinary decoration is not all-in (server.js
@@ -196,7 +196,7 @@ test('deals and the "Add a package" list come from the page\'s packages, only fo
   assert.strictEqual(GP.resolve('tee', withTee).allIn, false);
   assert.strictEqual(GP.resolve('stole', withTee).allIn, true);
   const teePick = GP.pickerFor([{ id: 'y', name: 'Y', group: 'G', blurb: 'B', items: [['stole', 1], ['tee', 2]] }], withTee, { isCut, signProduct: () => null })[0];
-  assert.deepStrictEqual(teePick.lines[1], { p: '12', method: '5', qty: 2 });
+  assert.deepStrictEqual(teePick.lines[1], { p: '12', method: '5', qty: 2, name: '2 custom tees' });
   /* A shop product priced above $0, or an "All-in"-less title, is not all-in either. */
   const priced = { ...withTee, products: withTee.products.map((p) => (p.id === 539 ? { ...p, price: 45 } : p)) };
   assert.strictEqual(GP.resolve('stole', priced).allIn, false);
@@ -215,8 +215,12 @@ test('the save reads a stored line as the form does, less its once-an-order char
 test('the save works the package price out itself; the owner\'s typed discount stands; agreed quotes keep theirs', () => {
   const at = SERVER.indexOf('/* PACKAGE PRICES (owner, 2026-12-09');
   const save = SERVER.slice(at, SERVER.indexOf('const net = round2(gross - discount);', at));
-  assert.match(save, /if \(!\(prior && \(prior\.accepted_at \|\| Number\(prior\.paid_amount \|\| 0\) > 0\)\)\)/);
-  assert.match(save, /GRADPKG\.matchDeals\(items\.filter\(\(it\) => !it\.optional\)\.map\(dealLineOf\), packageDeals\(catalog\)\)/);
+  /* Only while packages are on (packageDeals is empty otherwise): a package
+     quote re-saved while they are off keeps its discount (code review). */
+  assert.match(save, /const deals = packageDeals\(catalog\);\s*if \(deals\.length && !\(prior && \(prior\.accepted_at \|\| Number\(prior\.paid_amount \|\| 0\) > 0\)\)\)/);
+  /* A contract price is its own deal. */
+  assert.match(save, /const deal = contractKey \? \{ saving: 0 \}\s*: GRADPKG\.matchDeals\(items\.filter\(\(it\) => !it\.optional\)\.map\(dealLineOf\), deals\);/);
+  assert.ok(SERVER.indexOf('const contractKey = contractPicked ? contractPicked.key') < at, 'the contract is read before the package price');
   assert.match(save, /if \(deal\.saving > 0 && \(auto \|\| !\(discountValue > 0\)\)\) \{\s*discountKind = 'amt'; discountValue = deal\.saving; discountNote = deal\.note; packagePriced = true;/);
   assert.match(save, /const discount = quoteDiscount\(gross, discountKind, discountValue\);/);
   /* Worked out before the price lock, and no helper's price change. */
@@ -239,7 +243,9 @@ test('the form fills the package price into the discount, follows the lines, and
   const el = (name, value = '') => (fields[name] = { value, listeners: {}, addEventListener(t, f) { this.listeners[t] = f; } });
   el('discount_kind', 'amt'); el('discount_value'); el('discount_note'); el('discount_auto');
   const hint = { style: {}, textContent: '' };
-  const document = { querySelector: (q) => fields[q.match(/\[name=(\w+)\]/)[1]], getElementById: () => hint };
+  const contract = { value: '' };
+  const document = { querySelector: (q) => fields[q.match(/\[name=(\w+)\]/)[1]],
+    getElementById: (id) => (id === 'contractpick' ? contract : hint) };
   const ctx = { document, PKG_DEALS: DEALS, matchDeals: GP.matchDeals, m2: (n) => '$' + n.toFixed(2), console };
   vm.runInNewContext(code + '; this.pkgSync = pkgSync;', ctx);
   const snack = LIST.find((p) => p.id === 'snack-table');
@@ -251,6 +257,14 @@ test('the form fills the package price into the discount, follows the lines, and
   assert.strictEqual(fields.discount_value.value, priced.saving.toFixed(2));
   assert.strictEqual(fields.discount_note.value, 'Package price: Snack Table (10% off the items)');
   assert.strictEqual(fields.discount_auto.value, 'package');
+  /* A contract price is its own deal: the package price leaves (code review). */
+  contract.value = 'some-contract';
+  ctx.pkgSync(info);
+  assert.strictEqual(fields.discount_value.value, '');
+  assert.strictEqual(fields.discount_auto.value, '');
+  contract.value = '';
+  ctx.pkgSync(info);
+  assert.strictEqual(fields.discount_value.value, priced.saving.toFixed(2), 'and comes back without one');
   /* An optional line is not in the job. */
   ctx.pkgSync(info.map((x, i) => (i === 1 ? { ...x, isOpt: true } : x)));
   assert.strictEqual(fields.discount_value.value, '');

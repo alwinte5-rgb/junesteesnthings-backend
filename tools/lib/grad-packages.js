@@ -406,11 +406,12 @@ function matchDeals(lines, deals) {
 
 /** The quote form's "Add a package" list: every package whose items the
  *  form can hold, each item as the form fills a line in:
- *  [{ id, name, group, pct, lines: [{ p, method?, sign?, design?, qty }] }].
+ *  [{ id, name, group, pct, lines: [{ p, method?, sign?, design?, qty, name }] }].
  *  p is the product list's value (an id, or cut:<method id> for a cutout);
  *  method a garment's decoration on the front; sign the sizer's saved choice
  *  ({ kind, size | w, h, mat, hang?, up }); design the design tier a package
- *  with no favor puts on its first line. opts: { isCut(method),
+ *  with no favor puts on its first line; name the item as the page words it
+ *  ("2 chip bags ..."), for the form to say which is missing. opts: { isCut(method),
  *  signProduct(kind) -> a product id for that sized sign, or null }. */
 function pickerFor(list, catalog, opts) {
   const isCut = opts.isCut || (() => false);
@@ -419,17 +420,18 @@ function pickerFor(list, catalog, opts) {
     const lines = [];
     for (const [key, qty] of p.items) {
       const it = ITEMS[key];
+      const name = itemText(key, qty);
       if (it.sign) {
         const pid = opts.signProduct(it.sign);
         if (pid == null) break;
-        lines.push({ p: String(pid), sign: { kind: it.sign, up: [], ...it.spec }, qty });
+        lines.push({ p: String(pid), sign: { kind: it.sign, up: [], ...it.spec }, qty, name });
         continue;
       }
       const r = resolve(key, catalog);
       if (!r.prod) break;
-      lines.push(isCut(r.method) ? { p: 'cut:' + r.method.id, qty }
-        : r.allIn ? { p: String(r.prod.id), qty }
-          : { p: String(r.prod.id), method: String(r.method.id), qty });
+      lines.push(isCut(r.method) ? { p: 'cut:' + r.method.id, qty, name }
+        : r.allIn ? { p: String(r.prod.id), qty, name }
+          : { p: String(r.prod.id), method: String(r.method.id), qty, name });
     }
     if (lines.length !== p.items.length) continue;
     if (!p.items.some(([key]) => ITEMS[key].favor)) lines[0].design = 'design_setup';
