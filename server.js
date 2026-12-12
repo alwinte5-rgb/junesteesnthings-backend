@@ -134,6 +134,7 @@ const CLOCKNOTE = require('./tools/lib/clockin-note');
 const NOTIFY = require('./tools/lib/notifications');
 const OWNER_ALERTS = require('./tools/lib/owner-alerts');
 const FLOW = require('./tools/lib/task-flow');
+const SHIFT_GUIDE = require('./tools/lib/shift-guide');
 const { NEXT_PRESET, CHANNEL_TRACKS, TRACKS: JOB_TRACKS } = require('./tools/lib/tracks');
 const CHATFILES = require('./tools/lib/team-chat-files');
 const JOBNOTES = require('./tools/lib/job-notes');
@@ -30954,6 +30955,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       safe(staffRoster(), [], 'roster'),
     ]);
   const owner = isOwner();
+  const supportCard = owner ? await safe(SHIFT_GUIDE.owner(pool, roster), '', 'team support') : '';
   /* The rest of what the page needs, read side by side. */
   const [studioFeed, hidden, approvals, money2, doing, alerts] = await Promise.all([
     safe(fetchStudioOrders(), { orders: [], abandoned: [], error: null }, 'studio orders'),
@@ -31200,6 +31202,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       Numbers below may be incomplete. Refresh to try again.</div>` : ''}
     ${flash(req.query)}
     ${notesPin ? PIN_CSS + notesPin : ''}
+      ${supportCard}
     <div class="card" id="needs">
       <h2 class="card-title">Needs you now <span class="muted">${attention.length + custExtra.length + teamRows.length + fromTeamExtra.length + ownerExtraCount || ''}</span></h2>
       <h3 class="dgroup" style="margin:6px 0">Customers <span class="muted">${attention.length + custExtra.length || ''}</span></h3>
@@ -45546,12 +45549,13 @@ app.get('/admin/my-day', requireAdmin, async (req, res) => {
       tourFor(actor).catch((e) => { console.error('My Day tour failed:', e.message); return null; }),
       projectCards(me, roster).catch((e) => { console.error('My Day projects failed:', e.message); return { html: '', open: 0 }; })]);
     res.send(adminPage('My Day', `
-      ${pageHeader(`My Day${actor.kind === 'staff' ? ` — ${actor.name}` : ''}`, 'Oldest first. Answer leads, then follow-ups, then the jobs.',
+      ${pageHeader(`My Day${actor.kind === 'staff' ? ` — ${actor.name}` : ''}`, 'Check urgent work first. Follow your shift plan and ask June when blocked.',
         '<a class="btn btn-ghost" href="/admin/playbook">Playbook</a>')}
       ${flash(req.query)}
       ${alertsBar(false)}
       ${pins}
       ${shiftsCard}
+      ${me ? SHIFT_GUIDE.staff(actor) : ''}
       ${(() => {
         /* Ordered by what needs doing first (owner, 2026-10-18: "make sure
            employee dashboards are optimized"): people waiting on you, then
