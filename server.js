@@ -30961,7 +30961,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
 
 
   /* The rest of what the page needs, read side by side. */
-  const [studioFeed, hidden, approvals, money2, doing, alerts, supportCard, projectsBoard, staffHoursCard] = await Promise.all([
+  const [studioFeed, hidden, approvals, money2, doing, alerts, supportCard, projectsBoard, staffHoursCard, priorityCard] = await Promise.all([
     safe(fetchStudioOrders(), { orders: [], abandoned: [], error: null }, 'studio orders'),
     hiddenStudio(),
     /* The same list as /admin/approvals: pending, and any interrupted by a
@@ -30975,6 +30975,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
        the bell and the menu badges are made from. */
     owner ? safe(ownerAlerts({ stale: true }), null, 'team alerts') : Promise.resolve(null),
     owner ? safe(SHIFT_GUIDE.owner(pool, roster, new Date(), true), '', 'team support') : '',
+    owner ? safe(SHIFT_GUIDE.priorityCard(pool), '<p>Weekly priority unavailable.</p>', 'weekly priority') : '',
     owner ? safe(SHIFT_GUIDE.hours(pool, roster, TEAM.weekOf(new Date()), TIMECLOCK.dayOf(new Date()), TIMECLOCK), '<a href="/admin/timeclock">Review hours</a>', 'staff hours') : '',
     safe(projectCards(me, roster), { html: '', open: 0 }, 'projects'),
   ]);
@@ -31264,6 +31265,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
     </div>
     ${staffHoursCard}
     ${supportCard.progress || ''}
+    ${priorityCard}
     ${owner ? `<section id="dashboard-clean" hidden class="card"><div style="display:flex;flex-wrap:wrap;gap:8px"><button type="button" class="btn btn-ghost">Select all visible</button><button type="button" class="btn">Remove selected</button><button type="button" class="btn btn-ghost">Restore hidden</button></div><small role="status"></small></section>` : ''}
     ${owner ? `<nav class="card" aria-label="Daily shortcuts" style="display:flex;flex-wrap:wrap;gap:14px;align-items:center">
       <a href="#needs">Customers</a><a href="#team">Approvals &amp; messages</a>
@@ -45438,6 +45440,13 @@ app.post('/admin/notifications/settings', requireAdmin, async (req, res) => {
 
 /* ── My Day ───────────────────────────────────────────────────────────────── */
 
+app.post('/admin/weekly-priority',requireAdmin,async(req,res)=>{
+  if(!isOwner())return res.sendStatus(403);
+  try{
+    await SHIFT_GUIDE.setPriority(pool,req.body||{});
+    return back(res,'/admin/dashboard#weekly-priority','ok','Priority updated. Refresh My Day to see the new focus.');
+  }catch{return back(res,'/admin/dashboard#weekly-priority','err','Could not save this week. Refresh and check the priority.');}
+});
 app.get('/admin/shift-reports', requireAdmin, async (req,res)=>{
   const actor=currentActor()||OWNER_ACTOR;
   res.set('Cache-Control','no-store');
