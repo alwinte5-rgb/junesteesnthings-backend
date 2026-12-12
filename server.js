@@ -7817,7 +7817,86 @@ async function partnersInviteCard(contacts, brevoErr, cap) {
 
 const REWARDS = require('./tools/lib/rewards');
 const rewards = REWARDS.service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners:fetchPartners,
-  studioOrders:email=>fetchStudioOrdersFor(email,true)});
+  studioOrders:email=>fetchStudioOrdersFor(email,true),studioFeed:async fields=>{
+    const r=await studioPost('jt-rewards-feed.php',fields,10000);
+    if (!r.ok) throw new Error('Rewards feed unavailable');
+    return (await r.json()).orders;
+  }});
+
+// Only the designer's verified session may select a customer. Never accept a
+// customer-supplied role, account id, or management action over this endpoint.
+app.post('/api/rewards', requireInternalKey, async(req,res)=>{
+  res.set('Cache-Control','private, no-store');
+  if (!REWARDS.enabled()) return res.sendStatus(404);
+  const {email,business,action,benefit,subtotal,expected,ref,order,total,net,verified}=req.body || {};
+  try {
+    if (action==='dashboard') {
+      if (verified!==true) return res.sendStatus(403);
+      return res.json(await rewards.profile({email,business}));
+    }
+    if (!['preview','reserve','bind'].includes(action)) return res.sendStatus(400);
+    return res.json(await rewards.studio({email,business,action,benefit,subtotal,expected,ref,order,total,net,verified}));
+  } catch { return res.status(409).json({error:'Rewards unavailable. Refresh and try again.'}); }
+});
+
+app.post('/admin/customer/rewards',requireAdmin,async(req,res)=>{
+  if (!REWARDS.enabled() || currentActor()?.kind!=='owner') return res.sendStatus(404);
+  const {email,action,verified,business,order,code}=req.body || {};
+  if (typeof email!=='string' || !isValidEmail(email) || email.length>254) return res.sendStatus(400);
+  const back='/admin/customer?q='+encodeURIComponent(email);
+  try {
+    if (['enroll','link','pause','resume','include','exclude'].includes(action)) {
+      await rewards.profile({email,owner:true,action,verified,business,order});
+    } else if (['allow','excludeQuote','welcome','redeem'].includes(action)) {
+      await rewards.run({action:action==='excludeQuote'?'exclude':action,code,verified,customer:email});
+    } else return res.sendStatus(400);
+    return res.redirect(303,back+'#rewards');
+  } catch { return res.redirect(303,back+'&rewardError=1#rewards'); }
+});
+
+async function rewardsOnlyProfile(req,res,email) {
+  if (!REWARDS.enabled() || currentActor()?.kind!=='owner' || !email) return false;
+  if (!(await pool.query('SELECT 1 FROM jt_members WHERE email=$1',[email])).rowCount) return false;
+  res.set('Cache-Control','private, no-store');
+  res.send(adminPage('Customer',`<h1>${escHtml(email)}</h1>
+    ${await customerRewards(email,req.query.rewardError==='1')}
+    <a href="/admin/quote/new?customer=${encodeURIComponent(email)}">New quote</a>`,'customers'));
+  return true;
+}
+
+async function customerRewards(email,failed) {
+  if (!REWARDS.enabled() || currentActor()?.kind!=='owner' || !isValidEmail(email)) return '';
+  const form=`<form method="post" action="/admin/customer/rewards">
+    <input type="hidden" name="email" value="${escHtml(email)}">`;
+  const error=failed ? '<p role="alert">Check eligibility, membership and verification before trying again.</p>' : '';
+  try {
+    const m=await rewards.profile({email,owner:true});
+    if (!m) return `<section class="card" id="rewards"><h2>Rewards</h2>${error}${form}
+      <button class="btn" name="action" value="enroll">Enroll in rewards</button></form></section>`;
+    return `<section class="card" id="rewards"><h2>Rewards · ${escHtml(m.tier)} · ${m.rate}%</h2>${error}
+      <p>${escHtml(email)} · ${m.shared?'Shared business balance':'Personal balance'} ·
+      <strong>${money(m.balance/100)}</strong> · ${money(m.spend/100)} qualifying spend</p>
+      <p>${m.next?money(m.remaining/100)+' to '+escHtml(m.next):'Highest tier'} · ${m.paused?'Redemption paused':'Active'}</p>
+      ${form}<button class="btn btn-ghost" name="action" value="${m.paused?'resume':'pause'}">${m.paused?'Resume':'Pause'} redemption for this member</button></form>
+      ${m.shared?'':`<details><summary>Link a verified business before the first reward</summary>${form}
+        <label>Business ID <input name="business" required pattern="[1-9][0-9]{0,12}"></label>
+        <label><input type="checkbox" required name="verified" value="yes"> Membership verified</label>
+        <button name="action" value="link">Link business</button></form></details>`}
+      ${m.pending?'<p role="status">Online reservations waiting for an order match · '+m.pending+'. Check the designer order before making any adjustment.</p>':''}
+      <h3>Order eligibility and credit</h3>
+      <p>Exclude wholesale and negotiated low-margin work. Confirm the customer’s authority before applying a benefit. Cancel and reissue to change locked pricing.</p>
+      ${m.orders.map(o=>`${form}<p><strong>${o.studio?'Studio #'+Number(o.studio):escHtml(o.code)}</strong>
+        · ${o.eligible===null?'Awaiting review':o.eligible?'Eligible':'Excluded'}
+        · Earned ${money(o.earned/100)} · Used or reserved ${money(o.used/100)}
+        <input type="hidden" name="${o.studio?'order':'code'}" value="${o.studio?Number(o.studio):escHtml(o.code)}">
+        <button name="action" value="${o.studio?'include':'allow'}">Include</button>
+        <button name="action" value="${o.studio?'exclude':'excludeQuote'}">Exclude</button>
+        ${o.studio||!o.eligible||m.paused||!o.open?'':`<label><input type="checkbox" name="verified" value="yes"> Customer verified</label>
+        <button name="action" value="redeem">Apply available credit</button>
+        ${m.shared?'<button name="action" value="welcome">Apply welcome discount</button>':''}`}
+      </p></form>`).join('')||'<p>No orders yet.</p>'}</section>`;
+  } catch { return '<p id="rewards">Rewards temporarily unavailable.</p>'; }
+}
 
 async function rewardsPage(req,res) {
   if (!REWARDS.enabled() || currentActor()?.kind !== 'owner') return res.sendStatus(404);
@@ -7825,7 +7904,6 @@ async function rewardsPage(req,res) {
   try {
     const b=req.body || {};
     let summary='';
-    let code='';
     if (req.method==='POST' && b.action==='preview') {
       const {rows:blocked}=await pool.query(`SELECT email FROM email_optouts
         UNION SELECT email FROM campaign_emails WHERE campaign='jtees25-2026'`);
@@ -7843,37 +7921,20 @@ async function rewardsPage(req,res) {
         ${contacts.length>=20000 ? 'Preview limited to the first 20,000 records.' : ''}
         Check the provider’s remaining allowance for other email activity. No email sent.</p>`;
     } else if (req.method==='POST') {
-      code=String(b.code || '').trim().toUpperCase();
-      const action=String(b.action || '');
-      if (!['schedule','unschedule'].includes(action) && !QUOTE_CODE_RE.test(code)) return res.sendStatus(400);
-      const state=await rewards.run({action,code,business:String(b.business || '').trim(),
-        verified:b.verified,start:b.start,end:b.end});
-      const dollars=n=>'$'+(n/100).toFixed(2);
-      summary=state ? `<section class="card"><h2>${escHtml(state.account)} · ${escHtml(state.tier.name)}</h2>
-        <p>Balance ${dollars(state.balance)} · Qualifying spend ${dollars(state.spend)} · ${state.tier.rate}%</p>
-        <table><tr><th>Quote</th><th>Spend</th><th>Earned</th><th>Reserved or used</th></tr>
-        ${state.ledger.map(l=>`<tr><td>${escHtml(l.code)}</td><td>${dollars(l.spend)}</td><td>${dollars(l.earned)}</td><td>${dollars(l.used)}</td></tr>`).join('')}</table></section>` : '<p>Campaign calendar updated.</p>';
+      if (!['schedule','unschedule'].includes(b.action)) return res.sendStatus(400);
+      await rewards.run({action:b.action,start:b.start,end:b.end});
+      summary='<p>Campaign calendar updated.</p>';
     }
     const {rows}=await pool.query('SELECT starts::text,ends::text FROM jt_double ORDER BY starts');
-    const {rows:pending}=await pool.query(`SELECT code FROM quotes WHERE rewards_allowed IS NULL AND cancelled_at IS NULL
+    const {rows:pending}=await pool.query(`SELECT code,email FROM quotes WHERE email IS NOT NULL AND rewards_allowed IS NULL AND cancelled_at IS NULL
       AND created_at >= '2026-12-14 00:00 America/Chicago' AND status NOT IN ('draft','held')
       ORDER BY id LIMIT 50`);
     res.send(adminPage('Rewards',`
       <h1>Rewards</h1>${summary}
-      <p>Awaiting eligibility review (first 50) · ${pending.map(q=>escHtml(q.code)).join(', ') || 'None'}</p>
-      <form method="post" action="/admin/rewards" class="card">
-        <label>Quote code <input name="code" required maxlength="10" value="${escHtml(code)}"></label>
-        <button name="action" value="lookup">Check balance</button>
-        <p>Exclude wholesale and negotiated low-margin orders. Confirm eligibility before offering credit.</p>
-        <button name="action" value="allow">Mark eligible</button>
-        <button name="action" value="exclude">Exclude</button>
-        <p><label>Approved business ID <input name="business" inputmode="numeric"></label></p>
-        <label><input type="checkbox" name="verified" value="yes"> I verified the customer’s identity and authority to use this account.</label>
-        <p>Link business members before their first reward. Applying a benefit locks pricing. Cancel and reissue to change it.</p>
-        <button name="action" value="business">Link business</button>
-        <button name="action" value="welcome">Apply business welcome</button>
-        <button name="action" value="redeem">Apply maximum available credit</button>
-      </form>
+      <p><a href="/admin/customers">Manage accounts in Customers</a></p>
+      <details><summary>Quotes awaiting review (first 50)</summary><ul>
+        ${pending.map(q=>`<li><a href="/admin/customer?q=${encodeURIComponent(q.email)}#rewards">${escHtml(q.code)} · ${escHtml(q.email)}</a></li>`).join('')||'<li>None</li>'}
+      </ul></details>
       <h2>Christmas offer preview</h2>
       <p>Thank you for supporting June’s Tees &amp; Things! Use JTEES25 for $25 off an eligible quote of $100 or more
       from December 14, 2026 through January 31, 2027. One per customer, up to 1,000 uses. Cannot be combined with other discounts.</p>
@@ -24542,7 +24603,12 @@ const GOOTEN = require('./tools/lib/gooten-orders').registerGooten(app, {
 app.get('/admin/customers', requireAdmin, async (_req, res) => {
   try {
     const { people, studio } = await allCustomers();
-    const chip = { quotes: ['Quotes', '#eef2fd', '#1848B8'],
+    if (REWARDS.enabled() && currentActor()?.kind==='owner') {
+      const existing=new Set(people.map(p=>p.email));
+      const {rows:members}=await pool.query('SELECT email FROM jt_members ORDER BY email');
+      for (const {email} of members) if (!existing.has(email)) people.push({email,source:'member'});
+    }
+    const chip = { member:['Rewards','#e7f6ec','#166534'], quotes: ['Quotes', '#eef2fd', '#1848B8'],
                    studio: ['Studio', '#eef1f8', '#46505f'],
                    both:   ['Both',   '#e7f6ec', '#166534'] };
 
@@ -24658,6 +24724,7 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
     const sOrders = studio.orders;
     const studioWarn = studio.error && studio.error !== 'JT_INTERNAL_KEY not set';
     if (!found && !sOrders.length) {
+      if (await rewardsOnlyProfile(req,res,email)) return;
       return res.send(quotePage('Not found', `
         <div class="card"><h1>No history for that customer</h1>
         <p class="muted" style="margin-top:8px">${escEmail(q)}</p>
@@ -24665,7 +24732,7 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
         <p style="margin-top:12px"><a class="btn btn-ghost" href="/admin/quotes">All quotes</a></p></div>`));
     }
     const first = sOrders[0] || {};
-    const h = found || { name: first.name || '', email: first.email || '', phone: (first.ship_to && first.ship_to.phone) || '',
+    const h = found || { name: first.name || '', email: first.email || email || '', phone: (first.ship_to && first.ship_to.phone) || '',
       quotes: [], count: 0, accepted: 0, quoted: 0, spent: 0, byYear: {} };
     if (!h.name && first.name) h.name = first.name;
     if (!h.phone && first.ship_to && first.ship_to.phone) h.phone = first.ship_to.phone;
@@ -24756,8 +24823,10 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
           <td class="num"><b>${money(l.unit)}</b> ea</td>
           <td class="num muted" style="font-size:12px">${fmtDate(l.when)}</td></tr>`).join('');
 
+    if (REWARDS.enabled()) res.set('Cache-Control','private, no-store');
     res.send(adminPage(h.name || 'Customer', `
       <h1>${escEmail(h.name || h.phone || h.email)}</h1>
+      ${await customerRewards(email || h.email,req.query.rewardError==='1')}
       <div class="sub">
         ${h.email ? `<a href="mailto:${escEmail(h.email)}">${escEmail(h.email)}</a> &middot; ` : ''}
         ${h.phone ? `<a href="tel:${escEmail(String(h.phone).replace(/[^0-9+]/g,''))}">${escEmail(h.phone)}</a>` : ''}

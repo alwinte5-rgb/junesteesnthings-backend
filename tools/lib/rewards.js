@@ -42,7 +42,7 @@ function reconcile(account, orders, windows, today, totals) {
     const t = totals(q);
     const refund = money(q.refunds);
     const voided = !!q.cancelled_at || (money(t.total)>0 && refund >= money(t.total));
-    const paid = money(Math.max(0,Number(q.paid_amount))) + refund;
+    const paid = q.ref ? q.paid : money(Math.max(0,Number(q.paid_amount))) + refund;
     const eligible = q.rewards_allowed === true && !q.disputed && !voided &&
       date >= START && date <= today && completed && completed <= today &&
       paid >= money(t.total) && money(t.total)>0 && !Number(q.written_off);
@@ -90,6 +90,16 @@ const schema = `
   CREATE TABLE IF NOT EXISTS jt_members (
     email text PRIMARY KEY, account text NOT NULL, enrolled_at timestamptz DEFAULT now()
   );
+  ALTER TABLE jt_members ADD COLUMN IF NOT EXISTS paused boolean NOT NULL DEFAULT false;
+  CREATE TABLE IF NOT EXISTS jt_studio_rewards (
+    ref uuid PRIMARY KEY, email text NOT NULL REFERENCES jt_members(email),account text NOT NULL,
+    order_id integer UNIQUE,benefit text NOT NULL,cents integer NOT NULL,net integer NOT NULL,total integer NOT NULL,
+    paid integer NOT NULL DEFAULT 0,refunded integer NOT NULL DEFAULT 0,eligible boolean DEFAULT true,
+    created_at timestamptz NOT NULL, delivered_at timestamptz,cancelled_at timestamptz,checked_at timestamptz
+  );
+  CREATE TABLE IF NOT EXISTS jt_studio_cursor(id integer PRIMARY KEY,last_id integer NOT NULL);
+  INSERT INTO jt_studio_cursor VALUES(1,0) ON CONFLICT DO NOTHING;
+  CREATE INDEX IF NOT EXISTS jt_studio_account ON jt_studio_rewards(account);
   CREATE INDEX IF NOT EXISTS jt_members_account ON jt_members(account);
   CREATE TABLE IF NOT EXISTS jt_double (
     starts date NOT NULL, ends date NOT NULL CHECK(ends>=starts), PRIMARY KEY(starts,ends)
@@ -124,7 +134,7 @@ const schema = `
   CREATE TRIGGER jt_lock_benefit BEFORE UPDATE ON quotes FOR EACH ROW EXECUTE FUNCTION jt_lock_benefit();
 `;
 
-function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studioOrders,clock=()=>new Date()}) {
+function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studioOrders,studioFeed,clock=()=>new Date()}) {
   async function transaction(fn) {
     const db = await pool.connect();
     try {
@@ -150,8 +160,17 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
       FROM quotes q JOIN jt_members m ON m.email=lower(trim(q.email))
       LEFT JOIN jt_benefits b ON b.code=q.code
       WHERE m.account=$1 ORDER BY q.delivered_at NULLS LAST,q.id FOR UPDATE OF q`,[account]);
+    const {rows:online}=await db.query(`SELECT s.*, 'studio-'||s.ref::text AS code,
+      (s.paid-s.refunded)/100.0 AS paid_amount,s.refunded/100.0 AS refunds,s.eligible AS rewards_allowed,
+      EXISTS(SELECT 1 FROM stripe_disputes d WHERE d.order_ref=s.order_id::text
+        AND d.status NOT IN ('won','warning_closed')) AS disputed
+      FROM jt_studio_rewards s WHERE s.account=$1 ORDER BY s.created_at,s.ref`,[account]);
+    orders.push(...online);
+    orders.sort((a,b)=>(a.delivered_at ? +new Date(a.delivered_at) : Infinity)-
+      (b.delivered_at ? +new Date(b.delivered_at) : Infinity));
     const {rows:windows} = await db.query('SELECT starts::text,ends::text FROM jt_double');
-    const state = reconcile(type,orders,windows,today,quoteTotals);
+    const state = reconcile(type,orders,windows,today,q=>q.ref ?
+      {subtotal:q.net/100,discount:0,total:q.total/100} : quoteTotals(q));
     const {rows:last} = await db.query(`SELECT DISTINCT ON(code) code,spend,earned,used FROM jt_history
       WHERE account=$1 ORDER BY code,id DESC`,[account]);
     const previous = new Map(last.map(x=>[x.code,x]));
@@ -167,6 +186,170 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
 
   // Do not keep a SQL lock while another service answers. Recheck the
   // account after acquiring the lock so a reassignment cannot inherit approval.
+  async function member(db,email,create=true) {
+    if (!isValidEmail(email) || email.length>254) throw new Error('Invalid member');
+    if (create) await db.query('INSERT INTO jt_members(email,account) VALUES($1,$2) ON CONFLICT DO NOTHING',[email,'retail:'+email]);
+    const {rows:[m]}=await db.query('SELECT account,paused FROM jt_members WHERE email=$1',[email]);
+    return m;
+  }
+
+  async function holidayAvailable(db,account,today,subtotal) {
+    if (!holiday() || today<CHRISTMAS.starts_at || today>CHRISTMAS.expires || subtotal<CHRISTMAS.min_order*100) return false;
+    const {rows:[r]}=await db.query(`SELECT count(*) AS uses,count(*) FILTER(WHERE account=$1) AS personal FROM (
+      SELECT b.account FROM jt_benefits b JOIN quotes q USING(code) WHERE b.benefit=$2 AND q.cancelled_at IS NULL
+      UNION ALL SELECT account FROM jt_studio_rewards WHERE benefit=$2 AND cancelled_at IS NULL
+    ) active`,[account,CHRISTMAS.code]);
+    return !Number(r.personal) && Number(r.uses)<CHRISTMAS.max_uses;
+  }
+
+  // Only the authenticated designer server supplies identity. A customer
+  // response deliberately contains neither capability URLs nor order codes.
+  async function profile({email,business,owner=false,action='view',verified,order}) {
+    email=String(email||'').trim().toLowerCase();
+    const directory=owner && action==='link' ? await partners() : null;
+    return transaction(async(db,today)=>{
+      if (!owner && !isValidEmail(email)) throw new Error('Invalid identity');
+      const m=await member(db,email,!owner || action==='enroll');
+      if (!m) return null;
+      if (owner && action==='link') {
+        const partner=directory?.businesses?.find(b=>String(b.id)===business);
+        if (!partner || directory.error || partner.dup_of || partner.status!=='active' || verified!=='yes' ||
+            !partner.members?.some(x=>String(x.email).trim().toLowerCase()===email)) throw new Error('Verify membership');
+        await link(db,m.account,email,business);
+        m.account='business:'+business;
+      }
+      if (owner && ['pause','resume'].includes(action)) {
+        m.paused=action==='pause';
+        await db.query('UPDATE jt_members SET paused=$1 WHERE email=$2',[m.paused,email]);
+      }
+      if (owner && ['include','exclude'].includes(action)) {
+        const r=await db.query('UPDATE jt_studio_rewards SET eligible=$1 WHERE email=$2 AND order_id=$3 RETURNING ref',
+          [action==='include',email,order]);
+        if (!r.rows.length) throw new Error('Order unavailable');
+      }
+      const shared=m.account.startsWith('business:');
+      if (!owner && shared && m.account!=='business:'+business) throw new Error('Membership changed');
+      const {state,orders,type}=await sync(db,m.account,today);
+      const next=policy.TIERS[type].find(t=>t.minimum>state.spend);
+      const info={shared,paused:m.paused,tier:state.tier.name,rate:state.tier.rate,
+        balance:state.balance,spend:state.spend,next:next?.name||null,
+        remaining:next ? next.minimum-state.spend : 0,
+        activity:state.ledger.filter(x=>x.used || x.spend).slice(-8).reverse()
+          .map(({date,earned,used})=>({date,earned,used}))};
+      if (owner) {
+        info.account=m.account;
+        info.pending=orders.filter(o=>o.ref && !o.order_id && !o.cancelled_at && o.email===email).length;
+        const byCode=new Map(state.ledger.map(l=>[l.code,l]));
+        info.orders=orders.filter(o=>(!o.ref || o.order_id) && String(o.email).trim().toLowerCase()===email && !o.cancelled_at)
+          .reverse().map(o=>({code:o.code,studio:o.order_id,eligible:o.rewards_allowed,
+            earned:byCode.get(o.code).earned,used:byCode.get(o.code).used,
+            open:!o.benefit && !o.accepted_at && !Number(o.paid_amount) && !Number(o.discount_value)}));
+      }
+      return info;
+    });
+  }
+
+  async function link(db,account,email,business) {
+    if (!/^[1-9]\d{0,12}$/.test(business) || account.startsWith('business:')) throw new Error('Invalid business');
+    const {rows}=await db.query(`SELECT 1 FROM jt_benefits WHERE account=$1
+      UNION ALL SELECT 1 FROM jt_history WHERE account=$1
+      UNION ALL SELECT 1 FROM jt_studio_rewards WHERE account=$1 LIMIT 1`,[account]);
+    if (rows.length) throw new Error('Existing ledger');
+    await db.query('UPDATE jt_members SET account=$1 WHERE email=$2',['business:'+business,email]);
+  }
+
+  async function studio({email,business,action,benefit,subtotal,expected,ref,order,total,net,verified}) {
+    email=String(email||'').trim().toLowerCase();
+    return transaction(async(db,today)=>{
+      if (action==='bind') {
+        if (!/^[1-9]\d{0,8}$/.test(String(order))) throw new Error('Invalid order');
+        const r=await db.query(`UPDATE jt_studio_rewards SET order_id=$1 WHERE ref=$2 AND email=$3
+          AND (order_id IS NULL OR order_id=$1) RETURNING ref`,[order,ref,email]);
+        if (!r.rows.length) throw new Error('Unknown reservation');
+        return {ok:true};
+      }
+      if (!['preview','reserve'].includes(action) || !['','redeem',CHRISTMAS.code].includes(benefit) ||
+          !Number.isSafeInteger(subtotal) || subtotal<1 || subtotal>999999999) throw new Error('Invalid request');
+      const {account,paused}=await member(db,email);
+      let cents=0;
+      if (benefit) {
+        if (paused) throw new Error('Account paused');
+        if (benefit==='redeem' && verified===true && today>=START &&
+            (!account.startsWith('business:') || account==='business:'+business)) {
+          const {state}=await sync(db,account,today);
+          cents=policy.redemptionLimitCents(subtotal,Math.max(0,state.balance));
+        } else if (benefit===CHRISTMAS.code && await holidayAvailable(db,account,today,subtotal)) {
+          cents=CHRISTMAS.value*100;
+        }
+        if (!cents) throw new Error('Unavailable');
+      }
+      if (action==='preview') return {cents};
+      if (expected!==cents || !Number.isSafeInteger(net) || net<0 || net>subtotal-cents ||
+          (benefit && net!==subtotal-cents) || !Number.isSafeInteger(total) || total<net || total>2147483647) {
+        throw new Error('Reprice');
+      }
+      const token=require('node:crypto').randomUUID();
+      await db.query(`INSERT INTO jt_studio_rewards(ref,email,account,benefit,cents,net,total,created_at)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,[token,email,account,benefit,cents,net,total,clock()]);
+      return {ref:token,cents};
+    });
+  }
+
+  async function refreshStudio() {
+    if (!studioFeed) return 0;
+    // Complete one pass of new records before moving the cursor. A retry
+    // upserts the same order, including a reservation whose bind call failed.
+    const {rows:[cursor]}=await pool.query('SELECT last_id FROM jt_studio_cursor WHERE id=1');
+    let after=cursor.last_id;
+    async function apply(batch) {
+      if (!Array.isArray(batch) || batch.length>100) throw new Error('Invalid feed');
+      await transaction(async(db)=>{
+        for (const o of batch) {
+          const {ref,email,net,created}=o.meta||{};
+          const total=money(o.total);
+          if (!Number.isSafeInteger(o.id) || o.id<=0 || typeof email!=='string' ||
+              email!==email.trim().toLowerCase() || !Number.isSafeInteger(net) || net<0 || net>total ||
+              !o.status || !Number.isFinite(Date.parse(created))) throw new Error('Invalid order');
+          const m=await member(db,email);
+          if (!ref) {
+            await db.query(`INSERT INTO jt_studio_rewards(ref,order_id,email,account,benefit,cents,net,total,created_at)
+              VALUES($1,$2,$3,$4,'',0,$5,$6,$7) ON CONFLICT(order_id) DO NOTHING`,
+              [require('node:crypto').randomUUID(),o.id,email,m.account,net,total,created]);
+          }
+          const done=['complete','completed'].includes(o.status);
+          const cancelled=['cancel','cancelled'].includes(o.status);
+          const updated=await db.query(`UPDATE jt_studio_rewards SET order_id=$1,paid=$2,refunded=$3,
+            delivered_at=CASE WHEN $4 THEN COALESCE(delivered_at,$10) ELSE NULL END,
+            cancelled_at=CASE WHEN $5 THEN COALESCE(cancelled_at,$10) ELSE NULL END,checked_at=now()
+            WHERE email=$6 AND net=$7 AND total=$8 AND
+            (($9::uuid IS NULL AND order_id=$1 AND benefit='') OR (ref=$9 AND (order_id IS NULL OR order_id=$1)))
+            RETURNING ref`,[o.id,money(o.paid),money(o.refunded),done,cancelled,email,net,total,ref||null,clock()]);
+          if (!updated.rows.length) throw new Error('Order mismatch');
+        }
+      });
+    }
+    for (let page=0;page<10;page++) {
+      const batch=await studioFeed({after});
+      if (!Array.isArray(batch) || !batch.length) {
+        if (!Array.isArray(batch)) throw new Error('Missing orders');
+        break;
+      }
+      await apply(batch);
+      after=batch.at(-1).id;
+      await pool.query('UPDATE jt_studio_cursor SET last_id=GREATEST(last_id,$1) WHERE id=1',[after]);
+      if (batch.length<100) break;
+    }
+    const {rows}=await pool.query(`SELECT order_id FROM jt_studio_rewards WHERE order_id IS NOT NULL
+      ORDER BY checked_at NULLS FIRST,created_at LIMIT 100`);
+    if (rows.length) {
+      const ids=rows.map(x=>x.order_id);
+      const batch=await studioFeed({ids:ids.join(',')});
+      if (!Array.isArray(batch) || !ids.every(id=>batch.some(o=>o.id===id))) throw new Error('Incomplete feed');
+      await apply(batch);
+    }
+    return 0;
+  }
+
   async function firstOrderAccount(code,directory) {
     const {rows:[member]}=await pool.query(`SELECT m.account FROM quotes q JOIN jt_members m
       ON m.email=lower(trim(q.email)) WHERE q.code=$1`,[code]);
@@ -202,7 +385,7 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
     return result.rows.length===1;
   }
 
-  async function run({action,code,business,start,end,verified}) {
+  async function run({action,code,business,start,end,verified,customer}) {
     // Fetch outside the transaction. A partner outage must never grant a benefit.
     const directory=['business','redeem','welcome'].includes(action) && partners ? await partners() : null;
     const first=action==='welcome' && verified==='yes' ? await firstOrderAccount(code,directory) : null;
@@ -216,9 +399,10 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
       }
       const {rows:[q]} = await db.query('SELECT *, valid_until < $2::date AS past_due FROM quotes WHERE code=$1 FOR UPDATE',[code,today]);
       const email = String(q?.email || '').trim().toLowerCase();
+      if (customer!==undefined && customer.trim().toLowerCase()!==email) throw new Error('Customer mismatch');
       if (!isValidEmail(email) || email.length>320) throw new Error('Missing email');
-      await db.query('INSERT INTO jt_members(email,account) VALUES($1,$2) ON CONFLICT DO NOTHING',[email,'retail:'+email]);
-      let {rows:[{account}]} = await db.query('SELECT account FROM jt_members WHERE email=$1',[email]);
+      let {account,paused}=await member(db,email);
+      if (paused && ['welcome','redeem',CHRISTMAS.code].includes(action)) throw new Error('Account paused');
       if (action==='business' || (account.startsWith('business:') && ['welcome','redeem'].includes(action))) {
         const id=action==='business' ? business : account.slice('business:'.length);
         const partner=directory?.businesses?.find(b=>String(b.id)===id);
@@ -228,11 +412,8 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
       }
       if (action==='business') {
         if (!/^[1-9]\d{0,12}$/.test(business) || verified!=='yes' || account.startsWith('business:')) throw new Error('Verify business');
-        const {rows} = await db.query(`SELECT 1 FROM jt_benefits WHERE account=$1
-          UNION ALL SELECT 1 FROM jt_history WHERE account=$1 LIMIT 1`,[account]);
-        if (rows.length) throw new Error('Existing ledger');
+        await link(db,account,email,business);
         account='business:'+business;
-        await db.query('UPDATE jt_members SET account=$1 WHERE email=$2',[account,email]);
       }
       if (action==='allow' || action==='exclude') {
         await db.query('UPDATE quotes SET rewards_allowed=$1 WHERE code=$2',[action==='allow',code]);
@@ -245,12 +426,8 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
           orders.some(o=>o.code===code && (o.benefit || o.disputed || Number(o.refunds)))) throw new Error('Unavailable');
       const subtotal=money(quoteTotals(q).subtotal);
       let cents=0;
-      if (action===CHRISTMAS.code && holiday() && today>=CHRISTMAS.starts_at &&
-          today<=CHRISTMAS.expires && subtotal>=CHRISTMAS.min_order*100) {
-        const {rows:[counts]} = await db.query(`SELECT count(*) AS uses,
-          count(*) FILTER(WHERE b.account=$1) AS personal FROM jt_benefits b JOIN quotes q USING(code)
-          WHERE benefit=$2 AND q.cancelled_at IS NULL`,[account,action]);
-        if (!Number(counts.personal) && Number(counts.uses)<CHRISTMAS.max_uses) cents=CHRISTMAS.value*100;
+      if (action===CHRISTMAS.code && await holidayAvailable(db,account,today,subtotal)) {
+        cents=CHRISTMAS.value*100;
       } else if (verified==='yes' && today>=START && action==='redeem') {
         cents=policy.redemptionLimitCents(subtotal,Math.max(0,state.balance));
       } else if (verified==='yes' && today>=START && action==='welcome' && type==='business' && first===account &&
@@ -275,10 +452,11 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
         WHERE length(trim(email))<=320 AND trim(email) ~ '^[^[:space:]@]{1,64}@[^[:space:]@]+[.][^[:space:]@]{2,}$'
         AND created_at >= '2026-12-14 00:00 America/Chicago' AND status NOT IN ('draft','held')
         ON CONFLICT DO NOTHING`);
+      let failures=0;
+      try { await refreshStudio(); } catch { failures++; }
       const {rows}=await pool.query(`SELECT DISTINCT m.account FROM jt_members m
         JOIN quotes q ON lower(trim(q.email))=m.email
-        WHERE q.rewards_allowed IS NOT NULL OR EXISTS(SELECT 1 FROM jt_history h WHERE h.account=m.account)`);
-      let failures=0;
+        WHERE q.rewards_allowed IS NOT NULL OR EXISTS(SELECT 1 FROM jt_history h WHERE h.account=m.account) UNION SELECT account FROM jt_studio_rewards`);
       for (const {account} of rows) {
         try { await transaction((db,today)=>sync(db,account,today)); }
         catch { failures++; }
@@ -286,6 +464,6 @@ function service({pool,quoteTotals,quoteWithDiscount,isValidEmail,partners,studi
       if (failures) throw new Error('Reconciliation incomplete');
     } catch { throw new Error('Rewards sweep incomplete. Review the rewards ledger.'); }
   }
-  return {run,sweep,attachCheckout};
+  return {run,sweep,attachCheckout,profile,studio,refreshStudio};
 }
 module.exports={enabled,holiday,day,campaign,campaignPreview,reconcile,schema,service};

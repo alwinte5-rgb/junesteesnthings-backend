@@ -88,6 +88,47 @@ async function main() {
     status='expired';
     assert.equal(await pay(),'https://example.test/pay');
     console.log('PostgreSQL race, quote pricing, session and dispute checks passed');
+    const email='shopper@example.test';
+    const plain={id:21,meta:{ref:'',email,net:50000,created:'2027-01-02T06:00:00Z'},
+      total:550,paid:550,refunded:0,status:'complete'};
+    const feed=[plain];
+    const svc=R.service({pool,...pricing,isValidEmail:e=>e.includes('@'),clock:()=>new Date('2027-01-10T12:00Z'),
+      studioFeed:async({after,ids})=>feed.filter(o=>ids?ids.split(',').includes(String(o.id)):o.id>after)});
+    const member=()=>svc.profile({email});
+    assert.equal((await member()).balance,0);
+    await svc.refreshStudio();
+    await svc.refreshStudio();
+    const dashboard=await member();
+    assert.equal(dashboard.balance,1500);
+    assert.equal(dashboard.tier,'Gold');
+    assert.ok(!JSON.stringify(dashboard).includes(email));
+    assert.ok(!JSON.stringify(dashboard).includes('studio-'));
+    assert.equal((await svc.profile({email:'other@example.test'})).balance,0);
+    const reserve={email,action:'reserve',benefit:'redeem',subtotal:10000,total:8500,net:8500,expected:1500,verified:true};
+    await assert.rejects(svc.studio({...reserve,verified:false}));
+    await svc.profile({email,owner:true,action:'pause'});
+    await assert.rejects(svc.studio(reserve));
+    await svc.profile({email,owner:true,action:'resume'});
+    await assert.rejects(svc.studio({...reserve,expected:1400}));
+    const hold=await svc.studio(reserve);
+    await assert.rejects(svc.studio(reserve));
+    assert.equal((await member()).balance,0);
+    feed.push({id:22,meta:{ref:hold.ref,email,net:8500,created:plain.meta.created},total:85,paid:85,refunded:0,status:'complete'});
+    await svc.refreshStudio();
+    assert.equal((await member()).balance,425);
+    feed[1].refunded=85;
+    await svc.refreshStudio();
+    assert.equal((await member()).balance,1500);
+    await svc.profile({email,owner:true,action:'exclude',order:21});
+    assert.equal((await member()).balance,0);
+    await svc.profile({email,owner:true,action:'include',order:21});
+    await pool.query("INSERT INTO quotes(code,email,created_at,rewards_allowed) VALUES('TEST07',$1,'2027-01-06T12:00Z',true)",[email]);
+    await assert.rejects(svc.run({code:'TEST07',customer:'other@example.test',action:'allow'}));
+    const cross=await Promise.allSettled([svc.run({code:'TEST07',action:'redeem',verified:'yes'}),svc.studio(reserve)]);
+    assert.equal(cross.filter(x=>x.status==='fulfilled').length,1);
+    const holiday={email:'guest@example.test',action:'preview',benefit:'JTEES25',subtotal:10000};
+    await assert.rejects(svc.studio(holiday));
+    console.log('Dashboard isolation, studio refunds, checkout competition and account management passed');
     if (process.argv.includes('--browser')) {
       const app=require('express')();
       app.use(require('express').urlencoded({extended:false}));
@@ -102,6 +143,15 @@ async function main() {
       await handler({method:'GET'},{sendStatus:n=>{denied=n;}});
       assert.equal(denied,404);
       role='owner';
+      const ui={REWARDS:R,rewards:svc,currentActor:()=>({kind:role}),escHtml:String,isValidEmail:e=>e.includes('@'),
+        money:n=>'$'+n.toFixed(2)};
+      const cardView=vm.runInNewContext('async '+lift('customerRewards')+'; customerRewards',ui);
+      const postStart=src.indexOf("app.post('/admin/customer/rewards'");
+      vm.runInNewContext(src.slice(postStart,src.indexOf('\n});',postStart)+4),{...ui,app,requireAdmin:(_req,_res,next)=>next()});
+      app.get('/admin/customer',async(req,res)=>res.send(await cardView(req.query.q,false)));
+      role='staff';
+      assert.equal(await cardView(email,false),'');
+      role='owner';
       app.all('/admin/rewards',handler);
       const server=app.listen(56229,'127.0.0.1');
       try { await new Promise((resolve,reject)=>{
@@ -111,4 +161,4 @@ async function main() {
     }
   } finally {await pool.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE');await pool.end();}
 }
-main().catch(e=>{console.error(e.message);process.exitCode=1;});
+main().catch(e=>{console.error(e.message,e.stack.split("\n").filter(x=>x.includes("rewards-postgres.cjs")).slice(0,2));process.exitCode=1;});
