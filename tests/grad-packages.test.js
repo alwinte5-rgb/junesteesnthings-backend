@@ -295,7 +295,7 @@ test('a package with a discount takes that percent off its items, never off the 
   /* The owner's page shows the items, the saving and the price. */
   const html = GP.sheetHtml({ live: false }, [d], false);
   assert.match(html, /Items on a quote<\/td><td[^>]*>\$215\.00/);
-  assert.match(html, /10% off the items \(delivery and design not discounted\)/);
+  assert.match(html, /10% off the items \(delivery and design setup not discounted\)/);
   assert.match(html, /&minus;\$18\.00/);
   assert.match(html, /\$197\.00/);
   /* An incomplete package still has no price, discount or not. */

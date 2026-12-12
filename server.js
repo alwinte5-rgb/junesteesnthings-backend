@@ -10277,9 +10277,6 @@ const SUPPLIER_PRODUCT_RE = /^(big head cutout|full body cutout|vinyl banner|ret
    shop, do not). */
 const SIGNS365_FREIGHT_RE = new RegExp('^(big head cutout|vinyl banner|retractable banner stand|poster|window graphic|wall graphic|vehicle graphic|vehicle magnet|acrylic panel|canvas print|business cards|flyers|all-in — (?:' +
   PARTYFAVORS.signs365Prefixes().join('|') + '))\\b', 'i');
-/* Every party favor's price list, by its whole name (tools/lib/party-favors.js):
-   the favors carry the order's one design charge (favor_design below). */
-const FAVOR_METHOD_RE = new RegExp('^all-in — (?:' + PARTYFAVORS.designPrefixes().join('|') + ')\\b', 'i');
 const DIGITIZING_METHOD_RE = /digitiz/i;
 
 /** The digitizing fees the catalogue offers, cheapest first. */
@@ -10413,19 +10410,13 @@ const ADDONS = [
   { code: 'design_revision', label: 'Design — extra revision round', appliesTo: ANY_METHOD_RE,
     kind: 'once', rate: 25, runShared: true,
     note: 'One round of changes beyond those included above. Add it once per additional round.' },
-  /* DESIGN FOR PARTY FAVORS (owner, 2026-12-09: "go with $30 once per
-     order"). A favor is printed from a template made for it, so the design
-     is putting the customer's photo, names and colors on each kind: charged
-     ONCE an order however many sets or kinds of favors are on it, the same
-     $30 as a design setup, and attached by the favor itself, so no favor
-     order goes out without it and none pays it twice. Its own row on the
-     customer's quote (design work keeps rows), and never inside a package's
-     discount (tools/lib/grad-packages.js). A separate order pays its own;
-     a reorder of favors already designed is the owner's to take off with a
-     discount. */
-  { code: 'favor_design', label: 'Design — party favors', appliesTo: FAVOR_METHOD_RE,
-    kind: 'once', rate: 30, orderShared: true, auto: 'method',
-    note: 'Your photo, names and colors put on the favors, once for the whole order however many kinds of favors are on it. Includes one round of changes.' },
+  /* DESIGN FOR PARTY FAVORS: no add-on. It is inside every favor set's own
+     price, $8 a set (owner, 2026-12-12: "add a small fee inside the party
+     favors so that they are paid for each time even if ordered individual
+     they cost too much with a $30 fee"; tools/lib/party-favors.js
+     DESIGN_FEE). It replaced a $30 favor_design charge once an order
+     (2026-12-09 to 2026-12-12); tools/add-party-favors.js had not been run,
+     so no favor was on the quote form while that charge was. */
 
   /* Cutout freight. `once`, and that is the whole point of it being here rather
      than inside the four size ladders: Signs365 charges shipping once an ORDER,
@@ -13653,7 +13644,15 @@ function productGroupOf(name) {
                    in itself (pkgSync); typing in any discount box clears it. -->
               <input type="hidden" name="discount_auto" value="${/^Package prices?: /.test(String(E.discount_note || '')) ? 'package' : ''}">
             </div>
-            <div id="pkghint" style="display:none;font-size:11.5px;margin-top:3px;text-transform:none;letter-spacing:0;color:#166534"></div></td>
+            <div id="pkghint" style="display:none;font-size:11.5px;margin-top:3px;text-transform:none;letter-spacing:0;color:#166534"></div>${
+              /* The quote's package price switch (owner, 2026-12-12), shown
+                 while packages are on; package_box says the box was here
+                 (the save keeps the quote's setting when it was not). */
+              !agreed && pkgDeals.length ? `
+            <input type="hidden" name="package_box" value="1">
+            <label style="display:flex;align-items:center;gap:6px;margin:4px 0 0;font-size:12px;text-transform:none;letter-spacing:0;font-weight:400">
+              <input type="checkbox" name="package_off" value="1" ${eItems.some((it) => it && it.no_package === true) ? 'checked' : ''}${
+                canPrice ? '' : ' disabled title="Only the owner can change prices"'} style="width:auto;margin:0"> No package price on this quote</label>` : ''}</td>
             <td class="num" id="disc" style="color:#166534">—</td></tr>
           <tr><td class="muted"><label style="display:inline;margin:0;text-transform:none;letter-spacing:0;font-size:14px;font-weight:400">
             <input type="checkbox" name="taxable" value="1" ${(!isEdit && !reorderOf) || quoteTaxable(E) ? 'checked' : ''} style="width:auto;margin-right:6px" onchange="calc()"${
@@ -15275,15 +15274,20 @@ ${quotePricingSource()}
         var pk = matchDeals(lines, PKG_DEALS);
         var dk = document.querySelector('[name=discount_kind]'), dv = document.querySelector('[name=discount_value]'),
             dn = document.querySelector('[name=discount_note]');
+        /* "No package price on this quote": a package price the form filled
+           in goes; a typed discount stands (the save's rule, applyPackagePrice). */
+        var offBox = document.querySelector('[name=package_off]');
+        var off = !!(offBox && offBox.checked);
         var typed = auto.value !== 'package' && parseFloat(dv.value) > 0;
-        if (pk.saving > 0 && !typed) {
+        if (pk.saving > 0 && !typed && !off) {
           dk.value = 'amt'; dv.value = pk.saving.toFixed(2); dn.value = pk.note; auto.value = 'package';
-        } else if (!(pk.saving > 0) && auto.value === 'package') {
+        } else if ((off || !(pk.saving > 0)) && auto.value === 'package') {
           dv.value = ''; dn.value = ''; auto.value = '';
         }
         if (hint) {
           hint.style.display = pk.saving > 0 ? '' : 'none';
           hint.textContent = !(pk.saving > 0) ? ''
+            : off ? 'These items make ' + pk.names.join(', ') + ': no package price, it is switched off for this quote.'
             : typed ? 'These items make ' + pk.names.join(', ') + ': the package price would be ' + m2(pk.saving) +
                       ' off. The discount typed here is used instead; clear it to use the package price.'
             : 'Package price, worked out from the items: ' + m2(pk.saving) + ' off.';
@@ -15297,8 +15301,10 @@ ${quotePricingSource()}
         el.addEventListener('change', typedIn);
       });
       /* ADD A PACKAGE: its items as lines, each picked as staff would pick it,
-         so the form prices them as any line. A package with no favor gets its
-         design setup on its first line (a favor brings its own). */
+         so the form prices them as any line. A package's design setup goes on
+         its first item that is not a favor (a favor's design is inside its
+         price), and only when the quote has no design work yet: once for the
+         whole grad order however many packages are added (owner, 2026-12-12). */
       function addPackage(id){
         var pk = PKG_PICK.filter(function(p){ return p.id === id; })[0];
         if (!pk) return;
@@ -15318,6 +15324,12 @@ ${quotePricingSource()}
             (missing.length === 1 ? ' is' : ' are') + ' not on the product list. Add the items by hand.' : '';
         }
         if (missing.length) return;
+        /* A setup or a commission already on the quote covers the package's
+           design; a $10 tweak does not. */
+        var designed = Array.prototype.some.call(box.querySelectorAll('.line'), function(L){
+          var t = L.querySelector('.dtier');
+          return /^design_(setup|commission)$/.test(t ? t.value : '') || /(^|,)design_(setup|commission)(,|$)/.test(L.dataset.savedAddons || '');
+        });
         /* A line that still cannot take its product is named, never dropped
            without a word. */
         var skipped = [];
@@ -15332,7 +15344,7 @@ ${quotePricingSource()}
           sel.value = ln.p;
           if (sel.value !== ln.p) { skipped.push(ln.name); return; }
           if (ln.sign) { var bs = L.querySelector('.bsz'); if (bs) { bs.dataset.sign = JSON.stringify(ln.sign); delete bs.dataset.kind; } }
-          if (ln.design) L.dataset.savedAddons = ln.design;
+          if (ln.design && !designed) L.dataset.savedAddons = ln.design;
           sel.dispatchEvent(new Event('change', { bubbles: true }));
           if (ln.method) {
             var pm = L.querySelector('.ploc[data-loc="front"] .pm');
@@ -16816,11 +16828,23 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
        The rule is GRADPKG.applyPackagePrice: only while packages are on and
        the catalogue loaded (a package quote re-saved while they are off
        keeps the discount it was sent with), and a line priced on a contract
-       is its own deal, never part of a package (code review). */
+       is its own deal, never part of a package (code review).
+       NO PACKAGE PRICE (owner, 2026-12-12: a switch on each quote to turn the
+       package price off, "yes"). Kept on the quote's lines (no_package on
+       every line), as the contract is, so it needs no column of its own and
+       reopens ticked. Only someone who may change prices changes it, and only
+       from the form that showed the box (package_box): a helper's save, an
+       agreed quote, or a save while packages are off keeps what it was. */
+    const agreedQuote = !!(prior && (prior.accepted_at || Number(prior.paid_amount || 0) > 0));
+    const mayPrice = !(saver.kind === 'staff' && STAFF.levelOf(saver, 'quotes.price') !== 'on');
+    const priorOff = ((basis && Array.isArray(basis.items)) ? basis.items : []).some((it) => it && it.no_package === true);
+    const packageOff = (agreedQuote || !mayPrice || String(one(b.package_box) || '') !== '1')
+      ? priorOff : String(one(b.package_off) || '') === '1';
+    if (packageOff) for (const it of items) it.no_package = true;
     let packagePriced = false;
-    if (!(prior && (prior.accepted_at || Number(prior.paid_amount || 0) > 0))) {
+    if (!agreedQuote) {
       const p = GRADPKG.applyPackagePrice(items.filter((it) => !it.optional && !it.on_contract).map(dealLineOf), packageDeals(catalog),
-        String(one(b.discount_auto) || '') === 'package', { kind: discountKind, value: discountValue, note: discountNote });
+        String(one(b.discount_auto) || '') === 'package', { kind: discountKind, value: discountValue, note: discountNote }, packageOff);
       discountKind = p.kind; discountValue = p.value; discountNote = p.note; packagePriced = p.priced;
     }
     const discount = quoteDiscount(gross, discountKind, discountValue);

@@ -1,13 +1,17 @@
 'use strict';
 
-/* Packages on the quote form, and the favors' design charge (owner,
- * 2026-12-09: "go with $30 once per order. what if they order seperately?
- * The quote form doesn't know about the package discount. they should auto
- * calculate or allow a package to be added").
+/* Packages on the quote form, and the design charge (owner, 2026-12-09:
+ * "they should auto calculate or allow a package to be added"; 2026-12-12:
+ * "can we add it once per the whole grad order? I think we should add a small
+ * fee inside the party favors").
  *
  * What must hold:
- *   - every favor carries one $30 design charge an order, however many sets
- *     or kinds, on its own row; nothing that is not a favor carries it;
+ *   - a favor's design is inside its set price ($8 a set) and no add-on
+ *     charges favors a design; a package takes one $30 design setup, on its
+ *     first item that is not a favor, and a package of favors only none;
+ *     "Add a package" adds it only to a quote with no design work yet;
+ *   - "No package price on this quote" takes a package price off, on the
+ *     form and on save, keeps a typed discount, and is the owner's to change;
  *   - a charge billed once an order is billed once on SAVE too, as the form
  *     shows it (it was billed on every line since 2026-09-23);
  *   - a quote holding a discounted package's items is priced as the package,
@@ -37,7 +41,6 @@ const W = vm.runInThisContext('(function(){' +
 const regexFrom = (name) => new Function('PARTYFAVORS', 'return ' +
   SERVER.match(new RegExp(`const ${name} = (new RegExp\\([\\s\\S]*?'i'\\));`))[1])(PF);
 const FREIGHT_RE = regexFrom('SIGNS365_FREIGHT_RE');
-const FAVOR_RE = regexFrom('FAVOR_METHOD_RE');
 
 function lift(name) {
   const start = SERVER.indexOf(`function ${name}(`);
@@ -67,8 +70,7 @@ const CATALOG = {
   ],
 };
 const SHIP = { code: 'cutout_ship', label: 'Supplier delivery to our shop', appliesTo: FREIGHT_RE, kind: 'once', rate: 10, orderShared: true, auto: 'method' };
-const FDESIGN = { code: 'favor_design', label: 'Design — party favors', appliesTo: FAVOR_RE, kind: 'once', rate: 30, orderShared: true, auto: 'method' };
-const addonsFor = (t) => [SHIP, FDESIGN].filter((a) => a.appliesTo.test(String(t || '')));
+const addonsFor = (t) => [SHIP].filter((a) => a.appliesTo.test(String(t || '')));
 const DESIGN = { code: 'design_setup', label: 'Design — setup', kind: 'once', rate: 30 };
 const env = { catalog: CATALOG, priceLine: W.priceLine, addonsFor, blankTiers: [], design: DESIGN };
 const isCut = (m) => /^big head cutout/i.test(m.title);
@@ -88,32 +90,30 @@ function quoteLinesOf(priced) {
   });
 }
 
-test('every favor, and nothing else, carries the order\'s one $30 design charge, on its own row', () => {
-  const def = SERVER.match(/\{ code: 'favor_design', label: 'Design — party favors', appliesTo: FAVOR_METHOD_RE,\s*kind: 'once', rate: (\d+), orderShared: true, auto: 'method',/);
-  assert.ok(def, 'favor_design: once an order, attached by the favor itself');
-  const setup = SERVER.match(/\{ code: 'design_setup', label: 'Design — setup', appliesTo: ANY_METHOD_RE,\s*kind: 'once', rate: (\d+),/);
-  assert.strictEqual(def[1], '30', 'owner, 2026-12-09: "$30 once per order"');
-  assert.strictEqual(def[1], setup[1], 'the same $30 as a design setup');
-  const block = SERVER.slice(SERVER.indexOf("{ code: 'favor_design'"), SERVER.indexOf("{ code: 'favor_design'") + 400);
-  assert.doesNotMatch(block.split('note:')[0], /inItemPrice/, 'design work keeps its own row');
-  for (const k of KEYS) assert.ok(FAVOR_RE.test(PF.FAVORS[k].method), k);
-  for (const t of ['All-in — Graduation Stole', 'All-in — Mug 11.8 oz (printing included)', 'DTF Printing', 'Big Head Cutout — 12in, singles',
-    'All-in — Candy Bar', 'All-in — Chip Bags']) assert.ok(!FAVOR_RE.test(t), t);
-  /* Two kinds of favor, three sets: one $30, on the first line. */
-  const priced = GP.priceAll([{ id: 't', name: 'T', group: 'G', blurb: 'B', items: [['candy_bar_filled', 2], ['chip_bags', 1]] }], env)[0];
-  assert.strictEqual(priced.complete, true);
-  assert.match(priced.lines[0].note, /Design — party favors \$30\.00/);
-  assert.strictEqual(priced.lines[1].note, '');
-  assert.strictEqual(priced.lines.length, 2, 'a favor package takes no second design');
-  assert.strictEqual(priced.total, 2 * PF.FAVORS.candy_bar_filled.price + PF.FAVORS.chip_bags.price + 10 + 30);
+test('a favor\'s design is inside its price; a package\'s other items take one $30 design setup (owner, 2026-12-12)', () => {
+  /* No add-on charges a favor a design any more. */
+  assert.doesNotMatch(SERVER, /code: 'favor_design'/);
+  assert.doesNotMatch(SERVER, /FAVOR_METHOD_RE/);
+  assert.match(SERVER, /\{ code: 'design_setup', label: 'Design — setup', appliesTo: ANY_METHOD_RE,\s*kind: 'once', rate: 30,/);
+  /* Favors only: no $30, each set at its own price (its $8 design inside). */
+  const favors = GP.priceAll([{ id: 't', name: 'T', group: 'G', blurb: 'B', items: [['candy_bar_filled', 2], ['chip_bags', 1]] }], env)[0];
+  assert.strictEqual(favors.complete, true);
+  assert.ok(!favors.lines.some((l) => l.key === 'design'), 'a package of favors only takes no design setup');
+  assert.strictEqual(favors.total, 2 * PF.FAVORS.candy_bar_filled.price + PF.FAVORS.chip_bags.price + 10);
+  assert.strictEqual(PF.FAVORS.candy_bar.price, 22, 'one set of candy bar wrappers alone: $22, not $14 + $30');
+  /* Favors and something else: one $30, for the something else, once. */
+  const mixed = GP.priceAll([{ id: 'm', name: 'M', group: 'G', blurb: 'B', items: [['candy_bar_filled', 1], ['stole', 1], ['stole', 2]] }], env)[0];
+  assert.strictEqual(mixed.complete, true);
+  assert.deepStrictEqual(mixed.lines.filter((l) => l.key === 'design').map((l) => l.total), [30]);
+  assert.strictEqual(mixed.total, PF.FAVORS.candy_bar_filled.price + 10 + 45 * 3 + 30);
 });
 
 test('a charge billed once an order is billed once on save, as the form shows it (2026-09-23 to 2026-12-09 it was not)', () => {
   assert.match(SERVER, /if \(!a \|\| !ORDER_SHARED_CODES\.includes\(a\.code\)\) continue;\s*if \(orderSharedSeen\.has\(a\.code\)\) lineAddons\.splice\(k, 1\);/);
   assert.doesNotMatch(SERVER, /if \(!a \|\| !a\.orderShared\) continue;/, 'the copied add-ons carry no flag');
   const codes = vm.runInThisContext(`(function(ADDONS){ ${SERVER.match(/const ORDER_SHARED_CODES = [^\n]+/)[0]} return ORDER_SHARED_CODES; })`)(
-    [{ code: 'cutout_ship', orderShared: true }, { code: 'favor_design', orderShared: true }, { code: 'screens' }]);
-  assert.deepStrictEqual(codes, ['cutout_ship', 'favor_design']);
+    [{ code: 'cutout_ship', orderShared: true }, { code: 'cutout_ship_sat', orderShared: true }, { code: 'screens' }]);
+  assert.deepStrictEqual(codes, ['cutout_ship', 'cutout_ship_sat']);
 });
 
 test('a quote of exactly a package\'s items costs exactly the package price, for every discounted package', () => {
@@ -174,12 +174,18 @@ test('deals and the "Add a package" list come from the page\'s packages, only fo
   const pick = GP.pickerFor(LIST, CATALOG, { isCut, signProduct: (kind) => (kind === 'yard_sign' ? 77 : null) });
   const party = pick.find((p) => p.id === 'party-table');
   assert.deepStrictEqual(party.lines[0], { p: String(prodOf('chip_bags_filled').id), qty: 1, name: '1 set of 12 chip bags, filled' });
-  assert.deepStrictEqual(party.lines[3], { p: 'cut:9', qty: 10, name: GP.itemText('paddle_fans', 10) });
-  assert.ok(!party.lines.some((l) => l.design), 'favors bring their own design');
+  /* The paddle fans are the party table's one item that is not a favor: its $30 design. */
+  assert.deepStrictEqual(party.lines[3], { p: 'cut:9', qty: 10, name: GP.itemText('paddle_fans', 10), design: 'design_setup' });
+  assert.deepStrictEqual(party.lines.filter((l) => l.design).length, 1, 'one design setup a package');
+  assert.ok(!pick.find((p) => p.id === 'snack-table').lines.some((l) => l.design), 'favors only: their design is in their price');
   assert.strictEqual(party.pct, 10);
   /* No tees, hoodies or buttons in this catalogue: those packages are not offered. */
   assert.ok(!pick.some((p) => p.id === 'thats-my-grad'));
-  /* A package with no favor puts a design setup on its first line, and a sign carries its size. */
+  /* A package with no favor puts a design setup on its first line, and a sign carries its size. A favor
+     first: the design goes on the first item that is not a favor. */
+  const fav = GP.pickerFor([{ id: 'z', name: 'Z', group: 'G', blurb: 'B', items: [['candy_bar', 1], ['stole', 1]] }], CATALOG,
+    { isCut, signProduct: () => null })[0];
+  assert.deepStrictEqual(fav.lines.map((l) => l.design || ''), ['', 'design_setup']);
   const own = [{ id: 'x', name: 'X', group: 'G', blurb: 'B', items: [['stole', 1], ['yard_sign', 2]] }];
   const xs = GP.pickerFor(own, CATALOG, { isCut, signProduct: (kind) => (kind === 'yard_sign' ? 77 : null) })[0];
   assert.deepStrictEqual(xs.lines, [
@@ -206,7 +212,7 @@ test('the save reads a stored line as the form does, less its once-an-order char
   const round2 = (n) => Math.round(n * 100) / 100;
   const dealLineOf = vm.runInThisContext(`(function(round2){ ${lift('dealLineOf')} return dealLineOf; })`)(round2);
   assert.deepStrictEqual(dealLineOf({ product_id: 705, method_id: null, prints: [{ loc: 'front', method_id: 805 }], qty: 2, line_total: 136,
-    addons: [{ code: 'cutout_ship', kind: 'once', total: 10 }, { code: 'favor_design', kind: 'once', total: 30 }, { code: 'x', kind: 'per_piece', total: 4 }] }),
+    addons: [{ code: 'cutout_ship', kind: 'once', total: 10 }, { code: 'design_setup', kind: 'once', total: 30 }, { code: 'x', kind: 'per_piece', total: 4 }] }),
   { product: 705, methods: [805], qty: 2, value: 96 });
   assert.deepStrictEqual(dealLineOf({ product_id: null, method_id: 9, qty: 10, line_total: 190, addons: [] }),
     { product: null, methods: [9], qty: 10, value: 190 });
@@ -217,7 +223,8 @@ test('the save works the package price out itself; the owner\'s typed discount s
   const save = SERVER.slice(at, SERVER.indexOf('const net = round2(gross - discount);', at));
   /* The wiring only; what the rule does is the test below. Agreed quotes
      keep theirs, and a line priced on a contract is never in a package. */
-  assert.match(save, /if \(!\(prior && \(prior\.accepted_at \|\| Number\(prior\.paid_amount \|\| 0\) > 0\)\)\) \{\s*const p = GRADPKG\.applyPackagePrice\(items\.filter\(\(it\) => !it\.optional && !it\.on_contract\)\.map\(dealLineOf\), packageDeals\(catalog\),/);
+  assert.match(save, /const agreedQuote = !!\(prior && \(prior\.accepted_at \|\| Number\(prior\.paid_amount \|\| 0\) > 0\)\);/);
+  assert.match(save, /if \(!agreedQuote\) \{\s*const p = GRADPKG\.applyPackagePrice\(items\.filter\(\(it\) => !it\.optional && !it\.on_contract\)\.map\(dealLineOf\), packageDeals\(catalog\),/);
   assert.match(save, /discountKind = p\.kind; discountValue = p\.value; discountNote = p\.note; packagePriced = p\.priced;/);
   assert.ok(SERVER.indexOf('on_contract: !!priced.contract') < at, 'each line knows whether its contract priced it before the package price is worked out');
   assert.match(save, /const discount = quoteDiscount\(gross, discountKind, discountValue\);/);
@@ -252,6 +259,48 @@ test('the save\'s rule: package saving, a typed discount, packages off, a set sh
   assert.deepStrictEqual(GP.applyPackagePrice(short, [], true, filled), { ...filled, priced: false });
   /* A line priced on a contract is left out by the save (on_contract), so the rest is no package. */
   assert.strictEqual(GP.applyPackagePrice(lines.slice(0, 3), DEALS, true, filled).value, 0);
+  /* "No package price on this quote" (owner, 2026-12-12): the package price goes, filled in or not
+     yet; a typed discount stands; with packages off it changes nothing. */
+  assert.deepStrictEqual(GP.applyPackagePrice(lines, DEALS, true, filled, true), { kind: 'amt', value: 0, note: '', priced: false });
+  assert.deepStrictEqual(GP.applyPackagePrice(lines, DEALS, false, none, true), { ...none, priced: false });
+  assert.deepStrictEqual(GP.applyPackagePrice(lines, DEALS, false, { kind: 'pct', value: 5, note: 'Friends' }, true),
+    { kind: 'pct', value: 5, note: 'Friends', priced: false });
+  assert.deepStrictEqual(GP.applyPackagePrice(lines, [], true, filled, true), { ...filled, priced: false });
+});
+
+test('the package price switch: kept on the lines, the owner\'s to change, and never from a form that did not show it', () => {
+  const at = SERVER.indexOf('/* PACKAGE PRICES (owner, 2026-12-09');
+  const save = SERVER.slice(at, SERVER.indexOf('const net = round2(gross - discount);', at));
+  assert.match(save, /const mayPrice = !\(saver\.kind === 'staff' && STAFF\.levelOf\(saver, 'quotes\.price'\) !== 'on'\);/);
+  assert.match(save, /const priorOff = \(\(basis && Array\.isArray\(basis\.items\)\) \? basis\.items : \[\]\)\.some\(\(it\) => it && it\.no_package === true\);/);
+  assert.match(save, /const packageOff = \(agreedQuote \|\| !mayPrice \|\| String\(one\(b\.package_box\) \|\| ''\) !== '1'\)\s*\? priorOff : String\(one\(b\.package_off\) \|\| ''\) === '1';/);
+  assert.match(save, /if \(packageOff\) for \(const it of items\) it\.no_package = true;/);
+  assert.match(save, /\{ kind: discountKind, value: discountValue, note: discountNote \}, packageOff\);/);
+  /* The box: shown only while packages are on, reopens ticked, a helper cannot tick it. */
+  const box = SERVER.slice(SERVER.indexOf('<div id="pkghint"'), SERVER.indexOf('No package price on this quote</label>'));
+  assert.match(box, /!agreed && pkgDeals\.length \?/);
+  assert.match(box, /<input type="hidden" name="package_box" value="1">/);
+  assert.match(box, /name="package_off" value="1" \$\{eItems\.some\(\(it\) => it && it\.no_package === true\) \? 'checked' : ''\}/);
+  assert.match(box, /canPrice \? '' : ' disabled title="Only the owner can change prices"'/);
+});
+
+test('"Add a package" puts the $30 design on only when the quote has no design work yet (owner: once per the whole grad order)', () => {
+  const start = SERVER.indexOf('      function addPackage(id){');
+  const code = SERVER.slice(start, SERVER.indexOf('      function addLine(){', start));
+  /* The rule itself, run: a setup or a commission covers the package's design, a tweak does not. */
+  const rule = code.match(/var designed = Array\.prototype\.some\.call\(box\.querySelectorAll\('\.line'\), function\(L\)\{([\s\S]*?)\n        \}\);/);
+  assert.ok(rule, 'the design check is in addPackage');
+  const covers = new Function('L', rule[1]);
+  const line = (tier, saved) => ({ querySelector: () => (tier == null ? null : { value: tier }), dataset: saved == null ? {} : { savedAddons: saved } });
+  assert.strictEqual(covers(line('design_setup')), true);
+  assert.strictEqual(covers(line('design_commission')), true);
+  assert.strictEqual(covers(line('design_tweak')), false, 'a $10 tweak is not the package\'s design');
+  assert.strictEqual(covers(line('')), false);
+  assert.strictEqual(covers(line(null, 'rush,design_setup')), true, 'a saved design not yet drawn into its dropdown counts');
+  assert.strictEqual(covers(line(null, 'design_tweak')), false);
+  assert.strictEqual(covers(line(null, 'design_setups')), false);
+  assert.match(code, /if \(ln\.design && !designed\) L\.dataset\.savedAddons = ln\.design;/);
+  assert.ok(code.indexOf('var designed') < code.indexOf('pk.lines.forEach'), 'read before the package\'s own lines are added');
 });
 
 /* The form's own code, lifted out of the page and run against a stand-in
@@ -271,7 +320,7 @@ test('the form fills the package price into the discount, follows the lines, and
   const snack = LIST.find((p) => p.id === 'snack-table');
   const info = snack.items.map(([k, q], i) => ({ isOpt: false, qty: q, lt: PF.FAVORS[k].price * q + (i === 0 ? 40 : 0),
     prod: prodOf(k), prints: [], L: { querySelector: () => null },
-    r: { addonLines: i === 0 ? [{ code: 'cutout_ship', kind: 'once', total: 10 }, { code: 'favor_design', kind: 'once', total: 30 }] : [] } }));
+    r: { addonLines: i === 0 ? [{ code: 'cutout_ship', kind: 'once', total: 10 }, { code: 'design_setup', kind: 'once', total: 30 }] : [] } }));
   const priced = GP.priceAll([snack], env)[0];
   ctx.pkgSync(info);
   assert.strictEqual(fields.discount_value.value, priced.saving.toFixed(2));
@@ -296,6 +345,26 @@ test('the form fills the package price into the discount, follows the lines, and
   assert.strictEqual(fields.discount_value.value, '50');
   assert.strictEqual(fields.discount_auto.value, '');
   assert.match(hint.textContent, /The discount typed here is used instead/);
+  /* "No package price on this quote": the filled-in package price goes, and stays gone; unticked, it comes back. */
+  fields.discount_value.value = '';
+  ctx.pkgSync(info);
+  assert.strictEqual(fields.discount_auto.value, 'package');
+  fields.package_off = { checked: true };
+  ctx.pkgSync(info);
+  assert.strictEqual(fields.discount_value.value, '');
+  assert.strictEqual(fields.discount_note.value, '');
+  assert.strictEqual(fields.discount_auto.value, '');
+  assert.match(hint.textContent, /no package price, it is switched off for this quote/);
+  ctx.pkgSync(info);
+  assert.strictEqual(fields.discount_value.value, '');
+  /* A typed discount with the box ticked stands. */
+  fields.discount_value.value = '25';
+  ctx.pkgSync(info);
+  assert.strictEqual(fields.discount_value.value, '25');
+  fields.discount_value.value = '';
+  fields.package_off.checked = false;
+  ctx.pkgSync(info);
+  assert.strictEqual(fields.discount_value.value, priced.saving.toFixed(2));
 });
 
 /* Found by the browser run (run-pkgquote.cjs, 2026-12-12), pinned here

@@ -30,10 +30,10 @@ test('freight is charged once for the order', () => {
      from Signs365, and a line called "shipping" on a customer's quote says we
      are posting the goods to them. What remains are the two exceptions, which
      someone picks deliberately for one job. */
-  /* favor_design (owner, 2026-12-09: "$30 once per order"): the favors'
-     design, charged once however many kinds of favors the order holds. */
+  /* favor_design ($30 once an order, 2026-12-09) is gone: a favor's design
+     is inside its set price (owner, 2026-12-12). */
   assert.deepStrictEqual(flagged('orderShared'),
-    ['cutout_ship', 'cutout_ship_large', 'cutout_ship_sat', 'favor_design'],
+    ['cutout_ship', 'cutout_ship_large', 'cutout_ship_sat'],
     'the set of order-level charges changed — confirm it is deliberate');
 });
 

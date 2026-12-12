@@ -37,12 +37,23 @@
  * until the owner's own supplier, Coastal Business, is read; the gable box is
  * the single-pack price ($0.54 by the case of 250).
  *
+ * THE DESIGN IS INSIDE THE PRICE (owner, 2026-12-12: "add a small fee inside
+ * the party favors so that they are paid for each time even if ordered
+ * individual they cost too much with a $30 fee"; she picked $8 a set). Every
+ * set's price is its `base` (the cost x2 rule above, the figure she approved)
+ * plus DESIGN_FEE, flat, not doubled. So a favor carries no separate design
+ * charge: one set ordered on its own pays $8 for its design, not $30. The
+ * $30 design setup is for everything else on a grad order, once
+ * (tools/lib/grad-packages.js).
+ *
  * HOW EACH IS DESIGNED (owner, 2026-12-08, "Mixed"): the magnets and the
  * sticker sheet are designed as the whole sheet, so every piece can carry a
  * different photo; the labels, the box labels and the koozies repeat one
  * design. `design` and `print_in` are for the designer step that follows. */
 
 const SHOP_RATE = 50;
+/* Owner, 2026-12-12: "$8 a set", inside every favor's price. */
+const DESIGN_FEE = 8;
 const minutes = (m) => (SHOP_RATE * m) / 60;
 const round2 = (n) => Math.round(n * 100) / 100;
 
@@ -51,7 +62,7 @@ const FAVORS = {
     product: 'Photo Magnets — set of 6 (4 x 4 in)',
     method: 'All-in — Photo Magnets, set of 6',
     one: 'set of 6 photo magnets', many: 'sets of 6 photo magnets',
-    pieces: 6, price: 31, signs365: true,
+    pieces: 6, base: 31, signs365: true,
     cost: [['one 12 x 8 in magnet (96 sq in x $0.07)', 6.72], ['cut into six, 10 min', minutes(10)]],
     design: 'sheet', print_in: [12, 8], grid: [3, 2],
     description: 'Six 4 x 4 inch fridge magnets, full color. Put a different photo on each one.',
@@ -60,7 +71,7 @@ const FAVORS = {
     product: 'Photo Sticker Sheet — 10 stickers (12 x 12 in)',
     method: 'All-in — Photo Sticker Sheet, 10 stickers',
     one: 'photo sticker sheet (10 stickers)', many: 'photo sticker sheets (10 stickers each)',
-    pieces: 10, price: 22, signs365: true,
+    pieces: 10, base: 22, signs365: true,
     cost: [['one 12 x 12 in vinyl sheet, gloss laminated (1 sq ft x $2.49)', 2.49], ['hand cut, 10 min', minutes(10)]],
     design: 'sheet', print_in: [12, 12],
     description: 'A 12 x 12 inch sheet of 10 full-color stickers, gloss laminated and cut out by hand.',
@@ -69,7 +80,7 @@ const FAVORS = {
     product: 'Water Bottle Labels — set of 24 (8 x 2 in)',
     method: 'All-in — Water Bottle Labels, set of 24',
     one: 'set of 24 water bottle labels', many: 'sets of 24 water bottle labels',
-    pieces: 24, price: 45, signs365: true,
+    pieces: 24, base: 45, signs365: true,
     cost: [['one 24 x 16 in vinyl print, 4 sq ft x $2.49', 9.96], ['trimmed, 15 min', minutes(15)]],
     design: 'piece', print_in: [8, 2],
     description: '24 waterproof 8 x 2 inch labels for 16.9 oz water bottles, gloss laminated. One design on all 24.',
@@ -78,7 +89,7 @@ const FAVORS = {
     product: 'Gable Favor Boxes — set of 6 (4 x 2.5 x 2.5 in)',
     method: 'All-in — Gable Favor Boxes, set of 6',
     one: 'set of 6 gable favor boxes', many: 'sets of 6 gable favor boxes',
-    pieces: 6, price: 39, signs365: true,
+    pieces: 6, base: 39, signs365: true,
     cost: [['six white gable boxes ($0.69 each)', 4.14], ['six 3 x 3 in vinyl labels on one 12 x 12 sheet', 2.49], ['fold and label, 15 min', minutes(15)]],
     design: 'piece', print_in: [3, 3],
     description: 'Six white 4 x 2.5 x 2.5 inch gable boxes for favors and treats, each with a 3 x 3 inch full-color label. One design on all six.',
@@ -87,7 +98,7 @@ const FAVORS = {
     product: 'Can Koozies — set of 6 (neoprene, full color)',
     method: 'All-in — Can Koozies, set of 6',
     one: 'set of 6 can koozies', many: 'sets of 6 can koozies',
-    pieces: 6, price: 51, signs365: false,
+    pieces: 6, base: 51, signs365: false,
     cost: [['six neoprene sublimation blanks ($1.59 each)', 9.54], ['paper and ink, about $0.50 each', 3.00], ['pressed, 15 min', minutes(15)]],
     design: 'piece', print_in: [4, 3.75],
     description: 'Six neoprene can koozies, sublimated in full color in our shop. One design on all six.',
@@ -251,6 +262,11 @@ const LIBRARY = {
   bubbles:        ['Bubble Bottle Labels', 'bubble bottles', [['vinyl', 5.5, 2.25]], 0.25, 0.25, ['bubble bottles', 0.50, 'estimate, Dollar Tree 3 for $1.50', true]],
   spray_string:   ['Spray String Can Wraps', '1.8 oz spray string cans', [['vinyl', 6, 3.63]], 0.25, 0.25, ['spray string cans', 1.50, 'estimate, Dollar Tree', true]],
   jump_rope:      ['Jump Rope Handle Labels', 'jump ropes', [['vinyl', 4, 3, true]], 0.25, 0.25, ['jump ropes', 1.50, 'estimate, Dollar Tree', true]],
+  // Cups with a vinyl label (owner, 2026-12-12: "add the plastic and styrofoam
+  // cups. people are willing to buy those for almost $2/each"). A 2.75 in
+  // square label, 12 to one billed square foot; the size is mine (no template).
+  plastic_cups:   ['Plastic Cup Labels', '18 oz plastic party cups', [['vinyl', 2.75, 2.75, true]], 0.25, 0.25, ['18 oz plastic party cups', 0.05, "Sam's Club Member's Mark heavy-duty, 240 for $12.98"]],
+  foam_cups:      ['Foam Cup Labels', '16 oz foam cups', [['vinyl', 2.75, 2.75, true]], 0.25, 0.25, ['16 oz foam cups', 0.04, "Sam's Club Dart, 1000 for $35.98"]],
   // Bags and boxes: printed, cut, folded and glued.
   chip_bags:      ['Chip Bags', 'a 1 oz bag of chips poured in', [[W, 11, 8.5]], 1, 0.5, ['1 oz bags of chips', 0.37, "Sam's Club Frito-Lay, 50 for $18.48"]],
   snack_bags:     ['Snack Bags', 'peanuts, popcorn or candy', [[W, 6, 8]], 1, 0.5, ['peanuts or popcorn', 0.30, 'estimate', true]],
@@ -316,10 +332,12 @@ for (const key of Object.keys(LIBRARY)) {
   for (const [k, f] of Object.entries(libraryFavors(key))) {
     if (FAVORS[k]) throw new Error(`party favors: ${k} is defined twice`);
     const cost = round2(f.cost.reduce((s, [, c]) => s + c, 0));
-    FAVORS[k] = { ...f, price: Math.ceil(round2(cost * 2)) };
+    FAVORS[k] = { ...f, base: Math.ceil(round2(cost * 2)) };
     LIBRARY_KEYS.push(k);
   }
 }
+/* What every set sells for: its base, plus the design inside (DESIGN_FEE). */
+for (const f of Object.values(FAVORS)) f.price = f.base + DESIGN_FEE;
 
 /* The library favors the owner has approved, by key. Only these are written
    into the quote engine (tools/add-party-favors.js); the rest wait. */
@@ -332,7 +350,8 @@ const isApproved = (key) => !FAVORS[key].library || APPROVED_LIBRARY.has(key);
 /** A favor's cost for one set, to the cent. */
 const costOf = (key) => round2(FAVORS[key].cost.reduce((s, [, c]) => s + c, 0));
 
-/** Cost x2 rounded up to the dollar: what the approved price was worked from. */
+/** Cost x2 rounded up to the dollar: a set's base, what the approved price
+ *  was worked from (the price adds DESIGN_FEE). */
 const ruleOf = (key) => Math.ceil(round2(costOf(key) * 2));
 
 /** The price-list names that carry the order's Signs365 delivery, whole,
@@ -344,17 +363,10 @@ function signs365Prefixes() {
   return methodNames((f) => f.signs365);
 }
 
-/** Every favor's price-list name, the same way: what server.js
- *  FAVOR_METHOD_RE matches, so every favor carries the order's one design
- *  charge (favor_design; owner, 2026-12-09: "$30 once per order"). */
-function designPrefixes() {
-  return methodNames(() => true);
-}
-
 function methodNames(pick) {
   return Object.values(FAVORS).filter(pick)
     .map((f) => f.method.replace(/^All-in — /, '').toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
 }
 
-module.exports = { FAVORS, SHOP_RATE, SET, LIBRARY, LIBRARY_KEYS, WRAPPER_PAPER, MATERIALS,
-  APPROVED_LIBRARY, isApproved, costOf, ruleOf, layout, cardYield, setPrint, signs365Prefixes, designPrefixes };
+module.exports = { FAVORS, SHOP_RATE, DESIGN_FEE, SET, LIBRARY, LIBRARY_KEYS, WRAPPER_PAPER, MATERIALS,
+  APPROVED_LIBRARY, isApproved, costOf, ruleOf, layout, cardYield, setPrint, signs365Prefixes };
