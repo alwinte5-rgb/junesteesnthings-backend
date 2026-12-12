@@ -31,3 +31,9 @@ Both checkouts share JTEES25 capacity, rewards credit and the business welcome l
 Unconfirmed reservations expire after five minutes on the next rewards transaction. The studio claims a reservation before saving the discounted order. A confirmed failed insert can release it after a database check. A successful insert with a lost callback is reconciled from order metadata. A crash after claim or an ambiguous database error can leave an unmatched hold. Check the pending count in Customers and verify the designer record before compensating. Never release a claimed hold solely on elapsed time.
 
 The campaign page contains suggested December 14, January 17 and January 29 messages, example welcome, balance and tier notifications, and quarterly ideas. The audience preview excludes accounts with an existing holiday reservation or use across either checkout. These drafts do not schedule or send anything. Check suppression lists and available provider capacity again before any future send.
+
+## Cross-service smoke test
+
+Run tests/integration/rewards-designer.mjs from the backend root against the disposable local PostgreSQL instance above. Use the same clean test environment and enable both test switches and JT_LOCAL_REWARDS_TEST=yes. Point JT_DESIGNER_DIR to the matching designer draft. Supply @php-wasm/node and @php-wasm/universal (both 2.0.15) from a temporary installation through NODE_PATH. No production packages or credentials are required.
+
+The test runs the PHP dashboard and the reward portions of the order writer against an isolated Express route and PostgreSQL. It checks internal authorization, account separation, credit reservation, order completion and a full refund. It replaces the login, MySQL insert, feed transport and payment events with synthetic fixtures. A pass does not verify the deployed services, email delivery or payment processor.
