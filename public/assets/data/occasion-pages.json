@@ -1660,6 +1660,77 @@
         2
        ]
       ]
+     },
+     {
+      "id": "adult-cheers",
+      "name": "Cheers",
+      "group": "Adult parties",
+      "blurb": "For about 12 guests: labeled cups, mini liquor bottle labels and stickers, all with your names and colors.",
+      "discount": 10,
+      "items": [
+       [
+        "plastic_cups_filled",
+        1
+       ],
+       [
+        "mini_liquor",
+        1
+       ],
+       [
+        "stickers",
+        1
+       ]
+      ]
+     },
+     {
+      "id": "adult-toast",
+      "name": "Toast",
+      "group": "Adult parties",
+      "blurb": "For about 24 guests: labeled cups, labeled shot glasses and mini liquor bottle labels.",
+      "discount": 10,
+      "items": [
+       [
+        "plastic_cups_filled",
+        2
+       ],
+       [
+        "shot_glasses_filled",
+        2
+       ],
+       [
+        "mini_liquor",
+        2
+       ]
+      ]
+     },
+     {
+      "id": "adult-open-bar",
+      "name": "Open Bar",
+      "group": "Adult parties",
+      "blurb": "For about 36 guests: a party tub with your name on it, plus cups, shot glasses, mini bottle labels and big bottle labels.",
+      "discount": 10,
+      "items": [
+       [
+        "party_bucket_filled",
+        1
+       ],
+       [
+        "plastic_cups_filled",
+        3
+       ],
+       [
+        "shot_glasses_filled",
+        3
+       ],
+       [
+        "mini_liquor",
+        3
+       ],
+       [
+        "liquor_bottle",
+        1
+       ]
+      ]
      }
     ]
    },

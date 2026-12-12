@@ -144,12 +144,13 @@ test('one Signs365 delivery an order, whether a sign or a cutout/favor comes fir
    set them up in packages"; "Both": printed only, and filled). */
 
 /* The prices shown to the owner on 2026-12-09, worked by the rule (the cups
-   added 2026-12-12, 3 in labels: "its a 3in label"): each set's BASE, which sells with the $8 design on top.
+   added 2026-12-12 at 2.75 in, "Lets do 2.75", and the adult party rows the
+   same day): each set's BASE, which sells with the $8 design on top.
    A change to any cost line moves one of these, and has to be shown to her
    again. */
-const LIBRARY_PRICES = {"candy_bar":14,"candy_bar_filled":48,"wafer_bar":17,"wafer_bar_filled":50,"rice_krispies":17,"rice_krispies_filled":33,"honey_bun":26,"honey_bun_filled":48,"toaster_pastry":26,"toaster_pastry_filled":47,"hot_cocoa":20,"hot_cocoa_filled":35,"popcorn":26,"popcorn_filled":44,"cookies":23,"cookies_filled":44,"fruit_chews":14,"fruit_chews_filled":51,"rainbow_candy":17,"rainbow_candy_filled":52,"chocolate_candy":17,"chocolate_candy_filled":54,"pb_cups":14,"pb_cups_filled":43,"taffy":14,"taffy_filled":30,"sour_candy":23,"sour_candy_filled":63,"juice_box":17,"juice_box_filled":36,"soda_can":20,"soda_can_filled":42,"chip_can":14,"chip_can_filled":39,"party_cups":28,"party_cups_filled":36,"plate_centers":33,"plate_centers_filled":41,"juice_pouch":15,"juice_pouch_filled":27,"sports_drink":20,"sports_drink_filled":40,"applesauce":25,"applesauce_filled":38,"fruit_snacks":15,"fruit_snacks_filled":24,"bubble_tape":15,"bubble_tape_filled":56,"ring_pop":10,"ring_pop_filled":29,"bubbles":15,"bubbles_filled":32,"spray_string":20,"spray_string_filled":61,"jump_rope":15,"jump_rope_filled":56,"chip_bags":47,"chip_bags_filled":66,"snack_bags":38,"snack_bags_filled":56,"mini_candy_bags":24,"mini_candy_bags_filled":39,"crayon_boxes":24,"crayon_boxes_filled":34,"cereal_boxes":32,"cereal_boxes_filled":53,"coloring_bags":20,"coloring_bags_filled":53,"treat_toppers":16,"treat_toppers_filled":35,"gift_bags":9,"gift_bags_filled":26,"game_invites":42,"game_invites_filled":68,"charger_centers":27,"charger_centers_filled":68,"party_fans":40,"card_invites":18,"gift_card_invites":18,"plastic_cups":15,"plastic_cups_filled":22,"foam_cups":15,"foam_cups_filled":21};
+const LIBRARY_PRICES = {"candy_bar":14,"candy_bar_filled":48,"wafer_bar":17,"wafer_bar_filled":50,"rice_krispies":17,"rice_krispies_filled":33,"honey_bun":26,"honey_bun_filled":48,"toaster_pastry":26,"toaster_pastry_filled":47,"hot_cocoa":20,"hot_cocoa_filled":35,"popcorn":26,"popcorn_filled":44,"cookies":23,"cookies_filled":44,"fruit_chews":14,"fruit_chews_filled":51,"rainbow_candy":17,"rainbow_candy_filled":52,"chocolate_candy":17,"chocolate_candy_filled":54,"pb_cups":14,"pb_cups_filled":43,"taffy":14,"taffy_filled":30,"sour_candy":23,"sour_candy_filled":63,"juice_box":17,"juice_box_filled":36,"soda_can":20,"soda_can_filled":42,"chip_can":14,"chip_can_filled":39,"party_cups":28,"party_cups_filled":36,"plate_centers":33,"plate_centers_filled":41,"juice_pouch":15,"juice_pouch_filled":27,"sports_drink":20,"sports_drink_filled":40,"applesauce":25,"applesauce_filled":38,"fruit_snacks":15,"fruit_snacks_filled":24,"bubble_tape":15,"bubble_tape_filled":56,"ring_pop":10,"ring_pop_filled":29,"bubbles":15,"bubbles_filled":32,"spray_string":20,"spray_string_filled":61,"jump_rope":15,"jump_rope_filled":56,"chip_bags":47,"chip_bags_filled":66,"snack_bags":38,"snack_bags_filled":56,"mini_candy_bags":24,"mini_candy_bags_filled":39,"crayon_boxes":24,"crayon_boxes_filled":34,"cereal_boxes":32,"cereal_boxes_filled":53,"coloring_bags":20,"coloring_bags_filled":53,"treat_toppers":16,"treat_toppers_filled":35,"gift_bags":9,"gift_bags_filled":26,"game_invites":42,"game_invites_filled":68,"charger_centers":27,"charger_centers_filled":68,"party_fans":40,"card_invites":18,"gift_card_invites":18,"plastic_cups":10,"plastic_cups_filled":17,"foam_cups":10,"foam_cups_filled":16,"shot_glasses":10,"shot_glasses_filled":18,"mini_liquor":10,"liquor_bottle":8,"stickers":22,"party_bucket":7,"party_bucket_filled":27};
 
-test('every template favor is a set of 12, printed only and filled, priced by the rule', () => {
+test('every template favor is a set (12 unless its row says), printed only and filled, priced by the rule', () => {
   assert.deepStrictEqual([...PF.LIBRARY_KEYS].sort(), Object.keys(LIBRARY_PRICES).sort());
   for (const key of Object.keys(PF.LIBRARY)) {
     const only = PF.FAVORS[key];
@@ -164,12 +165,13 @@ test('every template favor is a set of 12, printed only and filled, priced by th
   }
   for (const key of PF.LIBRARY_KEYS) {
     const f = PF.FAVORS[key];
-    assert.strictEqual(f.pieces, 12);
+    const n = (PF.LIBRARY[f.library][7] || {}).n || 12;
+    assert.strictEqual(f.pieces, n, key);
     assert.strictEqual(f.base, LIBRARY_PRICES[key], `${key} at $${LIBRARY_PRICES[key]}`);
     assert.strictEqual(f.base, PF.ruleOf(key), `${key}: cost x2 rounded up to the dollar`);
     assert.strictEqual(f.price, f.base + PF.DESIGN_FEE, `${key}: sells with its design inside`);
     assert.ok(f.base >= PF.costOf(key) * 2, `${key}: never under x2`);
-    assert.match(f.method, /^All-in — .+, set of 12(, filled)?$/);
+    assert.match(f.method, n === 1 ? /^All-in — .+, (decal only|with the tub)$/ : new RegExp(`^All-in — .+, set of ${n}(, filled)?$`), key);
     assert.ok(f.product.length <= 100 && f.method.length <= 100, `${key}: names fit their columns`);
     for (const [label, amount] of f.cost) assert.ok(typeof label === 'string' && label && Number.isFinite(amount) && amount >= 0, `${key}: ${label}`);
   }
@@ -203,8 +205,8 @@ test('a set is priced as its own Signs365 job: the fewest feet billed, or whole 
   assert.throws(() => PF.setPrint('card', 30, 30), /no 16pt card size holds/);
   /* Every library set's print line is at least what Signs365 bills for one set on its own. */
   for (const key of Object.keys(PF.LIBRARY)) {
-    const [, , parts] = PF.LIBRARY[key];
-    const want = parts.reduce((sum, [mat, w, h]) => sum + PF.setPrint(mat, w, h).cost, 0);
+    const [, , parts, , , , , opts = {}] = PF.LIBRARY[key];
+    const want = parts.reduce((sum, [mat, w, h]) => sum + PF.setPrint(mat, w, h, opts.n || 12).cost, 0);
     const got = PF.FAVORS[key].cost.slice(0, parts.length).reduce((sum, [, c]) => sum + c, 0);
     assert.ok(Math.abs(got - want) < 0.011, `${key}: print $${got} is the job's $${want}`);
   }
@@ -251,4 +253,39 @@ test('no template favor is mistaken for a garment, a rushable item or a sign by 
     assert.ok(!garment.test(f.method) && !/\bdtf\b|embroider/i.test(f.method), `${key} is not garment printing`);
     assert.ok(!supplier.test(f.product), `${key} is not a Signs365 product by name`);
   }
+});
+
+/* Adult parties (owner, 2026-12-12). */
+test('adult party favors: cups at 2.75 in, liquor labels only, stickers cut by Signs365, a cheap local party tub', () => {
+  const F = PF.FAVORS;
+  /* "Lets do 2.75": 12 cup labels on one billed square foot, near $2 a cup. */
+  assert.match(F.plastic_cups.cost[0][0], /^12 x 2\.75 x 2\.75 in on .* billed 1 sq ft/);
+  assert.deepStrictEqual([F.plastic_cups_filled.price, F.foam_cups_filled.price, F.plastic_cups.price], [25, 24, 18]);
+  /* Liquor labels are labels only: the shop never supplies the alcohol. */
+  assert.strictEqual(F.mini_liquor_filled, undefined);
+  assert.strictEqual(F.liquor_bottle_filled, undefined);
+  assert.match(F.mini_liquor.description, /You put them on your bottles\./);
+  /* Nobody adds treats to a label (code review). */
+  assert.match(F.shot_glasses.description, /You put them on your own shot glasses\.$/);
+  assert.match(F.plastic_cups.description, /You put them on your own cups\.$/);
+  assert.strictEqual(F.liquor_bottle.pieces, 6);
+  assert.strictEqual(F.liquor_bottle.product, 'Liquor Bottle Labels — set of 6');
+  assert.deepStrictEqual([F.mini_liquor.price, F.liquor_bottle.price, F.shot_glasses_filled.price], [18, 16, 26]);
+  /* Stickers: contour cut by Signs365 at +10% (tools/lib/cutouts.js), laid out
+     as the cut sheet maker lays a job, with the minutes to make the cut file. */
+  assert.strictEqual(PF.MATERIALS.vinyl_cut.sqft, 2.739);
+  assert.strictEqual(PF.MATERIALS.vinyl_cut.gap, PF.CUT_GAP);
+  assert.match(F.stickers.cost[0][0], /contour cut by Signs365/);
+  assert.match(F.stickers.cost[1][0], /cut file made in the cut sheet maker and checked, 5 min/);
+  assert.strictEqual(F.stickers.price, 30);
+  /* Rectangles stay trimmed by hand on the ordinary vinyl. */
+  for (const k of ['plastic_cups', 'mini_liquor', 'liquor_bottle', 'shot_glasses']) assert.doesNotMatch(F[k].cost[0][0], /contour cut/, k);
+  /* The bucket: a $5.84 Walmart party tub with a decal, one at a time. */
+  assert.strictEqual(F.party_bucket_filled.pieces, 1);
+  assert.strictEqual(F.party_bucket_filled.product, 'Party Bucket — with the tub');
+  assert.strictEqual(F.party_bucket.product, 'Party Bucket — decal only');
+  assert.deepStrictEqual([F.party_bucket.price, F.party_bucket_filled.price], [15, 35]);
+  assert.ok(F.party_bucket_filled.cost.some(([l, c]) => /Walmart/.test(l) && c === 5.84));
+  /* None is approved yet: the add script writes none of them. */
+  for (const k of ['plastic_cups_filled', 'mini_liquor', 'liquor_bottle', 'stickers', 'shot_glasses_filled', 'party_bucket_filled']) assert.strictEqual(PF.isApproved(k), false, k);
 });

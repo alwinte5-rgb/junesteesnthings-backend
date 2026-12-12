@@ -170,24 +170,40 @@ const GUTTER = 0.125;
 const MAX_SHORT_SIDE = 48;
 const WRAPPER_PAPER = 'hdpe';
 
+/* CUT TO SHAPE BY SIGNS365 (owner, 2026-12-12: "If we can use signs 365 and
+   get them cut then the stickers would be a good idea ... make sure they have
+   the cut feature that we made so that the cut lines are added"). Signs365
+   contour-cuts adhesive vinyl for +10% of the print (the owner's own cart,
+   tools/lib/cutouts.js LAMINATE_AND_CUT: +10% laminate, +10% contour cut).
+   The cut lines come from the designer's cut sheet maker (jt-cutsheet.php),
+   which spaces pieces 1/4 in apart (CUT_GAP) and keeps a 3/4 in margin for
+   its registration marks (CUT_MARGIN). Whether Signs365 needs our marks on a
+   vinyl job is not yet confirmed; if it adds its own, CUT_MARGIN goes to 0.
+   Squares and rectangles stay trimmed by hand: 0.25 min a piece costs about
+   what making a cut file does. */
+const CUT_GAP = 0.25;
+const CUT_MARGIN = 0.75;
+
 const MATERIALS = {
   hdpe:   { name: 'HDPE water and tear resistant paper', sqft: CAT.banner.hdpe.prices.single },
   poster: { name: 'poster paper, 8mil satin', sqft: S.POSTER },
   vinyl:  { name: 'gloss adhesive vinyl', sqft: S.GF_VINYL },
+  vinyl_cut: { name: 'gloss adhesive vinyl (contour cut by Signs365)', sqft: Math.round(S.GF_VINYL * 1.10 * 1000) / 1000, gap: CUT_GAP, margin: CUT_MARGIN },
   card:   { name: '16pt card' },
 };
 
 const inch = (n) => String(Math.round(n * 100) / 100);
 
 /** The print n w x h pieces need, in the grid that bills the fewest square
- *  feet: { W, H, sqft }, or null if no grid keeps the short side in bounds. */
-function layout(w, h, n) {
+ *  feet: { W, H, sqft }, or null if no grid keeps the short side in bounds.
+ *  gap: between pieces; margin: around the print (a cut job's marks). */
+function layout(w, h, n, gap = GUTTER, margin = 0) {
   let best = null;
   for (const [a, b] of [[w, h], [h, w]]) {
     for (let cols = 1; cols <= n; cols++) {
       const rows = Math.ceil(n / cols);
-      const W = cols * a + (cols - 1) * GUTTER;
-      const H = rows * b + (rows - 1) * GUTTER;
+      const W = cols * a + (cols - 1) * gap + 2 * margin;
+      const H = rows * b + (rows - 1) * gap + 2 * margin;
       if (Math.min(W, H) > MAX_SHORT_SIDE) continue;
       const sqft = S.billableSqft(W, H);
       /* Fewest feet billed; then the shorter long side (a strip ten feet long
@@ -220,7 +236,7 @@ function setPrint(mat, w, h, n = SET) {
       how: `${sheets} ${sheets === 1 ? 'sheet' : 'sheets'} of ${MATERIALS.card.name} at $${S.PAPER_SHEET.toFixed(2)}, ${per} to a sheet` };
   }
   const m = MATERIALS[mat];
-  const L = layout(w, h, n);
+  const L = layout(w, h, n, m.gap == null ? GUTTER : m.gap, m.margin || 0);
   if (!L) throw new Error(`party favors: ${n} pieces of ${w} x ${h} in fit no print`);
   return { cost: L.sqft * m.sqft,
     how: `one ${inch(L.W)} x ${inch(L.H)} in ${m.name} print, billed ${L.sqft} sq ft x $${m.sqft.toFixed(2)}` };
@@ -228,7 +244,11 @@ function setPrint(mat, w, h, n = SET) {
 
 const W = WRAPPER_PAPER;
 /* key: [name, what it fits, parts [[material, w, h, est?]], cut min, fill min,
-         fill [what, each, source, est?] or null, extras [[what, each, est?]], notes]
+         fill [what, each, source, est?] or null, extras [[what, each, est?]],
+         opts { n: pieces in the set (12), cutWord: what cutting is ("cut and
+         sorted"), fillWord: what filling is ("filled
+         and closed"), youAdd: what the customer does with a printed-only set,
+         fileMin: minutes to make and check a Signs365 cut file }]
    `cut` covers cutting (and folding, for bags and boxes) the printed set;
    `fill` the extra minutes to fill and close each one. */
 const LIBRARY = {
@@ -263,10 +283,21 @@ const LIBRARY = {
   spray_string:   ['Spray String Can Wraps', '1.8 oz spray string cans', [['vinyl', 6, 3.63]], 0.25, 0.25, ['spray string cans', 1.50, 'estimate, Dollar Tree', true]],
   jump_rope:      ['Jump Rope Handle Labels', 'jump ropes', [['vinyl', 4, 3, true]], 0.25, 0.25, ['jump ropes', 1.50, 'estimate, Dollar Tree', true]],
   // Cups with a vinyl label (owner, 2026-12-12: "add the plastic and styrofoam
-  // cups. people are willing to buy those for almost $2/each"; "its a 3in
-  // label").
-  plastic_cups:   ['Plastic Cup Labels', '18 oz plastic party cups', [['vinyl', 3, 3]], 0.25, 0.25, ['18 oz plastic party cups', 0.05, "Sam's Club Member's Mark heavy-duty, 240 for $12.98"]],
-  foam_cups:      ['Foam Cup Labels', '16 oz foam cups', [['vinyl', 3, 3]], 0.25, 0.25, ['16 oz foam cups', 0.04, "Sam's Club Dart, 1000 for $35.98"]],
+  // cups. people are willing to buy those for almost $2/each"; then "Lets do
+  // 2.75": a 2.75 in label, 12 to one billed square foot).
+  plastic_cups:   ['Plastic Cup Labels', '18 oz plastic party cups', [['vinyl', 2.75, 2.75]], 0.25, 0.25, ['18 oz plastic party cups', 0.05, "Sam's Club Member's Mark heavy-duty, 240 for $12.98"], [], { fillWord: 'labels put on', youAdd: 'You put them on your own cups.' }],
+  foam_cups:      ['Foam Cup Labels', '16 oz foam cups', [['vinyl', 2.75, 2.75]], 0.25, 0.25, ['16 oz foam cups', 0.04, "Sam's Club Dart, 1000 for $35.98"], [], { fillWord: 'labels put on', youAdd: 'You put them on your own cups.' }],
+  // Adult parties (owner, 2026-12-12: "3 levels strictly for adult parties";
+  // "liquor bottle labels. And stickers"; a bucket that is cheap, "quick and
+  // local ... We're just throwing a sticker on it"). Liquor labels are labels
+  // only: the shop never supplies the alcohol. Sizes: a 50 ml bottle takes a
+  // 2 x 3 in label (Sttark, Minted, Zazzle), a 750 ml bottle 3.5 x 4 in
+  // (4OVER4); the shot glass label is mine.
+  shot_glasses:   ['Shot Glass Labels', '2 oz plastic shot glasses', [['vinyl', 1.25, 1.25, true]], 0.25, 0.25, ['2 oz clear plastic shot glasses', 0.10, 'Walmart, 100 for $9.99'], [], { fillWord: 'labels put on', youAdd: 'You put them on your own shot glasses.' }],
+  mini_liquor:    ['Mini Liquor Bottle Labels', '50 ml mini bottles', [['vinyl', 2, 3]], 0.25, 0, null, [], { youAdd: 'You put them on your bottles.' }],
+  liquor_bottle:  ['Liquor Bottle Labels', '750 ml liquor and wine bottles', [['vinyl', 3.5, 4]], 0.25, 0, null, [], { n: 6, youAdd: 'You put them on your bottles.' }],
+  stickers:       ['Die-Cut Stickers', 'phones, water bottles and favor bags', [['vinyl_cut', 3, 3]], 0.1, 0, null, [], { fileMin: 5, cutWord: 'peeled and sorted', youAdd: 'Each one is cut to its own shape.' }],
+  party_bucket:   ['Party Bucket', 'a party tub or bucket', [['vinyl', 8, 6, true]], 1, 5, ['Way To Celebrate 17.6 in plastic party tub', 5.84, 'Walmart'], [], { n: 1, cutWord: 'trimmed', fillWord: 'decal put on', youAdd: 'You put it on your own tub or bucket.' }],
   // Bags and boxes: printed, cut, folded and glued.
   chip_bags:      ['Chip Bags', 'a 1 oz bag of chips poured in', [[W, 11, 8.5]], 1, 0.5, ['1 oz bags of chips', 0.37, "Sam's Club Frito-Lay, 50 for $18.48"]],
   snack_bags:     ['Snack Bags', 'peanuts, popcorn or candy', [[W, 6, 8]], 1, 0.5, ['peanuts or popcorn', 0.30, 'estimate', true]],
@@ -290,38 +321,45 @@ const lower = (s) => s.toLowerCase().replace(/\brice krispies\b/g, 'Rice Krispie
 
 /** The library row's favors: { [key]: favor, [key + '_filled']: favor }. */
 function libraryFavors(key) {
-  const [name, fits, parts, cut, fillMin, fill, extras = []] = LIBRARY[key];
+  const [name, fits, parts, cut, fillMin, fill, extras = [], opts = {}] = LIBRARY[key];
+  const n = opts.n || SET;
   const printLines = parts.map(([mat, w, h]) => {
-    const p = setPrint(mat, w, h);
-    return [`${SET} x ${w} x ${h} in on ${p.how}`, round2(p.cost)];
+    const p = setPrint(mat, w, h, n);
+    return [`${n} x ${w} x ${h} in on ${p.how}`, round2(p.cost)];
   });
-  const extraLines = extras.map(([what, each, est]) => [`${SET} ${what} (${$(each)} each${est ? ', estimate' : ''})`, round2(SET * each)]);
-  const cutLine = [`cut${cut >= 0.75 ? ', folded' : ''} and sorted, ${cut} min each`, round2(minutes(SET * cut))];
+  const extraLines = extras.map(([what, each, est]) => [`${n} ${what} (${$(each)} each${est ? ', estimate' : ''})`, round2(n * each)]);
+  const cutLine = [`${opts.cutWord || `cut${cut >= 0.75 ? ', folded' : ''} and sorted`}, ${cut} min each`, round2(minutes(n * cut))];
+  const fileLines = opts.fileMin ? [[`cut file made in the cut sheet maker and checked, ${opts.fileMin} min`, round2(minutes(opts.fileMin))]] : [];
   const sizeEst = parts.some((p) => p[3]);
   const base = {
-    signs365: true, pieces: SET, library: key, design: 'piece', print_in: [parts[0][1], parts[0][2]], size_estimated: sizeEst,
+    signs365: true, pieces: n, library: key, design: 'piece', print_in: [parts[0][1], parts[0][2]], size_estimated: sizeEst,
   };
   const out = {};
   const words = lower(name);
+  /* One piece (the party bucket) is named for itself, not as a set. */
+  const one = n === 1;
+  const only = one ? 'decal only' : `set of ${n}`;
   out[key] = { ...base, filled: false,
-    product: `${name} — set of ${SET}`,
-    method: `All-in — ${name}, set of ${SET}`,
-    one: `set of ${SET} ${words}`, many: `sets of ${SET} ${words}`,
-    cost: [...printLines, ...extraLines, cutLine],
-    description: fill
-      ? `${SET} custom ${words} printed with your design, cut and ready for ${fits}. You add the treats.`
-      : `${SET} custom ${words} printed with your design, each with ${fits}, ready to hand out.`,
+    product: `${name} — ${only}`,
+    method: `All-in — ${name}, ${only}`,
+    one: one ? `${words} decal` : `set of ${n} ${words}`, many: one ? `${words} decals` : `sets of ${n} ${words}`,
+    cost: [...printLines, ...extraLines, ...fileLines, cutLine],
+    description: one ? `A custom ${words} decal printed with your design. ${opts.youAdd || ''}`.trim()
+      : fill || opts.youAdd
+        ? `${n} custom ${words} printed with your design, cut and ready for ${fits}. ${opts.youAdd || 'You add the treats.'}`
+        : `${n} custom ${words} printed with your design, each with ${fits}, ready to hand out.`,
   };
   if (fill) {
     const [what, each, src, est] = fill;
+    const filled = one ? 'with the tub' : `set of ${n}, filled`;
     out[key + '_filled'] = { ...base, filled: true,
-      product: `${name} — set of ${SET}, filled`,
-      method: `All-in — ${name}, set of ${SET}, filled`,
-      one: `set of ${SET} ${words}, filled`, many: `sets of ${SET} ${words}, filled`,
-      cost: [...printLines, ...extraLines, cutLine,
-        [`${SET} ${what} (${$(each)} each, ${src}${est && !/^estimate/.test(src) ? ', estimate' : ''})`, round2(SET * each)],
-        [`filled and closed, ${fillMin} min each`, round2(minutes(SET * fillMin))]],
-      description: `${SET} ${what} in your custom ${words}, ready to hand out.`,
+      product: `${name} — ${filled}`,
+      method: `All-in — ${name}, ${filled}`,
+      one: one ? words : `set of ${n} ${words}, filled`, many: one ? `${words}s` : `sets of ${n} ${words}, filled`,
+      cost: [...printLines, ...extraLines, ...fileLines, cutLine,
+        [`${n} ${what} (${$(each)} each, ${src}${est && !/^estimate/.test(src) ? ', estimate' : ''})`, round2(n * each)],
+        [`${opts.fillWord || 'filled and closed'}, ${fillMin} min each`, round2(minutes(n * fillMin))]],
+      description: one ? `A ${what} with your custom decal on it, ready for the ice.` : `${n} ${what} in your custom ${words}, ready to hand out.`,
     };
   }
   return out;
@@ -368,5 +406,5 @@ function methodNames(pick) {
     .map((f) => f.method.replace(/^All-in — /, '').toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
 }
 
-module.exports = { FAVORS, SHOP_RATE, DESIGN_FEE, SET, LIBRARY, LIBRARY_KEYS, WRAPPER_PAPER, MATERIALS,
+module.exports = { FAVORS, SHOP_RATE, DESIGN_FEE, SET, CUT_GAP, CUT_MARGIN, LIBRARY, LIBRARY_KEYS, WRAPPER_PAPER, MATERIALS,
   APPROVED_LIBRARY, isApproved, costOf, ruleOf, layout, cardYield, setPrint, signs365Prefixes };

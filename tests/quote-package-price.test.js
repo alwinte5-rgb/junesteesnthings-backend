@@ -128,6 +128,30 @@ test('a quote of exactly a package\'s items costs exactly the package price, for
   }
 });
 
+test('nested levels: a quote of Open Bar\'s items is Open Bar, not Toast plus extras (found 2026-12-12)', () => {
+  const lineOf = (k, q) => ({ product: prodOf(k).id, methods: [], qty: q, value: PF.FAVORS[k].price * q });
+  const of = (id) => LIST.find((p) => p.id === id).items.map(([k, q]) => lineOf(k, q));
+  const open = GP.matchDeals(of('adult-open-bar'), DEALS);
+  assert.strictEqual(open.note, 'Package price: Open Bar (10% off the items)');
+  assert.strictEqual(open.saving, GP.priceAll([LIST.find((p) => p.id === 'adult-open-bar')], env)[0].saving);
+  assert.strictEqual(GP.matchDeals(of('adult-toast'), DEALS).note, 'Package price: Toast (10% off the items)');
+  /* Open Bar and a Toast on one quote: both, biggest first. */
+  const both = GP.matchDeals([...of('adult-open-bar'), ...of('adult-toast')], DEALS);
+  assert.strictEqual(both.note, 'Package prices: Open Bar, Toast');
+});
+
+test('every pair of discounted packages on one quote gets both package prices (code review, 2026-12-12)', () => {
+  /* Biggest first can still go wrong if a future package overlaps another
+     without holding all of it: this fails the build the day one does. */
+  const lineOf = (k, q) => ({ product: prodOf(k).id, methods: [], qty: q, value: PF.FAVORS[k].price * q });
+  const favorsOnly = LIST.filter((p) => p.discount && p.items.every(([k]) => GP.ITEMS[k].favor));
+  const alone = new Map(favorsOnly.map((p) => [p.id, GP.matchDeals(p.items.map(([k, q]) => lineOf(k, q)), DEALS).saving]));
+  for (const a of favorsOnly) for (const b of favorsOnly) {
+    const got = GP.matchDeals([...a.items, ...b.items].map(([k, q]) => lineOf(k, q)), DEALS).saving;
+    assert.ok(Math.abs(got - (alone.get(a.id) + alone.get(b.id))) < 0.011, `${a.id} + ${b.id}: $${got}, not $${alone.get(a.id) + alone.get(b.id)}`);
+  }
+});
+
 test('the matcher: extras, copies, a missing piece, a cutout by its decoration, a garment by product AND decoration', () => {
   const snack = LIST.find((p) => p.id === 'snack-table');
   const lines = snack.items.map(([k, q]) => ({ product: prodOf(k).id, methods: [], qty: q, value: PF.FAVORS[k].price * q }));
