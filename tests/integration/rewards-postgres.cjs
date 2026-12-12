@@ -224,7 +224,7 @@ async function main() {
       app.use(require('express').urlencoded({extended:false}));
       let role='owner';
       const handler=vm.runInNewContext('async '+lift('rewardsPage')+'; rewardsPage',{
-        REWARDS:R,REWARD_MAIL:require('../../tools/lib/rewards-messages'),rewards,pool,currentActor:()=>({kind:role}),adminPage:(_,html)=>html,
+        emailPhotos:async()=>({photos:null,state:'unconfigured'}),REWARDS:R,REWARD_MAIL:require('../../tools/lib/rewards-messages'),rewards,pool,currentActor:()=>({kind:role}),adminPage:(_,html)=>html,
         escHtml:s=>String(s),QUOTE_CODE_RE:/^[A-Z0-9]{6}$/,brevoAllContacts:async()=>['guest','free','blocked','sent'].map(name=>({
           email:name+'@example.test',emailBlacklisted:false,listIds:[9]})),process:{env:{JT_REWARDS_CONSENT_LIST_ID:'9'}}
       });

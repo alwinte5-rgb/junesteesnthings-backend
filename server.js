@@ -3476,17 +3476,20 @@ function escEmail(str) {
 // Shared "design it online" promo appended to customer-facing emails.
 // Images live in public/assets/images/email/ and are served from the live site,
 // so they only render once the site is deployed.
-function designerPromoBlock() {
+const emailPhotos=require('./tools/lib/email-photos').photoSource({cloudinary});
+async function designerPromoBlock() {
+  const {photos}=await emailPhotos();
   const img = (file, alt) =>
-    `<td style="padding:0 4px;"><a href="https://design.jtees.net/products.php"><img src="https://www.jtees.net/assets/images/email/${file}" alt="${alt}" width="170" style="width:100%;max-width:170px;border-radius:8px;display:block;" /></a></td>`;
+    `<td style="padding:0 4px;"><a href="https://design.jtees.net/products.php"><img src="${photos?escEmail(file):'https://www.jtees.net/assets/images/email/'+file}" alt="${escEmail(alt)}" width="170" style="width:100%;max-width:170px;border-radius:8px;display:block;" /></a></td>`;
   return `
     <div style="margin-top:28px;padding-top:22px;border-top:1px solid #E5E7EB;">
       <h3 style="color:#0B1F4B;margin:0 0 6px;">Try our new online Design Studio 🎨</h3>
       <p style="color:#374151;margin:0 0 14px;">Put your own design on tees, hoodies and more — create it online and see it instantly.</p>
       <table role="presentation" style="width:100%;border-collapse:collapse;"><tr>
+        ${photos ? photos.map(p=>img(p.url,p.alt)).join('') : `
         ${img('work-meaq.jpg', 'Custom brand hoodie and hat we printed')}
         ${img('work-ghost.jpg', 'Custom Halloween tee we printed')}
-        ${img('work-kennedy.jpg', 'Custom contractor hoodies we printed')}
+        ${img('work-kennedy.jpg', 'Custom contractor hoodies we printed')}`}
       </tr></table>
       <p style="text-align:center;margin:18px 0 6px;">
         <a href="https://design.jtees.net/products.php" style="background:#1848B8;color:#fff;font-weight:800;text-decoration:none;padding:13px 28px;border-radius:100px;display:inline-block;">Start Designing &rarr;</a>
@@ -3546,7 +3549,7 @@ async function sendCustomerConfirmationEmail(s) {
         <p><strong>What you submitted:</strong></p>
         <p style="background:#f9f9f9;padding:1rem;border-radius:8px;">${escEmail(s.description) || 'No description provided.'}</p>
         <p>Questions? Call or text us at <a href="tel:+17739004592">(773) 900-4592</a></p>
-        ${designerPromoBlock()}
+        ${await designerPromoBlock()}
         <p style="color:#999;font-size:12px;margin-top:24px;">June's Tees & Things · 3047 N Lincoln Ave #435, Chicago, IL 60657</p>
       </div>
     `,
@@ -3565,7 +3568,7 @@ async function sendPaymentReceivedEmail(s, amount) {
         <p><strong>Estimated delivery:</strong> 2–3 weeks from today.</p>
         <p>We'll reach out when your order is ready for pickup.</p>
         <p>Questions? Call or text us at <a href="tel:+17739004592">(773) 900-4592</a></p>
-        ${designerPromoBlock()}
+        ${await designerPromoBlock()}
         <p style="color:#999;font-size:12px;margin-top:24px;">June's Tees & Things · 3047 N Lincoln Ave #435, Chicago, IL 60657</p>
       </div>
     `,
@@ -7030,7 +7033,7 @@ app.post('/api/embroidery-quote', countFormFailures('embroidery'), orderRateLimi
             <p>We received your embroidery request (${escEmail(size)}${qty ? ', qty ' + escEmail(qty) : ''}) and will confirm pricing and timing within 1 business day.</p>
             ${hasFile ? '' : '<p>Since you don\'t have a stitch file yet, we\'ll digitize your artwork — the one-time digitizing fee will be included in your quote.</p>'}
             <p>Questions? Call or text <a href="tel:+17739004592">(773) 900-4592</a>.</p>
-            ${designerPromoBlock()}
+            ${await designerPromoBlock()}
             <p style="color:#999;font-size:12px;margin-top:24px;">June's Tees &amp; Things · Chicago, IL</p>
           </div>`,
       }).catch(() => {});
@@ -7970,11 +7973,15 @@ async function rewardsPage(req,res) {
     const {rows:pending}=await pool.query(`SELECT code,email FROM quotes WHERE email IS NOT NULL AND rewards_allowed IS NULL AND cancelled_at IS NULL
       AND created_at >= '2026-12-14 00:00 America/Chicago' AND status NOT IN ('draft','held')
       ORDER BY id LIMIT 50`);
+    const source=await emailPhotos(30);
+    const nextPhotos=REWARD_MAIL.photoRotation(source.photos);
     const draft=m=>`<details style="margin:12px 0"><summary style="cursor:pointer;font-weight:700;color:#0b1f4b;padding:12px;border-left:4px solid #ff007f;background:#f4f6fb">${m.date?escHtml(m.date)+' · ':''}${escHtml(m.subject)}</summary>
-      <div style="max-width:620px;margin:auto">${REWARD_MAIL.render(m).html}
+      <div style="max-width:620px;margin:auto">${REWARD_MAIL.render(m,nextPhotos()).html}
       <p style="font-size:12px;text-align:center;color:#46556c">June’s Tees &amp; Things · 3047 N Lincoln Ave #435, Chicago, IL 60657<br>Unsubscribe (preview only)</p></div></details>`;
     res.send(adminPage('Rewards',`
       <h1>Rewards</h1>${summary}
+      <p><a href="https://drive.google.com/drive/folders/1EQ_kMN9_oFQ9G4r00SEh3_iX-VbYrnME">Approved Email Photos</a> ·
+      ${source.state==='ready'?source.photos.length+' photos loaded':source.state==='unconfigured'?'Drive is not connected. Showing sample photos.':source.state==='empty'?'No eligible photos.':'Drive unavailable. Photos omitted.'}</p>
       <p><a href="/admin/customers">Manage accounts in Customers</a></p>
       <details><summary>Quotes awaiting review (first 50)</summary><ul>
         ${pending.map(q=>`<li><a href="/admin/customer?q=${encodeURIComponent(q.email)}#rewards">${escHtml(q.code)} · ${escHtml(q.email)}</a></li>`).join('')||'<li>None</li>'}

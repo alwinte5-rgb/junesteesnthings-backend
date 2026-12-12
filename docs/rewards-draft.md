@@ -55,3 +55,9 @@ Only transfer with the customer’s agreement. Check the business ID carefully. 
 ### Hourly notification drafts
 
 From January 2027, a successful hourly reconciliation prepares a welcome draft, a tier upgrade, or a first-of-month reminder for available credit of at least $5. The latest draft for a member is available for the Chicago day only. The owner can check the audience under Campaign → Rewards. Counts exclude paused members and apply confirmed list membership, opt-outs, duplicate suppression and logged daily and monthly capacity. Draft generation never changes consent or contacts the delivery provider. The preview reads provider contacts only when requested. No delivery job is enabled. Check real provider usage before any future send.
+
+### Approved email photography
+
+Place only photos cleared for public email distribution directly in [Approved Email Photos](https://drive.google.com/drive/folders/1EQ_kMN9_oFQ9G4r00SEh3_iX-VbYrnME). JPEG, PNG and WebP files up to 10 MiB qualify. No nested folders or videos. Keep access private. Use a dedicated Google identity with read-only access to that folder and Drive read-only OAuth scope. Provision JT_DRIVE_CLIENT_ID, JT_DRIVE_CLIENT_SECRET and JT_DRIVE_REFRESH_TOKEN in the server secret manager only. No values belong in source, logs or chat.
+
+The owner preview and existing Design Studio photo blocks on request, embroidery and payment confirmations refresh membership before choosing images. The server makes square public JPEG copies through the shop's Cloudinary account. Removing an original stops future selection on the next read. Existing emails and public copies are not recalled. Rotation is per server process and wraps after the available set. The preview consumes each image once within a batch. Missing configuration retains the existing site images. When configured, an empty or unavailable feed omits gallery images. No live rewards campaign is enabled by this change.

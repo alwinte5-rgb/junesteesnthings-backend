@@ -70,14 +70,20 @@ const descriptions={
   'designer-print':'Printed owl mascot',
   'family-aint':'Family design',tumblers:'Custom tumblers','print-press':'Printing at June’s Tees'
 };
-function render(message) {
+function photoRotation(photos) {
+  if(photos==null) return ()=>null;
+  const remaining=photos.slice();
+  return ()=>remaining.splice(0,3);
+}
+function render(message,approved=null) {
   const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
   const site='https://www.jtees.net/';
   const url=new URL(message.url);
   if (![site,'https://design.jtees.net/'].includes(url.origin+'/') || url.username || url.password) throw Error('Invalid shop link');
   const offer=holiday.findIndex(m=>m.id && m.id===message.id);
   const [label,...images]=themes[message.id||message.date] || ['Member rewards','print-press','work-meaq','embroidery'];
-  const photos=images.map(file=>`<td width="33%" style="padding:4px"><img width="164" alt="${esc(descriptions[file])}" src="${site}assets/images/email/${file}.jpg" style="width:100%;height:auto;display:block;border-radius:10px"></td>`).join('');
+  const gallery=approved??images.map(file=>({alt:descriptions[file],url:site+'assets/images/email/'+file+'.jpg'}));
+  const photos=gallery.map(p=>`<td width="33%" style="padding:4px"><img width="164" alt="${esc(p.alt)}" src="${esc(p.url)}" style="width:100%;max-width:164px;height:auto;display:block;border-radius:10px"></td>`).join('');
   const headline=offer===0?'$25 off your next order':message.subject;
   const copy=offer>=0?dates[offer][2]:message.text;
   const terms=offer<0?'':`<tr><td style="padding:0 24px 18px">
@@ -101,4 +107,4 @@ function render(message) {
     </td></tr></table>`;
   return {subject:message.subject,html,marketing:true,promo:false};
 }
-module.exports={render,holiday,quarters,notices,examples,previewVariants};
+module.exports={photoRotation,render,holiday,quarters,notices,examples,previewVariants};
