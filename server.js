@@ -12354,6 +12354,7 @@ const ADMIN_NAV = [
   { key: 'blog',       href: '/admin/blog',          label: 'Blog',       icon: 'edit' },
   /* No badge here: the bell carries the count, and a Today total would count messages twice. */
   { key: 'notifications', href: '/admin/notifications', label: 'Notifications', icon: 'bell' },
+  { key: 'shiftreports', href: '/admin/shift-reports', label: 'Shift Reports', icon: 'clock' },
   { key: 'mailbox',    href: '/admin/mailbox',       label: 'Mailbox',    icon: 'mail',   badge: 'mail' },
   { key: 'chat',       href: '/admin/team-chat',     label: 'Team chat',  icon: 'chat',   badge: 'chat' },
   { key: 'playbook',   href: '/admin/playbook',      label: 'Playbook',   icon: 'book' },
@@ -12380,7 +12381,7 @@ const ADMIN_NAV = [
    tests/admin-nav-sections.test.js fails when a page or an entry has no home. */
 const ADMIN_SECTIONS = [
   { key: 'mine',      label: 'My work',   icon: 'check',  items: ['myday', 'design', 'schedule', 'earnings', 'mystats', 'clock', 'myschedule'] },
-  { key: 'today',     label: 'Today',     icon: 'grid',   items: ['dashboard', 'notifications', 'tasks', 'mailbox', 'chat'] },
+  { key: 'today',     label: 'Today',     icon: 'grid',   items: ['dashboard', 'notifications', 'tasks', 'shiftreports', 'mailbox', 'chat'] },
   { key: 'sales',     label: 'Sales',     icon: 'inbox',  items: ['leads', 'quotes', 'customers', 'softleads'] },
   { key: 'jobs',      label: 'Jobs',      icon: 'layers', items: ['production','orders','shipping','gooten','delivery','deliveryset'] },
   { key: 'designs', label: 'Designs & studio', icon: 'edit', items: ['artwork','design-library','design-requests','studio-controls','studio-products','studio-pricing','studio-fonts','studio-collections','studio-ai','studio-uploads'] },
@@ -21872,7 +21873,8 @@ async function expenseMonths(year) {
   const { rows } = await pool.query(
     `SELECT to_char(date_trunc('month', spent_on), 'YYYY-MM') AS period,
             COALESCE(SUM(amount),0) AS total,
-            COALESCE(SUM(amount) FILTER (WHERE category = 'Contract labor'),0) AS staff
+            COALESCE(SUM(amount) FILTER (WHERE category = 'Contract labor'),0) AS staff,
+            COALESCE(SUM(amount) FILTER (WHERE category = 'Marketing'),0) AS marketing
        FROM expenses WHERE EXTRACT(YEAR FROM spent_on) = $1
       GROUP BY 1`, [year]);
   return rows;
@@ -21900,7 +21902,7 @@ async function moneyThisAndLast() {
     const staff = round2(Number(ex.staff || 0));
     const out = { costs: round2(Number(fm.costs || 0)), staff, overheads: round2(Number(ex.total || 0) - staff) };
     out.total = round2(out.costs + out.staff + out.overheads);
-    return { ym, label: EXP.monthLabel(ym), in: { quotes, other: round2(total - quotes), total }, out, kept: round2(total - out.total) };
+    return { ym, marketing: round2(Number(ex.marketing || 0)), label: EXP.monthLabel(ym), in: { quotes, other: round2(total - quotes), total }, out, kept: round2(total - out.total) };
   };
   return { now: month(ymNow), last: month(ymLast) };
 }
@@ -30890,7 +30892,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
      and failing on its own like every panel here. */
   const shipP = safe(shippingQueues().then(shippingWaiting), null, 'shipping');
   const owner = isOwner();
-  const reports = owner && req.query.view === 'reports';
+
   const me = (currentActor() || OWNER_ACTOR).kind === 'staff' ? currentActor().id : null;
   const [takings, owed, out, leads, jobs, reviewsWaiting, changes, disputes, unapplied, badTexts, recent, tax,
          certsWaiting, deliveredOwing, ads, traffic, replies, tasks, tasksDone, roster] =
@@ -30944,8 +30946,8 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       many(`SELECT code, name, total, paid_amount, written_off, delivered_at FROM quotes
              WHERE ${OWING_JOBS_WHERE} AND delivered_at IS NOT NULL
              ORDER BY delivered_at LIMIT 8`, 'delivered owing'),
-      reports ? safe(GOOGLE_ADS.overview(), null, 'google ads') : Promise.resolve(undefined),
-      reports ? safe(GOOGLE_ANALYTICS.overview(), null, 'google analytics') : Promise.resolve(undefined),
+      owner ? safe(GOOGLE_ADS.overview(), null, 'google ads') : Promise.resolve(undefined),
+      owner ? safe(GOOGLE_ANALYTICS.overview(), null, 'google analytics') : Promise.resolve(undefined),
       many(UNANSWERED_REPLIES_SQL, 'customer replies'),
       /* The to-do list: the owner sees every open task, a helper theirs and anyone's. */
       many(`SELECT *, ${TASK_PROJECT_COLS} FROM staff_tasks WHERE done_at IS NULL AND ($1::int IS NULL OR assigned_to = $1 OR assigned_to IS NULL)
@@ -30968,11 +30970,11 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
                    WHERE status = 'pending' OR (status = 'processing' AND COALESCE(claimed_at, created_at) < NOW() - INTERVAL '10 minutes')
                    ORDER BY created_at LIMIT 20`, 'team approvals') : Promise.resolve([]),
     owner ? safe(moneyThisAndLast(), null, 'money in and out') : Promise.resolve(undefined),
-    reports ? safe(howWeAreDoing(), null, 'how we are doing') : Promise.resolve(undefined),
+    owner ? safe(howWeAreDoing(), null, 'how we are doing') : Promise.resolve(undefined),
     /* Hours, training, team, art and library (owner-alerts.js): the same list
        the bell and the menu badges are made from. */
     owner ? safe(ownerAlerts({ stale: true }), null, 'team alerts') : Promise.resolve(null),
-    owner ? safe(SHIFT_GUIDE.owner(pool, roster), '', 'team support') : '',
+    owner ? safe(SHIFT_GUIDE.owner(pool, roster, new Date(), true), '', 'team support') : '',
     owner ? safe(SHIFT_GUIDE.hours(pool, roster, TEAM.weekOf(new Date()), TIMECLOCK.dayOf(new Date()), TIMECLOCK), '<a href="/admin/timeclock">Review hours</a>', 'staff hours') : '',
     safe(projectCards(me, roster), { html: '', open: 0 }, 'projects'),
   ]);
@@ -31175,6 +31177,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       <tr><td>Out &middot; staff pay</td><td class="num">${money(m.out.staff)}</td></tr>
       <tr><td>Out &middot; other costs</td><td class="num">${money(m.out.overheads)}</td></tr>
       <tr><td><b>Money out</b></td><td class="num"><b>${money(m.out.total)}</b></td></tr>
+      <tr><td>Marketing within other costs</td><td class="num">${money(m.marketing)}</td></tr>
       <tr><td><b>Kept</b></td><td class="num" style="color:${m.kept < 0 ? '#b91c1c' : '#166534'}"><b>${m.kept < 0 ? '&minus;' : ''}${money(Math.abs(m.kept))}</b></td></tr>
     </tbody></table></div>`;
 
@@ -31227,14 +31230,45 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       Numbers below may be incomplete. Refresh to try again.</div>` : ''}
     ${flash(req.query)}
     ${owner ? `<section id="financials" aria-label="Financials this month" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:8px">
-    ${[['Collected',money2?.now.in.total],['Recorded costs',money2?.now.out.total],['Kept this month',money2?.now.kept],['Staff pay included',money2?.now.out.staff],['Owed to you',failed.includes('owed') ? null : Number(owed.owed || 0)],['Quotes outstanding',failed.includes('quotes out') ? null : Number(out.value || 0)]].map(([label,value],i)=>`<a class="card" style="display:block;padding:14px;margin:0;text-decoration:none" href="${i===4?'/admin/orders':i===5?'/admin/quotes':FINANCES_PATH}"><small>${label}</small><b style="display:block;font-size:clamp(19px,2vw,26px);overflow-wrap:anywhere;color:${value<0?'#b91c1c':'inherit'}">${value==null?'—':(value<0?'&minus;':'')+money(Math.abs(value))}</b></a>`).join('')}</section>
-    <details class="card"><summary style="cursor:pointer">Tax, lead count and other totals</summary>${shopTiles}</details>
-    ${staffHoursCard}` : shopTiles}
+    ${[['Collected',money2?.now.in.total],['Recorded costs',money2?.now.out.total],['Kept this month',money2?.now.kept],['Staff pay included',money2?.now.out.staff],['Owed to you',failed.includes('owed') ? null : Number(owed.owed || 0)],['Quotes outstanding',failed.includes('quotes out') ? null : Number(out.value || 0)],['Marketing recorded · month',money2?.now.marketing],['Google Ads · 30 days',ads?.ok ? ads.spend : null]].map(([label,value],i)=>`<a class="card" style="display:block;padding:14px;margin:0;text-decoration:none" href="${i===7?'#ads-summary':i===4?'/admin/orders':i===5?'/admin/quotes':FINANCES_PATH}"><small>${label}</small><b style="display:block;font-size:clamp(19px,2vw,26px);overflow-wrap:anywhere;color:${value<0?'#b91c1c':'inherit'}">${value==null?'—':(value<0?'&minus;':'')+money(Math.abs(value))}</b></a>`).join('')}</section>
+    <div style="display:flex;flex-wrap:wrap;gap:12px;margin:8px 0"><a href="#needs">Jump to customer and team actions ↓</a><a href="#team-support">Requests</a><a href="#todo">Tasks</a></div>
+    <section id="reports"><div class="panels-2" id="ads-summary">
+    ${ads === undefined ? '' : googleAdsCard(ads)}
+    ${traffic === undefined ? '' : googleAnalyticsCard(traffic)}
+    </div><small>Google Ads reports platform spend. Recorded marketing is already included in costs. Meta and TikTok spend are not synced here.</small>
+    ${shopTiles}</section>
+    ` : shopTiles}
+    <div class="panels-2">
+    ${money2 === undefined ? '' : `<div class="card" id="money">
+      <h2 class="card-title">Money <a href="${FINANCES_PATH}">finances &rarr;</a></h2>
+      ${money2 ? `<div style="display:flex;gap:24px;flex-wrap:wrap">${moneyCol(money2.now)}${moneyCol(money2.last)}</div>
+        <p class="muted" style="font-size:12px;margin:8px 0 0">In is money collected. Out is the costs entered on the month&rsquo;s jobs, staff pay and every other cost on Finances. Kept is in less out.</p>`
+        : couldNot(['money in and out'])}</div>`}
+
+    ${doing === undefined ? '' : `<div class="card" id="doing">
+      <h2 class="card-title">How we&rsquo;re doing <span class="muted">last 30 days, against the 30 before</span></h2>
+      ${doing ? `<div class="rows">
+        <div class="row-i"><span class="row-main"><b>Orders</b><div class="row-sub">quotes accepted and studio orders paid</div></span><span class="row-end">${trend(doing.now.orders, doing.before.orders, String)}</span></div>
+        <div class="row-i"><span class="row-main"><b>Average order</b></span><span class="row-end">${trend(doing.now.avg, doing.before.avg, money)}</span></div>
+        <div class="row-i"><span class="row-main"><b>Quotes won</b><div class="row-sub">accepted in these days, against quotes sent in them</div></span><span class="row-end">${trend(doing.now.won, doing.before.won, pct)}</span></div>
+        <div class="row-i"><span class="row-main"><b>Leads answered within a day</b></span><span class="row-end">${trend(doing.now.answered, doing.before.answered, pct)}</span></div>
+      </div>` : couldNot(['how we are doing'])}</div>`}
+
+    </div>
+    <div class="card" id="production">
+      <h2 class="card-title">Production <a href="/admin/production">the board &rarr;</a></h2>
+      ${failed.includes('jobs') ? couldNot(['jobs']) : `<div style="display:flex;gap:10px;flex-wrap:wrap">${laneCounts.map((l) => `
+        <a href="/admin/production" class="row-i" style="flex:1 1 140px;flex-direction:column;align-items:flex-start;text-decoration:none">
+          <span class="muted" style="font-size:12.5px">${escEmail(l.label)}</span><b style="font-size:22px">${l.n}</b></a>`).join('')}</div>
+        ${studioFeed.error ? '<p class="muted" style="font-size:12px;margin:6px 0 0">Studio orders could not be loaded, so they may be missing here.</p>' : ''}`}
+    </div>
+    ${staffHoursCard}
+    ${supportCard.progress || ''}
     ${owner ? `<section id="dashboard-clean" hidden class="card"><div style="display:flex;flex-wrap:wrap;gap:8px"><button type="button" class="btn btn-ghost">Select all visible</button><button type="button" class="btn">Remove selected</button><button type="button" class="btn btn-ghost">Restore hidden</button></div><small role="status"></small></section>` : ''}
     ${owner ? `<nav class="card" aria-label="Daily shortcuts" style="display:flex;flex-wrap:wrap;gap:14px;align-items:center">
       <a href="#needs">Customers</a><a href="#team">Approvals &amp; messages</a>
       <a href="#team-support">Team requests</a><a href="#todo">To-do</a>
-      <a href="/admin/dashboard${reports ? '' : '?view=reports#reports'}">${reports ? 'Back to daily view' : 'Business reports'}</a>
+      <a href="#financials">Back to numbers ↑</a>
       <details style="flex-basis:100%"><summary style="cursor:pointer">How to run your day</summary>
         <p><b>Start</b> Check customer deadlines, payments and replies. Read each approval before sending. Send back a draft with instructions when it needs work.</p>
         <p><b>11–11:30 AM Chicago</b> Resolve team requests, review one inquiry with Myra and agree on Ely’s next delivery. Reply in Mailbox and mark Done once resolved.</p>
@@ -31256,7 +31290,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
         : teamFailed.length ? '' : emptyState(owner ? 'Nothing from the team is waiting on you.' : 'No new messages from the team.')}
       ${ownerSections}
     </div>
-    ${supportCard}
+    ${supportCard.requests || supportCard}
     ${notesPin ? PIN_CSS + notesPin : ''}
 
     <form method="get" action="/admin/find" class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:12px 14px">
@@ -31264,30 +31298,6 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       <input id="findq" name="q" maxlength="120" placeholder="Quote code, name, phone or email" style="flex:1 1 220px;min-width:0" required>
       <button type="submit">Open</button>
     </form>
-
-    ${reports ? '<h2 id="reports">Business reports</h2>' : ''}
-    ${!reports || money2 === undefined ? '' : `<div class="card" id="money">
-      <h2 class="card-title">Money <a href="${FINANCES_PATH}">finances &rarr;</a></h2>
-      ${money2 ? `<div style="display:flex;gap:24px;flex-wrap:wrap">${moneyCol(money2.now)}${moneyCol(money2.last)}</div>
-        <p class="muted" style="font-size:12px;margin:8px 0 0">In is money collected. Out is the costs entered on the month&rsquo;s jobs, staff pay and every other cost on Finances. Kept is in less out.</p>`
-        : couldNot(['money in and out'])}</div>`}
-
-    ${doing === undefined ? '' : `<div class="card" id="doing">
-      <h2 class="card-title">How we&rsquo;re doing <span class="muted">last 30 days, against the 30 before</span></h2>
-      ${doing ? `<div class="rows">
-        <div class="row-i"><span class="row-main"><b>Orders</b><div class="row-sub">quotes accepted and studio orders paid</div></span><span class="row-end">${trend(doing.now.orders, doing.before.orders, String)}</span></div>
-        <div class="row-i"><span class="row-main"><b>Average order</b></span><span class="row-end">${trend(doing.now.avg, doing.before.avg, money)}</span></div>
-        <div class="row-i"><span class="row-main"><b>Quotes won</b><div class="row-sub">accepted in these days, against quotes sent in them</div></span><span class="row-end">${trend(doing.now.won, doing.before.won, pct)}</span></div>
-        <div class="row-i"><span class="row-main"><b>Leads answered within a day</b></span><span class="row-end">${trend(doing.now.answered, doing.before.answered, pct)}</span></div>
-      </div>` : couldNot(['how we are doing'])}</div>`}
-
-    <div class="card" id="production">
-      <h2 class="card-title">Production <a href="/admin/production">the board &rarr;</a></h2>
-      ${failed.includes('jobs') ? couldNot(['jobs']) : `<div style="display:flex;gap:10px;flex-wrap:wrap">${laneCounts.map((l) => `
-        <a href="/admin/production" class="row-i" style="flex:1 1 140px;flex-direction:column;align-items:flex-start;text-decoration:none">
-          <span class="muted" style="font-size:12.5px">${escEmail(l.label)}</span><b style="font-size:22px">${l.n}</b></a>`).join('')}</div>
-        ${studioFeed.error ? '<p class="muted" style="font-size:12px;margin:6px 0 0">Studio orders could not be loaded, so they may be missing here.</p>' : ''}`}
-    </div>
 
     <div class="panels-2">
       <div class="card" id="todo">
@@ -31342,8 +31352,8 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
         }).join('')}</div>` : failed.includes('recent payments') ? couldNot(['recent payments']) : emptyState('No payments yet.')}
       </div>
       </details>
-      ${traffic === undefined ? '' : googleAnalyticsCard(traffic)}
-      ${ads === undefined ? '' : googleAdsCard(ads)}
+
+
       ${owner ? `<script>(${SHIFT_GUIDE.dashboardCleanup.toString()})()</script>` : ''}
     </div>`, 'dashboard'));
 });
@@ -41446,8 +41456,8 @@ function shiftLines(o, { zone = null } = {}) {
 }
 
 /** A helper's own week for My Day, with the next shift picked out. */
-async function myShiftsCard(staffId, zone = SHIFTS.DEFAULT_STAFF_ZONE) {
-  const rows = await shiftRows(staffId);
+async function myShiftsCard(staffId, zone = SHIFTS.DEFAULT_STAFF_ZONE, savedRows) {
+  const rows = savedRows || await shiftRows(staffId);
   if (!rows.length) return '';
   const now = new Date();
   const monday = SHIFTS.mondayOf(now, 'America/Chicago');
@@ -45428,6 +45438,28 @@ app.post('/admin/notifications/settings', requireAdmin, async (req, res) => {
 
 /* ── My Day ───────────────────────────────────────────────────────────────── */
 
+app.get('/admin/shift-reports', requireAdmin, async (req,res)=>{
+  const actor=currentActor()||OWNER_ACTOR;
+  res.set('Cache-Control','no-store');
+  try{
+    const people=isOwner()?listedStaff(await staffRoster()):[];
+    const html=await SHIFT_GUIDE.history(pool,actor,people);
+    return res.send(adminPage('Shift Reports',pageHeader('Shift Reports','Morning plans and end-of-shift results')+flash(req.query)+html,'shiftreports'));
+  }catch{return res.status(500).send(adminPage('Shift Reports','Could not load reports. Please retry.','shiftreports'));}
+});
+app.post('/admin/shift-reports', requireAdmin, async (req,res)=>{
+  const actor=currentActor();
+  if(actor?.kind!=='staff'||!SHIFT_GUIDE.role(actor.name||''))return res.sendStatus(403);
+  let report;
+  try{report=await SHIFT_GUIDE.saveReport(pool,actor,req.body||{});}
+  catch{return back(res,'/admin/my-day','err','Could not confirm this report. Check Shift Reports and reload My Day before trying again.');}
+  if(!report)return back(res,'/admin/shift-reports','ok','Already submitted for today.');
+  try{
+    await SHIFT_GUIDE.deliver(sendEmail,emailOfReader([], 'owner'),actor.name,report.subject,report.body);
+    return back(res,'/admin/shift-reports','ok','Saved and submitted for email delivery.');
+  }catch{return back(res,'/admin/shift-reports','err','Report saved. Email could not be confirmed. June can read it here.');}
+});
+
 app.get('/admin/my-day', requireAdmin, async (req, res) => {
   try {
     const actor = currentActor() || OWNER_ACTOR;
@@ -45484,7 +45516,9 @@ app.get('/admin/my-day', requireAdmin, async (req, res) => {
     // A helper's training until it is done, and the owner's latest note (two weeks).
     const art = await artQueues(actor);
     const addTaskForm = await taskAddForm({ back: '/admin/my-day', roster, owner: actor.kind !== 'staff' });
-    const shiftsCard = me ? (actor.timeZone ? '' : askTimeZoneCard()) + await myShiftsCard(me, actor.timeZone || SHIFTS.DEFAULT_STAFF_ZONE).catch((e) => { console.error('my day shifts failed:', e.message); return ''; }) : '';
+    const shiftPlanRows = me ? await shiftRows(me).catch(() => null) : [];
+    const shiftsCard = me ? (actor.timeZone ? '' : askTimeZoneCard()) + (shiftPlanRows ? await myShiftsCard(me, actor.timeZone || SHIFTS.DEFAULT_STAFF_ZONE, shiftPlanRows).catch(() => '') : '<div class="warn">Schedule unavailable. Check Work Schedule.</div>') : '';
+    const dayGuide = me ? await SHIFT_GUIDE.daily(pool,actor,shiftPlanRows,tasks.rows).catch(() => '<div class="warn">Daily guide unavailable. Check your tasks below.</div>') : '';
     const pins = PIN_CSS + artPinCard(await artUnacked(actor).catch(() => []), '/admin/my-day')
       + await jobNotesPinCard(actor, '/admin/my-day').catch((e) => { console.error('my day job notes failed:', e.message); return ''; });
     const training = me ? await Promise.all([trainingFor(me), coachingNotes(me, 1)])
@@ -45526,7 +45560,7 @@ app.get('/admin/my-day', requireAdmin, async (req, res) => {
       ${alertsBar(false)}
       ${pins}
       ${shiftsCard}
-      ${me ? SHIFT_GUIDE.staff(actor) : ''}
+      ${dayGuide}
       ${(() => {
         /* Ordered by what needs doing first (owner, 2026-10-18: "make sure
            employee dashboards are optimized"): people waiting on you, then
