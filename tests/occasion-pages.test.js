@@ -111,7 +111,7 @@ test('the graduation page texts GRAD and opens the grad designs', () => {
   /* Gold while the kit is off; once it is on, the kit is the gold button. */
   const designCls = require('../tools/lib/kit').KIT_ON ? 'btn-outline-white' : 'btn-gold';
   assert.ok(hero.includes(`<a href="https://design.jtees.net/collection.php?c=graduation" class="btn ${designCls}">🎨 Design Your Own`), 'Design Your Own opens the grad designs');
-  assert.match(html, /<div class="pb-sticky"[^>]*><a href="https:\/\/design\.jtees\.net\/collection\.php\?c=graduation" class="pb-sticky-go"/, 'the phone sticky Design yours too');
+  if (!require('../tools/lib/kit').KIT_ON) assert.match(html, /<div class="pb-sticky"[^>]*><a href="https:\/\/design\.jtees\.net\/collection\.php\?c=graduation" class="pb-sticky-go"/, 'the phone sticky Design yours too');
 });
 
 test('a page button that cannot work fails the build', () => {
@@ -157,6 +157,10 @@ test('the kit button shows only while the kit is on, and opens the page\'s own c
   }
   assert.ok(hero.includes('<a href="https://design.jtees.net/collection.php?c=graduation" class="btn btn-outline-white">🎨 Design Your Own'), 'Design Your Own stays');
   assert.match(cta, /class="btn btn-outline-white">Get a Quote<\/a>/, 'Get a Quote stays');
+  /* The phone bar opens the kit too (owner, 2026-12-13: "phone bar make the
+     best choice for the customer"); off, it is Design yours (test above). */
+  assert.match(html, /<div class="pb-sticky"[^>]*><a href="\/kit\?o=graduation" class="pb-sticky-go" data-from="[a-z_]+_kit_sticky">Build your kit<\/a>/, 'the phone bar builds the kit');
+  if (require('../tools/lib/kit').KIT_ON) assert.match(read(p.path), /<a href="\/kit\?o=graduation" class="pb-sticky-go"/, 'the written page has it once on');
   const other = pages.find((x) => x.kind === 'event' && !x.kit);
   assert.ok(!linksKit(O.preview(other.path)), 'a page with no kit gets no kit button');
 });
