@@ -201,3 +201,36 @@ test('the kit button only ever links to a page the kit serves', async () => {
   if (KIT.KIT_ON) assert.ok(typeof sent === 'string' && sent.includes('<html'), 'the kit page is served once it is on');
   else assert.ok(next && sent === null, 'the kit page is a 404 while it is off');
 });
+
+/* The kit buttons' data-from reaches analytics: a /kit link is a kit_open
+   event naming the button. Runs the real analytics.js click listener. */
+test('a click on a kit button is counted, naming which button', () => {
+  const vm = require('node:vm');
+  const src = fs.readFileSync(path.join(PUBLIC, 'assets', 'js', 'analytics.js'), 'utf8');
+  let onClick = null;
+  const el = () => ({ parentNode: { insertBefore() {} } });
+  const document = {
+    cookie: '', head: { appendChild() {} }, createElement: el, getElementsByTagName: () => [el()],
+    addEventListener(type, fn) { if (type === 'click') onClick = fn; },
+  };
+  const ctx = { document, location: { pathname: '/occasions/graduation-prom-chicago.html', search: '', hostname: 'www.jtees.net', origin: 'https://www.jtees.net', protocol: 'https:' }, URLSearchParams, Date, JSON, encodeURIComponent };
+  ctx.window = ctx;
+  vm.runInNewContext(src, ctx);
+  assert.ok(onClick, 'one click listener on the document');
+  const sent = [];
+  ctx.jtTrack = (name, params) => sent.push(`${name} ${JSON.stringify(params)}`);
+  const click = (href, from) => {
+    const a = { getAttribute: (k) => (k === 'href' ? href : k === 'data-from' ? from : null), hasAttribute: () => false, closest: () => null };
+    onClick({ target: { closest: () => a } });
+  };
+  click('/kit?o=graduation', 'hero_kit');
+  click('/kit?o=graduation', 'occasions_graduation_prom_chicago_kit_sticky');
+  click('https://www.jtees.net/kit', 'cta_kit');
+  click('/kits', 'x');
+  click('/kitchen-towels', 'x');
+  assert.deepStrictEqual(sent, [
+    'kit_open {"from":"hero_kit"}',
+    'kit_open {"from":"occasions_graduation_prom_chicago_kit_sticky"}',
+    'kit_open {"from":"cta_kit"}',
+  ]);
+});
