@@ -18,15 +18,20 @@
 
 const seasonal = require('../../public/assets/js/seasonal-designs');
 const SHIFTS = require('./work-shifts');
+const ROLES = require('./tracks');
 
 const SETTING = 'home-picks';
 const MAX = 8;
 const FRESH_DAYS = 8;
 const ZONE = 'America/Chicago';
 const REF = 'home-picks:';
-/* Who takes a turn: the shop's own helpers. Bookkeeping, development and the
-   software sales agents work on other things. */
-const TRACKS = ['sales', 'design', 'content', 'ads'];
+/* Who takes a turn: every helper whose path includes shop work (sales,
+   design, content or ads), the combined paths too (Design + Marketing, June's
+   Tees + COS Sales). Bookkeeping, development and COS-only sales work on other
+   things. The combined paths' notes keep their assignments manual; this one
+   weekly turn is the owner's own ask (2026-12-13, "helpers take turns"). */
+const SHOP_WORK = ['sales', 'design', 'content', 'ads'];
+const TRACKS = Object.keys(ROLES.TRACKS).filter((k) => ROLES.audiencesFor(k).some((a) => SHOP_WORK.includes(a)));
 const KEY_RE = /^(?:template|readymade)-[1-9]\d{0,8}$/;
 
 const keyOf = (r) => r.kind + '-' + r.id;
@@ -71,7 +76,10 @@ function shelf(items, stored, now = new Date()) {
   const live = new Set(order);
   const picked = fresh(stored, now) ? stored.keys.filter((k) => live.has(k)).slice(0, MAX) : [];
   const keys = picked.concat(order.filter((k) => !picked.includes(k))).slice(0, MAX);
-  return { staff: picked.length > 0, keys };
+  /* "Staff picks" only while the picks are at least half the shelf: designs
+     switched off during the week are topped up from the mix, and a shelf
+     that is mostly the mix is not the team's. */
+  return { staff: picked.length > 0 && picked.length * 2 >= keys.length, keys };
 }
 
 /** The helper whose turn is next: the first on the roster (by id) after
@@ -140,7 +148,7 @@ function pageScript() {
 }
 
 function registerHomePicks(app, d) {
-  const { requireAdmin, adminPage, pageHeader, esc, pool, currentActor, read, notifyNow } = d;
+  const { requireAdmin, adminPage, pageHeader, esc, pool, currentActor, read, notifyNow, afterDone } = d;
   let cache = null, at = 0;
   async function stored() {
     if (cache && Date.now() - at < 60000) return cache.value;
@@ -175,7 +183,8 @@ function registerHomePicks(app, d) {
       `SELECT assigned_to FROM staff_tasks WHERE auto_ref LIKE 'home-picks:%' AND auto_ref < $1
         ORDER BY auto_ref DESC LIMIT 1`, [ref]);
     const who = nextHelper(roster, last[0] ? last[0].assigned_to : 0);
-    if (!who) return '';
+    /* Said, not silent: the homepage stays on the holiday mix. */
+    if (!who) return `no helper on the roster to take the week of ${monday}; the homepage shows the holiday mix`;
     const { rowCount } = await pool.query(
       `INSERT INTO staff_tasks (title, assigned_to, business, description, how_to, goal, brief, auto_ref, starts_on, due_on)
        VALUES ($1, $2, 'jtees', $3, $4, $5, $6::jsonb, $7, $8::date, $9::date)
@@ -247,6 +256,7 @@ function registerHomePicks(app, d) {
       const value = { keys: picked.keys, week: monday, at: now.toISOString(), by: staffId };
       const names = new Map(items.map((r) => [keyOf(r), r.name]));
       const db = await pool.connect();
+      let closed = 0;
       try {
         await db.query('BEGIN');
         await db.query(
@@ -255,15 +265,20 @@ function registerHomePicks(app, d) {
         /* The helper's own turn closes itself; the owner's picks leave it open. */
         if (staffId && turn && !turn.done_at) {
           const note = ('Picked for the homepage: ' + picked.keys.map((k) => names.get(k) || k).join('; ')).slice(0, 2000);
-          await db.query(
+          ({ rowCount: closed } = await db.query(
             `UPDATE staff_tasks SET started_at = COALESCE(started_at, NOW()), started_by = COALESCE(started_by, $2),
                done_at = NOW(), done_by = $2, done_note = $3 WHERE id = $1 AND assigned_to = $2 AND done_at IS NULL`,
-            [turn.id, staffId, note]);
+            [turn.id, staffId, note]));
         }
         await db.query('COMMIT');
       } catch (e) { await db.query('ROLLBACK').catch(() => {}); throw e; }
       finally { db.release(); }
       cache = null;
+      /* As the task's own Done does: finishing one task starts the next. The
+         picks are saved by now, so a hiccup here is logged, not reported. */
+      if (closed && typeof afterDone === 'function') {
+        try { await afterDone(staffId); } catch (e) { console.error('home picks task flow:', e.message); }
+      }
       if (staffId && typeof notifyNow === 'function') notifyNow();
       return back(null);
     } catch (e) {

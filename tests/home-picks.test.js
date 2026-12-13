@@ -70,6 +70,18 @@ test('the shelf: staff picks in their order, topped up if one went off the shop;
   assert.strictEqual(mix.keys.length, 8);
   assert.deepStrictEqual(HP.shelf(items, { ...picks, at: '2026-11-01T00:00:00Z' }, NOW), mix, 'old picks: the holiday mix');
   assert.deepStrictEqual(HP.shelf(items, { keys: ['template-96'], at: '2026-12-14T15:00:00Z' }, NOW), mix, 'a pick that now shows the gray box is dropped');
+  const more = [...items, ...Array.from({ length: 10 }, (_, i) => card('readymade', 100 + i))];
+  const few = HP.shelf(more.filter((r) => ![1, 2, 3, 4, 5].includes(r.id)), picks, NOW);
+  assert.deepStrictEqual(few.keys.slice(0, 3), ['template-50', 'readymade-6', 'readymade-7']);
+  assert.strictEqual(few.staff, false, 'three picks left of eight: not "Staff picks"');
+  assert.strictEqual(few.keys.length, 8);
+  const half = HP.shelf(more.filter((r) => ![1, 2, 3, 4].includes(r.id)), picks, NOW);
+  assert.strictEqual(half.staff, true, 'four of eight still are');
+});
+
+test('every helper whose path includes shop work takes a turn, the combined paths too', () => {
+  for (const k of ['sales', 'design', 'content', 'ads', 'design-marketing', 'sales-software']) assert.ok(HP.TRACKS.includes(k), k);
+  for (const k of ['bookkeeper', 'developer', 'software']) assert.ok(!HP.TRACKS.includes(k), k);
 });
 
 test('turns go round the roster by id, after last week\'s helper', () => {
@@ -100,13 +112,14 @@ function setup({ actor, turn = null, stored = null, roster = [{ id: 3 }, { id: 5
   const client = { query: async (sql, params) => answer(sql, params), release() {} };
   const pool = { query: async (sql, params) => answer(sql, params), connect: async () => client };
   let notified = 0;
+  const flowed = [];
   const requireAdmin = () => {};
   const api = HP.registerHomePicks(app, {
     requireAdmin, adminPage: (_t, body) => body, pageHeader: (t) => `<h1>${t}</h1>`, esc: (s) => String(s).replace(/[&<>"']/g, ''),
-    pool, currentActor: () => actor, notifyNow: () => { notified++; },
+    pool, currentActor: () => actor, notifyNow: () => { notified++; }, afterDone: async (id) => { flowed.push(id); },
     read: async () => { if (readFails) throw Error('offline'); return items; },
   });
-  return { routes, log, api, requireAdmin, notified: () => notified };
+  return { routes, log, api, requireAdmin, notified: () => notified, flowed };
 }
 function res() {
   return { code: 200, body: null, to: null, headers: {},
@@ -142,6 +155,7 @@ test('the helper whose turn it is saves eight, and the turn closes itself', asyn
   assert.match(w[1].params[2], /^Picked for the homepage: readymade 1; readymade 2/);
   assert.ok(s.log.some((q) => q.sql === 'BEGIN') && s.log.some((q) => q.sql === 'COMMIT'), 'one transaction');
   assert.strictEqual(s.notified(), 1);
+  assert.deepStrictEqual(s.flowed, [3], 'their next task comes, as after Done');
 });
 
 test('another helper, a helper with no turn this week, and bad picks are refused before any write', async (t) => {
@@ -173,6 +187,7 @@ test('the owner may save any week, and leaves the helper\'s turn open', async (t
   const w = writes(s.log);
   assert.strictEqual(w.length, 1, 'the picks only');
   assert.strictEqual(JSON.parse(w[0].params[1]).by, null);
+  assert.deepStrictEqual(s.flowed, []);
 });
 
 test('a failed save says so and is rolled back', async (t) => {
@@ -244,7 +259,7 @@ test('the weekly turn: made once each Monday, for the next helper on the roster'
   assert.strictEqual(await s.api.weeklyTurn(NOW), '', 'already made this week');
   assert.ok(!s.log.some((q) => /INSERT INTO staff_tasks/.test(q.sql)));
   s = setup({ roster: [] });
-  assert.strictEqual(await s.api.weeklyTurn(NOW), '', 'nobody on the roster');
+  assert.match(await s.api.weeklyTurn(NOW), /no helper on the roster to take the week of 2026-12-14/, 'said, not silent');
   assert.ok(!s.log.some((q) => /INSERT INTO staff_tasks/.test(q.sql)));
 });
 
@@ -261,6 +276,7 @@ test('the server wires it: the feed carries the shelf, the sweep makes the turn'
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'server.js'), 'utf8');
   assert.match(src, /homeShelf: \(items\) => \(HOMEPICKS \? HOMEPICKS\.homeShelf\(items\) : null\)/);
   assert.match(src, /HOMEPICKS = require\('\.\/tools\/lib\/home-picks'\)\.registerHomePicks\(app, \{[^}]*read: LIBRARY\.publicRead/);
+  assert.match(src, /afterDone: \(staffId\) => taskFlowFor\(staffId, \{ now: true \}\)/);
   assert.match(src, /await step\('homepage picks turn', \(\) => HOMEPICKS\.weeklyTurn\(\)\);/);
   const lib = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'tools', 'lib', 'design-library.js'), 'utf8');
   assert.match(lib, /const home = typeof d\.homeShelf === 'function' \? await d\.homeShelf\(cache\) : null;/);

@@ -24037,6 +24037,7 @@ const LIBRARY = require('./tools/lib/design-library').registerDesignLibrary(app,
 });
 HOMEPICKS = require('./tools/lib/home-picks').registerHomePicks(app, {
   requireAdmin, adminPage, pageHeader, esc: escEmail, pool, currentActor, read: LIBRARY.publicRead, notifyNow,
+  afterDone: (staffId) => taskFlowFor(staffId, { now: true }),
 });
 app.get('/shop-designs', (_req, res) => res.sendFile(require('path').join(__dirname, 'public', 'shop-designs.html')));
 
