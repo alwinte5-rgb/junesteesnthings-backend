@@ -26911,6 +26911,7 @@ app.get('/admin/production/:code', requireAdmin, async (req, res) => {
       .catch((e) => mailCardFailed(e, 'job page'));
     const certificateCard = boards ? await jobCertificateCard(q, req.query) : '';
     const photosCard = jobPhotosCard(q);
+    const kitCard = await kitJobCard(q).catch((e) => { console.error('kit card failed:', e.message); return ''; });
     const brandCard = await jobBrandFilesCard(q).catch((e) => { console.error('brand files card failed:', e.message); return ''; });
     const teamSizesCard = await jobTeamSizesCard(q, await catalogP, { canEdit: boards }).catch((e) => { console.error('team sizes card failed:', e.message); return ''; });
     const notesCard = await jobNotesCard(q.code);
@@ -27029,6 +27030,7 @@ app.get('/admin/production/:code', requireAdmin, async (req, res) => {
         </div>`}
       </div>
       ${orderCard}
+      ${kitCard}
       ${actorLevel('finances') === 'on' ? `<div class="card" id="costs" style="margin-top:14px">
         <h2 class="card-title">Costs</h2>
         ${jobCostForm(q, costBook, true)}
@@ -27301,6 +27303,17 @@ async function jobBrandFilesCard(q) {
  *  Nothing renders until there is one. */
 /* `base` is the page the downloads hang off: the job page, or a designer's
    design page (which checks the job is theirs). */
+/* An occasion kit's design and answers (tools/lib/kit.js kitBrief): the
+   design they chose, or Design it for me, and what they told us, for whoever
+   lays it out. Read from the kit's own lead, so a kit quoted by hand has it
+   too; nothing on any other job, and no money. */
+async function kitJobCard(q) {
+  if (!q.from_submission_id) return '';
+  const { rows: [l] } = await pool.query(
+    `SELECT description FROM submissions WHERE id = $1 AND source = 'kit'`, [q.from_submission_id]);
+  return l ? KIT.briefHtml(KIT.kitBrief(l.description), escEmail) : '';
+}
+
 function jobPhotosCard(q, base = `/admin/production/${q.code}`) {
   const photos = QPHOTOS.photosOf(q, QPHOTOS.cloudName());
   if (!photos.length) return '';
@@ -28618,12 +28631,13 @@ app.get('/admin/design/:code', requireAdmin, async (req, res) => {
     if (!q) return res.status(404).send(adminPage('Not found', `<div class="card"><div class="warn">That job is not with you.</div><a class="btn btn-ghost" href="${designHome()}">${
       designHome() === '/admin/design' ? 'Your design jobs' : 'The schedule'}</a></div>`, 'design'));
     const catalog = await getCatalog();
-    const [art, proofs, messages, notes] = await Promise.all([
+    const [art, proofs, messages, notes, kit] = await Promise.all([
       jobArtCard(q, req.query).catch((e) => { console.error('art card failed:', e.message); return ''; }),
       jobProofsCard(q, req.query).catch((e) => { console.error('proofs card failed:', e.message); return ''; }),
       jobMessagesCard(q, req.query, { design: true, readOnly: actorLevel('customers.message') === 'off' })
         .catch((e) => { console.error('messages card failed:', e.message); return ''; }),
       designNotesCard(code),
+      kitJobCard(q).catch((e) => { console.error('kit card failed:', e.message); return ''; }),
     ]);
     const teamNotes = await teamJobNotesCard(q, `/admin/design/${code}#team-notes`)
       .catch((e) => { console.error('team notes card failed:', e.message); return ''; });
@@ -28644,6 +28658,7 @@ app.get('/admin/design/:code', requireAdmin, async (req, res) => {
         sched ? `${sched.isPickup ? 'Ready by' : 'Ships by'} ${escEmail(dayShort(sched.ship_by))} &middot; ` : ''}${
         [back, toSchedule].filter(Boolean).join(' &middot; ')}</div>
       ${flash(req.query)}
+      ${kit}
       ${designSpecCard(q, catalog)}
       ${jobPhotosCard(q, `/admin/design/${code}`)}
       ${art}
