@@ -100,6 +100,30 @@ test('the quote form sends Meta one Lead, under the server\'s id', () => {
   assert.match(server, /lead_event_id: unverified \? undefined : leadEventId/);
 });
 
+/* The kit (public/assets/js/kit.js) counts a lead as the quote form does,
+   only with the id the server sent Meta's Lead under (tools/lib/kit.js). */
+test('the kit page sends Google one generate_lead and Meta one Lead, under the server\'s id', () => {
+  const js = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'js', 'kit.js'), 'utf8');
+  assert.strictEqual(js.includes("fbq('track', 'Lead')"), false, 'a direct fbq Lead doubles the jtTrack one');
+  const a = js.indexOf('function countLead(d) {');
+  const countLead = new Function('window', `${js.slice(a, js.indexOf('\n  }\n', a) + 4)}; return countLead;`);
+  const run = (d) => {
+    const sent = [];
+    const window = { gtag: (...x) => sent.push(['gtag', ...x]), jtTrack: (...x) => sent.push(['jtTrack', ...x]) };
+    return [countLead(window)(d), JSON.stringify(sent)];
+  };
+  assert.deepStrictEqual(run({ ok: true, url: '/q/KIT123', lead_event_id: 'quote-100' }),
+    [true, JSON.stringify([['gtag', 'event', 'generate_lead'], ['jtTrack', 'quote_submitted', { meta_event_id: 'quote-100' }]])]);
+  for (const d of [{ ok: true, url: '/q/KIT123' }, { ok: true, received: true, duplicate: true }, { lead_event_id: 'quote-1x' }, { lead_event_id: 7 }]) {
+    assert.deepStrictEqual(run(d), [false, '[]'], JSON.stringify(d));
+  }
+  /* Both answers count it; the quote opens a moment later so the count is not cut off. */
+  assert.match(js, /setTimeout\(function \(\) \{ location\.href = url; \}, countLead\(d\) \? 400 : 0\);/);
+  assert.match(js, /if \(x\.status === 200 && d\.ok && d\.received\) \{\n\s+countLead\(d\);/);
+  const server = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
+  assert.match(server, /if \(!unverified\) sendMetaLead\(leadEventId, s, req, 'submit'\);/, 'the quote form still sends its own');
+});
+
 test('jtTrack passes meta_event_id to the pixel as eventID and not to GA', () => {
   const src = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'js', 'analytics.js'), 'utf8');
   const fbq = [];

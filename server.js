@@ -54,6 +54,25 @@ const MKT_CAL = require('./tools/lib/marketing-calendar');
 const FUNNEL = require('./tools/lib/funnel-health');
 const METACAPI = require('./tools/lib/meta-capi');
 let metaCapiReportedAt = 0;
+/* A new enquiry as a Meta Lead from the server (tools/lib/meta-capi.js). The
+   page sends the pixel's Lead with this same id, so Meta keeps one. Not
+   awaited: Meta being slow must not hold up the customer's answer. Callers
+   send only a human-checked enquiry: an unverified one is not a lead to
+   optimise for. Used by /submit (the quote form) and the kit (tools/lib/kit.js). */
+function sendMetaLead(eventId, s, req, where) {
+  METACAPI.sendEvents([METACAPI.buildLeadEvent({
+    eventId, email: s.email, phone: s.phone,
+    ip: clientIp(req), userAgent: req.get('user-agent'),
+    sourceUrl: req.get('referer'), cookie: req.headers.cookie,
+  })], { post: axios.post }).catch(err => {
+    console.error('Meta CAPI lead failed:', err.message);
+    // A dead token fails every lead; once an hour is enough to be told.
+    if (Date.now() - metaCapiReportedAt > 60 * 60 * 1000) {
+      metaCapiReportedAt = Date.now();
+      reportError(`${where}:meta-capi`, err).catch(() => {});
+    }
+  });
+}
 const { T: SMS, plain: smsPlain, short: smsShort, PICKUP: SMS_PICKUP, PICKUP_ADDRESS, PICKUP_HOURS, PICKUP_STEPS } = require('./tools/lib/sms-templates');
 
 /** Where and how to pick up, for an email: the address, the hours and the
@@ -4811,25 +4830,10 @@ app.post('/submit', countFormFailures('quote'), makeRateLimit(4, 60 * 60 * 1000)
     ).catch(err => console.error('Clover ID update failed:', err.message));
   }
 
-  /* The quote as a Meta Lead from the server (tools/lib/meta-capi.js). The
-     page sends the pixel's Lead with this same id, so Meta keeps one. Not
-     awaited: Meta being slow must not hold up the customer's "We got it".
-     An unverified (no human check) enquiry is not a lead to optimise for. */
+  /* The quote as a Meta Lead from the server (sendMetaLead). An unverified
+     (no human check) enquiry is not a lead to optimise for. */
   const leadEventId = 'quote-' + submissionId;
-  if (!unverified) {
-    METACAPI.sendEvents([METACAPI.buildLeadEvent({
-      eventId: leadEventId, email: s.email, phone: s.phone,
-      ip: clientIp(req), userAgent: req.get('user-agent'),
-      sourceUrl: req.get('referer'), cookie: req.headers.cookie,
-    })], { post: axios.post }).catch(err => {
-      console.error('Meta CAPI lead failed:', err.message);
-      // A dead token fails every quote; once an hour is enough to be told.
-      if (Date.now() - metaCapiReportedAt > 60 * 60 * 1000) {
-        metaCapiReportedAt = Date.now();
-        reportError('submit:meta-capi', err).catch(() => {});
-      }
-    });
-  }
+  if (!unverified) sendMetaLead(leadEventId, s, req, 'submit');
 
   res.json({ ok: true, lead_event_id: unverified ? undefined : leadEventId });
 });
@@ -23939,6 +23943,7 @@ KIT.register(app, { requireAdmin, rateLimit: kitRateLimit, getCatalog, getFeed: 
   order: {
     guard: [countFormFailures('kit'), kitOrderRateLimit, rejectBots, allowMissingTurnstile, verifyTurnstile],
     pool, isValidEmail, reportError, clientIp, parseFirstTouch, parseSmsConsent, recordSmsConsent,
+    metaLead: (eventId, s, req) => sendMetaLead(eventId, s, req, 'kit'),
     saveQuote: (fields) => saveQuoteInternally(fields, KIT_ACTOR),
     emailQuote, quoteSendRefusal, syncToBrevo,
     notifyShop: sendNotificationEmail, confirmCustomer: sendCustomerConfirmationEmail,

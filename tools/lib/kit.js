@@ -742,7 +742,7 @@ async function addPhotos(pool, code, photos) {
  *  parseSmsConsent(body), clientIp(req), parseFirstTouch(cookie),
  *  reportError(kind, err, ctx), rushCheck(date, rushLines),
  *  signProduct(kind, catalog), isCut(method), leadLabel(), cloudName() }. */
-async function placeOrder(req, res, ctx, feed, O) {
+async function placeOrder(req, res, ctx, feed, O, opts = {}) {
   const b = req.body || {};
   const occ = occasions(feed).find((o) => o.key === b.occasion);
   if (!occ) return res.status(400).json({ error: 'Pick what you are celebrating.' });
@@ -805,6 +805,15 @@ async function placeOrder(req, res, ctx, feed, O) {
     return res.json(first ? { ok: true, url: '/q/' + first.code, duplicate: true }
       : { ok: true, received: true, duplicate: true, message: RECEIVED.other });
   }
+
+  /* A new kit is a lead, counted as the quote form counts one (server.js
+     /submit): a Meta Lead from the server under this id, and the page sends
+     the pixel's Lead and Google's generate_lead with it, so Meta keeps one.
+     None for a resend (answered above), an enquiry without the human check,
+     or a staff order from the preview (opts.staff): not leads to optimise for. */
+  const leadEvent = unverified || opts.staff ? null : 'quote-' + leadId;
+  if (leadEvent) O.metaLead(leadEvent, s, req);
+  const answer = (b) => res.json(leadEvent ? { ...b, lead_event_id: leadEvent } : b);
 
   let quote = null, held = '', failed = '';
   if (!why) {
@@ -879,8 +888,8 @@ async function placeOrder(req, res, ctx, feed, O) {
       .catch(() => { /* brevoCatchUp retries the lead hourly */ });
     if (!sent) O.confirmCustomer(s).catch((err) => O.reportError('kit-confirm-customer', err, `lead ${leadId}`).catch(() => {}));
   }
-  if (sent) return res.json({ ok: true, url: '/q/' + quote.code });
-  return res.json({ ok: true, received: true, message: RECEIVED[why] || RECEIVED.other });
+  if (sent) return answer({ ok: true, url: '/q/' + quote.code });
+  return answer({ ok: true, received: true, message: RECEIVED[why] || RECEIVED.other });
 }
 
 /** Routes. Public ones answer 404 until KIT_ON; the owner's preview is
@@ -927,12 +936,12 @@ function register(app, deps) {
      guards in its order (deps.order.guard: rate limit, rejectBots, the human
      check). Staff try it from the preview. */
   if (deps.order) {
-    const order = async (req, res) => {
+    const order = (staff) => async (req, res) => {
       res.set('Cache-Control', 'no-store');
       try {
         const ctx = await body(req, res);
         if (!ctx) return;
-        await placeOrder(req, res, ctx, await deps.getFeed(), deps.order);
+        await placeOrder(req, res, ctx, await deps.getFeed(), deps.order, { staff });
       } catch (err) {
         console.error('kit order:', err.message);
         deps.order.reportError('kit-order', err).catch(() => {});
@@ -940,8 +949,8 @@ function register(app, deps) {
       }
     };
     const offGate = (req, res, next) => (KIT_ON ? next() : res.status(404).json({ error: 'off' }));
-    app.post('/api/kit/order', offGate, ...deps.order.guard, order);
-    app.post('/admin/api/kit/order', deps.requireAdmin, order);
+    app.post('/api/kit/order', offGate, ...deps.order.guard, order(false));
+    app.post('/admin/api/kit/order', deps.requireAdmin, order(true));
   }
   app.get('/api/kit', deps.rateLimit, on(show));
   app.post('/api/kit/price', deps.rateLimit, on(price));
