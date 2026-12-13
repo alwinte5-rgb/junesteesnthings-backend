@@ -83,11 +83,12 @@ test('art: a PNG of the area\'s shape and size only', () => {
 
 /** A fake Gooten (templates list, generate, picture) and Cloudinary. */
 function rig({ list = LIST, gen = { error: false, url: 'https://gtn-imgmanip-v2-cdn.azureedge.net/live/pro-preview/recipe-123/pro-previews-1.png' },
-  picture = { status: 200, type: 'image/png', body: Buffer.from('PNGDATA') }, upload = null, env = KEYS, daily } = {}) {
+  picture = { status: 200, type: 'image/png', body: Buffer.from('PNGDATA') }, upload = null, env = KEYS, daily, now, api = null,
+  listAnswer = null, template = PILLOW_TEMPLATE } = {}) {
   const calls = { list: 0, gen: [], pic: [], templates: 0, up: [], destroyed: [] };
   const fetcher = async (u, opts = {}) => {
     const url = new URL(u);
-    if (url.pathname.endsWith('/templates')) { calls.list += 1; return { ok: true, status: 200, json: async () => list }; }
+    if (url.pathname.endsWith('/templates')) { calls.list += 1; return listAnswer ? listAnswer() : { ok: true, status: 200, json: async () => list }; }
     if (url.pathname.endsWith('/generate/')) {
       calls.gen.push({ url: u, body: JSON.parse(opts.body) });
       return { ok: true, status: 200, json: async () => (typeof gen === 'function' ? gen() : gen) };
@@ -95,7 +96,7 @@ function rig({ list = LIST, gen = { error: false, url: 'https://gtn-imgmanip-v2-
     calls.pic.push(u);
     return { ok: picture.status === 200, status: picture.status, headers: new Map([['content-type', picture.type]]), arrayBuffer: async () => picture.body };
   };
-  const gooten = { templates: async () => { calls.templates += 1; return PILLOW_TEMPLATE; } };
+  const gooten = { templates: async () => { calls.templates += 1; return typeof template === 'function' ? template() : template; } };
   const cloudinary = { uploader: {
     upload: async (data, o) => {
       calls.up.push(o);
@@ -103,8 +104,8 @@ function rig({ list = LIST, gen = { error: false, url: 'https://gtn-imgmanip-v2-
       return { public_id: `${o.folder}/${o.public_id}`, secure_url: `https://res.cloudinary.com/shop/image/upload/v1/${o.folder}/${o.public_id}.png` };
     },
     destroy: async (id) => { calls.destroyed.push(id); return { result: 'ok' }; },
-  } };
-  const svc = P.previewService({ env, fetcher, gooten, cloudinary, cloudReady: true, daily });
+  }, api };
+  const svc = P.previewService({ env, fetcher, gooten, cloudinary, cloudReady: true, daily, ...(now ? { now } : {}) });
   return { svc, calls };
 }
 
@@ -229,8 +230,113 @@ test('routes: plan answers sides and shapes only; make answers the picture; a re
 
 test('server.js: the key is checked before the large body is read, and both routes are registered', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
-  const mount = src.indexOf("app.use('/api/gooten/preview', requireInternalKey, express.json({ limit: '24mb' }))");
+  const mount = src.indexOf("app.use('/api/gooten/preview'");
   const general = src.indexOf('app.use(express.json({');
-  assert.ok(mount > 0 && mount < general, 'the preview body parser sits behind the key, before the general parser');
+  assert.ok(mount > 0, "app.use('/api/gooten/preview' is in server.js");
+  assert.ok(mount < general, 'the preview body parser comes before the general parser');
+  const line = src.slice(mount, src.indexOf('\n', mount));
+  const key = line.indexOf('requireInternalKey'), parser = line.indexOf('express.json(');
+  assert.ok(key > 0 && parser > key, 'the key is checked before the body is parsed: ' + line);
   assert.ok(src.includes("require('./tools/lib/gooten-preview').registerPreview(app, {"));
+});
+
+test('templates: a refresh that fails keeps the old list and is not tried again for a minute', async () => {
+  let t = 1e6; let down = false;
+  const { svc, calls } = rig({ now: () => t, listAnswer: () => {
+    if (down) return new Promise((_r, no) => no(new Error('hanging host')));
+    return { ok: true, status: 200, json: async () => LIST };
+  } });
+  const orig = console.error; console.error = () => {};
+  try {
+    assert.strictEqual((await svc.plan(SKU)).length, 2);
+    t += 13 * 3600e3; down = true;
+    assert.strictEqual((await svc.plan(SKU)).length, 2, 'the old list answers');
+    assert.strictEqual(calls.list, 2);
+    await svc.plan(SKU); await svc.plan(SKU);
+    assert.strictEqual(calls.list, 2, 'not asked again inside the minute');
+    t += 61e3; down = false;
+    await svc.plan(SKU);
+    assert.strictEqual(calls.list, 3, 'asked again after it');
+  } finally { console.error = orig; }
+});
+
+test('templates: a fetcher that throws at once does not leave the read stuck', async () => {
+  let t = 1e6; let fail = true;
+  const { svc, calls } = rig({ now: () => t, listAnswer: () => {
+    if (fail) throw new Error('thrown at once');
+    return { ok: true, status: 200, json: async () => LIST };
+  } });
+  const orig = console.error; console.error = () => {};
+  try {
+    await assert.rejects(svc.plan(SKU), (e) => e.status === 503);
+    await new Promise((r) => setImmediate(r));
+    t += 61e3; fail = false;
+    assert.strictEqual((await svc.plan(SKU)).length, 2);
+    assert.strictEqual(calls.list, 2);
+  } finally { console.error = orig; }
+});
+
+test('product template: an unreadable answer is a failure held a minute, not 12 hours of no photos', async () => {
+  let t = 1e6; let bad = true;
+  const { svc, calls } = rig({ now: () => t, template: () => (bad ? { error: 'odd' } : PILLOW_TEMPLATE) });
+  const orig = console.error; console.error = () => {};
+  try {
+    await assert.rejects(svc.plan(SKU), (e) => e.status === 503);
+    await assert.rejects(svc.plan(SKU), (e) => e.status === 503);
+    assert.strictEqual(calls.templates, 1, 'held for the minute');
+    t += 61e3; bad = false;
+    assert.strictEqual((await svc.plan(SKU)).length, 2);
+  } finally { console.error = orig; }
+});
+
+test('template list: Gooten ids are kept whole up to 60 characters, and a longer one leaves its photo out', () => {
+  const long = 'L'.repeat(50); const tooLong = 'L'.repeat(61);
+  const got = P.templateList({ templates: [tpl('a', 'Center', [area(long, 'S1')]), tpl('b', 'Center', [area(tooLong, 'S1')])] });
+  assert.deepStrictEqual(got.map((x) => x.areas[0].layerId), [long, '']);
+  const layers = new Map([[long, 0], [tooLong.slice(0, 60), 0]]);
+  assert.deepStrictEqual(P.viewsFor(SKU, got, layers).map((v) => v.name), ['a']);
+});
+
+test('daily cap: 0 turns previews off, a non-number falls back to the default', async () => {
+  const orig = console.error; const logged = []; console.error = (m) => logged.push(m);
+  try {
+    assert.deepStrictEqual([P.dailyCap(undefined), P.dailyCap(''), P.dailyCap('0'), P.dailyCap(' 12 '), P.dailyCap('lots'), P.dailyCap('-3')],
+      [P.DAILY_DEFAULT, P.DAILY_DEFAULT, 0, 12, P.DAILY_DEFAULT, P.DAILY_DEFAULT]);
+    assert.strictEqual(logged.length, 2);
+  } finally { console.error = orig; }
+  const { svc, calls } = rig({ env: { ...KEYS, GOOTEN_PREVIEW_DAILY: '0' } });
+  assert.deepStrictEqual(await svc.plan(SKU), [], 'no photos offered, so no button');
+  await assert.rejects(svc.make({ sku: SKU, view: 0, images: [png(800, 800)] }), (e) => e.status === 400);
+  assert.deepStrictEqual([calls.list, calls.up.length, calls.gen.length], [0, 0, 0]);
+});
+
+test('make: a label from a list that has since changed is refused before anything is uploaded', async () => {
+  const { svc, calls } = rig();
+  assert.strictEqual((await svc.make({ sku: SKU, view: 1, images: [png(800, 800)], label: 'Back' })).label, 'Back');
+  await assert.rejects(svc.make({ sku: SKU, view: 1, images: [png(800, 800)], label: 'Center' }), (e) => e.status === 409 && /reload/.test(e.message));
+  assert.strictEqual(calls.up.length, 1);
+  const routes = {};
+  P.registerPreview({ get: () => {}, post: (p, ...h) => { routes[p] = h[1]; } }, { requireInternalKey: () => {}, service: svc });
+  const res = { code: 200, body: null, set() { return this; }, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
+  await routes['/api/gooten/preview']({ body: { sku: SKU, view: 1, images: [png(800, 800)], label: 'Center' } }, res);
+  assert.strictEqual(res.code, 409, 'the route passes the label on');
+});
+
+test('make: art left behind by a failed removal is swept by its tag, at most hourly, only once it is old', async () => {
+  let t = Date.parse('2026-12-13T12:00:00Z');
+  const swept = []; let asked = 0;
+  const api = {
+    resources_by_tag: async (tag) => { asked += 1; assert.strictEqual(tag, P.TMP_TAG); return { resources: [
+      { public_id: 'old1', created_at: new Date(t - P.SWEEP_AGE_MS - 1000).toISOString() },
+      { public_id: 'new1', created_at: new Date(t - 60e3).toISOString() }] }; },
+    delete_resources: async (ids) => { swept.push(...ids); return {}; },
+  };
+  const { svc } = rig({ now: () => t, api });
+  await svc.make({ sku: SKU, view: 0, images: [png(800, 800)] });
+  await new Promise((r) => setImmediate(r));
+  assert.deepStrictEqual(swept, ['old1'], 'only art older than the sweep age');
+  t += 60e3;
+  await svc.make({ sku: SKU, view: 0, images: [png(800, 800)] });
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(asked, 1, 'not swept again inside the hour');
 });

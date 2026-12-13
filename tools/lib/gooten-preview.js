@@ -43,6 +43,13 @@ const MAX_ART_BYTES = 6 * 1024 * 1024;
 const MAX_PICTURE_BYTES = 15 * 1024 * 1024;
 const LIST_TTL_MS = 12 * 3600e3;
 const FAIL_TTL_MS = 60e3;
+/* Art left on Cloudinary when its removal failed is swept up at most this
+   often, once it is this old (a photo takes under 4 minutes end to end). */
+const SWEEP_EVERY_MS = 3600e3;
+const SWEEP_AGE_MS = 15 * 60e3;
+const TMP_TAG = 'gooten-preview-tmp';
+/* Gooten's ids, whole or not at all: a cut id would name another layer. */
+const ID_MAX = 60;
 const MAX_CACHED_SKUS = 500;
 const MAX_IN_FLIGHT = 4;
 const DAILY_DEFAULT = 300;
@@ -56,9 +63,11 @@ class PreviewError extends Error {
   constructor(message, status) { super(message); this.name = 'PreviewError'; this.status = status; }
 }
 const UNAVAILABLE = 'The photo preview is not available right now. Please try again in a few minutes.';
+const CHANGED = 'The photos for this item have just changed. Please reload the page and try again.';
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const str = (v, max) => String(v == null ? '' : v).trim().slice(0, max);
+const id = (v) => (typeof v === 'string' && v.trim() && v.trim().length <= ID_MAX ? v.trim() : '');
 const posInt = (v) => (Number.isInteger(v) && v > 0 ? v : null);
 
 /** Gooten's template list, read defensively: [{ name, style, angle,
@@ -68,7 +77,7 @@ function templateList(json) {
   return json.templates.filter(isObj).map((t) => ({
     name: str(t.name, 200), style: str(t.style, 60), angle: str(t.angle, 60),
     areas: (Array.isArray(t.areas) ? t.areas : []).filter(isObj).map((a) => ({
-      sku: str(a.sku, 120), w: posInt(a.width), h: posInt(a.height), layerId: str(a.layerId, 40), spaceId: str(a.spaceId, 40),
+      sku: str(a.sku, 120), w: posInt(a.width), h: posInt(a.height), layerId: id(a.layerId), spaceId: id(a.spaceId),
     })),
   })).filter((t) => t.name && t.areas.length);
 }
@@ -114,7 +123,8 @@ function viewsFor(sku, templates, layers) {
     const k = words(v.angle) || 'View';
     /* Two photos from the same side (a plain and a "luxe" studio) are told apart by their style. */
     const label = seen.get(k) > 1 && v.style ? `${k}, ${(words(v.style.replace(/^studio-?/i, '')) || 'studio').toLowerCase()}` : k;
-    return { name: v.name, label, areas: v.areas };
+    /* 60 characters, as the designer keeps it (jt-gooten-preview.php). */
+    return { name: v.name, label: label.slice(0, 60).trim(), areas: v.areas };
   });
 }
 
@@ -150,13 +160,23 @@ function checkArt(v, area) {
   return v;
 }
 
+/** GOOTEN_PREVIEW_DAILY: a whole number of photos a day, 0 = previews off;
+ *  unset = DAILY_DEFAULT; anything else = DAILY_DEFAULT, said in the log. */
+function dailyCap(v) {
+  if (v == null || String(v).trim() === '') return DAILY_DEFAULT;
+  const n = Number(String(v).trim());
+  if (Number.isInteger(n) && n >= 0) return n;
+  console.error(`gooten preview: GOOTEN_PREVIEW_DAILY is not a whole number; using ${DAILY_DEFAULT}`);
+  return DAILY_DEFAULT;
+}
+
 const chicagoDay = (t) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date(t));
 
 /** The preview service. `gooten` is a gooten.js client (its templates() call);
  *  `cloudinary` the configured v2 SDK; `fetcher` reaches Gooten's preview
  *  host and its picture host. All injected, so tests use fakes. */
 function previewService({ env = process.env, fetcher = fetch, gooten = null, cloudinary = null, cloudReady = false,
-  now = Date.now, daily = Number(env.GOOTEN_PREVIEW_DAILY) || DAILY_DEFAULT } = {}) {
+  now = Date.now, daily = dailyCap(env.GOOTEN_PREVIEW_DAILY) } = {}) {
   const client = gooten || G.client({ env });
   const { recipe, billing } = G.keys(env);
   const configured = !!(recipe && billing);
@@ -165,12 +185,17 @@ function previewService({ env = process.env, fetcher = fetch, gooten = null, clo
     .reduce((t, k) => t.split(k).join('[key]'), String(s)).slice(0, 300);
   const q = () => `recipeId=${encodeURIComponent(recipe)}&partnerBillingKey=${encodeURIComponent(billing)}`;
 
-  let list = null; let listAt = 0; let listFailAt = 0; let listing = null;
+  let list = null; let listAt = 0; let listFailAt = -Infinity; let listing = null;
   async function allTemplates() {
     if (list && now() - listAt < LIST_TTL_MS) return list;
     if (listing) return listing;
-    if (!list && now() - listFailAt < FAIL_TTL_MS) throw new PreviewError(UNAVAILABLE, 503);
-    listing = (async () => {
+    /* A read that just failed is not tried again at once, even with an old
+       list in hand: Gooten's host hanging would hold every ask for a minute. */
+    if (now() - listFailAt < FAIL_TTL_MS) {
+      if (list) return list;
+      throw new PreviewError(UNAVAILABLE, 503);
+    }
+    const p = (async () => {
       try {
         const r = await fetcher(`${PREVIEW_BASE}templates?${q()}`, { redirect: 'error', signal: AbortSignal.timeout(60000), headers: { Accept: 'application/json' } });
         const got = r.ok ? templateList(await r.json().catch(() => null)) : null;
@@ -183,9 +208,14 @@ function previewService({ env = process.env, fetcher = fetch, gooten = null, clo
         /* Yesterday's list beats none: Gooten adds photos, it rarely takes them away. */
         if (list) return list;
         throw new PreviewError(UNAVAILABLE, 503);
-      } finally { listing = null; }
+      }
     })();
-    return listing;
+    /* Cleared once settled, from outside: a fetcher that throws at once
+       would settle the read before it was stored, and leave it stored. */
+    listing = p;
+    const clear = () => { if (listing === p) listing = null; };
+    p.then(clear, clear);
+    return p;
   }
 
   const layerCache = new Map();   // sku -> { at, layers } or { at, fail: true }
@@ -197,7 +227,11 @@ function previewService({ env = process.env, fetcher = fetch, gooten = null, clo
     }
     if (layerCache.size >= MAX_CACHED_SKUS) layerCache.clear();
     try {
-      const layers = printLayers(G.templateOptions(await client.templates(sku)) || []);
+      /* An answer without options is unreadable, not "no print layers": it is
+         a failure, held a minute, never 12 hours of no photos. */
+      const opts = G.templateOptions(await client.templates(sku));
+      if (!opts) throw new Error('product template unreadable');
+      const layers = printLayers(opts);
       layerCache.set(sku, { at: now(), layers });
       return layers;
     } catch (e) {
@@ -211,22 +245,42 @@ function previewService({ env = process.env, fetcher = fetch, gooten = null, clo
   async function plan(sku) {
     if (typeof sku !== 'string' || !G.SKU_RE.test(sku)) throw new PreviewError('That item cannot be previewed.', 400);
     if (!configured) throw new PreviewError(UNAVAILABLE, 503);
+    /* GOOTEN_PREVIEW_DAILY=0: previews are off, so no button is offered. */
+    if (daily === 0) return [];
     const templates = await allTemplates();
     /* The product template is read only for a SKU that has a photo. */
     if (!templates.some((t) => t.areas.some((a) => a.sku === sku))) return [];
     return viewsFor(sku, templates, await layersFor(sku));
   }
 
+  /* Art whose removal failed: swept by its tag at most hourly, once old
+     enough that no photo still being made can be using it. */
+  let sweptAt = -Infinity;
+  async function sweep() {
+    if (now() - sweptAt < SWEEP_EVERY_MS || !cloudinary || !cloudinary.api) return;
+    sweptAt = now();
+    try {
+      const r = await cloudinary.api.resources_by_tag(TMP_TAG, { resource_type: 'image', max_results: 100 });
+      const old = (r && Array.isArray(r.resources) ? r.resources : [])
+        .filter((x) => x && x.public_id && Date.parse(x.created_at) < now() - SWEEP_AGE_MS).map((x) => String(x.public_id));
+      if (old.length) await cloudinary.api.delete_resources(old, { resource_type: 'image', type: 'upload', invalidate: true });
+    } catch (e) { console.error('gooten preview: sweep', scrub(e && e.message)); }
+  }
+
   let inFlight = 0; let day = ''; let made = 0;
   /** One photo: the SKU, which of plan()'s photos, and one PNG data address
-   *  per area in plan()'s order. -> { type, data (base64), label }. */
-  async function make({ sku, view, images } = {}) {
+   *  per area in plan()'s order. `label`, when given, is the photo's label as
+   *  the asker's list has it: a list that has changed since (Gooten added or
+   *  took away a photo) is refused rather than making another photo.
+   *  -> { type, data (base64), label }. */
+  async function make({ sku, view, images, label } = {}) {
     if (!configured || !cloudReady || !cloudinary) throw new PreviewError(UNAVAILABLE, 503);
     if (!Number.isInteger(view) || view < 0 || view >= MAX_VIEWS) throw new PreviewError('That photo is not available for this item.', 400);
     if (!Array.isArray(images) || !images.length || images.length > MAX_AREAS) throw new PreviewError('Your design could not be read. Please try again.', 400);
     const views = await plan(sku);
     const v = views[view];
     if (!v) throw new PreviewError('That photo is not available for this item.', 400);
+    if (label !== undefined && String(label).trim().slice(0, 60) !== v.label) throw new PreviewError(CHANGED, 409);
     if (images.length !== v.areas.length) throw new PreviewError('Your design could not be read. Please try again.', 400);
     const art = images.map((img, i) => checkArt(img, v.areas[i]));
     /* Counted before Gooten is called, success or not: a run that fails
@@ -241,7 +295,7 @@ function previewService({ env = process.env, fetcher = fetch, gooten = null, clo
       /* Every upload is waited for, so each one that landed is removed below,
          even when another failed. */
       const ups = await Promise.allSettled(art.map((a) => cloudinary.uploader.upload(a, { folder: TMP_FOLDER,
-        public_id: crypto.randomBytes(12).toString('hex'), resource_type: 'image', overwrite: false, tags: ['gooten-preview-tmp'] })));
+        public_id: crypto.randomBytes(12).toString('hex'), resource_type: 'image', overwrite: false, tags: [TMP_TAG] })));
       for (const s of ups) if (s.status === 'fulfilled' && s.value && s.value.public_id) uploaded.push(String(s.value.public_id));
       const urls = ups.map((s) => (s.status === 'fulfilled' && s.value ? String(s.value.secure_url || '') : ''));
       if (!urls.every((u) => /^https:\/\/res\.cloudinary\.com\/[^/\s]+\/image\/upload\/\S+$/.test(u))) throw new Error('Cloudinary did not take the art');
@@ -271,8 +325,9 @@ function previewService({ env = process.env, fetcher = fetch, gooten = null, clo
     } finally {
       inFlight -= 1;
       /* The art was only for Gooten's call: nothing of it is kept. */
-      await Promise.all(uploaded.map((id) => cloudinary.uploader.destroy(id, { resource_type: 'image', invalidate: true })
-        .catch((e) => console.error('gooten preview: could not remove', id, scrub(e && e.message)))));
+      await Promise.all(uploaded.map((pid) => cloudinary.uploader.destroy(pid, { resource_type: 'image', invalidate: true })
+        .catch((e) => console.error('gooten preview: could not remove', pid, scrub(e && e.message)))));
+      sweep();
     }
   }
 
@@ -281,7 +336,7 @@ function previewService({ env = process.env, fetcher = fetch, gooten = null, clo
 
 /** The two routes the designer calls, both behind the shop's internal key.
  *  GET  /api/gooten/preview/plan?sku=  -> { ok, views: [{ label, areas: [{ side, w, h }] }] }
- *  POST /api/gooten/preview { sku, view, images } -> { ok, type, data, label } */
+ *  POST /api/gooten/preview { sku, view, images, label? } -> { ok, type, data, label } */
 function registerPreview(app, { requireInternalKey, service }) {
   const fail = (res, e) => {
     const status = e instanceof PreviewError ? e.status : 500;
@@ -297,11 +352,12 @@ function registerPreview(app, { requireInternalKey, service }) {
     res.set('Cache-Control', 'no-store');
     const b = isObj(req.body) ? req.body : {};
     try {
-      const out = await service.make({ sku: typeof b.sku === 'string' ? b.sku : '', view: b.view, images: b.images });
+      const out = await service.make({ sku: typeof b.sku === 'string' ? b.sku : '', view: b.view, images: b.images,
+        label: typeof b.label === 'string' ? b.label : undefined });
       res.json({ ok: true, ...out });
     } catch (e) { fail(res, e); }
   });
 }
 
-module.exports = { previewService, registerPreview, templateList, printLayers, viewsFor, publicViews, pngSize, checkArt, words, PreviewError,
-  MAX_VIEWS, MAX_AREAS, MAX_ART_PX, MIN_ART_PX, MAX_ART_BYTES, PICTURE_HOST, TMP_FOLDER, DAILY_DEFAULT, MAX_IN_FLIGHT };
+module.exports = { previewService, registerPreview, templateList, printLayers, viewsFor, publicViews, pngSize, checkArt, words, dailyCap, PreviewError,
+  MAX_VIEWS, MAX_AREAS, MAX_ART_PX, MIN_ART_PX, MAX_ART_BYTES, PICTURE_HOST, TMP_FOLDER, TMP_TAG, DAILY_DEFAULT, MAX_IN_FLIGHT, SWEEP_AGE_MS };

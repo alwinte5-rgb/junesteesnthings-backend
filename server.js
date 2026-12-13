@@ -286,7 +286,9 @@ app.use('/api/wholesale', (err, _req, res, next) => {
 });
 /* "See it in place" (tools/lib/gooten-preview.js): the designer sends each
    side's art as a PNG, up to 10 of them. The shop's key is checked BEFORE the
-   body is read, so nobody else can make this server read 24 MB. */
+   body is read, so nobody else can make this server read 24 MB. The designer
+   draws the art to fit (app.js jt_inplace_art: each area gets its share of
+   24 MB, never over the 6 MB one picture may be). */
 app.use('/api/gooten/preview', requireInternalKey, express.json({ limit: '24mb' }));
 app.use('/api/gooten/preview', (err, _req, res, next) => {
   const status = err && err.type ? Number(err.status || err.statusCode) || 0 : 0;
