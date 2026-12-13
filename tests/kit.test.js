@@ -429,7 +429,7 @@ test('the kit as the quote form posts it: each kind of item, sizes, the design f
 
 /* A fake of everything placeOrder reaches in server.js, recording what it did. */
 function orderRig(opts = {}) {
-  const did = { sql: [], saved: [], emailed: [], shop: [], confirmed: [], reported: [] };
+  const did = { sql: [], saved: [], emailed: [], shop: [], confirmed: [], reported: [], rushLines: null };
   const leads = [];
   const pool = { query: async (sql, args = []) => {
     did.sql.push(sql);
@@ -439,17 +439,21 @@ function orderRig(opts = {}) {
     }
     if (/FROM submissions WHERE dedupe_key = \$1/.test(sql)) return { rows: [] };
     if (/JOIN quotes q ON q.from_submission_id/.test(sql)) return { rows: opts.existing ? [{ code: opts.existing }] : [] };
+    if (opts.failSql && opts.failSql.test(sql)) throw new Error('db down');
     return { rows: [] };
   } };
+  /* A transaction's client: the same log, so the order of statements shows. */
+  pool.connect = async () => ({ query: pool.query, release: () => { did.sql.push('RELEASE'); } });
   const O = {
     pool, isValidEmail: (e) => /@/.test(e), reportError: async (k, e) => { did.reported.push([k, e.message]); },
     clientIp: () => '1.2.3.4', parseFirstTouch: () => null, parseSmsConsent: () => null, recordSmsConsent: async () => {},
-    saveQuote: async (fields) => { did.saved.push(fields); return opts.save ? opts.save(fields) : { ok: true, quote: { code: 'KIT123', subtotal: opts.subtotal, discount_value: opts.discount, total: 300 } }; },
+    saveQuote: async (fields) => { did.saved.push(fields); return opts.save ? opts.save(fields)
+      : { ok: true, quote: { code: 'KIT123', status: 'sent', subtotal: opts.subtotal, discount_value: opts.discount, total: 300, ...opts.quote } }; },
     emailQuote: async (q) => { did.emailed.push(q.code); return { ok: true, to: 'd@x.com' }; },
     quoteSendRefusal: () => '', syncToBrevo: async () => {},
     notifyShop: async (s, o) => { did.shop.push([s.description, o]); }, confirmCustomer: async (s) => { did.confirmed.push(s.email); },
     leadLabel: () => ({ sale_type: 'shop', reason: null, rep_id: null }),
-    rushCheck: (d) => (opts.rush || { pct: 0, tooSoon: false }), signProduct: () => 950, isCut: (m) => /^big head cutout/i.test(m.title),
+    rushCheck: (d, lines) => { did.rushLines = lines; return opts.rush || { pct: 0, tooSoon: false }; }, signProduct: () => 950, isCut: (m) => /^big head cutout/i.test(m.title),
   };
   const feed = { designs: [{ id: 16, occasion: 'graduation', name: 'Grad Sign', image: 'https://design.jtees.net/data/a.png', kind: 'yard_sign' }], names: {} };
   const run = async (body, req = {}) => {
@@ -489,10 +493,74 @@ test('a quote the form priced differently from the page is HELD for the owner, n
   assert.strictEqual(out.body.received, true);
   assert.ok(rig.did.sql.some((q) => /UPDATE quotes SET status = 'held'/.test(q)));
   assert.ok(rig.did.sql.some((q) => /INSERT INTO staff_approvals/.test(q)), 'on the owner\'s Approvals');
+  const at = (re) => rig.did.sql.findIndex((q) => re.test(q));
+  assert.ok(at(/^BEGIN$/) < at(/UPDATE quotes SET status = 'held'/) && at(/INSERT INTO staff_approvals/) < at(/^COMMIT$/) &&
+    at(/^COMMIT$/) < at(/^RELEASE$/), 'held and on Approvals in one transaction (code review)');
   assert.deepStrictEqual(rig.did.emailed, [], 'nothing emailed');
   assert.ok(rig.did.reported.some(([k]) => k === 'kit-price-mismatch'));
   assert.match(rig.did.shop[0][0], /is HELD for you/);
   assert.deepStrictEqual(rig.did.confirmed, ['d@x.com'], 'they are told we have it');
+});
+
+test('a quote with anything added before tax the kit never showed (rush, delivery, postage) is held too (code review)', async () => {
+  const shown = KIT.priceKit(picks(ORDER.picks), env());
+  for (const extra of [{ rush_pct: 10 }, { delivery_fee: 15 }, { shipping_fee: 9.5 }]) {
+    const rig = orderRig({ subtotal: shown.subtotal, discount: shown.saving, quote: extra });
+    const out = await rig.run(ORDER);
+    assert.strictEqual(out.body.received, true, JSON.stringify(extra));
+    assert.deepStrictEqual(rig.did.emailed, [], JSON.stringify(extra));
+    assert.match(rig.did.shop[0][0], /HELD for you: .*rush or delivery/, JSON.stringify(extra));
+  }
+});
+
+test('a quote the save itself kept from the customer (held, draft, cancelled) is never opened or emailed (code review)', async () => {
+  const shown = KIT.priceKit(picks(ORDER.picks), env());
+  for (const extra of [{ status: 'held' }, { status: 'draft' }, { cancelled_at: new Date() }]) {
+    const rig = orderRig({ subtotal: shown.subtotal, discount: shown.saving, quote: extra });
+    const out = await rig.run(ORDER);
+    assert.ok(out.body.received && !out.body.url, JSON.stringify(extra));
+    assert.deepStrictEqual(rig.did.emailed, [], JSON.stringify(extra));
+    assert.ok(!rig.did.sql.some((q) => /INSERT INTO staff_approvals/.test(q)), 'the save already put it on Approvals');
+    assert.match(rig.did.shop[0][0], /HELD for you: the quote form saved it as/, JSON.stringify(extra));
+  }
+});
+
+test('Approvals could not be written: the quote is still kept from the customer, and it is reported (code review)', async () => {
+  const shown = KIT.priceKit(picks(ORDER.picks), env());
+  const rig = orderRig({ subtotal: shown.subtotal + 5, discount: shown.saving, failSql: /INSERT INTO staff_approvals/ });
+  const out = await rig.run(ORDER);
+  assert.ok(out.body.received && !out.body.url);
+  assert.ok(rig.did.sql.includes('ROLLBACK'), 'the half-done hold is undone');
+  assert.ok(rig.did.sql.lastIndexOf('ROLLBACK') < rig.did.sql.map((q) => /UPDATE quotes SET status = 'held'/.test(q)).lastIndexOf(true),
+    'then held again on its own');
+  assert.ok(rig.did.reported.some(([k]) => k === 'kit-hold'));
+  assert.match(rig.did.shop[0][0], /could not be put on Approvals/);
+  assert.deepStrictEqual(rig.did.emailed, []);
+});
+
+test('saved, then a later step of the save failed: the quote stands and goes out, the failure is reported (code review)', async () => {
+  const shown = KIT.priceKit(picks(ORDER.picks), env());
+  const rig = orderRig({ save: () => ({ ok: true, warning: '500: Something went wrong',
+    quote: { code: 'KIT123', status: 'sent', subtotal: shown.subtotal, discount_value: shown.saving, total: 300 } }) });
+  const out = await rig.run(ORDER);
+  assert.deepStrictEqual(out.body, { ok: true, url: '/q/KIT123' });
+  assert.ok(rig.did.reported.some(([k, m]) => k === 'kit-quote' && /saved, then: 500/.test(m)));
+  assert.match(SERVER, /if \(saved\) resolve\(status < 400 \? \{ ok: true, quote: saved \} : \{ ok: true, quote: saved, warning:/);
+});
+
+test('the rush check reads the kit the way the save does: decoration names, signs apart (code review)', async () => {
+  const rig = orderRig();
+  await rig.run(ORDER);
+  const L = rig.did.rushLines;
+  assert.strictEqual(L.length, 3);
+  assert.ok(L.every((l) => l.product === true));
+  assert.deepStrictEqual(L.map((l) => l.qty), [2, 10, 1]);
+  assert.ok(L[2].titles.length === 1 && /cutout/i.test(L[2].titles[0]), 'the cutout keeps its method name, so it is not counted toward 50');
+  const lines = KIT.rushLines([{ key: 'yard_sign', qty: 10 }], CATALOG, { isCut: () => false });
+  assert.deepStrictEqual(lines, [{ product: true, qty: 10, titles: [], sign: 'yard_sign' }]);
+  const R = require('../tools/lib/rush');
+  assert.strictEqual(R.rushKind([{ product: true, qty: 2, titles: ['Embroidery'] }]), 'embroidery', 'a title the save reads as embroidery');
+  assert.match(SERVER, /rushCheck: \(date, lines\) => RUSH\.rushFor\(businessDaysUntil\(date\), RUSH_TIERS, RUSH\.rushKind\(lines\), RUSH_RULE\)/);
 });
 
 test('a date that needs a rush, an unpriced item, a failed save: the lead only, no automatic quote', async () => {

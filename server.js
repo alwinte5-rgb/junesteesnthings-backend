@@ -17421,16 +17421,25 @@ function saveQuoteInternally(body, actor) {
       done = true;
       const why = String(page || '').replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/g, ' ')
         .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 400);
-      resolve(saved && status < 400 ? { ok: true, quote: saved } : { ok: false, status, why: why || 'not saved' });
+      /* Once the quote row is written it stands, even if a step after it
+         failed (the form would show an error page for a quote it saved):
+         the caller gets it, with the failure as a warning. */
+      if (saved) resolve(status < 400 ? { ok: true, quote: saved } : { ok: true, quote: saved, warning: `${status}: ${why || 'error'}` });
+      else resolve({ ok: false, status, why: why || 'not saved' });
     };
-    const req = { body, params: {}, secure: true, onQuoteSaved: (q) => { saved = q; } };
+    /* A server-made request: no browser, no cookies, no headers of its own. */
+    const req = { body, params: {}, query: {}, headers: {}, cookies: {}, secure: true, ip: '', socket: { remoteAddress: '' }, method: 'POST', path: '/admin/api/quotes',
+      get() { return ''; }, header() { return ''; }, onQuoteSaved: (q) => { saved = q; } };
     const res = {
-      statusCode: 200, headersSent: false,
+      statusCode: 200, headersSent: false, locals: {},
       status(c) { this.statusCode = c; return this; },
-      set() { return this; }, type() { return this; }, cookie() { return this; },
+      set() { return this; }, setHeader() { return this; }, header() { return this; }, append() { return this; },
+      get() { return undefined; }, getHeader() { return undefined; },
+      type() { return this; }, cookie() { return this; }, clearCookie() { return this; }, vary() { return this; },
       once() { return this; }, on() { return this; },
       send(page) { this.headersSent = true; finish(this.statusCode, page); return this; },
       json(o) { this.headersSent = true; finish(this.statusCode, JSON.stringify(o)); return this; },
+      sendStatus(c) { this.statusCode = c; this.headersSent = true; finish(c, ''); return this; },
       redirect(a, b) { this.headersSent = true; finish(typeof a === 'number' ? a : 302, String(b || a)); return this; },
       end() { this.headersSent = true; finish(this.statusCode, ''); return this; },
     };
@@ -23921,9 +23930,10 @@ KIT.register(app, { requireAdmin, rateLimit: kitRateLimit, getCatalog, getFeed: 
     emailQuote, quoteSendRefusal, syncToBrevo,
     notifyShop: sendNotificationEmail, confirmCustomer: sendCustomerConfirmationEmail,
     leadLabel: () => CREDIT.classifyLead({ by: 'public' }),
-    /* The date they need it by on the quote form's own ladder: 50 or more
-       garments take the slower one, as the save works it out. */
-    rushCheck: (date, garments) => RUSH.rushFor(businessDaysUntil(date), RUSH_TIERS, garments >= RUSH.LARGE_QTY ? 'large' : '', RUSH_RULE),
+    /* The date they need it by on the quote form's own ladder, picked as the
+       save picks it (rushKind): 50 or more pieces or any embroidery take
+       their own. */
+    rushCheck: (date, lines) => RUSH.rushFor(businessDaysUntil(date), RUSH_TIERS, RUSH.rushKind(lines), RUSH_RULE),
     signProduct: (kind, catalog) => {
       const p = ((catalog && catalog.products) || []).find((x) => sizedKindOf(x) === kind);
       return p ? p.id : null;

@@ -108,8 +108,9 @@ const STYLE = `<style>
 
 function skeleton(preview) {
   const api = preview ? '/admin/api/kit' : '/api/kit';
-  const banner = require('./kit').KIT_ON ? 'Staff preview: this is the kit builder customers see at /kit.'
-    : 'Staff preview: customers cannot open the kit builder yet.';
+  const banner = (require('./kit').KIT_ON ? 'Staff preview: this is the kit builder customers see at /kit.'
+    : 'Staff preview: customers cannot open the kit builder yet.') +
+    ' "Get my quote" here makes a real lead and quote and emails it to the address you type: use your own.';
   return `<!DOCTYPE html>
 <html lang="en">
 <head>

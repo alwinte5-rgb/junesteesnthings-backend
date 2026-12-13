@@ -459,7 +459,8 @@
       }
       btn.disabled = false;
       say(x.status === 400 && typeof d.error === 'string' ? d.error
-        : 'Your kit could not be sent just now. Please try again, or call or text us at (773) 900-4592.', true);
+        : x.status === 429 ? 'You have sent this a few times in the last hour. Please call or text us at (773) 900-4592 and we will finish your quote.'
+          : 'Your kit could not be sent just now. Please try again, or call or text us at (773) 900-4592.', true);
     }).catch(function () {
       ts.renew();
       btn.disabled = false;

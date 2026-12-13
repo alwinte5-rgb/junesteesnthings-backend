@@ -481,11 +481,43 @@ const RECEIVED = {
   other: 'Thanks! We have your kit and will send your quote shortly.',
 };
 
+/** The kit's lines as the quote form's save reads them for rush (server.js
+ *  rushLineOf + tools/lib/rush.js rushKind): the decoration's name, so
+ *  embroidery takes its own ladder; signs apart; every other piece counted
+ *  toward the 50 of a large order. Built the way formFields posts each pick. */
+function rushLines(picks, catalog, deps) {
+  return picks.map((p) => {
+    const it = GRADPKG.ITEMS[p.key];
+    if (it.sign) return { product: true, qty: p.qty, titles: [], sign: it.sign };
+    const r = GRADPKG.resolve(p.key, catalog);
+    const m = r.method && (deps.isCut(r.method) || !r.allIn) ? String(r.method.title || '') : '';
+    return { product: true, qty: p.qty, titles: m ? [m] : [] };
+  });
+}
+
+/** Keep a quote from the customer and put it on the owner's Approvals: both
+ *  or neither (one transaction), so a held quote is never missing from the list. */
+async function holdQuote(pool, code, total, reason) {
+  const c = await pool.connect();
+  try {
+    await c.query('BEGIN');
+    await c.query(`UPDATE quotes SET status = 'held', held_at = NOW(), sent_to_customer_at = NULL WHERE code = $1`, [code]);
+    await c.query(`INSERT INTO staff_approvals (kind, subject_id, payload, reasons, requested_by) VALUES ('quote', $1, $2, $3, 0)`,
+      [code, JSON.stringify({ total }), JSON.stringify([reason])]);
+    await c.query('COMMIT');
+  } catch (err) {
+    await c.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    c.release();
+  }
+}
+
 /** One kit order. deps (server.js): { pool, isValidEmail, saveQuote(fields),
  *  emailQuote(q), quoteSendRefusal(q, how), notifyShop(s, opts),
  *  confirmCustomer(s), syncToBrevo(s), recordSmsConsent(c, meta),
  *  parseSmsConsent(body), clientIp(req), parseFirstTouch(cookie),
- *  reportError(kind, err, ctx), rushCheck(date, garmentPieces),
+ *  reportError(kind, err, ctx), rushCheck(date, rushLines),
  *  signProduct(kind, catalog), isCut(method), leadLabel() }. */
 async function placeOrder(req, res, ctx, feed, O) {
   const b = req.body || {};
@@ -502,9 +534,8 @@ async function placeOrder(req, res, ctx, feed, O) {
 
   const custom = des.design === 'custom';
   const priced = priceKit(picks.picks, ctx.env, { custom });
-  const garments = picks.picks.filter((p) => PRODUCT[p.key].sizes).reduce((s, p) => s + p.qty, 0);
   const needBy = ans.answers.need_by || null;
-  const rush = needBy ? O.rushCheck(needBy, garments) : { pct: 0, tooSoon: false };
+  const rush = needBy ? O.rushCheck(needBy, rushLines(picks.picks, ctx.catalog, O)) : { pct: 0, tooSoon: false };
   const unverified = req.humanCheck === 'missing';
   const why = !priced.complete ? 'unpriced' : (rush.tooSoon || rush.pct > 0) ? 'date' : unverified ? 'other' : '';
   const order = { occ, design: des.design, answers: ans.answers, picks: picks.picks, priced };
@@ -539,7 +570,8 @@ async function placeOrder(req, res, ctx, feed, O) {
     /* Already with us: answer as the first press did. */
     const { rows: [first] } = await O.pool.query(
       `SELECT q.code FROM submissions l JOIN quotes q ON q.from_submission_id = l.id
-        WHERE l.dedupe_key IN ($1, $2) AND q.status NOT IN ('held', 'draft') ORDER BY q.id DESC LIMIT 1`, [key(now), key(now - 1)]);
+        WHERE l.dedupe_key IN ($1, $2) AND q.status NOT IN ('held', 'draft') AND q.cancelled_at IS NULL
+        ORDER BY q.id DESC LIMIT 1`, [key(now), key(now - 1)]);
     return res.json(first ? { ok: true, url: '/q/' + first.code, duplicate: true }
       : { ok: true, received: true, duplicate: true, message: RECEIVED.other });
   }
@@ -557,14 +589,28 @@ async function placeOrder(req, res, ctx, feed, O) {
       if (!r.ok) failed = `the quote form refused it (${r.status}): ${r.why}`;
       else {
         quote = r.quote;
-        /* What the save stored, against what the customer was shown. */
+        /* Saved, but a step after the save failed: the quote stands. */
+        if (r.warning) O.reportError('kit-quote', new Error(`saved, then: ${r.warning}`), quote.code).catch(() => {});
+        /* What the save stored, against what the customer was shown: the
+           items, the discount, and nothing added on top before tax (a rush,
+           delivery or postage the kit never showed). */
         const sub = round2(Number(quote.subtotal) || 0), off = round2(Number(quote.discount_value) || 0);
-        if (sub !== priced.subtotal || off !== round2(priced.saving)) {
-          held = `the quote form priced it at $${sub.toFixed(2)} less $${off.toFixed(2)}, the kit showed $${priced.subtotal.toFixed(2)} less $${priced.saving.toFixed(2)}`;
-          await O.pool.query(`UPDATE quotes SET status = 'held', held_at = NOW(), sent_to_customer_at = NULL WHERE code = $1`, [quote.code]);
-          await O.pool.query(
-            `INSERT INTO staff_approvals (kind, subject_id, payload, reasons, requested_by) VALUES ('quote', $1, $2, $3, 0)`,
-            [quote.code, JSON.stringify({ total: Number(quote.total) }), JSON.stringify([`Occasion kit: ${held}. Check the lines, then send it.`])]);
+        const more = round2(sub * (Number(quote.rush_pct) || 0) / 100 + (Number(quote.delivery_fee) || 0) + (Number(quote.shipping_fee) || 0));
+        if (quote.status === 'held' || quote.status === 'draft' || quote.cancelled_at) {
+          /* The save itself kept it from the customer (its approval gate):
+             already on Approvals, and its link does not work yet. */
+          held = `the quote form saved it as ${quote.cancelled_at ? 'cancelled' : quote.status}`;
+        } else if (sub !== priced.subtotal || off !== round2(priced.saving) || more !== 0 || round2(sub - off) !== round2(priced.total)) {
+          held = `the quote form priced it at $${sub.toFixed(2)} less $${off.toFixed(2)}${more ? ` plus $${more.toFixed(2)} rush or delivery` : ''}, ` +
+            `the kit showed $${priced.subtotal.toFixed(2)} less $${priced.saving.toFixed(2)}`;
+          try {
+            await holdQuote(O.pool, quote.code, Number(quote.total), `Occasion kit: ${held}. Check the lines, then send it.`);
+          } catch (err) {
+            /* Not on Approvals: at least keep it from the customer. */
+            O.reportError('kit-hold', err, quote.code).catch(() => {});
+            await O.pool.query(`UPDATE quotes SET status = 'held', held_at = NOW(), sent_to_customer_at = NULL WHERE code = $1`, [quote.code]).catch(() => {});
+            held += ' (it could not be put on Approvals: open it by its code)';
+          }
           O.reportError('kit-price-mismatch', new Error(held), quote.code).catch(() => {});
         }
       }
@@ -582,7 +628,7 @@ async function placeOrder(req, res, ctx, feed, O) {
   const sent = quote && !held;
   const outcome = sent
     ? `Quote ${quote.code} ($${Number(quote.total).toFixed(2)} with tax) went to them automatically${emailed && emailed.ok ? ' and was emailed' : ', but the email did NOT go: text them the link'}.`
-    : held ? `Quote ${quote.code} is HELD for you: ${held}. Check it on Approvals, then send it.`
+    : held ? `Quote ${quote.code} is HELD for you: ${held}. Check it, then send it.`
       : why === 'date' ? `They need it by ${needBy}, which needs a rush: quote it by hand.`
         : why === 'unpriced' ? 'Some items have no online price: quote it by hand.'
           : failed ? `The automatic quote failed (${failed}): quote it by hand.`
@@ -678,4 +724,4 @@ function register(app, deps) {
 
 module.exports = { KIT_ON, KIT_PCT, KIT_MIN_PRODUCTS, MAX_PICKS, QUESTIONS, GENERAL, PRODUCTS, FEED_URL, RECEIVED,
   questionsFor, cleanFeed, feedCache, occasions, cleanPicks, priceKit, fromPrices, payload, register,
-  cleanContact, cleanAnswers, cleanDesign, formFields, leadText, quoteNote, placeOrder };
+  cleanContact, cleanAnswers, cleanDesign, formFields, leadText, quoteNote, rushLines, placeOrder };
