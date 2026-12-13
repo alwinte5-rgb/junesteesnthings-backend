@@ -714,7 +714,7 @@ function briefHtml(b, esc) {
       <div style="flex:1 1 260px"><p style="margin:0 0 8px">${what}</p>
         ${rows ? `<div class="rows">${rows}</div>` : ''}
         ${b.need ? `<p style="margin:8px 0 0;font-size:13px">Photos: about ${Number(b.need.px[0])} &times; ${Number(b.need.px[1])} px for the biggest item (${esc(b.need.label)}).
-          Any smaller one is enhanced automatically once they pay: the enhanced copy is under Customer artwork.</p>` : ''}
+          Any smaller one is enhanced automatically once they pay: use the enhanced copies listed under Customer artwork, not the originals.</p>` : ''}
         <p class="muted" style="margin:8px 0 0;font-size:12.5px">Lay it out, then send them the proof to approve.</p></div></div></div>`;
 }
 

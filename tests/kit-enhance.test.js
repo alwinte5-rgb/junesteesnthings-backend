@@ -74,6 +74,8 @@ test('a photo\'s address for the enhancer, and the copies shown', () => {
   assert.strictEqual(E.fetchUrl(PH('a', 'heic')), PH('a', 'jpg'), 'a HEIC as a JPG');
   assert.strictEqual(E.fetchUrl(PH('a', 'png')), PH('a', 'png'));
   assert.strictEqual(E.fetchUrl(PH('a', 'jpg', 'raw')), null, 'a file kept raw is left as it is');
+  assert.strictEqual(E.fetchUrl(PH('a', 'pdf')), null, 'a PDF is artwork, not a photo to enlarge');
+  assert.strictEqual(E.fetchUrl(PH('a', 'svg')), null);
   const job = J('ab');
   assert.strictEqual(E.cleanCopy(`${BASE}/data/orders/upscaled/kit/${job}/photo.png`, BASE, job), `${BASE}/data/orders/upscaled/kit/${job}/photo.png`);
   for (const bad of [`https://evil.example/data/orders/upscaled/kit/${job}/photo.png`, `${BASE}/data/orders/upscaled/kit/${J('cd')}/photo.png`,
@@ -194,6 +196,13 @@ test('a gateway timeout waits; asked later; never heard of: sent once more, then
   x = again(T0 + 2 * 60 * 1000, [(u) => ({ ok: true, status: 'done', result: 'resampled', url: `${BASE}/data/orders/upscaled/kit/${e1.job}/photo.png`, before: [500, 400], after: [2513, 2025], note: 'Enlarged smoothly.' })], e1);
   await E.sweep(x.deps);
   assert.deepStrictEqual([x.q.customer_photos[0].enhance.status, x.q.customer_photos[0].enhance.result], ['done', 'resampled'], 'a late answer is collected');
+  /* A record with no readable time is asked about, never sent blind (code review: never paid twice). */
+  x = again(T0, [[200, { ok: true, status: 'working' }]], { ...e1, at: 'garbled' });
+  await E.sweep(x.deps);
+  assert.deepStrictEqual([x.q.customer_photos[0].enhance.status, x.calls.filter((c) => c[0] === 'designer').map((c) => c[1])], ['working', ['GET']]);
+  x = again(T0, [[200, { ok: true, status: 'none' }]], { ...e1, at: undefined });
+  await E.sweep(x.deps);
+  assert.deepStrictEqual(x.q.customer_photos[0].enhance, { status: 'retry', tries: 1 }, 'sent again only once the designer says it never got it');
   x = again(T0 + 25 * 60 * 60 * 1000, [new Error('down')], e1);
   await E.sweep(x.deps);
   assert.deepStrictEqual([x.q.customer_photos[0].enhance.status, x.q.customer_photos[0].enhance.note], ['failed', 'The enhancer could not be reached for a day.']);
@@ -211,6 +220,10 @@ test('refused, a photo that will not fetch, no size on the lead, out of time', a
   await E.sweep(w.deps);
   assert.deepStrictEqual([w.q.customer_photos[0].enhance.status, w.q.customer_photos[0].enhance.note], ['failed', 'The photo could not be sent to the enhancer.']);
   assert.strictEqual(w.reports.length, 2, 'the fetch error and the failure');
+  w = world({ photos: [{ url: PH('doc', 'pdf') }], description: lead([PH('doc', 'pdf')]), answers: [] });
+  await E.sweep(w.deps);
+  assert.deepStrictEqual(w.q.customer_photos[0].enhance, { status: 'skip', why: 'not a photo the enhancer reads' });
+  assert.deepStrictEqual(w.calls, [], 'never fetched or sent');
   w = world({ photos: [{ url: PH('a') }], description: lead([PH('a')], ''), answers: [] });
   await E.sweep(w.deps);
   assert.deepStrictEqual(w.q.customer_photos[0].enhance, { status: 'skip', why: 'the kit named no size' });
@@ -218,6 +231,14 @@ test('refused, a photo that will not fetch, no size on the lead, out of time', a
   w = world({ photos: [{ url: PH('a') }, { url: PH('b') }], description: lead([PH('a'), PH('b')]), answers: [], now: T, until: T - 1 });
   assert.strictEqual(await E.sweep(w.deps), 0, 'nothing sent past the time given');
   assert.deepStrictEqual(w.calls, []);
+});
+
+test('kits waiting on the designer never crowd out a newly paid one', async () => {
+  let sql = '', params = null;
+  await E.candidates({ query: async (q, p) => { sql = q; params = p; return { rows: [] }; } }, Date.parse('2026-12-13T12:00:00Z'));
+  assert.match(sql, /OR \(e->'enhance'->>'status' = 'working' AND COALESCE\(e->'enhance'->>'at', ''\) < \$1::text\)\)/);
+  assert.deepStrictEqual(params, ['2026-12-13T11:59:00.000Z'], 'sent under a minute ago: not one to see to yet');
+  assert.match(sql, /LIMIT 25$/);
 });
 
 test('the server: started as a paid kit reaches the designer, photos from our folder only, Enhance again is the owner\'s', () => {

@@ -38,7 +38,9 @@ const GATEWAY = new Set([502, 503, 504, 520, 521, 522, 523, 524]);
  *  for a file kept raw (one too big to be kept as a picture: sharp enough). */
 function fetchUrl(url) {
   const u = String(url || '');
-  if (!/\/image\/upload\//.test(u)) return null;
+  /* Only a photo the enhancer reads; a PDF or vector the customer sent is
+     their artwork, not a photo to enlarge (code review). */
+  if (!/\/image\/upload\/.+\.(jpe?g|png|webp|heic|heif)$/i.test(u)) return null;
   return u.replace(/\.(heic|heif)$/i, '.jpg');
 }
 
@@ -66,13 +68,16 @@ function readAnswer(d, base, job) {
   return { status: 'none' };
 }
 
-/** What to do with one photo now: 'send' | 'ask' | 'wait' | 'lost' | 'leave'. */
+/* How long ago a record was written; one with no readable time counts as old. */
+const ageOf = (at, now) => { const t = Date.parse(at || ''); return Number.isFinite(t) ? now - t : Infinity; };
+
+/** What to do with one photo now: 'send' | 'ask' | 'wait' | 'leave'. A photo
+ *  already sent is only ever asked about: it is sent again only once the
+ *  designer says it never got it (code review: never paid for twice). */
 function nextStep(e, now) {
   if (!e || e.status === 'retry') return 'send';
   if (e.status !== 'working') return 'leave';
-  const age = now - Date.parse(e.at || '');
-  if (!(age >= 0)) return 'lost';
-  return age < POLL_AFTER_MS ? 'wait' : 'ask';
+  return ageOf(e.at, now) < POLL_AFTER_MS ? 'wait' : 'ask';
 }
 
 /** Write one photo's enhance record, found by its address; one statement, so
@@ -86,16 +91,21 @@ async function record(pool, code, url, enhance) {
     [code, url, JSON.stringify(enhance)]);
 }
 
-/** The paid kits with a photo still to see to: their code, photos and words. */
-async function candidates(pool, limit = 10) {
+/** The paid kits with a photo to see to now: their code, photos and words.
+ *  A photo sent less than a minute ago is not yet one, so kits waiting on
+ *  the designer never crowd out a newly paid one (code review). The times
+ *  are toISOString's, which sort as text. */
+async function candidates(pool, now, limit = 25) {
+  const asked = new Date(now - POLL_AFTER_MS).toISOString();
   const { rows } = await pool.query(
     `SELECT q.code, q.customer_photos, s.description FROM quotes q
        JOIN submissions s ON s.id = q.from_submission_id AND s.source = 'kit'
       WHERE q.cancelled_at IS NULL AND q.accepted_at IS NOT NULL AND COALESCE(q.paid_amount, 0) > 0
         AND q.accepted_at > NOW() - interval '60 days' AND jsonb_typeof(q.customer_photos) = 'array'
         AND EXISTS (SELECT 1 FROM jsonb_array_elements(q.customer_photos) e
-                     WHERE NOT (e ? 'enhance') OR e->'enhance'->>'status' IN ('working', 'retry'))
-      ORDER BY q.accepted_at LIMIT ${Math.max(1, Math.min(50, limit | 0))}`);
+                     WHERE NOT (e ? 'enhance') OR e->'enhance'->>'status' = 'retry'
+                        OR (e->'enhance'->>'status' = 'working' AND COALESCE(e->'enhance'->>'at', '') < $1::text))
+      ORDER BY q.accepted_at LIMIT ${Math.max(1, Math.min(50, limit | 0))}`, [asked]);
   return rows;
 }
 
@@ -107,7 +117,7 @@ async function candidates(pool, limit = 10) {
 async function sweep(deps) {
   const now = deps.now || Date.now;
   let n = 0;
-  for (const q of await candidates(deps.pool)) {
+  for (const q of await candidates(deps.pool, now())) {
     const kit = new Set(deps.leadPhotos(q.description, deps.cloud).map((p) => p.url));
     const need = deps.leadNeed(q.description);
     for (const p of Array.isArray(q.customer_photos) ? q.customer_photos : []) {
@@ -120,7 +130,7 @@ async function sweep(deps) {
         if (step === 'leave' || step === 'wait') continue;
         n++;
         const tries = (p.enhance && p.enhance.tries) || 0;
-        if (step === 'ask' || step === 'lost') {
+        if (step === 'ask') {
           const job = String(p.enhance.job || '');
           let a = { status: 'unknown' };
           if (JOB_RE.test(job)) {
@@ -134,14 +144,14 @@ async function sweep(deps) {
           else if (a.status === 'failed') {
             await record(deps.pool, q.code, p.url, { status: 'failed', note: a.note, job, at, tries });
             deps.report(new Error(`kit photo for ${q.code} not enhanced: ${a.note}`), q.code);
-          } else if (step === 'lost' || (a.status === 'none' && now() - Date.parse(p.enhance.at || '') >= GRACE_MS)) {
+          } else if (a.status === 'none' && ageOf(p.enhance.at, now()) >= GRACE_MS) {
             /* The designer never got it, and its time is up: once more, then a failure. */
             if (tries < MAX_TRIES) await record(deps.pool, q.code, p.url, { status: 'retry', tries });
             else {
               await record(deps.pool, q.code, p.url, { status: 'failed', note: 'The enhancer never finished it.', job, at, tries });
               deps.report(new Error(`kit photo for ${q.code} never enhanced after ${tries} tries`), q.code);
             }
-          } else if (a.status === 'unknown' && now() - Date.parse(p.enhance.at || '') >= GIVE_UP_MS) {
+          } else if (a.status === 'unknown' && ageOf(p.enhance.at, now()) >= GIVE_UP_MS) {
             await record(deps.pool, q.code, p.url, { status: 'failed', note: 'The enhancer could not be reached for a day.', job, at, tries });
             deps.report(new Error(`kit photo for ${q.code}: the enhancer could not be reached for a day`), q.code);
           }
@@ -150,7 +160,10 @@ async function sweep(deps) {
         /* step === 'send' */
         if (tries >= MAX_TRIES) { await record(deps.pool, q.code, p.url, { status: 'failed', note: 'Tried twice without an answer.', tries }); continue; }
         const from = fetchUrl(p.url);
-        if (!from) { await record(deps.pool, q.code, p.url, { status: 'skip', why: 'a very large file, kept as it was sent' }); continue; }
+        if (!from) {
+          await record(deps.pool, q.code, p.url, { status: 'skip', why: /\/raw\/upload\//.test(p.url) ? 'a very large file, kept as it was sent' : 'not a photo the enhancer reads' });
+          continue;
+        }
         if (!deps.photoUrlOk(from, deps.cloud)) { await record(deps.pool, q.code, p.url, { status: 'skip', why: 'not one of our photo files' }); continue; }
         const job = crypto.randomBytes(12).toString('hex');
         const at = new Date(now()).toISOString();
