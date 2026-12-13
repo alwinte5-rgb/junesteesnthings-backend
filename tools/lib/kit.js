@@ -375,6 +375,17 @@ function register(app, deps) {
   app.post('/api/kit/price', deps.rateLimit, on(price));
   app.get('/admin/api/kit', deps.requireAdmin, show);
   app.post('/admin/api/kit/price', deps.requireAdmin, price);
+  /* The page (tools/lib/kit-page.js). While the toolkit is off /kit falls
+     through to the site's 404: there is no file in public/ to reach. Staff
+     preview it at /admin/kit, which reads the owner-only routes above. */
+  const page = (preview) => (req, res, next) => {
+    try {
+      const html = require('./kit-page').pageHtml(preview);
+      res.set('Cache-Control', preview ? 'no-store' : 'no-cache').type('html').send(html);
+    } catch (err) { next(err); }
+  };
+  app.get('/kit', (req, res, next) => (KIT_ON ? page(false)(req, res, next) : next()));
+  app.get('/admin/kit', deps.requireAdmin, page(true));
 }
 
 module.exports = { KIT_ON, KIT_PCT, KIT_MIN_PRODUCTS, MAX_PICKS, QUESTIONS, GENERAL, PRODUCTS, FEED_URL,
