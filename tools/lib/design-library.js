@@ -113,9 +113,14 @@ function libraryPageScript() {
   var match = null, switching = false, onBtn = document.getElementById('lib-on'), offBtn = document.getElementById('lib-off'), matchBtn = document.getElementById('lib-match');
   var KEY = /^(?:template|readymade)-[1-9]\d{0,8}$/;
   function switchKeys() { return (match || picked()).filter(function (k) { return KEY.test(k); }); }
+  /* Request changes on many (owner 2026-12-13): templates, ready-mades and clipart, up to 100. */
+  var chgBtn = document.getElementById('lib-chg'), chgBox = document.getElementById('lib-chg-box'), chgNote = document.getElementById('lib-chg-note'),
+    chgSend = document.getElementById('lib-chg-send'), chgCancel = document.getElementById('lib-chg-cancel'), ANY = /^(?:template|readymade|clipart)-[1-9]\d{0,8}$/;
+  function chgKeys() { return (match || picked()).filter(function (k) { return ANY.test(k); }); }
   function count() {
     /* While a switch runs, nothing else in the bar can start (code review 2026-12-02). */
-    if (switching) { [bulk, onBtn, offBtn, matchBtn].forEach(function (b) { if (b) b.disabled = true; }); return; }
+    if (switching) { [bulk, onBtn, offBtn, matchBtn, chgBtn, chgSend].forEach(function (b) { if (b) b.disabled = true; }); return; }
+    if (chgBtn) { var c = chgKeys().length; chgBtn.disabled = !c; chgBtn.textContent = c ? 'Request changes (' + c + ')' : 'Request changes'; if (chgSend) chgSend.disabled = !c; if (!c && chgBox) chgBox.hidden = true; }
     if (matchBtn) matchBtn.disabled = false;
     var n = picked().length; clearTimeout(bulk.timer); bulk.disabled = !n; bulk.dataset.sure = '';
     bulk.textContent = n ? 'Delete selected' + (match ? ' on this page' : '') + ' (' + n + ')' : 'Delete selected';
@@ -189,6 +194,24 @@ function libraryPageScript() {
         });
       });
     });
+    if (chgBtn && chgBox) {
+      chgBtn.addEventListener('click', function () { chgBox.hidden = false; chgNote.focus(); });
+      chgCancel.addEventListener('click', function () { chgBox.hidden = true; });
+      chgSend.addEventListener('click', function () {
+        var keys = chgKeys(), note = String(chgNote.value || '').trim();
+        if (!keys.length) return;
+        if (keys.length > 100) { say(msg, 'Choose up to 100 designs at a time: ' + keys.length + ' are selected.', true); return; }
+        if (!note) { say(msg, 'Write what the designer should change first.', true); chgNote.focus(); return; }
+        switching = true; count(); msg.style.color = ''; msg.textContent = 'Sending ' + keys.length + ' to the designer…';
+        var body = new URLSearchParams(); body.append('items', JSON.stringify(keys)); body.append('note', note);
+        post('/admin/design-library/changes', body).then(function (r) {
+          r.done.forEach(function (k) { mark(k, 'changes', 'Sent back for changes.', false); });
+          r.failed.forEach(function (f) { mark(f.item, null, f.error, true); });
+          say(msg, r.message + (r.failed.length ? ' ' + r.failed.length + ' could not be sent back: ' + r.failed.slice(0, 3).map(function (f) { return nameOf(f.item) + ': ' + f.error; }).join('; ') + (r.failed.length > 3 ? '…' : '') : ''), r.warn);
+          if (r.done.length) { chgNote.value = ''; chgBox.hidden = true; }
+        }).catch(function (err) { say(msg, err.message, true); }).then(function () { switching = false; count(); });
+      });
+    }
     bulk.addEventListener('click', function () { var keys = picked(); if (!keys.length) return;
       sure(bulk, 'Press again to delete ' + keys.length, function () { remove(keys, msg, function () { all.checked = false; }); }); });
   }
@@ -283,8 +306,12 @@ function registerDesignLibrary(app, d) {
           <label style="display:inline-flex;gap:8px;align-items:center;margin:0"><input type="checkbox" id="lib-all" style="width:auto"> Select all on this page</label>
           ${view.switchable.length ? `<button type="button" id="lib-match" class="btn-ghost">Select all ${view.switchable.length} that match</button>` : ''}
           <button type="button" id="lib-on" disabled>Switch on</button><button type="button" id="lib-off" disabled class="btn-ghost">Switch off</button>
+          <button type="button" id="lib-chg" disabled class="btn-ghost">Request changes</button>
           <button type="button" id="lib-del-all" disabled style="background:#b91c1c">Delete selected</button>
           <span id="lib-bulk-msg" role="status"></span>
+          <div id="lib-chg-box" hidden style="flex-basis:100%"><label style="margin:0">What should the designer change? <textarea id="lib-chg-note" rows="3" maxlength="2000"></textarea></label>
+            <button type="button" id="lib-chg-send">Send to the designer</button> <button type="button" id="lib-chg-cancel" class="btn-ghost">Cancel</button>
+            <small style="display:block;margin-top:4px">One task and one email for all of them. Each design goes off the shop and shows Waiting on the designer until it is approved again.</small></div>
           <script type="application/json" id="lib-match-keys">${JSON.stringify(view.switchable).replace(/</g,'\\u003c')}</script></div>${paging}${view.items.length ? `<div class="lib-grid">${view.items.map(card).join('')}</div>` : '<div class="card">No artwork matches these filters.</div>'}${paging}
         <script>document.querySelectorAll('.library-master').forEach(function(input){input.addEventListener('change',function(){var f=input.files[0],msg=input.closest('.library-card').querySelector('.library-upload-status');if(!f)return;if(f.size>40*1024*1024){msg.textContent='The file must be under 40 MB.';return;}input.disabled=true;msg.textContent='Uploading master…';fetch('/admin/design-library/master?kind='+encodeURIComponent(input.dataset.kind)+'&id='+input.dataset.id+'&name='+encodeURIComponent(f.name),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:f}).then(function(r){if(!r.ok)throw new Error('Could not upload the master.');return r.json();}).then(function(){location.reload();}).catch(function(e){input.disabled=false;msg.textContent=e.message;});});});</script><script>(${libraryPageScript.toString()})();</script>`, 'design-library'));
     } catch(e) { console.error('library admin:', e.message); res.status(503).send(adminPage('Design library', '<div class="card"><p>Could not load the design library. Your designs have not been changed.</p><a href="/admin/design-library">Try again</a></div>', 'design-library')); }
@@ -407,6 +434,52 @@ function registerDesignLibrary(app, d) {
     }
     if (json) return res.json({ ok: true, message, warn, status: (data.item && data.item.status) || '', reviewed: !(data.item && data.item.needs_review) });
     res.redirect(303,'/admin/design-library?saved=1&item='+encodeURIComponent(data.item.kind+'-'+b.id));
+  });
+  /* Request changes on many designs with one note (owner 2026-12-13: "can I
+     mass flag them", "one task for all"). Up to 100 a request. The studio
+     marks each one as one Request changes does (Waiting on the designer, off
+     the shop), then each designer gets ONE task listing theirs and one email
+     (design-changes.js requestChangesMany). */
+  app.post('/admin/design-library/changes', requireAdmin, async (req, res) => {
+    if (!isOwner()) return res.status(403).json({ error: 'Only the owner can request changes.' });
+    res.set('Cache-Control', 'no-store');
+    const b = req.body || {};
+    let items = null;
+    try { items = JSON.parse(String(b.items || '')); } catch { /* refused below */ }
+    const note = String(b.note || '').trim();
+    if (Object.keys(b).some(k => k !== 'items' && k !== 'note')) return res.status(400).json({ error: 'Invalid request.' });
+    if (!note || note.length > 2000) return res.status(400).json({ error: 'Write what to change, up to 2000 characters.' });
+    if (!Array.isArray(items) || !items.length || items.length > 100 || items.some(i => typeof i !== 'string' || !ITEM_RE.test(i)) || new Set(items).size !== items.length)
+      return res.status(400).json({ error: 'Choose between 1 and 100 designs.' });
+    const done = [], failed = [];
+    let next = 0;
+    /* Four at a time: each is one design's own save in the studio. */
+    await Promise.all(Array.from({ length: Math.min(4, items.length) }, async () => {
+      while (next < items.length) {
+        const key = items[next++], [, kind, id] = /^(\w+)-(\d+)$/.exec(key);
+        try {
+          const r = await studioFetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ kind, id, action: 'changes', note }).toString(), timeoutMs: 25000 });
+          const a = await r.json().catch(() => ({}));
+          if (!r.ok || !a.ok) { failed.push({ item: key, error: String(a.error || 'Could not be sent back.').slice(0, 200) }); continue; }
+          done.push({ key, kind, id: Number(id), name: String((a.item && a.item.name) || ''), submittedBy: a.item && a.item.settings && a.item.settings.submitted_by });
+        } catch (e) { console.error('library changes ' + key + ':', e.message); failed.push({ item: key, error: 'No answer for this design. Reload to check it.' }); }
+      }
+    }));
+    /* The studio was reached: the cached shop is dropped even if some failed. */
+    cache = null; at = 0; invalidate();
+    done.sort((x, y) => items.indexOf(x.key) - items.indexOf(y.key));
+    for (const it of done) await settled(it.key, false).catch(e => console.error('library alerts:', e.message));
+    let message = 'Nothing was sent back.', warn = failed.length > 0;
+    if (done.length) {
+      const n = done.length + (done.length === 1 ? ' design' : ' designs');
+      try {
+        const t = await CHANGES.requestChangesMany(designChanges, { items: done, note });
+        if (!t.told) { warn = true; message = `Sent back ${n} for changes, but nobody on the team has Artwork access, so no one was told.`; }
+        else message = `Sent ${n} to ${t.names.join(' and ') || 'the designer'}: one task on My Day${t.emailed ? ' and an email' : ''}.${t.emailed ? '' : ' No email went out.'}`;
+      } catch (e) { console.error('library change request (many):', e.message); warn = true; message = `Sent back ${n} for changes, but the designer could not be told. Select them and press Request changes again.`; }
+    }
+    res.json({ ok: true, done: done.map(x => x.key), failed, message, warn });
   });
   const masterEndpoint = 'https://design.jtees.net/jt-library-master.php';
   const masterArgs = req => KINDS.has(req.query.kind) && /^\d{1,9}$/.test(String(req.query.id || ''));
