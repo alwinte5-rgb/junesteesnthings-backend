@@ -220,7 +220,7 @@ function homeBlock(events, now) {
       ${!i && page ? `<a class="pb-all" href="${esc(page)}" data-from="${from}">Shop ${esc(e.name)} &rarr;</a>` : ''}
     </div>
     <div class="pb-row${r.large ? ' pb-row-lg ss-row-4' : ''}">
-      ${ids.map((id) => pb.card(data.catalog[id], from, 'product')).join('\n      ')}
+      ${ids.map((id) => pb.card(data.catalog[id], from, 'product', { badges: true })).join('\n      ')}
     </div>
   </div>
 </section>`;
@@ -247,7 +247,7 @@ function dressPage(html, rel, now = new Date()) {
     const [s, e] = pb.mark('pb-shelves');
     const a2 = out.indexOf(s), z2 = out.indexOf(e, a2);
     if (a2 !== -1 && z2 > a2 && want.length === 3) {
-      out = out.slice(0, a2 + s.length) + `\n<div class="pb-shelves">\n    ${pb.shelves(data, want, 'home_shop')}\n</div>\n` + out.slice(z2);
+      out = out.slice(0, a2 + s.length) + `\n<div class="pb-shelves">\n    ${pb.shelves(data, want, 'home_shop', { badges: true })}\n</div>\n` + out.slice(z2);
     }
   }
   return out;
