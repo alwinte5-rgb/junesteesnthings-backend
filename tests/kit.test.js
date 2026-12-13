@@ -814,3 +814,22 @@ test('both job pages show the kit card, read from the kit\'s own lead', () => {
   assert.match(SERVER, /\$\{flash\(req\.query\)\}\n      \$\{kit\}\n      \$\{designSpecCard\(q, catalog\)\}/, 'the design job: first');
   assert.match(SERVER, /\$\{orderCard\}\n      \$\{kitCard\}/, 'the full job page: under the order');
 });
+
+test('the kit card survives an odd design line: a space in the picture, a long number, a line it cannot read (code review)', () => {
+  const feed = KIT.cleanFeed({ ok: true, occasions: [], designs: [
+    { id: 7, name: 'Spaced', image: 'https://design.jtees.net/data/my sign.png', occasion: 'graduation' },
+    { id: 1234567890, name: 'Too long', image: 'https://design.jtees.net/data/x.png', occasion: 'graduation' }] });
+  assert.deepStrictEqual(feed.designs.map((d) => [d.id, d.image]), [[7, 'https://design.jtees.net/data/my%20sign.png']],
+    'the picture as the browser sends it; an id the order cannot take is left out');
+  const b = KIT.kitBrief('Occasion kit: Prom\nDesign: Old (#5) https://design.jtees.net/data/my sign.png\nName: Ana');
+  assert.deepStrictEqual(b.design, { name: 'Old', id: 5, image: 'https://design.jtees.net/data/my%20sign.png' });
+  const lost = KIT.kitBrief('Occasion kit: Prom\nDesign: ???\nName: Ana\nKit: 1 x Stole\nKit price shown: $45.00 before tax');
+  assert.strictEqual(lost.design, null);
+  assert.deepStrictEqual(lost.answers, [{ label: 'Name', value: 'Ana' }], 'the answers still, never the kit or its price');
+  const html = KIT.briefHtml(lost, String);
+  assert.match(html, /could not be read here/);
+  assert.ok(!/<img|\$/.test(html));
+  const memorial = KIT.kitBrief('Occasion kit: Memorial\nDesign: Design it for me (we make it with them)\nBorn and passed (e.g. 1950 - 2026): 1950 - 2026\nNote: x: y');
+  assert.deepStrictEqual(memorial.answers, [{ label: 'Born and passed (e.g. 1950 - 2026)', value: '1950 - 2026' }, { label: 'Note', value: 'x: y' }],
+    'our own labels read whole, anything else split at the first ": "');
+});

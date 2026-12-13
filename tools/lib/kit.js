@@ -169,9 +169,13 @@ function cleanFeed(d) {
   if (!d || d.ok !== true || !Array.isArray(d.designs) || !Array.isArray(d.occasions)) return null;
   const designs = [];
   for (const x of d.designs.slice(0, 3000)) {
-    if (!x || !Number.isInteger(x.id) || x.id <= 0) continue;
-    const image = str(x.image, 500);
-    if (!imageOk(image)) continue;
+    /* An id the page and the order take (cleanDesign: up to 9 digits). */
+    if (!x || !Number.isInteger(x.id) || x.id <= 0 || x.id > 999999999) continue;
+    const raw = str(x.image, 500);
+    if (!imageOk(raw)) continue;
+    /* As the browser would send it (a space is %20), so the lead's design
+       line keeps it as one word (kitBrief). */
+    const image = new URL(raw).href;
     if (!OCC_RE.test(String(x.occasion || '')) || String(x.occasion).length > 40) continue;
     designs.push({
       id: x.id, name: oneLine(x.name, 120), image, occasion: x.occasion,
@@ -611,23 +615,30 @@ function leadPhotos(description, cloud) {
  *  answers. The kit list, its price and the photos below them are never
  *  read: the job lists the quote's own lines and files, and a design page
  *  shows no money. null when the words are not a kit's. */
+const LABELS = [...new Set([...Object.values(QUESTIONS).flat(), ...GENERAL].map((q) => q.label))]
+  .sort((a, b) => b.length - a.length);
 function kitBrief(description) {
   const lines = String(description || '').split('\n');
   const occ = /^Occasion kit: (.+)$/.exec(lines[0] || '');
   if (!occ) return null;
-  let design;
+  /* The design: "Design it for me", or the designer's name (anything but a
+     line break, cleanFeed), its number and its picture, read from the end.
+     A line that cannot be read leaves the design unknown (null) and the
+     card says so, rather than the card going missing. */
+  let design = null;
   if (lines[1] === CUSTOM_LINE) design = 'custom';
   else {
-    /* The name is the designer's and may hold anything but a line break
-       (cleanFeed), so the number and picture are read from the end. */
-    const m = /^Design: (.*) \(#(\d{1,9})\) (\S+)$/.exec(lines[1] || '');
-    if (!m) return null;
-    design = { name: m[1].trim().slice(0, 120), id: Number(m[2]), image: imageOk(m[3]) ? m[3] : '' };
+    const m = /^Design: (.*) \(#(\d{1,12})\) (.+)$/.exec(lines[1] || '');
+    if (m) design = { name: m[1].trim().slice(0, 120), id: Number(m[2]), image: imageOk(m[3]) ? new URL(m[3]).href : '' };
   }
+  /* Each answer under its own question's label when it is one of ours (a
+     label could hold ": "), else split at the first ": ". */
   const answers = [];
-  for (const ln of lines.slice(2)) {
+  for (const ln of lines.slice(design ? 2 : 1)) {
     if (ln.startsWith('Kit: ')) break;
-    const i = ln.indexOf(': ');
+    if (ln.startsWith('Design: ')) continue;
+    const known = LABELS.find((l) => ln.startsWith(l + ': '));
+    const i = known ? known.length : ln.indexOf(': ');
     if (i > 0 && answers.length < 12) answers.push({ label: ln.slice(0, i), value: ln.slice(i + 2) });
   }
   return { occasion: occ[1].trim().slice(0, 60), design, answers };
@@ -638,11 +649,13 @@ function kitBrief(description) {
  *  page's HTML escape; nothing here is trusted. */
 function briefHtml(b, esc) {
   if (!b) return '';
-  const custom = b.design === 'custom';
-  const pic = !custom && b.design.image
+  const custom = b.design === 'custom', unknown = !b.design;
+  const pic = !custom && !unknown && b.design.image
     ? `<a href="${esc(b.design.image)}" target="_blank" rel="noopener"><img src="${esc(b.design.image)}" alt="${esc(b.design.name || 'Their design')}" loading="lazy"
         style="width:180px;max-width:100%;border-radius:8px;border:1px solid #e3e8f2;display:block;background:#fff"></a>` : '';
-  const what = custom
+  const what = unknown
+    ? '<b>The design they picked could not be read here.</b> Ask the shop which one it is before you start.'
+    : custom
     ? '<b>Design it for me.</b> They picked no design: make one from their answers and photos, then put it on each item under What to make.'
     : `<b>${esc(b.design.name || 'Their design')}</b> <span class="muted">(ready-made design #${Number(b.design.id)} in the designer)</span>.
        Put this design on each item under What to make. An item it has no version for: adapt the design to fit it (their setup fee covers that).`;
