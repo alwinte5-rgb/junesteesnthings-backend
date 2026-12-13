@@ -58,20 +58,25 @@ let metaCapiReportedAt = 0;
    page sends the pixel's Lead with this same id, so Meta keeps one. Not
    awaited: Meta being slow must not hold up the customer's answer. Callers
    send only a human-checked enquiry: an unverified one is not a lead to
-   optimise for. Used by /submit (the quote form) and the kit (tools/lib/kit.js). */
+   optimise for. Used by /submit (the quote form) and the kit (tools/lib/kit.js).
+   It never throws: the enquiry is already saved when it runs, and a failure
+   here must not turn the customer's answer into an error. */
 function sendMetaLead(eventId, s, req, where) {
-  METACAPI.sendEvents([METACAPI.buildLeadEvent({
-    eventId, email: s.email, phone: s.phone,
-    ip: clientIp(req), userAgent: req.get('user-agent'),
-    sourceUrl: req.get('referer'), cookie: req.headers.cookie,
-  })], { post: axios.post }).catch(err => {
+  const failed = (err) => {
     console.error('Meta CAPI lead failed:', err.message);
     // A dead token fails every lead; once an hour is enough to be told.
     if (Date.now() - metaCapiReportedAt > 60 * 60 * 1000) {
       metaCapiReportedAt = Date.now();
       reportError(`${where}:meta-capi`, err).catch(() => {});
     }
-  });
+  };
+  try {
+    METACAPI.sendEvents([METACAPI.buildLeadEvent({
+      eventId, email: s.email, phone: s.phone,
+      ip: clientIp(req), userAgent: req.get('user-agent'),
+      sourceUrl: req.get('referer'), cookie: req.headers.cookie,
+    })], { post: axios.post }).catch(failed);
+  } catch (err) { failed(err); }
 }
 const { T: SMS, plain: smsPlain, short: smsShort, PICKUP: SMS_PICKUP, PICKUP_ADDRESS, PICKUP_HOURS, PICKUP_STEPS } = require('./tools/lib/sms-templates');
 

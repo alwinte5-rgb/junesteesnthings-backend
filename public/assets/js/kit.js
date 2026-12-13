@@ -613,10 +613,11 @@
     return { token: token, renew: renew, ready: ready };
   })();
 
-  /* A new kit is a lead, counted as the quote form counts one (quote-form.js):
-     Google's generate_lead, and Meta's Lead under the id the server sent it
-     with, so Meta keeps one. No id (a resend, no human check, a staff order
-     from the preview): the server counted nothing, and nor does the page. */
+  /* A new kit is a lead: Google's generate_lead, and Meta's Lead under the id
+     the server sent its own with, so Meta keeps one (as quote-form.js does).
+     Stricter than the quote form, which sends generate_lead on every save:
+     here no id (a resend, no human check, a staff order from the preview)
+     means the server counted nothing, and nor does the page. */
   function countLead(d) {
     if (typeof d.lead_event_id !== 'string' || !/^quote-\d{1,12}$/.test(d.lead_event_id)) return false;
     try {
@@ -665,7 +666,8 @@
       var d = x.d || {};
       if (x.status === 200 && d.ok && typeof d.url === 'string' && /^\/q\/[A-Za-z0-9]{4,20}$/.test(d.url)) {
         say('Your quote is ready. Opening it…', false);
-        /* A moment for the lead to be counted before the page changes. */
+        /* A moment for the browser's counts to leave before the page changes.
+           Best effort: the server's Meta Lead does not depend on it. */
         var url = d.url;
         setTimeout(function () { location.href = url; }, countLead(d) ? 400 : 0);
         return;

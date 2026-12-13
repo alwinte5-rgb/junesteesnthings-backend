@@ -812,8 +812,11 @@ async function placeOrder(req, res, ctx, feed, O, opts = {}) {
      None for a resend (answered above), an enquiry without the human check,
      or a staff order from the preview (opts.staff): not leads to optimise for. */
   const leadEvent = unverified || opts.staff ? null : 'quote-' + leadId;
-  if (leadEvent) O.metaLead(leadEvent, s, req);
-  const answer = (b) => res.json(leadEvent ? { ...b, lead_event_id: leadEvent } : b);
+  if (leadEvent) {
+    /* The lead is saved: counting it must never cost the customer their answer. */
+    try { O.metaLead(leadEvent, s, req); } catch (err) { O.reportError('kit-meta-lead', err, `lead ${leadId}`).catch(() => {}); }
+  }
+  const answer = (body) => res.json(leadEvent ? { ...body, lead_event_id: leadEvent } : body);
 
   let quote = null, held = '', failed = '';
   if (!why) {

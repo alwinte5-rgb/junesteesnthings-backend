@@ -666,6 +666,16 @@ test('a new kit is one Meta lead under the id the page is given; resends, unchec
   assert.ok(st.body.url && st.body.lead_event_id === undefined && !staff.did.meta.length, 'a staff order is no lead');
 });
 
+test('counting the lead failed: the customer still gets their quote, and it is reported (code review)', async () => {
+  const shown = KIT.priceKit(picks(ORDER.picks), env());
+  const rig = orderRig({ subtotal: shown.subtotal, discount: shown.saving });
+  rig.O.metaLead = () => { throw new Error('bad request object'); };
+  const out = await rig.run(ORDER);
+  assert.deepStrictEqual(out, { code: 200, body: { ok: true, url: '/q/KIT123', lead_event_id: 'quote-100' } });
+  assert.deepStrictEqual(rig.did.emailed, ['KIT123']);
+  assert.ok(rig.did.reported.some(([k, m]) => k === 'kit-meta-lead' && m === 'bad request object'));
+});
+
 test('the preview\'s orders are staff orders; the public route\'s are not', async () => {
   const routes = [];
   const app = { get: (p, ...h) => routes.push(['GET', p, h]), post: (p, ...h) => routes.push(['POST', p, h]) };

@@ -124,6 +124,24 @@ test('the kit page sends Google one generate_lead and Meta one Lead, under the s
   assert.match(server, /if \(!unverified\) sendMetaLead\(leadEventId, s, req, 'submit'\);/, 'the quote form still sends its own');
 });
 
+/* The enquiry is saved before the Lead is sent, so the sender must never
+   throw into the route that answers the customer (code review). */
+test('sendMetaLead never throws: a failure is logged and reported once an hour', async () => {
+  const server = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
+  const a = server.indexOf('function sendMetaLead(');
+  const src = server.slice(a, server.indexOf('\n}\n', a) + 2);
+  const reported = [];
+  const make = (CAPI) => new Function('METACAPI', 'clientIp', 'axios', 'reportError', 'console',
+    `let metaCapiReportedAt = 0; ${src}; return sendMetaLead;`)(CAPI, () => '1.2.3.4', { post() {} },
+    async (k, e) => { reported.push([k, e.message]); }, { error() {} });
+  const req = { get: () => '', headers: {} };
+  const s = { email: 'd@x.com', phone: '3125550142' };
+  make({ buildLeadEvent: () => { throw new Error('built badly'); }, sendEvents: async () => {} })('quote-1', s, req, 'kit');
+  make({ buildLeadEvent: () => ({}), sendEvents: async () => { throw new Error('Meta CAPI 400'); } })('quote-2', s, req, 'submit');
+  await new Promise((r) => setImmediate(r));
+  assert.deepStrictEqual(reported, [['kit:meta-capi', 'built badly'], ['submit:meta-capi', 'Meta CAPI 400']]);
+});
+
 test('jtTrack passes meta_event_id to the pixel as eventID and not to GA', () => {
   const src = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'js', 'analytics.js'), 'utf8');
   const fbq = [];
