@@ -159,7 +159,7 @@ test('the kit button shows only while the kit is on, and opens the page\'s own c
   assert.match(cta, /class="btn btn-outline-white">Get a Quote<\/a>/, 'Get a Quote stays');
   /* The phone bar opens the kit too (owner, 2026-12-13: "phone bar make the
      best choice for the customer"); off, it is Design yours (test above). */
-  assert.match(html, /<div class="pb-sticky"[^>]*><a href="\/kit\?o=graduation" class="pb-sticky-go" data-from="[a-z_]+_kit_sticky">Build your kit<\/a>/, 'the phone bar builds the kit');
+  assert.match(html, /<div class="pb-sticky"[^>]*><a href="\/kit\?o=graduation" class="pb-sticky-go" data-from="[a-z0-9_]+_kit_sticky">Build your kit<\/a>/, 'the phone bar builds the kit');
   if (require('../tools/lib/kit').KIT_ON) assert.match(read(p.path), /<a href="\/kit\?o=graduation" class="pb-sticky-go"/, 'the written page has it once on');
   const other = pages.find((x) => x.kind === 'event' && !x.kit);
   assert.ok(!linksKit(O.preview(other.path)), 'a page with no kit gets no kit button');
