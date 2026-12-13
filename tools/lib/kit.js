@@ -41,6 +41,8 @@
  */
 
 const GRADPKG = require('./grad-packages');
+const FEEDS = require('./feed-cache');
+const SPOTS = require('./spots');
 
 /* The public toolkit is off until the owner switches it on. Not before step 4
    (the kit becomes a quote to pay): until then the page only prices. */
@@ -242,36 +244,10 @@ function cleanFeed(d) {
 
 /** A cached reader of the feed: the last good copy is kept when the designer
  *  is down, retried after a minute, and a failure goes to the error digest
- *  (the shop feed's rules, server.js getShopFeed). deps: { fetch(url) ->
+ *  (tools/lib/feed-cache.js, the shop feed's rules). deps: { fetch(url) ->
  *  Response, report(err), hasKey() }. */
 function feedCache(deps) {
-  let cache = { at: 0, data: null };
-  /* A failure waits a minute before the next try, whether or not a good copy
-     is held (with none, every visit would otherwise fetch and report again),
-     and visitors arriving together share one fetch. */
-  let retryAt = 0, pending = null;
-  const load = async () => {
-    try {
-      const r = await deps.fetch(FEED_URL);
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      const d = cleanFeed(await r.json());
-      if (!d) throw new Error('the designer sent no usable occasion feed');
-      cache = { at: Date.now(), data: d };
-      retryAt = 0;
-      return d;
-    } catch (err) {
-      console.error('occasion feed fetch failed:', err.message);
-      retryAt = Date.now() + 60 * 1000;
-      deps.report(err);
-      return cache.data;
-    }
-  };
-  return async function get() {
-    if (cache.data && Date.now() - cache.at < FEED_TTL) return cache.data;
-    if (Date.now() < retryAt || !deps.hasKey()) return cache.data;
-    if (!pending) pending = load().finally(() => { pending = null; });
-    return pending;
-  };
+  return FEEDS.feedCache({ url: FEED_URL, clean: cleanFeed, ttl: FEED_TTL, what: 'occasion feed' }, deps);
 }
 
 /** The occasion cards: every occasion with live designs (most first), then
@@ -405,16 +381,30 @@ function fromPrices(env) {
   return out;
 }
 
+/** The product's photo and print box from the designer's product spots
+ *  (tools/lib/spots.js), so its card shows the chosen design on it (owner,
+ *  2026-12-13: the design on other products in the toolkit too). The product
+ *  is the one the quote form prices (grad-packages.js ITEMS): by id, or by its
+ *  exact name. null when the designer has no photo with a print box for it
+ *  (signs, banners, favors today): that card shows no picture, as before. */
+function mockupFor(key, spots) {
+  const item = has(GRADPKG.ITEMS, key) ? GRADPKG.ITEMS[key] : null;
+  const s = item && item.product ? SPOTS.spotFor(spots, item.product) : null;
+  return s ? { photo: s.photo, bg: s.bg, box: s.box } : null;
+}
+
 /** What the toolkit page reads: the occasion cards with their questions and
- *  designs, and the products with their "from" prices. */
-function payload(feed, env) {
+ *  designs, and the products with their "from" prices and, when the designer
+ *  has one, their photo and print box (spots: tools/lib/spots.js cleanSpots). */
+function payload(feed, env, spots) {
   const from = fromPrices(env);
   return {
     occasions: occasions(feed),
     designs: (feed && feed.designs) || [],
     products: PRODUCTS.map((p) => ({ key: p.key, label: p.label, kind: p.kind, sizes: !!p.sizes, favor: !!p.favor,
       from: from[p.key], sizeList: p.sizes ? sizeList(p.key, env.catalog) : [],
-      photo_in: p.photo, print_in: p.print || null, dpi: p.dpi || DPI_TARGET, design_spot: !p.ownSpot })),
+      photo_in: p.photo, print_in: p.print || null, dpi: p.dpi || DPI_TARGET, design_spot: !p.ownSpot,
+      mockup: mockupFor(p.key, spots) })),
     /* The kit's rules, so the page words them from the numbers that price it. */
     rules: { pct: KIT_PCT, min: KIT_MIN_PRODUCTS, maxQty: MAX_QTY, maxPhotos: MAX_PHOTOS,
       setup: env.design && Number(env.design.rate) > 0 ? round2(Number(env.design.rate)) : null,
@@ -903,7 +893,10 @@ function register(app, deps) {
     try {
       const ctx = await body(req, res);
       if (!ctx) return;
-      res.json({ ok: true, ...payload(await deps.getFeed(), ctx.env) });
+      /* The spots wait at most 1.5 s (spots.js within): the cards still come,
+         without pictures, when the designer is slow. */
+      const spots = deps.getSpots ? await SPOTS.within(deps.getSpots(), 1500) : null;
+      res.json({ ok: true, ...payload(await deps.getFeed(), ctx.env, spots) });
     } catch (err) {
       console.error('kit:', err.message);
       if (!res.headersSent) res.status(500).json({ error: 'The toolkit is not available right now.' });
@@ -961,5 +954,5 @@ function register(app, deps) {
 }
 
 module.exports = { KIT_ON, KIT_PCT, KIT_MIN_PRODUCTS, MAX_PICKS, QUESTIONS, GENERAL, PRODUCTS, FEED_URL, RECEIVED,
-  questionsFor, cleanFeed, feedCache, occasions, cleanPicks, priceKit, fromPrices, payload, register,
+  questionsFor, cleanFeed, feedCache, occasions, cleanPicks, priceKit, fromPrices, payload, mockupFor, register,
   cleanContact, cleanAnswers, cleanDesign, cleanPhotos, formFields, leadText, leadPhotos, kitBrief, briefHtml, spotFor, photoNeed, leadNeed, quoteNote, rushLines, placeOrder, addPhotos, MAX_PHOTOS };

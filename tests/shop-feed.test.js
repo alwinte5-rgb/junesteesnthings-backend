@@ -384,3 +384,41 @@ test('a shelf whose every card is switched off goes with them; a shelf with one 
     { 0: on(b2), 1: on(b2) }, { onCards: (cards) => { b2.cards = cards.slice(0, 2); } });
   assert.ok(!c2[0].hidden && b2.hidden === false, 'a partial feed hides nothing, so no shelf goes');
 });
+
+test('"One design, every product": the homepage builds the strip after the shelves, and removes it when the feed has none', () => {
+  const kids = [];
+  const host = { appendChild(n) { kids.push(n); n.parentNode = host; }, removeChild(n) { kids.splice(kids.indexOf(n), 1); } };
+  const byId = {};
+  const query = { '#shop .pb-more': host };
+  const tile = (id, extra = {}) => ({ name: 'Mug <b>' + id + '</b>', shelf: 'Mugs & drinkware', photo: 'https://design.jtees.net/core/raws/products/cup_back.png',
+    bg: '#ffffff', box: { x: 18.93, y: 6.61, w: 47.72, h: 50.66 }, price: 'From $13.98 each', link: D + 'editor.php?product_base=' + id + '&readymade=7', ...extra });
+  const sc = { name: 'Class <i>of</i> 2027', link: D + 'ready-made.php?id=7', art: 'https://design.jtees.net/data/templates/2026/11/a.png?v=1',
+    tiles: [tile(523), tile(524), tile(1, { link: 'https://evil.example/' }), tile(2, { photo: 'javascript:alert(1)' }), tile(3, { box: { x: 0, y: 0, w: 0, h: 1 } }),
+      tile(530), tile(27), tile(25)] };
+  const feed = (s) => ({ categories: [], best: [], products: [], readymades: [], ...(s ? { showcase: s } : {}) });
+  runPageScript(feed(sc), {}, { byId, query });
+  assert.strictEqual(kids.length, 1, 'one strip, after the shelves');
+  const strip = kids[0];
+  assert.strictEqual(strip.id, 'pb-showcase');
+  assert.strictEqual(strip.kids[0].kids[0].textContent, 'One design, every product');
+  assert.strictEqual(strip.kids[0].kids[1].href, D + 'ready-made.php?id=7');
+  assert.match(strip.kids[1].textContent, /“Class <i>of<\/i> 2027”/, 'the design\'s name is text, never HTML');
+  const cards = strip.kids[2].kids;
+  assert.deepStrictEqual(cards.map((c) => c.href), [523, 524, 530, 27].map((id) => D + 'editor.php?product_base=' + id + '&readymade=7'),
+    'bad tiles are left out, and an odd last one, so phones show full rows of two');
+  const card = cards[0];
+  assert.deepStrictEqual([card['data-from'], card['data-card']], ['home_showcase', 'showcase'], 'counted by the delegated click listener');
+  const [ph, art] = card.kids[0].kids[0].kids;
+  assert.strictEqual(ph.src, 'https://design.jtees.net/core/raws/products/cup_back.png');
+  assert.strictEqual(art.src, sc.art);
+  assert.strictEqual(art.style.left, '18.93%');
+  assert.strictEqual(card.kids[1].kids[0].textContent, 'Mug <b>523</b>', 'product names are text');
+  assert.strictEqual(card.kids[1].kids[1].textContent, 'From $13.98 each');
+  byId['pb-showcase'] = strip;
+  runPageScript(feed(null), {}, { byId, query });
+  assert.strictEqual(kids.length, 0, 'gone when the feed has none');
+  runPageScript(feed({ ...sc, tiles: sc.tiles.slice(0, 3) }), {}, { byId: {}, query });
+  assert.strictEqual(kids.length, 0, 'fewer than four good tiles: no strip');
+  runPageScript(feed({ ...sc, art: 'https://evil.example/a.png' }), {}, { byId: {}, query });
+  assert.strictEqual(kids.length, 0, 'art off the two image hosts: no strip');
+});
