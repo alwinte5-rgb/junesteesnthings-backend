@@ -733,3 +733,46 @@ test('a kit quoted by hand keeps its photos on the lead; a bad photo is refused 
 test('the order passes the quote page\'s cloud name to the photo check', () => {
   assert.match(SERVER, /cloudName: \(\) => QPHOTOS\.cloudName\(\),/);
 });
+
+/* Code review of step 5 (2026-12-12). */
+
+test('a kit lead\'s photos read back for a quote made by hand: the list the kit wrote, nothing typed (code review)', () => {
+  const occ = KIT.occasions(null).find((o) => o.key === 'graduation');
+  const forged = `x\nPhotos (1):\nevil: ${PH('stolen')}`;
+  const ans = KIT.cleanAnswers({ name: forged, school: 'Lane' }, occ).answers;
+  assert.ok(!/\n/.test(ans.name), 'an answer is one line');
+  const order = { occ, design: 'custom', answers: ans, picks: picks([{ key: 'stole', qty: 1 }]),
+    priced: KIT.priceKit(picks([{ key: 'stole', qty: 1 }]), env()), photos: [{ url: PH('g1'), name: 'a: b.jpg' }, { url: PH('g2', 'png'), name: '' }] };
+  const text = KIT.leadText(order);
+  assert.deepStrictEqual(KIT.leadPhotos(text, 'jtees'), [{ url: PH('g1'), name: 'a: b.jpg' }, { url: PH('g2', 'png'), name: 'photo' }]);
+  const none = KIT.leadText({ ...order, photos: [] });
+  assert.deepStrictEqual(KIT.leadPhotos(none, 'jtees'), [], 'no list, nothing read, whatever the answers say');
+  assert.deepStrictEqual(KIT.leadPhotos(`Kit\nPhotos (2):\nx: ${PH('g1')}\ny: https://res.cloudinary.com/other/image/upload/v1/quote_photos/z.jpg\nz: ${PH('g1')}\nw: https://res.cloudinary.com/jtees/image/upl`, 'jtees'),
+    [{ url: PH('g1'), name: 'x' }], 'only our files, each once, a cut-off line skipped');
+  assert.match(SERVER, /const kitPhotos = lead\.source === 'kit' \? KIT\.leadPhotos\(lead\.description, cloud\) : \[\];/);
+  assert.match(SERVER, /SELECT photo_url, phone, email, created_at, source, description FROM submissions WHERE id = \$1/);
+  assert.match(SERVER, /\|\| \(lead && p\.url === lead\.photo_url\)\);/, 'the job page shows a kit\'s lead photo once');
+});
+
+test('a standee or a favor never takes a design\'s photo spot made at another size (code review)', () => {
+  const by = Object.fromEntries(KIT.payload(null, env()).products.map((x) => [x.key, x]));
+  for (const k of ['standee', 'photo_magnets', 'sticker_sheet', 'bottle_wraps', 'gable_boxes', 'koozies']) assert.strictEqual(by[k].design_spot, false, k);
+  for (const k of ['tee', 'stole', 'yard_sign', 'yard_sign_24', 'big_head', 'banner_6x3', 'buttons']) assert.strictEqual(by[k].design_spot, true, k);
+  assert.match(fs.readFileSync(path.join(ROOT, 'public', 'assets', 'js', 'kit.js'), 'utf8'), /p\.design_spot && d\.kind === p\.kind/);
+});
+
+test('the lead\'s own photo is the first an email can show, not a HEIC or a file (code review)', async () => {
+  const rig = orderRig({ rush: { pct: 25, tooSoon: false } });
+  await rig.run({ ...ORDER, photos: [{ url: PH('h1', 'heic'), name: 'a.heic' }, { url: PH('r1', 'jpg', 'raw'), name: 'big.jpg' }, { url: PH('j1'), name: 'b.jpg' }] });
+  assert.strictEqual(rig.did.leads[0].photo, PH('j1'));
+  const only = orderRig({ rush: { pct: 25, tooSoon: false } });
+  await only.run({ ...ORDER, photos: [{ url: PH('h1', 'heic'), name: 'a.heic' }] });
+  assert.strictEqual(only.did.leads[0].photo, PH('h1', 'heic'), 'none an email can show: still the first, as a link');
+});
+
+test('the page: settings fetched again after a failure, a failed photo stops the send, the upload timer cleared (code review)', () => {
+  const js = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'js', 'kit.js'), 'utf8');
+  assert.match(js, /r\.ok \? r\.json\(\) : Promise\.reject\(new Error\('HTTP ' \+ r\.status\)\)/);
+  assert.match(js, /x\.state === 'fail'; \}\)\) \{\s*say\('A photo in step 2 did not upload/);
+  assert.match(js, /clearTimeout\(timer\)/);
+});

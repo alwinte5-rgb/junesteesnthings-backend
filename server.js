@@ -5483,7 +5483,7 @@ async function carryLeadFiles(code, leadId) {
   const cloud = QPHOTOS.cloudName();
   if (!cloud || !leadId) return 0;
   const [{ rows: [lead] }, { rows: [q] }] = await Promise.all([
-    pool.query('SELECT photo_url, phone, email, created_at FROM submissions WHERE id = $1', [leadId]),
+    pool.query('SELECT photo_url, phone, email, created_at, source, description FROM submissions WHERE id = $1', [leadId]),
     pool.query('SELECT phone, email FROM quotes WHERE code = $1', [code])]);
   if (!lead || !q) return 0;
   /* The customer sees these on their quote page: only the same person's files. */
@@ -5497,10 +5497,21 @@ async function carryLeadFiles(code, leadId) {
       WHERE phone = $1 AND quote_code IS NULL AND status = 'received' AND media IS NOT NULL
         AND created_at >= $2::timestamptz - INTERVAL '1 day'
       ORDER BY created_at LIMIT 20`, ['+1' + digits, lead.created_at]) : { rows: [] };
-  if (lead.photo_url && !LEADFILES.sourceOf(lead.photo_url, cloud, LEADFILES.LEAD_FOLDERS)) {
+  let n = 0;
+  /* An occasion kit's photos are already quote-page files (tools/lib/kit.js
+     leadPhotos): added as they are, nothing to copy. The kit's own quote
+     has them already (kit.js addPhotos), so this matters for a quote staff
+     make from a kit lead by hand; adding one twice is a no-op. */
+  const kitPhotos = lead.source === 'kit' ? KIT.leadPhotos(lead.description, cloud) : [];
+  for (const p of kitPhotos) {
+    try { if (await addCustomerFile(code, p.url, p.name)) n++; } catch (err) {
+      console.error(`kit photo not carried to ${code}:`, err.message);
+      reportError('lead-files', err, code).catch(() => {});
+    }
+  }
+  if (lead.photo_url && !kitPhotos.some((p) => p.url === lead.photo_url) && !LEADFILES.sourceOf(lead.photo_url, cloud, LEADFILES.LEAD_FOLDERS)) {
     console.error(`lead ${leadId} photo not carried to ${code} (not a kind the job's files take):`, String(lead.photo_url).slice(0, 200));
   }
-  let n = 0;
   for (const f of LEADFILES.leadFiles({ lead, texts: texts.map((t) => t.media), cloud })) {
     try {
       const r = await fetch(cloudinary.utils.private_download_url(f.publicId, f.format, { resource_type: f.type, type: 'upload' }),
@@ -12989,7 +13000,8 @@ function leadPhotoTile(url, cloud) {
 function quoteReferenceCard({ lead, quote }) {
   const cloud = QPHOTOS.cloudName();
   const files = quote ? QPHOTOS.photosOf(quote, cloud) : [];
-  const carried = files.some((p) => /^Photo sent with the enquiry/.test(String(p.name || '')));
+  /* Carried as a copy (named so), or the very file (an occasion kit's photo). */
+  const carried = files.some((p) => /^Photo sent with the enquiry/.test(String(p.name || '')) || (lead && p.url === lead.photo_url));
   const leadPhoto = lead && !carried ? leadPhotoTile(lead.photo_url, cloud) : null;
   const text = lead && lead.description ? String(lead.description).slice(0, 2000) : '';
   if (!files.length && !leadPhoto && !text) return '';

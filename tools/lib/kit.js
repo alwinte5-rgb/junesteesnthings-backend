@@ -104,7 +104,11 @@ function questionsFor(occasion) { return has(QUESTIONS, occasion) ? QUESTIONS[oc
      print  the whole printed face, for a product made in several sizes: a
             design made for one size has its photo spot scaled to this one.
      dpi    the sharpness asked for: the designer's own target (php_connector
-            jt_print_quality), 100 for banners seen from a distance, else 150. */
+            jt_print_quality), 100 for banners seen from a distance, else 150.
+     ownSpot  a design made for this product's kind is still not made at its
+            size (a big head design is 18 in, a standee 6 ft; one favor design
+            is one favor's piece), so the product's own spot is always used.
+            Every favor is ownSpot (below). */
 const PRODUCTS = [
   { key: 'tee', label: 'T-shirts', kind: 'apparel', sizes: true, photo: [10, 12] },
   { key: 'hoodie', label: 'Hoodies', kind: 'apparel', sizes: true, photo: [10, 12] },
@@ -113,7 +117,7 @@ const PRODUCTS = [
   { key: 'yard_sign_24', label: 'Yard signs, 24 x 18 in, with stake', kind: 'yard_sign', print: [24, 18], photo: [16.75, 13.5] },
   { key: 'big_head', label: 'Big head cutouts, 18 in', kind: 'big_head', photo: [15, 18] },
   { key: 'paddle_fans', label: 'Photo paddle fans', kind: 'paddle_fan', photo: [10, 12] },
-  { key: 'standee', label: 'Life-size standees', kind: 'big_head', photo: [24, 72] },
+  { key: 'standee', label: 'Life-size standees', kind: 'big_head', photo: [24, 72], ownSpot: true },
   { key: 'banner_4x2', label: 'Banners, 4 x 2 ft', kind: 'banner', print: [48, 24], photo: [18, 18], dpi: 100 },
   { key: 'banner_6x3', label: 'Banners, 6 x 3 ft', kind: 'banner', print: [72, 36], photo: [27, 27], dpi: 100 },
   { key: 'buttons', label: 'Photo buttons, 3 in', kind: 'button', photo: [3, 3] },
@@ -133,7 +137,10 @@ function favorPiece(key) {
   return [round2(f.print_in[0] / g[0]), round2(f.print_in[1] / g[1])];
 }
 const DPI_TARGET = 150;
-for (const p of PRODUCTS) if (!has(GRADPKG.ITEMS, p.key)) throw new Error(`kit: product ${p.key} is not a grad-packages item`);
+for (const p of PRODUCTS) {
+  if (!has(GRADPKG.ITEMS, p.key)) throw new Error(`kit: product ${p.key} is not a grad-packages item`);
+  if (p.favor) p.ownSpot = true;
+}
 const PRODUCT = Object.fromEntries(PRODUCTS.map((p) => [p.key, p]));
 
 /* ── The designer's occasion feed ──────────────────────────────────────── */
@@ -355,7 +362,7 @@ function payload(feed, env) {
     designs: (feed && feed.designs) || [],
     products: PRODUCTS.map((p) => ({ key: p.key, label: p.label, kind: p.kind, sizes: !!p.sizes, favor: !!p.favor,
       from: from[p.key], sizeList: p.sizes ? sizeList(p.key, env.catalog) : [],
-      photo_in: p.photo, print_in: p.print || null, dpi: p.dpi || DPI_TARGET })),
+      photo_in: p.photo, print_in: p.print || null, dpi: p.dpi || DPI_TARGET, design_spot: !p.ownSpot })),
     /* The kit's rules, so the page words them from the numbers that price it. */
     rules: { pct: KIT_PCT, min: KIT_MIN_PRODUCTS, maxQty: MAX_QTY, maxPhotos: MAX_PHOTOS,
       setup: env.design && Number(env.design.rate) > 0 ? round2(Number(env.design.rate)) : null,
@@ -419,7 +426,9 @@ function cleanAnswers(raw, occ) {
       const t = new Date(v + 'T12:00:00Z');
       if (!DATE_RE.test(v) || isNaN(t.getTime()) || t.toISOString().slice(0, 10) !== v) return { error: `${q.label}: please pick a date.` };
       answers[q.key] = v;
-    } else answers[q.key] = v.slice(0, q.max);
+    /* One line: the page's boxes are single-line, and the lead's words are
+       read back line by line (leadPhotos). */
+    } else answers[q.key] = v.replace(/[\r\n\u2028\u2029]+/g, ' ').slice(0, q.max);
   }
   return { answers };
 }
@@ -565,6 +574,32 @@ async function holdQuote(pool, code, total, reason) {
   }
 }
 
+const WEB_PHOTO = /\/image\/upload\/.*\.(jpe?g|png|webp|gif)$/i;
+
+/** A kit lead's photos, read back from its words (leadText writes them last,
+ *  one "name: url" a line under "Photos (n):"), for a quote staff make from
+ *  the lead by hand (server.js carryLeadFiles): each still one of our
+ *  quote-photos files (photoUrlOk), each once. Only the LAST such heading
+ *  counts, and the answers above it are single lines (cleanAnswers), so
+ *  nothing typed in the kit can pass for the list. */
+function leadPhotos(description, cloud) {
+  const QP = require('./quote-photos');
+  const d = String(description || '');
+  const at = d.lastIndexOf('\nPhotos (');
+  const m = at < 0 ? null : /^\nPhotos \(\d+\):\n([^]*)$/.exec(d.slice(at));
+  if (!m) return [];
+  const out = [], seen = new Set();
+  for (const ln of m[1].split('\n')) {
+    const i = ln.lastIndexOf(': ');
+    const url = i < 0 ? '' : ln.slice(i + 2).trim();
+    if (!QP.photoUrlOk(url, cloud) || seen.has(url)) continue;
+    seen.add(url);
+    out.push({ url, name: QP.cleanName(ln.slice(0, i)) });
+    if (out.length >= MAX_PHOTOS) break;
+  }
+  return out;
+}
+
 /** Put the kit's photos on its quote's customer files (quotes.customer_photos,
  *  server.js addCustomerFile's shape: { url, at, name }), each once, never
  *  past the quote page's own limit. One statement for the lot. */
@@ -611,9 +646,11 @@ async function placeOrder(req, res, ctx, feed, O) {
   const unverified = req.humanCheck === 'missing';
   const why = !priced.complete ? 'unpriced' : (rush.tooSoon || rush.pct > 0) ? 'date' : unverified ? 'other' : '';
   const order = { occ, design: des.design, answers: ans.answers, picks: picks.picks, priced, photos: pics.photos };
-  /* The first photo is the lead's own (the Leads page and the shop email
-     show it); the description lists them all. */
-  const s = { ...who, description: leadText(order), photo_url: pics.photos.length ? pics.photos[0].url : null,
+  /* One photo is the lead's own (the Leads page and the shop email show it
+     in a picture tag): the first an email can show, so not a HEIC or a file
+     too big to be kept as a picture. The description lists them all. */
+  const shown = pics.photos.find((p) => WEB_PHOTO.test(p.url)) || pics.photos[0];
+  const s = { ...who, description: leadText(order), photo_url: shown ? shown.url : null,
     first_touch: O.parseFirstTouch(req.headers && req.headers.cookie) };
 
   /* The enquiry, once however often the button is pressed: the quote form's
@@ -807,4 +844,4 @@ function register(app, deps) {
 
 module.exports = { KIT_ON, KIT_PCT, KIT_MIN_PRODUCTS, MAX_PICKS, QUESTIONS, GENERAL, PRODUCTS, FEED_URL, RECEIVED,
   questionsFor, cleanFeed, feedCache, occasions, cleanPicks, priceKit, fromPrices, payload, register,
-  cleanContact, cleanAnswers, cleanDesign, cleanPhotos, formFields, leadText, quoteNote, rushLines, placeOrder, addPhotos, MAX_PHOTOS };
+  cleanContact, cleanAnswers, cleanDesign, cleanPhotos, formFields, leadText, leadPhotos, quoteNote, rushLines, placeOrder, addPhotos, MAX_PHOTOS };

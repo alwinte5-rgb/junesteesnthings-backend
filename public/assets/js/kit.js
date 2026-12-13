@@ -399,8 +399,8 @@
   var cfg = null;
   function config() {
     if (!cfg) cfg = fetch('/api/config', { headers: { Accept: 'application/json' } })
-      .then(function (r) { return r.ok ? r.json() : {}; })
-      .catch(function () { cfg = null; return {}; });
+      .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)); })
+      .catch(function () { cfg = null; return {}; });   // asked again next time, never kept
     return cfg;
   }
   function maxPhotos() { return S.rules && S.rules.maxPhotos > 0 ? S.rules.maxPhotos : 20; }
@@ -408,10 +408,12 @@
 
   /* Where a photo prints on a product, in inches: the picked design's own
      photo spot when the design was made for this product (scaled to its size
-     when the product comes in another), else the product's usual spot. */
+     when the product comes in another), else the product's usual spot. A
+     product the server marks design_spot false (a standee, a favor) is never
+     the size its kind's designs are made at. */
   function spotFor(p) {
     var d = S.design;
-    if (d && d !== 'custom' && d.kind === p.kind && Array.isArray(d.photo_in) && d.photo_in.length) {
+    if (d && d !== 'custom' && p.design_spot && d.kind === p.kind && Array.isArray(d.photo_in) && d.photo_in.length) {
       var big = d.photo_in[0];
       d.photo_in.forEach(function (b) { if (b[0] * b[1] > big[0] * big[1]) big = b; });
       var k = 1;
@@ -494,11 +496,14 @@
       var fd = new FormData();
       fd.append('file', file); fd.append('api_key', c.cloudinaryApiKey); fd.append('timestamp', sig.timestamp);
       fd.append('folder', sig.folder); fd.append('signature', sig.signature);
+      /* A stalled upload fails rather than hanging the page: 2 minutes. */
       var ac = window.AbortController ? new AbortController() : null;
-      if (ac) setTimeout(function () { ac.abort(); }, 120000);
+      var timer = ac ? setTimeout(function () { ac.abort(); }, 120000) : 0;
+      var done = function () { clearTimeout(timer); };
       return fetch('https://api.cloudinary.com/v1_1/' + encodeURIComponent(c.cloudinaryCloudName) + '/' + kind + '/upload',
         { method: 'POST', body: fd, signal: ac ? ac.signal : undefined })
-        .then(function (r) { return r.json().catch(function () { return {}; }); });
+        .then(function (r) { return r.json().catch(function () { return {}; }); })
+        .then(function (d) { done(); return d; }, function (e) { done(); throw e; });
     };
     /* As a picture (Cloudinary then tells us its size). One it will not take
        as a picture (over its 25 megapixel limit) goes as a file: plenty big,
@@ -607,6 +612,12 @@
     if (!built.picks.length) { say('Add at least one product to your kit in step 4.', true); return; }
     if (built.waiting.length) { say(waitingText(built.waiting), true); return; }
     if (S.photos.some(function (x) { return x.state === 'up'; })) { say('Your photos are still uploading. Send your kit once they finish.', true); return; }
+    /* A photo that did not upload is never dropped without a word. */
+    if (S.photos.some(function (x) { return x.state === 'fail'; })) {
+      say('A photo in step 2 did not upload. Remove it (×) or add it again, then send your kit.', true);
+      $('kit-photos').scrollIntoView();
+      return;
+    }
     var val = function (n) { var i = form.elements[n]; return i ? String(i.value || '').trim() : ''; };
     if (!val('name') || !val('phone') || !val('email')) { say('Please add your name, phone and email.', true); return; }
     btn.disabled = true;
