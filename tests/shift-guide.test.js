@@ -18,10 +18,12 @@ test('shift plans, 11 AM meeting and handoff in Chicago',()=>{
 });
 test('owner separates task records, report counts and escaped requests',async()=>{
  const pool={query:async sql=>({rows:sql.includes('Team help')?
-   [{id:8,created_by:'staff:2',body:'Clip <script>\nNeeded by: Friday'}]:
+   [{id:8,latest:77,created_by:'staff:2',body:'Clip <script>\nNeeded by: Friday'}]:
    sql.includes('DISTINCT')?[{id:9,subject:'Shift results',created_by:'staff:1',age:0,body:'Decisions reviewed with June: 4\nCorrect first decisions: 3\nNotes: x'}]:
    [{done_by:2,age:10,dated:true,timely:true}]})};
  const html=await guide.owner(pool,people);
+ assert.ok(html.includes('action="/admin/mailbox/8/status"'));
+ assert.ok(html.includes('name="last" value="77"'));
  assert.match(html,/75%/);
  assert.match(html,/100%/);
  assert.match(html,/Clip &lt;script&gt;/);
@@ -75,16 +77,23 @@ test('email only to configured recipient with escaped report',async()=>{
  assert.equal(message.promo,false);
 });
 
-test('weekly priorities are scoped to Chicago weeks and roles, can be cleared and do not create tasks',async()=>{
+test('weekly priorities are scoped to Chicago weeks and roles, can be cleared and create only explicit deliverables',async()=>{
  const map=new Map();
- const pool={query:async(sql,[key,value])=>{
-   assert.doesNotMatch(sql,/staff_tasks/);
+ const tasks=[];
+ const pool={connect:async()=>pool,release(){},query:async(sql,[key,value,...rest]=[])=>{
+   if(sql.includes('FROM staff WHERE'))return {rows:people};
+   if(sql.includes('staff_tasks')){tasks.push([sql,key,value,...rest]);return {rows:[]};}
    if(sql.startsWith('INSERT'))map.set(key,JSON.parse(value));
    if(sql.startsWith('DELETE'))map.delete(key);
    return {rows:[{value:map.get(key)}]};
  }};
  const input={week:'2026-12-14',goal:'Graduation <week>',myra:'Post three photos',ely:'Upload a Reel'};
  await guide.setPriority(pool,input,monday);
+ assert.deepEqual(tasks.map(x=>x.slice(1)),[
+ ['team-priority:2026-12-14:myra',1,input.myra,input.goal,input.week,'2026-12-18'],
+ ['team-priority:2026-12-14:ely',2,input.ely,input.goal,input.week,'2026-12-18']]);
+ assert.match(tasks[0][0],/ON CONFLICT.*auto_ref/);
+ assert.match(tasks[0][0],/started_at IS NULL/);
  const p=await guide.getPriority(pool,monday);
  assert.match(guide.staff(myra,monday,{priority:p}),/Graduation &lt;week&gt;/);
  assert.match(guide.plan(true,input.week,p).flat().join(' '),/Post three photos/);
@@ -94,6 +103,7 @@ test('weekly priorities are scoped to Chicago weeks and roles, can be cleared an
  await assert.rejects(guide.setPriority(pool,{...input,week:'2025-01-01'},monday));
  await guide.setPriority(pool,{...input,clear:'1'},monday);
  assert.equal(await guide.getPriority(pool,monday),null);
+ assert.ok(tasks.slice(-2).every(([sql])=>sql.includes('Weekly priority withdrawn')));
 });
 
 test('weekly publishing, content dependency and Friday review',()=>{
@@ -101,4 +111,13 @@ test('weekly publishing, content dependency and Friday review',()=>{
  assert.match(sales,/21 total/);assert.match(sales,/AI write captions/);assert.match(sales,/paid order/);
  assert.match(guide.plan(false,'2026-12-18').flat().join(' '),/Before 11/);
  assert.match(guide.plan(false,'2026-12-14').flat().join(' '),/ElevenLabs exclusively/);
+});
+
+
+test('ambiguous staff names roll back the whole weekly assignment',async()=>{
+ const calls=[];
+ const db={query:async sql=>{calls.push(sql);return {rows:[...people,{name:'Eli',id:3}]};},release(){calls.push('release');}};
+ await assert.rejects(guide.setPriority({connect:async()=>db},{week:'2026-12-14',goal:'Campaign',myra:'Schedule',ely:'Edit'},monday),/ambiguous/);
+ assert.deepEqual(calls.slice(-2),['ROLLBACK','release']);
+ assert.ok(!calls.includes('COMMIT'));
 });

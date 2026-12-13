@@ -96,11 +96,9 @@ test('a failure is reported and also cached, never retried on every load', async
 
 test('the card is on the dashboard for the owner only', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
-  /* Anchored on the dashboard route and the call, then the guard is checked
-     around it, so a rewrite reaches a meaningful assertion (Codex #137). */
-  const dash = src.slice(src.indexOf("app.get('/admin/dashboard'"));
-  const at = dash.indexOf('GOOGLE_ADS.overview(');
-  assert.ok(at > -1, 'the dashboard no longer reads the Google Ads overview');
-  assert.match(dash.slice(Math.max(0, at - 160), at), /isOwner\(\)/, 'the overview is fetched for the owner only');
+  const dash = src.split("app.get('/admin/dashboard'")[1].split("\n});")[0];
+  assert.match(dash, /const owner = isOwner\(\);/);
+  assert.match(dash, /owner \? safe\(GOOGLE_ADS\.overview\(\), null, '[^']+'\) : Promise\.resolve\(undefined\)/);
+  assert.equal(dash.split('GOOGLE_ADS.overview(').length, 2);
   assert.match(src, /ads === undefined \? '' : googleAdsCard\(ads\)/);
 });

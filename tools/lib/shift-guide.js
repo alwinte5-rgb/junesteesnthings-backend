@@ -1,5 +1,5 @@
 'use strict';
-// Read-only views. Requests and shift summaries use the existing team Mailbox.
+// Mailbox threads are the single source for owner support tasks.
 const shifts=require('./work-shifts');
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const day = date => new Intl.DateTimeFormat('sv-SE', {timeZone:'America/Chicago'}).format(date);
@@ -129,7 +129,7 @@ async function owner(pool,roster,now=new Date(),split=false){
  const d=day(now), people=roster.filter(s=>s.active&&!s.archived_at&&role(s.name));
  const ids=people.map(p=>p.id);
  const [help,logs,work]=await Promise.allSettled([
- pool.query(`SELECT t.id,t.created_by,m.body,t.created_at,t.last_message_at FROM mail_threads t
+ pool.query(`SELECT t.id,t.created_by,(SELECT max(id) FROM mail_messages WHERE thread_id=t.id) AS latest,m.body,t.created_at,t.last_message_at FROM mail_threads t
  JOIN LATERAL (SELECT body FROM mail_messages WHERE thread_id=t.id AND author=t.created_by ORDER BY id LIMIT 1) m ON true
  WHERE t.subject='Team help request' AND t.status='open' AND t.deleted_at IS NULL
  AND t.created_by LIKE 'staff:%' ORDER BY t.created_at`),
@@ -169,7 +169,8 @@ async function owner(pool,roster,now=new Date(),split=false){
  </details>`;
  }).join('');
  const requestsHtml=css+`<section class="card shiftbox" id="team-support"><h2 class="card-title">Your team needs you · ${requests?requests.length:'unavailable'}</h2>
- ${requests?requests.map(t=>`<details data-help="help:${Number(t.id)}:${Number(new Date(t.last_message_at))}"><summary>${esc(roster.find(p=>'staff:'+p.id===t.created_by)?.name||'Team')} · ${esc(t.body.split('\n')[0])} · ${esc(t.body.match(/^Needed by: (.*)$/m)?.[1]||'Check timing')}</summary><pre>${esc(t.body)}</pre>${link(t,'Reply or mark done in Mailbox')}</details>`).join('')||'<small>No open help requests.</small>':'<a href="/admin/mailbox">Could not load requests. Check Mailbox.</a>'}
+ ${requests?requests.map(t=>`<div data-help="help:${Number(t.id)}:${Number(new Date(t.last_message_at))}"><details><summary>${esc(roster.find(p=>'staff:'+p.id===t.created_by)?.name||'Team')} · ${esc(t.body.split('\n')[0])} · ${esc(t.body.match(/^Needed by: (.*)$/m)?.[1]||'Check timing')}</summary><pre>${esc(t.body)}</pre>${link(t,'Read and reply')}</details>
+ <form method="post" action="/admin/mailbox/${Number(t.id)}/status"><input type="hidden" name="last" value="${esc(t.latest)}"><input type="hidden" name="status" value="done"><button class="btn btn-ghost">Mark done</button></form></div>`).join('')||'<small>No open help requests.</small>':'<a href="/admin/mailbox">Could not load requests. Check Mailbox.</a>'}
  <details><summary>My flexible list · pick what matters today</summary>
  <p>Upload approved photos and videos to the shared Google Drive folder before the team starts • Unblock the team • <a href="/admin/approvals">Review approvals</a> • Check paid orders and deadlines • Capture a clip or answer a question • Pick one business priority.</p>
  <p>11–11:30 AM Chicago · Extend if needed. Confirm the priority, review one customer decision, and agree on the next handoff. Friday review results and the next video date.</p>
@@ -338,14 +339,43 @@ async function getPriority(pool,now,next=false){
  const p=x.rows[0]?.value;
  return p?.goal?p:null;
 }
+// Each explicit deliverable is one real task. Keep start, evidence and completion history.
 async function setPriority(pool,input,now=new Date()){
- if(![weekKey(now),weekKey(now,true)].includes(input.week))throw Error('week');
- const key='team-priority:'+input.week;
- if(input.clear==='1')return pool.query("DELETE FROM shop_settings WHERE key=$1",[key]);
+ const week=input.week;
+ if(![weekKey(now),weekKey(now,true)].includes(week))throw Error('week');
+ const key='team-priority:'+week;
+ const clear=input.clear==='1';
  const p={revision:now.getTime()};
- for(const k of ['goal','myra','ely'])p[k]=String(input[k]||'').replace(/\s+/g,' ').trim().slice(0,180);
- if(!p.goal)throw Error('goal');
- return pool.query("INSERT INTO shop_settings(key,value) VALUES ($1,$2::jsonb) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()",[key,JSON.stringify(p)]);
+ for(const k of ['goal','myra','ely'])p[k]=clear?'':String(input[k]||'').replace(/\s+/g,' ').trim().slice(0,180);
+ if(!clear&&!p.goal)throw Error('goal');
+ const db=await pool.connect();
+ try{
+   await db.query('BEGIN');
+   await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',[key]);
+   const roster=(await db.query('SELECT id,name FROM staff WHERE active AND archived_at IS NULL FOR SHARE')).rows;
+   for(const [field,kind] of [['myra','sales'],['ely','creative']]){
+     const ref=key+':'+field;
+     if(!p[field]){
+       // Withdraw untouched tasks without deleting related records or crediting a completion.
+       await db.query(`UPDATE staff_tasks SET done_at=now(),done_note='Weekly priority withdrawn'
+         WHERE auto_ref=$1 AND done_at IS NULL AND started_at IS NULL AND files='[]'::jsonb`,[ref]);
+       continue;
+     }
+     const matches=roster.filter(person=>role(person.name||'')===kind);
+     if(matches.length!==1)throw Error('ambiguous assignment');
+     const values=[ref,matches[0].id,p[field],p.goal,week,shifts.addDays(week,4)];
+     await db.query(`INSERT INTO staff_tasks(auto_ref,assigned_to,title,goal,starts_on,due_on)
+       VALUES ($1,$2,$3,$4,$5::date,$6::date)
+       ON CONFLICT(auto_ref) DO UPDATE SET title=excluded.title,goal=excluded.goal,
+         assigned_to=excluded.assigned_to,done_at=NULL,done_note=NULL
+       WHERE staff_tasks.started_at IS NULL AND staff_tasks.files='[]'::jsonb
+       AND (staff_tasks.done_at IS NULL OR (staff_tasks.done_by IS NULL AND staff_tasks.done_note='Weekly priority withdrawn'))`,values);
+   }
+   if(clear)await db.query('DELETE FROM shop_settings WHERE key=$1',[key]);
+   else await db.query("INSERT INTO shop_settings(key,value) VALUES ($1,$2::jsonb) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()",[key,JSON.stringify(p)]);
+   await db.query('COMMIT');
+ }catch(e){await db.query('ROLLBACK').catch(()=>{});throw e;}
+ finally{db.release();}
 }
 async function priorityCard(pool,now=new Date()){
  const forms=await Promise.all([false,true].map(async next=>{
@@ -355,6 +385,6 @@ async function priorityCard(pool,now=new Date()){
  ${[['goal','Team priority'],['myra','Myra’s deliverable (optional)'],['ely','Ely’s deliverable (optional)']].map(([k,label])=>`<label>${label}<input name="${k}" maxlength="180" ${k==='goal'?'required':''} value="${esc(p?.[k])}"></label>`).join('')}
  <button class="btn">Save priority</button> ${p?'<button class="btn btn-ghost" name="clear" value="1" formnovalidate>Use regular routine</button>':''}</form></details>`;
  }));
- return `<section id="weekly-priority" class="card shiftbox"><h2 class="card-title">Weekly priority</h2><p><b>June first</b> · Friday at 6 PM Chicago time, upload next week’s approved photos and clips to Google Drive. Confirm access for Ely and Myra before they prepare and schedule content.</p>${forms.join('')}<small>Monday–Sunday Chicago. Refresh My Day after changes. Customer work keeps priority.</small> <a href="https://coscreatorstudio.com/analytics" target="_blank" rel="noopener">Open COS analytics</a></section>`;
+ return `<section id="weekly-priority" class="card shiftbox"><h2 class="card-title">Weekly priority</h2><p><b>June first</b> · Friday at 6 PM Chicago time, upload next week’s approved photos and clips to Google Drive. Confirm access for Ely and Myra before they prepare and schedule content.</p>${forms.join('')}<small>Monday–Sunday Chicago. Each filled deliverable creates one task due Friday. Edits and clearing affect untouched tasks only. Review started or finished work separately. Refresh My Day after changes. Customer work keeps priority.</small> <a href="https://coscreatorstudio.com/analytics" target="_blank" rel="noopener">Open COS analytics</a></section>`;
 }
 module.exports={getPriority,setPriority,priorityCard,history,saveReport,daily,deliver,owner,staff,plan,totals,role,hours,dashboardCleanup};
