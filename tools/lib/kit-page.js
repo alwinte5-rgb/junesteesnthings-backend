@@ -184,7 +184,7 @@ ${preview ? `<div class="kt-preview"><div class="kt-wrap">${banner}</div></div>`
     <div class="kt-wrap">
       <div class="kt-num">Step 5</div>
       <h2>Get your quote</h2>
-      <p class="kt-lead">Your quote opens next, where you can pay the deposit or the full amount. We send you a proof to approve before anything prints.</p>
+      <p class="kt-lead">Your quote opens next, where you can pay the deposit or the full amount. We lay out your design on each item and send you a proof to approve before it prints.</p>
       <form class="kt-form" id="kit-send-form" novalidate>
         <label>Your name<input name="name" autocomplete="name" maxlength="120" required /></label>
         <label>Phone<input name="phone" type="tel" autocomplete="tel" inputmode="tel" maxlength="40" required /></label>

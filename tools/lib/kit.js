@@ -469,8 +469,8 @@ function leadText(o) {
 /** The words on the customer's quote page (quotes.notes). */
 function quoteNote(o) {
   return (o.design === 'custom'
-    ? `Your ${o.occ.name} kit. We design it with you, put it on everything in your kit, and send you a proof to approve before we print.`
-    : `Your ${o.occ.name} kit with the design "${o.design.name}". We put it on everything in your kit and send you a proof to approve before we print.`)
+    ? `Your ${o.occ.name} kit. We design it for you, lay it out on everything in your kit and send you a proof to approve before it prints.`
+    : `Your ${o.occ.name} kit with the design "${o.design.name}". We lay out your design on everything in your kit and send you a proof to approve before it prints.`)
     .slice(0, 2000);
 }
 
