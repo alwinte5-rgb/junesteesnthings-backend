@@ -131,7 +131,10 @@ async function requestChangesMany(d, { items, note }) {
         proof: 'Say what you changed on each, or link the new drafts.',
         resources: list.slice(0, 100).map((it) => ({ label: label(it), url: link(it) })),
       });
-      const description = `${note}\n\nThe designs (${list.length}):\n${list.map((it) => '- ' + label(it)).join('\n')}`.slice(0, 8000);
+      /* Every design named, whatever the note's length (code review
+         2026-12-13: a cut at 8000 characters dropped the last ones). */
+      const lines = list.map((it) => '- ' + label(it).slice(0, 60));
+      const description = `${note.slice(0, 2000)}\n\nThe designs (${list.length}):\n${lines.join('\n')}`;
       await db.query(
         `INSERT INTO staff_tasks (title, assigned_to, business, description, how_to, created_by, brief)
          VALUES ($1, $2, 'jtees', $3, $4, NULL, $5::jsonb)`,

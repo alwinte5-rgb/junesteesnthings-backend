@@ -138,6 +138,10 @@ test('many designs: one task and one email for each designer, listing theirs', a
   const one = deps([ELI]); await CHANGES.requestChangesMany(one.d, { note: 'n', items: [MANY.items[2]] });
   assert.equal(one.sql.find((x) => x.q.startsWith('INSERT')).p[0], 'June asked for changes: Star', 'one design reads as one');
   assert.equal(one.mail[0][4], '/admin/artwork?item=clipart-3', 'and links straight to it');
+  const big = deps([ELI]);
+  await CHANGES.requestChangesMany(big.d, { note: 'n'.repeat(2000), items: Array.from({ length: 100 }, (_, i) => ({ kind: 'template', id: i + 1, name: 'x'.repeat(119) + i })) });
+  const desc = big.sql.find((x) => x.q.startsWith('INSERT')).p[2];
+  assert.equal((desc.match(/^- /gm) || []).length, 100, 'a long note and 100 long names: every design is still named');
   assert.equal((await CHANGES.requestChangesMany(deps([]).d, MANY)).told, 0);
   const f = deps([ELI], { fail: true });
   await assert.rejects(CHANGES.requestChangesMany(f.d, MANY)); assert.ok(f.sql.some((x) => x.q === 'ROLLBACK')); assert.equal(f.mail.length, 0);
