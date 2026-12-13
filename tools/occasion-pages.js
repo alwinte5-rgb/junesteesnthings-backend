@@ -279,8 +279,10 @@ function textButton(page, from) {
    ~/.claude/plans/occasion-toolkit.md: "each occasion page links to its own
    card"). `kit` = { occasion, label }: the page's gold button opens /kit at
    that occasion's card (the kit page reads ?o=). It shows only while the kit
-   itself is on (tools/lib/kit.js KIT_ON, the one switch), so the page never
-   links to a page that answers 404; --preview shows it to look at first.
+   itself is on (tools/lib/kit.js KIT_ON, the one switch, which also opens
+   the /kit page: tests/occasion-pages.test.js checks kit.js serves it), so
+   the page never links to a page that answers 404; --preview shows it to
+   look at first.
    The occasion must be one the kit asks its own questions for, so a typo
    fails the build instead of opening the general card. */
 const KIT_OCC = /^[a-z0-9]+(-[a-z0-9]+){0,5}$/;
@@ -291,8 +293,10 @@ function kitLink(page, opts) {
   if (!k || typeof k !== 'object' || !KIT_OCC.test(String(k.occasion)) || !Object.prototype.hasOwnProperty.call(KIT.QUESTIONS, k.occasion)) {
     throw new Error(`${page.path}: "kit.occasion" must be an occasion the kit asks its own questions for (tools/lib/kit.js QUESTIONS), got ${JSON.stringify(k && k.occasion)}`);
   }
-  if (typeof k.label !== 'string' || !/^[A-Za-z0-9' ]{3,30}$/.test(k.label)) {
-    throw new Error(`${page.path}: "kit.label" must be 3 to 30 letters, numbers and spaces, got ${JSON.stringify(k.label)}`);
+  /* Plain words (escaped again on the way out): letters, numbers, spaces and
+     ' & ! - , with at least one letter. */
+  if (typeof k.label !== 'string' || !/^[A-Za-z0-9' &!-]{3,30}$/.test(k.label) || !/[A-Za-z]/.test(k.label)) {
+    throw new Error(`${page.path}: "kit.label" must be 3 to 30 letters, numbers, spaces and ' & ! -, got ${JSON.stringify(k.label)}`);
   }
   if (!(KIT.KIT_ON === true || opts.preview)) return null;
   return { href: `/kit?o=${k.occasion}`, label: k.label };

@@ -171,7 +171,29 @@ test('a kit button that cannot work fails the build', () => {
   assert.throws(() => r(null), /own questions for/);
   assert.throws(() => r({ occasion: 'graduation', label: '<b>Kit</b>' }), /kit\.label/);
   assert.throws(() => r({ occasion: 'graduation' }), /kit\.label/);
+  assert.throws(() => r({ occasion: 'graduation', label: '- - -' }), /kit\.label/);
+  assert.ok(r({ occasion: 'family-reunion', label: 'Mom & Dad\'s reunion kit!' }).includes('✨ Mom &amp; Dad&#39;s reunion kit! &rarr;'), 'punctuation is allowed and escaped');
   assert.ok(r({ occasion: 'prom', label: 'Build your prom kit' }).includes('href="/kit?o=prom"'));
   const printPage = pages.find((x) => x.kind === 'print');
   assert.throws(() => O.render({ ...printPage, kit: p.kit }, '<style></style>', '', new Date()), /for event pages/);
+});
+
+/* The button goes where the kit's own switch opens a page: the same KIT_ON
+   that draws it makes tools/lib/kit.js serve GET /kit (a 404 while off). */
+test('the kit button only ever links to a page the kit serves', async () => {
+  const KIT = require('../tools/lib/kit');
+  const got = new Map();
+  const app = new Proxy({}, { get: (_, m) => (p, ...fns) => { got.set(`${String(m).toUpperCase()} ${p}`, fns[fns.length - 1]); } });
+  /* Any dependency the routes name: callable, with any field, spreadable. */
+  const stub = () => new Proxy(function () {}, { get: (_, k) => (k === Symbol.iterator ? function* () {} : k === 'then' ? undefined : stub()), apply: () => stub() });
+  const deps = stub();
+  KIT.register(app, deps);
+  const kitPage = got.get('GET /kit');
+  assert.ok(kitPage, 'tools/lib/kit.js registers GET /kit');
+  /* Off: it steps aside (the site's 404). On: it sends a page. */
+  let next = false, sent = null;
+  const res = { set() { return res; }, type() { return res; }, send(h) { sent = h; return res; } };
+  await kitPage({ query: {} }, res, () => { next = true; });
+  if (KIT.KIT_ON) assert.ok(typeof sent === 'string' && sent.includes('<html'), 'the kit page is served once it is on');
+  else assert.ok(next && sent === null, 'the kit page is a 404 while it is off');
 });
