@@ -23939,6 +23939,8 @@ KIT.register(app, { requireAdmin, rateLimit: kitRateLimit, getCatalog, getFeed: 
       return p ? p.id : null;
     },
     isCut: (m) => SUPPLIER_PRODUCT_RE.test(String(m.title || '')),
+    /* Photos: the quote page's own folder and check (tools/lib/quote-photos.js). */
+    cloudName: () => QPHOTOS.cloudName(),
   } });
 
 /* PACKAGES ON THE QUOTE FORM (tools/lib/grad-packages.js). Both only while
