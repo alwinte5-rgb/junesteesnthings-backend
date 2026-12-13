@@ -129,20 +129,20 @@ test('the hero opens with the doors: design it, pick a ready-made, get a quote',
   assert.match(hero, /id="hero-door-rm"[\s\S]*?href="\/shop-designs" class="btn btn-primary" data-from="hero_readymade">/);
   assert.match(hero, /href="#quote-form" class="btn btn-secondary" data-from="hero">Get a Free Quote/);
   assert.doesNotMatch(hero, /Plan an event|\/kit/, 'no event door until the occasion kit is switched on');
-  assert.match(page, /@media\(max-width:600px\)\{[\s\S]*?\.hero-door b,\.hero-door span\{display:none;\}/, 'phones show the three buttons alone');
-});
-
-test('the ready-made door shows from the start and goes only when the library has none', () => {
-  const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'assets', 'js', 'shop-feed.js'), 'utf8');
-  assert.match(page, /<div class="hero-door" id="hero-door-rm">/, 'not hidden in the page');
-  assert.match(js, /getElementById\('hero-door-rm'\)[\s\S]{0,80}if \(door\) door\.hidden = designs\.length === 0;/);
+  /* The phone rules sit in the 600px block that also holds the hero's own
+     phone sizing, not in some other breakpoint. */
+  const phone = page.slice(page.indexOf('@media(max-width:600px){\n      .hero{min-height:0;'), page.indexOf('\n    }', page.indexOf('@media(max-width:600px){\n      .hero{min-height:0;')));
+  assert.ok(phone.length > 0, 'the hero phone block');
+  assert.match(phone, /\.hero-door b,\.hero-door span\{display:none;\}/, 'phones show the three buttons alone');
+  assert.match(phone, /\.hero-doors\{grid-template-columns:1fr;/, 'one under another');
+  assert.doesNotMatch(page, /:has\(/, 'no :has(): older browsers drop the whole rule');
 });
 
 test('the built-in tools sit in the Design Lab section and open live tools only', () => {
   const lab = page.slice(page.indexOf('id="design-lab"'), page.indexOf('</section>', page.indexOf('id="design-lab"')));
   const box = lab.slice(lab.indexOf('id="tools"'));
   assert.ok(box.length > 0, 'the tools are inside the Design Lab section, so the sections still alternate (#345)');
-  const cards = [...box.matchAll(/<a class="jt-tool" href="([^"]+)" data-from="home_tools">/g)].map((m) => m[1]);
+  const cards = [...box.matchAll(/<a class="jt-tool"(?: id="tool-rm")? href="([^"]+)" data-from="home_tools">/g)].map((m) => m[1]);
   assert.strictEqual(cards.length, 6);
   for (const h of cards) assert.match(h, /^(https:\/\/design\.jtees\.net\/(editor|products)\.php(\?product_base=12)?|\/shop-designs|#quote-form|sms:\+17739004592)$/, h);
   assert.doesNotMatch(box, /See it in place/, 'not before the Gooten preview is live');

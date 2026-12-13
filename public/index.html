@@ -1901,13 +1901,13 @@
     .hero-tags{display:flex;flex-wrap:wrap;gap:.5rem;justify-content:flex-start;margin-bottom:1.1rem;}
     .hero-tags span{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.35);color:#fff;border-radius:999px;padding:.3rem .8rem;font-size:.78rem;font-weight:600;letter-spacing:.02em;}
     /* The hero's doors: one card each, the button at the foot. */
-    .hero-content:has(.hero-doors){max-width:1000px;}
+    .hero-content-doors{max-width:1000px;}
     .hero-doors{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.9rem;max-width:940px;}
     .hero-door{display:flex;flex-direction:column;gap:.45rem;background:rgba(13,13,18,.55);border:1px solid rgba(255,255,255,.25);border-radius:14px;padding:1rem 1rem 1.1rem;backdrop-filter:blur(4px);}
     .hero-door b{color:#fff;font-size:1.05rem;font-weight:800;}
     .hero-door span{color:rgba(255,255,255,.88);font-size:.88rem;line-height:1.45;flex:1;}
     .hero-door .btn{align-self:flex-start;margin-top:.35rem;}
-    .hero-door[hidden]{display:none;}
+    .hero-door[hidden],.jt-tool[hidden]{display:none;}
     .jt-tools{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1.1rem;}
     .jt-tool{display:flex;flex-direction:column;gap:.35rem;background:#fff;border:1px solid #E7E3DB;border-radius:14px;padding:1.2rem;text-decoration:none;color:inherit;transition:box-shadow .2s,transform .2s;}
     .jt-tool:hover{box-shadow:0 10px 24px rgba(13,13,18,.12);transform:translateY(-2px);}
@@ -1981,11 +1981,15 @@
       .jt-occ,.jt-blog{grid-template-columns:repeat(2,1fr);}
       .jt-lab{grid-template-columns:1fr;}
       .jt-tools{grid-template-columns:repeat(2,minmax(0,1fr));}
-      .hero-doors{grid-template-columns:1fr;max-width:520px;}
+      /* Tablets: the doors keep their titles and buttons, three in a row,
+         so all three show above the sticky bar. */
+      .hero-door span{display:none;}
+      .hero-door .btn{white-space:nowrap;padding-left:1rem;padding-right:1rem;}
     }
     @media(max-width:520px){
       .jt-sec{padding:3.2rem 0;}
       .jt-trust{grid-template-columns:1fr;}
+      .jt-tools{grid-template-columns:1fr;}
       .jt-grid{gap:.7rem;}
       .jt-card .bd{padding:.7rem;}
       .jt-card .bl{display:none;}
@@ -2096,7 +2100,7 @@
       </video>
     </div>
 
-    <div class="hero-content">
+    <div class="hero-content hero-content-doors">
       <div class="hero-eyebrow">Chicago Custom Printing</div>
       <div class="hero-tags"><span>📍 Chicago</span><span>Black-Owned &amp; Women-Owned</span><span>No Minimums</span></div>
       <h1>Your Vision.<br /><em>Our Craft.</em></h1>
@@ -2302,13 +2306,13 @@
           <div>
             <div class="section-tag">Built-In Tools</div>
             <h2 id="tools-h">Everything You Need to Make It Yours</h2>
-            <p>Free to use, no account needed to start. Design it, pick it, or hand it to us.</p>
+            <p>Built into our site and free to use. Design it, pick it, or hand it to us.</p>
           </div>
         </div>
         <div class="jt-tools">
           <a class="jt-tool" href="https://design.jtees.net/editor.php?product_base=12" data-from="home_tools"><i aria-hidden="true">🎨</i><b>Design Lab</b><span>Upload a logo or photo, add text, and see it on the product with the price as you go.</span></a>
-          <a class="jt-tool" href="https://design.jtees.net/editor.php?product_base=12" data-from="home_tools"><i aria-hidden="true">✨</i><b>AI Design Help</b><span>Describe your idea in a sentence and get a starting design you can change.</span></a>
-          <a class="jt-tool" href="/shop-designs" data-from="home_tools"><i aria-hidden="true">🖼️</i><b>Ready-Made Designs</b><span>Finished designs for every occasion. Change the words and colors, then order.</span></a>
+          <a class="jt-tool" href="https://design.jtees.net/editor.php?product_base=12" data-from="home_tools"><i aria-hidden="true">✨</i><b>AI Design Help</b><span>In the Design Lab, describe your idea in a sentence and get a starting design you can change.</span></a>
+          <a class="jt-tool" id="tool-rm" href="/shop-designs" data-from="home_tools"><i aria-hidden="true">🖼️</i><b>Ready-Made Designs</b><span>Finished designs for every occasion. Change the words and colors, then order.</span></a>
           <a class="jt-tool" href="https://design.jtees.net/products.php" data-from="home_tools"><i aria-hidden="true">🛍️</i><b>Every Product, One Designer</b><span>Tees, hoodies, hats, totes, mugs, pillows and stoles, all designed the same way.</span></a>
           <a class="jt-tool" href="#quote-form" data-from="home_tools"><i aria-hidden="true">💬</i><b>Free Quote Form</b><span>Big orders, teams, events and anything custom. We reply with a price.</span></a>
           <a class="jt-tool" href="sms:+17739004592" data-from="home_tools"><i aria-hidden="true">📱</i><b>Text Us Your Idea</b><span>Send a photo or a sketch to (773) 900-4592 and a real person answers.</span></a>
