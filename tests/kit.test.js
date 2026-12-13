@@ -334,7 +334,7 @@ test('"from" prices are the lowest each-price, before once-an-order charges', ()
 test('every toolkit product is a package item the quote form knows', () => {
   for (const p of KIT.PRODUCTS) assert.ok(GP.ITEMS[p.key], p.key);
   const pay = KIT.payload(null, env());
-  assert.deepStrictEqual(pay.rules, { pct: KIT.KIT_PCT, min: KIT.KIT_MIN_PRODUCTS, maxQty: GP.MAX_QTY, setup: 30, custom: 60 },
+  assert.deepStrictEqual(pay.rules, { pct: KIT.KIT_PCT, min: KIT.KIT_MIN_PRODUCTS, maxQty: GP.MAX_QTY, maxPhotos: KIT.MAX_PHOTOS, setup: 30, custom: 60 },
     'the page words the kit rules from the numbers that price it');
   assert.ok(pay.products.find((p) => p.key === 'tee').sizeList.some((s) => s.size === '2XL' && s.upcharge === 2));
   assert.deepStrictEqual(pay.designs, []);
@@ -429,17 +429,18 @@ test('the kit as the quote form posts it: each kind of item, sizes, the design f
 
 /* A fake of everything placeOrder reaches in server.js, recording what it did. */
 function orderRig(opts = {}) {
-  const did = { sql: [], saved: [], emailed: [], shop: [], confirmed: [], reported: [], rushLines: null };
+  const did = { sql: [], saved: [], emailed: [], shop: [], confirmed: [], reported: [], rushLines: null, photos: [], leads: null };
   const leads = [];
   const pool = { query: async (sql, args = []) => {
     did.sql.push(sql);
     if (/^\s*INSERT INTO submissions/.test(sql)) {
-      if (leads.some((l) => l.key === args[4])) return { rows: [] };
-      const id = 100 + leads.length; leads.push({ id, key: args[4] }); return { rows: [{ id }] };
+      if (leads.some((l) => l.key === args[5])) return { rows: [] };
+      const id = 100 + leads.length; leads.push({ id, key: args[5], photo: args[4], description: args[3] }); return { rows: [{ id }] };
     }
     if (/FROM submissions WHERE dedupe_key = \$1/.test(sql)) return { rows: [] };
     if (/JOIN quotes q ON q.from_submission_id/.test(sql)) return { rows: opts.existing ? [{ code: opts.existing }] : [] };
     if (opts.failSql && opts.failSql.test(sql)) throw new Error('db down');
+    if (/customer_photos/.test(sql)) did.photos.push(args);
     return { rows: [] };
   } };
   /* A transaction's client: the same log, so the order of statements shows. */
@@ -454,7 +455,9 @@ function orderRig(opts = {}) {
     notifyShop: async (s, o) => { did.shop.push([s.description, o]); }, confirmCustomer: async (s) => { did.confirmed.push(s.email); },
     leadLabel: () => ({ sale_type: 'shop', reason: null, rep_id: null }),
     rushCheck: (d, lines) => { did.rushLines = lines; return opts.rush || { pct: 0, tooSoon: false }; }, signProduct: () => 950, isCut: (m) => /^big head cutout/i.test(m.title),
+    cloudName: () => 'jtees',
   };
+  did.leads = leads;
   const feed = { designs: [{ id: 16, occasion: 'graduation', name: 'Grad Sign', image: 'https://design.jtees.net/data/a.png', kind: 'yard_sign' }], names: {} };
   const run = async (body, req = {}) => {
     let out = null;
@@ -633,4 +636,143 @@ test('the order routes: public behind the off switch and the quote form\'s guard
   assert.match(SERVER, /saveQuote: \(fields\) => saveQuoteInternally\(fields, KIT_ACTOR\)/);
   assert.match(SERVER, /requireAdmin, saveQuoteRoute\);/, 'the quote form still saves through the same named function');
   assert.match(SERVER, /if \(typeof req\.onQuoteSaved === 'function'\) req\.onQuoteSaved\(q\);/);
+});
+
+/* ── Step 5: photos (owner, 2026-12-12: "Photo check: against EACH PRODUCT
+   they pick ... same wording as designer") ── */
+
+const PH = (id, ext = 'jpg', type = 'image') => `https://res.cloudinary.com/jtees/${type}/upload/v1765/quote_photos/${id}.${ext}`;
+
+test('photos: only our own Cloudinary files in the quote-photos folder, each once, up to the limit', () => {
+  assert.deepStrictEqual(KIT.cleanPhotos(undefined, 'jtees'), { photos: [] });
+  assert.deepStrictEqual(KIT.cleanPhotos([{ url: PH('a1'), name: 'Grad<1>.jpg' }, { url: PH('a1'), name: 'again' }, { url: PH('b2', 'heic'), name: '' }], 'jtees'),
+    { photos: [{ url: PH('a1'), name: 'Grad1.jpg' }, { url: PH('b2', 'heic'), name: '' }] }, 'kept once, the name made safe');
+  for (const bad of [
+    'https://res.cloudinary.com/someoneelse/image/upload/v1/quote_photos/a1.jpg',   // another account
+    'https://res.cloudinary.com/jtees/image/upload/v1/review_photos/a1.jpg',         // another folder
+    'http://res.cloudinary.com/jtees/image/upload/v1/quote_photos/a1.jpg',           // not https
+    'https://evil.example/quote_photos/a1.jpg',
+    'https://res.cloudinary.com/jtees/image/upload/v1/quote_photos/../a1.jpg',
+    'https://res.cloudinary.com/jtees/image/upload/v1/quote_photos/a1.exe',
+  ]) assert.match(KIT.cleanPhotos([{ url: bad }], 'jtees').error, /did not upload properly/, bad);
+  assert.match(KIT.cleanPhotos('x', 'jtees').error, /did not come through/);
+  assert.match(KIT.cleanPhotos([{ url: PH('a1') }], '').error, /did not upload properly/, 'no Cloudinary set up: nothing passes');
+  const many = Array.from({ length: KIT.MAX_PHOTOS + 1 }, (_, i) => ({ url: PH('p' + i) }));
+  assert.match(KIT.cleanPhotos(many, 'jtees').error, new RegExp(`up to ${KIT.MAX_PHOTOS} photos`));
+});
+
+test('every product carries the size a photo prints on it and the designer\'s sharpness target', () => {
+  const p = KIT.payload({ designs: [], names: {} }, env());
+  for (const x of p.products) {
+    assert.ok(Array.isArray(x.photo_in) && x.photo_in.length === 2 && x.photo_in.every((n) => n > 0 && n <= 72), x.key);
+    assert.strictEqual(x.dpi, /^banner_/.test(x.key) ? 100 : 150, x.key + ': banners 100, else 150 (php_connector jt_print_quality)');
+  }
+  const by = Object.fromEntries(p.products.map((x) => [x.key, x]));
+  assert.deepStrictEqual(by.photo_magnets.photo_in, [4, 4], 'one magnet of the 12 x 8 sheet cut 3 x 2 (party-favors.js)');
+  assert.deepStrictEqual(by.koozies.photo_in, [4, 3.75], 'a piece-by-piece favor is its print size');
+  assert.deepStrictEqual(by.yard_sign_24.print_in, [24, 18], 'sized products give their face, to scale a design\'s photo spot');
+  assert.strictEqual(p.rules.maxPhotos, KIT.MAX_PHOTOS);
+});
+
+test('the page checks photos in the designer\'s words, against each picked product', () => {
+  const js = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'js', 'kit.js'), 'utf8');
+  assert.match(js, /' is about ' \+ Math\.round\(l\.dpi\) \+ ' DPI at the size it will print \(' \+/);
+  assert.match(js, /We will enhance it automatically before printing\. For the sharpest result, upload a file at least /);
+  assert.match(js, /Math\.min\(x\.w \/ spot\[0\], x\.h \/ spot\[1\]\)/, 'the blurrier side decides, as the designer');
+  assert.match(js, /folder: 'quote_photos'/, 'signed into the quote page\'s folder, which the server checks');
+  assert.doesNotMatch(js, /innerHTML/, 'photo names go in as text');
+  const html = require('../tools/lib/kit-page').pageHtml(true);
+  assert.match(html, /id="kit-photo-file" accept="\.jpg,\.jpeg,\.png,\.webp,\.heic,\.heif" multiple hidden/);
+  for (const ext of ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif']) {
+    assert.ok(require('../tools/lib/quote-photos').EXTENSIONS.includes(ext), ext + ' is a type the quote keeps');
+  }
+});
+
+test('an order with photos: the first on the lead, all listed, all on the quote as its artwork', async () => {
+  const shown = KIT.priceKit(picks(ORDER.picks), env());
+  const rig = orderRig({ subtotal: shown.subtotal, discount: shown.saving });
+  const photos = [{ url: PH('g1'), name: 'jordan.jpg' }, { url: PH('g2', 'heic'), name: 'family.heic' }];
+  const out = await rig.run({ ...ORDER, photos });
+  assert.deepStrictEqual(out.body, { ok: true, url: '/q/KIT123' });
+  assert.strictEqual(rig.did.leads[0].photo, PH('g1'), 'the lead\'s own photo: the Leads page and the shop email show it');
+  assert.match(rig.did.leads[0].description, /Photos \(2\):\njordan\.jpg: https:\/\/res\.cloudinary\.com\/jtees\/image\/upload\/v1765\/quote_photos\/g1\.jpg\nfamily\.heic: /);
+  assert.strictEqual(rig.did.photos.length, 1, 'one statement for the lot');
+  const [code, json, max] = rig.did.photos[0];
+  assert.strictEqual(code, 'KIT123');
+  assert.deepStrictEqual(JSON.parse(json).map((p) => [p.url, p.name]), photos.map((p) => [p.url, p.name]));
+  assert.ok(JSON.parse(json).every((p) => !isNaN(Date.parse(p.at))), 'each with the time it came, like the quote page\'s');
+  assert.strictEqual(max, require('../tools/lib/quote-photos').MAX_PHOTOS, 'never past the quote page\'s own limit');
+  const sql = rig.did.sql.find((q) => /customer_photos/.test(q));
+  assert.match(sql, /NOT COALESCE\(q\.customer_photos, '\[\]'::jsonb\) @> jsonb_build_array\(jsonb_build_object\('url', x\.p->>'url'\)\)/, 'a photo already there is not added twice');
+  assert.ok(rig.did.sql.indexOf(sql) > rig.did.sql.findIndex((q) => /INSERT INTO submissions/.test(q)), 'after the lead and the quote');
+});
+
+test('photos could not be added to the quote: reported, the quote still goes out, the lead lists them', async () => {
+  const shown = KIT.priceKit(picks(ORDER.picks), env());
+  const rig = orderRig({ subtotal: shown.subtotal, discount: shown.saving, failSql: /customer_photos/ });
+  const out = await rig.run({ ...ORDER, photos: [{ url: PH('g1'), name: 'jordan.jpg' }] });
+  assert.deepStrictEqual(out.body, { ok: true, url: '/q/KIT123' });
+  assert.ok(rig.did.reported.some(([k]) => k === 'kit-photos'));
+  assert.deepStrictEqual(rig.did.emailed, ['KIT123']);
+});
+
+test('a kit quoted by hand keeps its photos on the lead; a bad photo is refused before anything is saved', async () => {
+  const rig = orderRig({ rush: { pct: 25, tooSoon: false } });
+  const out = await rig.run({ ...ORDER, photos: [{ url: PH('g1'), name: 'jordan.jpg' }] });
+  assert.strictEqual(out.body.received, true);
+  assert.strictEqual(rig.did.leads[0].photo, PH('g1'));
+  assert.match(rig.did.leads[0].description, /Photos \(1\):\njordan\.jpg: /);
+  assert.deepStrictEqual(rig.did.photos, [], 'no quote, nothing to add to');
+  const bad = orderRig();
+  const r = await bad.run({ ...ORDER, photos: [{ url: 'https://evil.example/x.jpg' }] });
+  assert.strictEqual(r.code, 400);
+  assert.match(r.body.error, /did not upload properly/);
+  assert.deepStrictEqual(bad.did.sql, [], 'nothing saved');
+});
+
+test('the order passes the quote page\'s cloud name to the photo check', () => {
+  assert.match(SERVER, /cloudName: \(\) => QPHOTOS\.cloudName\(\),/);
+});
+
+/* Code review of step 5 (2026-12-12). */
+
+test('a kit lead\'s photos read back for a quote made by hand: the list the kit wrote, nothing typed (code review)', () => {
+  const occ = KIT.occasions(null).find((o) => o.key === 'graduation');
+  const forged = `x\nPhotos (1):\nevil: ${PH('stolen')}`;
+  const ans = KIT.cleanAnswers({ name: forged, school: 'Lane' }, occ).answers;
+  assert.ok(!/\n/.test(ans.name), 'an answer is one line');
+  const order = { occ, design: 'custom', answers: ans, picks: picks([{ key: 'stole', qty: 1 }]),
+    priced: KIT.priceKit(picks([{ key: 'stole', qty: 1 }]), env()), photos: [{ url: PH('g1'), name: 'a: b.jpg' }, { url: PH('g2', 'png'), name: '' }] };
+  const text = KIT.leadText(order);
+  assert.deepStrictEqual(KIT.leadPhotos(text, 'jtees'), [{ url: PH('g1'), name: 'a: b.jpg' }, { url: PH('g2', 'png'), name: 'photo' }]);
+  const none = KIT.leadText({ ...order, photos: [] });
+  assert.deepStrictEqual(KIT.leadPhotos(none, 'jtees'), [], 'no list, nothing read, whatever the answers say');
+  assert.deepStrictEqual(KIT.leadPhotos(`Kit\nPhotos (2):\nx: ${PH('g1')}\ny: https://res.cloudinary.com/other/image/upload/v1/quote_photos/z.jpg\nz: ${PH('g1')}\nw: https://res.cloudinary.com/jtees/image/upl`, 'jtees'),
+    [{ url: PH('g1'), name: 'x' }], 'only our files, each once, a cut-off line skipped');
+  assert.match(SERVER, /const kitPhotos = lead\.source === 'kit' \? KIT\.leadPhotos\(lead\.description, cloud\) : \[\];/);
+  assert.match(SERVER, /SELECT photo_url, phone, email, created_at, source, description FROM submissions WHERE id = \$1/);
+  assert.match(SERVER, /\|\| \(lead && p\.url === lead\.photo_url\)\);/, 'the job page shows a kit\'s lead photo once');
+});
+
+test('a standee or a favor never takes a design\'s photo spot made at another size (code review)', () => {
+  const by = Object.fromEntries(KIT.payload(null, env()).products.map((x) => [x.key, x]));
+  for (const k of ['standee', 'photo_magnets', 'sticker_sheet', 'bottle_wraps', 'gable_boxes', 'koozies']) assert.strictEqual(by[k].design_spot, false, k);
+  for (const k of ['tee', 'stole', 'yard_sign', 'yard_sign_24', 'big_head', 'banner_6x3', 'buttons']) assert.strictEqual(by[k].design_spot, true, k);
+  assert.match(fs.readFileSync(path.join(ROOT, 'public', 'assets', 'js', 'kit.js'), 'utf8'), /p\.design_spot && d\.kind === p\.kind/);
+});
+
+test('the lead\'s own photo is the first an email can show, not a HEIC or a file (code review)', async () => {
+  const rig = orderRig({ rush: { pct: 25, tooSoon: false } });
+  await rig.run({ ...ORDER, photos: [{ url: PH('h1', 'heic'), name: 'a.heic' }, { url: PH('r1', 'jpg', 'raw'), name: 'big.jpg' }, { url: PH('j1'), name: 'b.jpg' }] });
+  assert.strictEqual(rig.did.leads[0].photo, PH('j1'));
+  const only = orderRig({ rush: { pct: 25, tooSoon: false } });
+  await only.run({ ...ORDER, photos: [{ url: PH('h1', 'heic'), name: 'a.heic' }] });
+  assert.strictEqual(only.did.leads[0].photo, PH('h1', 'heic'), 'none an email can show: still the first, as a link');
+});
+
+test('the page: settings fetched again after a failure, a failed photo stops the send, the upload timer cleared (code review)', () => {
+  const js = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'js', 'kit.js'), 'utf8');
+  assert.match(js, /r\.ok \? r\.json\(\) : Promise\.reject\(new Error\('HTTP ' \+ r\.status\)\)/);
+  assert.match(js, /x\.state === 'fail'; \}\)\) \{\s*say\('A photo in step 2 did not upload/);
+  assert.match(js, /clearTimeout\(timer\)/);
 });

@@ -23,6 +23,9 @@ const SITENAV = require('../site-nav');
 const { scriptTag } = require('./css-tag');
 const { consentCheckboxesHtml } = require('./sms-consent');
 
+/* Photos only, the types the quote page also takes (quote-photos.js). */
+const PHOTO_ACCEPT = '.jpg,.jpeg,.png,.webp,.heic,.heif';
+
 const NAV = path.join(__dirname, '..', '..', 'public', 'assets', 'data', 'site-nav.json');
 const TITLE = 'Build Your Party &amp; Event Kit | June&#39;s Tees';
 const DESC = 'Pick your occasion and one design, tell us the details once, and build a kit of shirts, signs, stoles, big heads and party favors, priced as you go.';
@@ -102,6 +105,21 @@ const STYLE = `<style>
     .kt-go .kt-btn{padding:.85rem 2rem;font-size:1rem;}
     .kt-go .kt-btn[disabled]{opacity:.6;cursor:wait;}
     .kt-hp{position:absolute!important;left:-10000px!important;width:1px;height:1px;opacity:0;}
+    .kt-photos{margin-top:2rem;max-width:820px;}
+    .kt-photos h3{font-size:1.1rem;font-weight:800;color:var(--navy);}
+    .kt-pgrid{display:flex;flex-wrap:wrap;gap:10px;margin:.9rem 0;}
+    .kt-pgrid:empty{display:none;}
+    .kt-ph{position:relative;width:88px;}
+    .kt-ph .kt-pim{width:88px;height:88px;border-radius:8px;background:#E5E7EB;display:flex;align-items:center;justify-content:center;overflow:hidden;font-size:.72rem;font-weight:700;color:var(--muted);text-align:center;}
+    .kt-ph img{width:100%;height:100%;object-fit:cover;display:block;}
+    .kt-ph .kt-pn{font-size:.7rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px;}
+    .kt-ph .kt-pn.bad{color:#B91C1C;white-space:normal;}
+    .kt-ph button{position:absolute;top:-7px;right:-7px;width:26px;height:26px;border-radius:13px;border:0;background:var(--navy);color:#fff;font-size:15px;line-height:26px;padding:0;cursor:pointer;}
+    .kt-pchk{font-size:.8rem;line-height:1.45;}
+    .kt-pchk:empty{display:none;}
+    .kt-pchk p{margin:0 0 .3rem;}
+    .kt-pchk .ok{color:var(--ok);font-weight:600;}
+    .kt-pchk .low{color:#92400E;background:#FFFBEB;border:1px solid #FDE68A;border-radius:6px;padding:.4rem .55rem;}
     .kt-done{background:#ECFDF5;border:1px solid #A7F3D0;color:#065F46;border-radius:var(--radius);padding:1rem 1.2rem;font-weight:600;}
     @media(max-width:640px){.kt-wrap{padding:0 1rem;}.kt-step{padding:2rem 0;}.kt-grid{grid-template-columns:1fr 1fr;}.kt-designs{grid-template-columns:repeat(2,minmax(0,1fr));}.kt-occ{padding:.9rem;}}
   </style>`;
@@ -159,6 +177,15 @@ ${preview ? `<div class="kt-preview"><div class="kt-wrap">${banner}</div></div>`
       <div class="kt-chips" id="kit-kinds"></div>
       <div class="kt-designs" id="kit-designs"></div>
       <div class="kt-more"><button type="button" class="kt-btn alt" id="kit-more" hidden>Show more designs</button></div>
+      <div class="kt-photos" id="kit-photos">
+        <h3>Your photos</h3>
+        <p class="kt-note">Add the photos for your design, like a picture of the guest of honor, or one face for each big head.
+          Send the largest, clearest version you have. We check each photo against every product you add in step 4.</p>
+        <div class="kt-pgrid" id="kit-photo-grid"></div>
+        <button type="button" class="kt-btn alt" id="kit-photo-pick">Add photos</button>
+        <input type="file" id="kit-photo-file" accept="${PHOTO_ACCEPT}" multiple hidden />
+        <p class="kt-note" id="kit-photo-msg" role="status" aria-live="polite"></p>
+      </div>
     </div>
   </section>
   <section class="kt-step" id="kit-info" hidden>

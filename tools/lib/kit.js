@@ -49,6 +49,9 @@ const KIT_ON = false;
 const KIT_PCT = 10;          // 10% off the items...
 const KIT_MIN_PRODUCTS = 3;  // ...at 3 or more different products
 const MAX_PICKS = 12;
+/* Photos sent with a kit: enough for a family's or a small team's faces; the
+   quote page takes more after (tools/lib/quote-photos.js MAX_PHOTOS). */
+const MAX_PHOTOS = 20;
 const MAX_QTY = GRADPKG.MAX_QTY;
 const FEED_URL = 'https://design.jtees.net/jt-occasion-feed.php';
 const FEED_TTL = 10 * 60 * 1000;
@@ -89,27 +92,55 @@ function questionsFor(occasion) { return has(QUESTIONS, occasion) ? QUESTIONS[oc
 /* ── Products ──────────────────────────────────────────────────────────── */
 
 /* Every toolkit product: a grad-packages ITEMS key, its card label, the
-   design kind it is made in, and whether it asks shirt sizes. */
+   design kind it is made in, and whether it asks shirt sizes.
+   For the photo check (step 5; owner, 2026-12-12: "against EACH PRODUCT they
+   pick ... same wording as designer"):
+     photo  the size in inches a customer's photo prints on it, when the
+            design they picked was not made for this product. Where the
+            designer's ready-made designs have photo spots these are their
+            typical spot (yard signs: about 16.75 x 13.5 on a 24 x 18; stoles
+            about 4.6 x 7.2); a party favor's is its piece
+            (tools/lib/party-favors.js); the rest are the shop's usual layout.
+     print  the whole printed face, for a product made in several sizes: a
+            design made for one size has its photo spot scaled to this one.
+     dpi    the sharpness asked for: the designer's own target (php_connector
+            jt_print_quality), 100 for banners seen from a distance, else 150.
+     ownSpot  a design made for this product's kind is still not made at its
+            size (a big head design is 18 in, a standee 6 ft; one favor design
+            is one favor's piece), so the product's own spot is always used.
+            Every favor is ownSpot (below). */
 const PRODUCTS = [
-  { key: 'tee', label: 'T-shirts', kind: 'apparel', sizes: true },
-  { key: 'hoodie', label: 'Hoodies', kind: 'apparel', sizes: true },
-  { key: 'stole', label: 'Stoles', kind: 'stole' },
-  { key: 'yard_sign', label: 'Yard signs, 18 x 12 in, with stake', kind: 'yard_sign' },
-  { key: 'yard_sign_24', label: 'Yard signs, 24 x 18 in, with stake', kind: 'yard_sign' },
-  { key: 'big_head', label: 'Big head cutouts, 18 in', kind: 'big_head' },
-  { key: 'paddle_fans', label: 'Photo paddle fans', kind: 'paddle_fan' },
-  { key: 'standee', label: 'Life-size standees', kind: 'big_head' },
-  { key: 'banner_4x2', label: 'Banners, 4 x 2 ft', kind: 'banner' },
-  { key: 'banner_6x3', label: 'Banners, 6 x 3 ft', kind: 'banner' },
-  { key: 'buttons', label: 'Photo buttons, 3 in', kind: 'button' },
-  { key: 'tumbler', label: 'Photo tumblers', kind: 'mug' },
-  { key: 'photo_magnets', label: 'Photo magnets (set)', kind: 'favor', favor: true },
-  { key: 'sticker_sheet', label: 'Sticker sheets (set)', kind: 'favor', favor: true },
-  { key: 'bottle_wraps', label: 'Bottle labels (set)', kind: 'favor', favor: true },
-  { key: 'gable_boxes', label: 'Gable favor boxes (set)', kind: 'favor', favor: true },
-  { key: 'koozies', label: 'Koozies (set)', kind: 'favor', favor: true },
+  { key: 'tee', label: 'T-shirts', kind: 'apparel', sizes: true, photo: [10, 12] },
+  { key: 'hoodie', label: 'Hoodies', kind: 'apparel', sizes: true, photo: [10, 12] },
+  { key: 'stole', label: 'Stoles', kind: 'stole', photo: [4.6, 7.2] },
+  { key: 'yard_sign', label: 'Yard signs, 18 x 12 in, with stake', kind: 'yard_sign', print: [18, 12], photo: [12.5, 10] },
+  { key: 'yard_sign_24', label: 'Yard signs, 24 x 18 in, with stake', kind: 'yard_sign', print: [24, 18], photo: [16.75, 13.5] },
+  { key: 'big_head', label: 'Big head cutouts, 18 in', kind: 'big_head', photo: [15, 18] },
+  { key: 'paddle_fans', label: 'Photo paddle fans', kind: 'paddle_fan', photo: [10, 12] },
+  { key: 'standee', label: 'Life-size standees', kind: 'big_head', photo: [24, 72], ownSpot: true },
+  { key: 'banner_4x2', label: 'Banners, 4 x 2 ft', kind: 'banner', print: [48, 24], photo: [18, 18], dpi: 100 },
+  { key: 'banner_6x3', label: 'Banners, 6 x 3 ft', kind: 'banner', print: [72, 36], photo: [27, 27], dpi: 100 },
+  { key: 'buttons', label: 'Photo buttons, 3 in', kind: 'button', photo: [3, 3] },
+  { key: 'tumbler', label: 'Photo tumblers', kind: 'mug', photo: [4, 5] },
+  { key: 'photo_magnets', label: 'Photo magnets (set)', kind: 'favor', favor: true, photo: favorPiece('photo_magnets') },
+  { key: 'sticker_sheet', label: 'Sticker sheets (set)', kind: 'favor', favor: true, photo: [3.5, 3.5] },
+  { key: 'bottle_wraps', label: 'Bottle labels (set)', kind: 'favor', favor: true, photo: favorPiece('bottle_labels') },
+  { key: 'gable_boxes', label: 'Gable favor boxes (set)', kind: 'favor', favor: true, photo: favorPiece('gable_boxes') },
+  { key: 'koozies', label: 'Koozies (set)', kind: 'favor', favor: true, photo: favorPiece('koozies') },
 ];
-for (const p of PRODUCTS) if (!has(GRADPKG.ITEMS, p.key)) throw new Error(`kit: product ${p.key} is not a grad-packages item`);
+/* One piece of a party favor: a sheet designed whole (the magnets) is split
+   by its grid; a favor designed piece by piece is its print size. */
+function favorPiece(key) {
+  const f = require('./party-favors').FAVORS[key];
+  if (!f || !Array.isArray(f.print_in)) throw new Error(`kit: favor ${key} has no print size`);
+  const g = f.design === 'sheet' && Array.isArray(f.grid) ? f.grid : [1, 1];
+  return [round2(f.print_in[0] / g[0]), round2(f.print_in[1] / g[1])];
+}
+const DPI_TARGET = 150;
+for (const p of PRODUCTS) {
+  if (!has(GRADPKG.ITEMS, p.key)) throw new Error(`kit: product ${p.key} is not a grad-packages item`);
+  if (p.favor) p.ownSpot = true;
+}
 const PRODUCT = Object.fromEntries(PRODUCTS.map((p) => [p.key, p]));
 
 /* ── The designer's occasion feed ──────────────────────────────────────── */
@@ -330,9 +361,10 @@ function payload(feed, env) {
     occasions: occasions(feed),
     designs: (feed && feed.designs) || [],
     products: PRODUCTS.map((p) => ({ key: p.key, label: p.label, kind: p.kind, sizes: !!p.sizes, favor: !!p.favor,
-      from: from[p.key], sizeList: p.sizes ? sizeList(p.key, env.catalog) : [] })),
+      from: from[p.key], sizeList: p.sizes ? sizeList(p.key, env.catalog) : [],
+      photo_in: p.photo, print_in: p.print || null, dpi: p.dpi || DPI_TARGET, design_spot: !p.ownSpot })),
     /* The kit's rules, so the page words them from the numbers that price it. */
-    rules: { pct: KIT_PCT, min: KIT_MIN_PRODUCTS, maxQty: MAX_QTY,
+    rules: { pct: KIT_PCT, min: KIT_MIN_PRODUCTS, maxQty: MAX_QTY, maxPhotos: MAX_PHOTOS,
       setup: env.design && Number(env.design.rate) > 0 ? round2(Number(env.design.rate)) : null,
       custom: env.commission && Number(env.commission.rate) > 0 ? round2(Number(env.commission.rate)) : null },
   };
@@ -394,7 +426,9 @@ function cleanAnswers(raw, occ) {
       const t = new Date(v + 'T12:00:00Z');
       if (!DATE_RE.test(v) || isNaN(t.getTime()) || t.toISOString().slice(0, 10) !== v) return { error: `${q.label}: please pick a date.` };
       answers[q.key] = v;
-    } else answers[q.key] = v.slice(0, q.max);
+    /* One line: the page's boxes are single-line, and the lead's words are
+       read back line by line (leadPhotos). */
+    } else answers[q.key] = v.replace(/[\r\n\u2028\u2029]+/g, ' ').slice(0, q.max);
   }
   return { answers };
 }
@@ -406,6 +440,28 @@ function cleanDesign(raw, feed, occKey) {
   const id = Number.isInteger(raw) ? raw : (typeof raw === 'string' && /^\d{1,9}$/.test(raw) ? Number(raw) : NaN);
   const d = Number.isInteger(id) ? ((feed && feed.designs) || []).find((x) => x.id === id && x.occasion === occKey) : null;
   return d ? { design: d } : { error: 'Pick a design, or choose Design it for me.' };
+}
+
+/** The photos sent with the kit: [{ url, name }] or { error }. The page
+ *  uploads each one straight to Cloudinary, signed into the quote-photos
+ *  folder (server.js /api/cloudinary-signature), so a URL is the one thing
+ *  the browser hands us: it must be one of OUR files in THAT folder
+ *  (quote-photos.js photoUrlOk), the same check as the quote page's upload.
+ *  Each kept once, up to MAX_PHOTOS, with the name the customer's file had. */
+function cleanPhotos(raw, cloud) {
+  const QP = require('./quote-photos');
+  if (raw == null) return { photos: [] };
+  if (!Array.isArray(raw)) return { error: 'Your photos did not come through. Please add them again.' };
+  if (raw.length > MAX_PHOTOS) return { error: `Send up to ${MAX_PHOTOS} photos here. You can add more on your quote.` };
+  const photos = [], seen = new Set();
+  for (const p of raw) {
+    const url = p && typeof p.url === 'string' ? p.url.trim() : '';
+    if (!QP.photoUrlOk(url, cloud)) return { error: 'One of your photos did not upload properly. Please remove it and add it again.' };
+    if (seen.has(url)) continue;
+    seen.add(url);
+    photos.push({ url, name: QP.cleanName(p.name) });
+  }
+  return { photos };
 }
 
 /** The kit as the quote form posts it (the names server.js saveQuoteRoute
@@ -463,7 +519,12 @@ function leadText(o) {
   out.push(o.priced.complete
     ? `Kit price shown: $${o.priced.total.toFixed(2)} before tax${o.priced.saving > 0 ? ` (${o.priced.note})` : ''}`
     : `Not priced online: ${o.priced.lines.filter((l) => !l.ok).map((l) => l.label).join(', ')}`);
-  return out.join('\n').slice(0, 2000);
+  /* Every photo, so a kit quoted by hand still has them (a quote made
+     automatically carries them as its artwork too). Last, so a long list is
+     what the length cap trims, never the kit itself. */
+  const photos = o.photos || [];
+  if (photos.length) out.push(`Photos (${photos.length}):\n` + photos.map((p) => `${p.name || 'photo'}: ${p.url}`).join('\n'));
+  return out.join('\n').slice(0, 6000);
 }
 
 /** The words on the customer's quote page (quotes.notes). */
@@ -513,12 +574,56 @@ async function holdQuote(pool, code, total, reason) {
   }
 }
 
+const WEB_PHOTO = /\/image\/upload\/.*\.(jpe?g|png|webp|gif)$/i;
+
+/** A kit lead's photos, read back from its words (leadText writes them last,
+ *  one "name: url" a line under "Photos (n):"), for a quote staff make from
+ *  the lead by hand (server.js carryLeadFiles): each still one of our
+ *  quote-photos files (photoUrlOk), each once. Only the LAST such heading
+ *  counts, and the answers above it are single lines (cleanAnswers), so
+ *  nothing typed in the kit can pass for the list. */
+function leadPhotos(description, cloud) {
+  const QP = require('./quote-photos');
+  const d = String(description || '');
+  const at = d.lastIndexOf('\nPhotos (');
+  const m = at < 0 ? null : /^\nPhotos \(\d+\):\n([^]*)$/.exec(d.slice(at));
+  if (!m) return [];
+  const out = [], seen = new Set();
+  for (const ln of m[1].split('\n')) {
+    const i = ln.lastIndexOf(': ');
+    const url = i < 0 ? '' : ln.slice(i + 2).trim();
+    if (!QP.photoUrlOk(url, cloud) || seen.has(url)) continue;
+    seen.add(url);
+    out.push({ url, name: QP.cleanName(ln.slice(0, i)) });
+    if (out.length >= MAX_PHOTOS) break;
+  }
+  return out;
+}
+
+/** Put the kit's photos on its quote's customer files (quotes.customer_photos,
+ *  server.js addCustomerFile's shape: { url, at, name }), each once, never
+ *  past the quote page's own limit. One statement for the lot. */
+async function addPhotos(pool, code, photos) {
+  const QP = require('./quote-photos');
+  const at = new Date().toISOString();
+  await pool.query(
+    /* The ones not there yet are numbered first, so one already there never
+       takes a place under the limit. */
+    `UPDATE quotes q SET customer_photos = COALESCE(q.customer_photos, '[]'::jsonb) || COALESCE((
+        SELECT jsonb_agg(f.p ORDER BY f.k) FROM (
+          SELECT x.p, row_number() OVER (ORDER BY x.n) AS k FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS x(p, n)
+           WHERE NOT COALESCE(q.customer_photos, '[]'::jsonb) @> jsonb_build_array(jsonb_build_object('url', x.p->>'url'))) f
+         WHERE f.k <= $3::int - jsonb_array_length(COALESCE(q.customer_photos, '[]'::jsonb))), '[]'::jsonb)
+      WHERE q.code = $1`,
+    [code, JSON.stringify(photos.map((p) => ({ url: p.url, at, name: p.name }))), QP.MAX_PHOTOS]);
+}
+
 /** One kit order. deps (server.js): { pool, isValidEmail, saveQuote(fields),
  *  emailQuote(q), quoteSendRefusal(q, how), notifyShop(s, opts),
  *  confirmCustomer(s), syncToBrevo(s), recordSmsConsent(c, meta),
  *  parseSmsConsent(body), clientIp(req), parseFirstTouch(cookie),
  *  reportError(kind, err, ctx), rushCheck(date, rushLines),
- *  signProduct(kind, catalog), isCut(method), leadLabel() }. */
+ *  signProduct(kind, catalog), isCut(method), leadLabel(), cloudName() }. */
 async function placeOrder(req, res, ctx, feed, O) {
   const b = req.body || {};
   const occ = occasions(feed).find((o) => o.key === b.occasion);
@@ -531,6 +636,8 @@ async function placeOrder(req, res, ctx, feed, O) {
   if (ans.error) return res.status(400).json({ error: ans.error });
   const picks = cleanPicks(b.picks, ctx.catalog);
   if (picks.error) return res.status(400).json({ error: picks.error });
+  const pics = cleanPhotos(b.photos, O.cloudName());
+  if (pics.error) return res.status(400).json({ error: pics.error });
 
   const custom = des.design === 'custom';
   const priced = priceKit(picks.picks, ctx.env, { custom });
@@ -538,8 +645,13 @@ async function placeOrder(req, res, ctx, feed, O) {
   const rush = needBy ? O.rushCheck(needBy, rushLines(picks.picks, ctx.catalog, O)) : { pct: 0, tooSoon: false };
   const unverified = req.humanCheck === 'missing';
   const why = !priced.complete ? 'unpriced' : (rush.tooSoon || rush.pct > 0) ? 'date' : unverified ? 'other' : '';
-  const order = { occ, design: des.design, answers: ans.answers, picks: picks.picks, priced };
-  const s = { ...who, description: leadText(order), first_touch: O.parseFirstTouch(req.headers && req.headers.cookie) };
+  const order = { occ, design: des.design, answers: ans.answers, picks: picks.picks, priced, photos: pics.photos };
+  /* One photo is the lead's own (the Leads page and the shop email show it
+     in a picture tag): the first an email can show, so not a HEIC or a file
+     too big to be kept as a picture. The description lists them all. */
+  const shown = pics.photos.find((p) => WEB_PHOTO.test(p.url)) || pics.photos[0];
+  const s = { ...who, description: leadText(order), photo_url: shown ? shown.url : null,
+    first_touch: O.parseFirstTouch(req.headers && req.headers.cookie) };
 
   /* The enquiry, once however often the button is pressed: the quote form's
      own rule (server.js /submit), the content plus a 10-minute bucket, the
@@ -548,12 +660,12 @@ async function placeOrder(req, res, ctx, feed, O) {
   const now = Math.floor(Date.now() / DEDUPE_MS);
   const label = O.leadLabel();
   const { rows: ins } = await O.pool.query(
-    `INSERT INTO submissions (name, phone, email, description, dedupe_key, first_touch, source,
+    `INSERT INTO submissions (name, phone, email, description, photo_url, dedupe_key, first_touch, source,
                               sale_type, sale_type_reason, rep_id, human_check)
-     VALUES ($1,$2,$3,$4,$5,$6,'kit',$7,$8,$9,$10)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,'kit',$8,$9,$10,$11)
      ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
      RETURNING id`,
-    [s.name, s.phone, s.email, s.description, key(now), s.first_touch ? JSON.stringify(s.first_touch) : null,
+    [s.name, s.phone, s.email, s.description, s.photo_url, key(now), s.first_touch ? JSON.stringify(s.first_touch) : null,
      label.sale_type, label.reason, label.rep_id, unverified ? 'missing' : null]);
   let leadId = ins.length ? ins[0].id : null;
   if (leadId) {
@@ -591,6 +703,14 @@ async function placeOrder(req, res, ctx, feed, O) {
         quote = r.quote;
         /* Saved, but a step after the save failed: the quote stands. */
         if (r.warning) O.reportError('kit-quote', new Error(`saved, then: ${r.warning}`), quote.code).catch(() => {});
+        /* The photos become the quote's artwork, as if sent from its page:
+           the job page, the quote page and the design job all read them
+           there. A held quote takes them too, for whoever checks it. If this
+           fails the lead still lists every one. */
+        if (pics.photos.length) {
+          await addPhotos(O.pool, quote.code, pics.photos)
+            .catch((err) => O.reportError('kit-photos', err, quote.code).catch(() => {}));
+        }
         /* What the save stored, against what the customer was shown: the
            items, the discount, and nothing added on top before tax (a rush,
            delivery or postage the kit never showed). */
@@ -724,4 +844,4 @@ function register(app, deps) {
 
 module.exports = { KIT_ON, KIT_PCT, KIT_MIN_PRODUCTS, MAX_PICKS, QUESTIONS, GENERAL, PRODUCTS, FEED_URL, RECEIVED,
   questionsFor, cleanFeed, feedCache, occasions, cleanPicks, priceKit, fromPrices, payload, register,
-  cleanContact, cleanAnswers, cleanDesign, formFields, leadText, quoteNote, rushLines, placeOrder };
+  cleanContact, cleanAnswers, cleanDesign, cleanPhotos, formFields, leadText, leadPhotos, quoteNote, rushLines, placeOrder, addPhotos, MAX_PHOTOS };

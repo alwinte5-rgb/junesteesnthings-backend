@@ -10,6 +10,13 @@
  * Everything the feed or the server sends goes in as text (textContent),
  * never as HTML. ?o=<occasion> opens that occasion's card.
  *
+ *   Photos (in step 2) go straight to Cloudinary, signed into the quote
+ *   page's folder, and each picked product says whether they are sharp
+ *   enough for it, in the designer's own words (php_connector.php
+ *   jt_print_quality): the size a photo prints on each product comes with
+ *   the products (tools/lib/kit.js PRODUCTS photo/print/dpi), or from the
+ *   picked design's own photo spot when it was made for that product.
+ *
  *   5. their details and "Get my quote": POST <api>/order makes the quote
  *      (tools/lib/kit.js placeOrder) and the page opens it at /q/<code>,
  *      where they pay the deposit or in full; or, when the shop must price it
@@ -29,7 +36,8 @@
   var has = function (o, k) { return Object.prototype.hasOwnProperty.call(o, k); };
   var $ = function (id) { return document.getElementById(id); };
 
-  var S = { data: null, rules: null, occ: null, kind: 'all', shown: PAGE, design: null, answers: {}, picks: {}, order: [], seq: 0, timer: 0, sent: '' };
+  var S = { data: null, rules: null, occ: null, kind: 'all', shown: PAGE, design: null, answers: {}, picks: {}, order: [], seq: 0, timer: 0, sent: '',
+    photos: [] };
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -266,6 +274,10 @@
       q.appendChild(n);
       c.appendChild(q);
     }
+    var chk = el('div', 'kt-pchk');
+    chk.setAttribute('data-chk', p.key);
+    c.appendChild(chk);
+    drawCheck(chk, p);
     return c;
   }
 
@@ -380,6 +392,178 @@
     if (waiting.length) body.appendChild(el('p', 'kt-note kt-wait', waitingText(waiting)));
   }
 
+  /* ── Photos (step 2) and the photo check on each product (step 4) ── */
+  var PHOTO_EXT = ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif'];
+  var PHOTO_MAX_BYTES = 10 * 1024 * 1024;   // Cloudinary's limit on this account (server.js CLOUDINARY_UPLOAD_MAX)
+  var CLD = /^https:\/\/res\.cloudinary\.com\/[A-Za-z0-9_-]+\/(image|raw)\/upload\/[^\s"'<>]+$/;
+  var cfg = null;
+  function config() {
+    if (!cfg) cfg = fetch('/api/config', { headers: { Accept: 'application/json' } })
+      .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)); })
+      .catch(function () { cfg = null; return {}; });   // asked again next time, never kept
+    return cfg;
+  }
+  function maxPhotos() { return S.rules && S.rules.maxPhotos > 0 ? S.rules.maxPhotos : 20; }
+  function photosReady() { return S.photos.filter(function (x) { return x.state === 'ok'; }); }
+
+  /* Where a photo prints on a product, in inches: the picked design's own
+     photo spot when the design was made for this product (scaled to its size
+     when the product comes in another), else the product's usual spot. A
+     product the server marks design_spot false (a standee, a favor) is never
+     the size its kind's designs are made at. */
+  function spotFor(p) {
+    var d = S.design;
+    if (d && d !== 'custom' && p.design_spot && d.kind === p.kind && Array.isArray(d.photo_in) && d.photo_in.length) {
+      var big = d.photo_in[0];
+      d.photo_in.forEach(function (b) { if (b[0] * b[1] > big[0] * big[1]) big = b; });
+      var k = 1;
+      if (Array.isArray(p.print_in) && Array.isArray(d.canvas_in) && d.canvas_in[0] > 0 && d.canvas_in[1] > 0) {
+        k = Math.min(p.print_in[0] / d.canvas_in[0], p.print_in[1] / d.canvas_in[1]);
+      }
+      if (big[0] > 0 && big[1] > 0) return [big[0] * k, big[1] * k];
+    }
+    return Array.isArray(p.photo_in) && p.photo_in[0] > 0 && p.photo_in[1] > 0 ? p.photo_in : null;
+  }
+  /* The designer's check: pixels per inch along the blurrier side of the
+     spot the photo fills, against the product's target. */
+  function drawCheck(box, p) {
+    clear(box);
+    var spot = spotFor(p);
+    var measured = photosReady().filter(function (x) { return x.w > 0 && x.h > 0; });
+    if (!spot || !measured.length) return;
+    var target = p.dpi > 0 ? p.dpi : 150, low = [];
+    measured.forEach(function (x) {
+      var dpi = Math.min(x.w / spot[0], x.h / spot[1]);
+      if (dpi < target) low.push({ x: x, dpi: dpi });
+    });
+    if (!low.length) {
+      box.appendChild(el('p', 'ok', measured.length === 1 ? '✓ Your photo is sharp enough for this.' : '✓ Your photos are sharp enough for this.'));
+      return;
+    }
+    var one = measured.length === 1;
+    low.slice(0, 3).forEach(function (l) {
+      box.appendChild(el('p', 'low', (one ? 'This image' : l.x.name) + ' is about ' + Math.round(l.dpi) + ' DPI at the size it will print (' +
+        Math.round(spot[0]) + '" wide). We will enhance it automatically before printing. For the sharpest result, upload a file at least ' +
+        Math.ceil(l.x.w * target / l.dpi - 1e-6) + 'px wide.'));
+    });
+    if (low.length > 3) box.appendChild(el('p', 'low', (low.length - 3) + ' more of your photos are small for this too.'));
+  }
+  function drawChecks() {
+    if (!S.data) return;
+    Array.prototype.forEach.call(document.querySelectorAll('[data-chk]'), function (box) {
+      var key = box.getAttribute('data-chk');
+      var p = S.data.products.filter(function (x) { return x.key === key; })[0];
+      if (p) drawCheck(box, p);
+    });
+  }
+
+  function thumbOf(x) {
+    if (!/\/image\/upload\//.test(x.url)) return '';
+    return x.url.replace('/image/upload/', '/image/upload/c_fill,w_176,h_176,q_auto,f_auto/').replace(/\.(heic|heif)$/i, '.jpg');
+  }
+  function drawPhotos() {
+    var grid = $('kit-photo-grid');
+    clear(grid);
+    S.photos.forEach(function (x) {
+      var w = el('div', 'kt-ph');
+      var im = el('div', 'kt-pim', x.state === 'up' ? 'Uploading…' : x.state === 'fail' ? 'Not sent' : '');
+      var t = x.state === 'ok' ? thumbOf(x) : '';
+      if (t) { var img = document.createElement('img'); img.src = t; img.alt = ''; im.appendChild(img); }
+      else if (x.state === 'ok') im.textContent = 'Photo';
+      w.appendChild(im);
+      w.appendChild(el('div', 'kt-pn' + (x.state === 'fail' ? ' bad' : ''), x.state === 'fail' ? x.name + ': ' + x.why : x.name));
+      if (x.state !== 'up') {
+        var b = el('button', null, '×');
+        b.type = 'button';
+        b.setAttribute('aria-label', 'Remove ' + x.name);
+        b.addEventListener('click', function () {
+          S.photos = S.photos.filter(function (y) { return y !== x; });
+          drawPhotos(); drawChecks();
+          $('kit-photo-pick').focus({ preventScroll: true });
+        });
+        w.appendChild(b);
+      }
+      grid.appendChild(w);
+    });
+    var ok = photosReady().length, up = S.photos.filter(function (x) { return x.state === 'up'; }).length;
+    $('kit-photo-msg').textContent = up ? 'Uploading ' + up + (up === 1 ? ' photo…' : ' photos…')
+      : ok ? ok + (ok === 1 ? ' photo' : ' photos') + ' added.' : '';
+    $('kit-photo-pick').textContent = ok ? 'Add more photos' : 'Add photos';
+  }
+
+  function upload(x, file, sig, c) {
+    var go = function (kind) {
+      var fd = new FormData();
+      fd.append('file', file); fd.append('api_key', c.cloudinaryApiKey); fd.append('timestamp', sig.timestamp);
+      fd.append('folder', sig.folder); fd.append('signature', sig.signature);
+      /* A stalled upload fails rather than hanging the page: 2 minutes. */
+      var ac = window.AbortController ? new AbortController() : null;
+      var timer = ac ? setTimeout(function () { ac.abort(); }, 120000) : 0;
+      var done = function () { clearTimeout(timer); };
+      return fetch('https://api.cloudinary.com/v1_1/' + encodeURIComponent(c.cloudinaryCloudName) + '/' + kind + '/upload',
+        { method: 'POST', body: fd, signal: ac ? ac.signal : undefined })
+        .then(function (r) { return r.json().catch(function () { return {}; }); })
+        .then(function (d) { done(); return d; }, function (e) { done(); throw e; });
+    };
+    /* As a picture (Cloudinary then tells us its size). One it will not take
+       as a picture (over its 25 megapixel limit) goes as a file: plenty big,
+       just not measured. */
+    return go('image').then(function (d) { return d && d.secure_url ? d : go('raw'); }).then(function (d) {
+      var url = d && typeof d.secure_url === 'string' ? d.secure_url : '';
+      if (!CLD.test(url)) throw new Error('rejected');
+      x.url = url;
+      x.w = /\/image\/upload\//.test(url) && d.width > 0 ? d.width : 0;
+      x.h = /\/image\/upload\//.test(url) && d.height > 0 ? d.height : 0;
+      x.state = 'ok';
+    });
+  }
+  function addPhotos(files) {
+    var room = maxPhotos() - S.photos.filter(function (x) { return x.state !== 'fail'; }).length;
+    var list = Array.prototype.slice.call(files || []);
+    var batch = [];
+    list.forEach(function (file) {
+      var name = String(file.name || 'photo').slice(0, 120);
+      var ext = (name.split('.').pop() || '').toLowerCase();
+      var x = { name: name, state: 'up', url: '', w: 0, h: 0, why: '' };
+      if (PHOTO_EXT.indexOf(ext) < 0) { x.state = 'fail'; x.why = 'send a JPG, PNG, WEBP or HEIC photo'; }
+      else if (file.size > PHOTO_MAX_BYTES) { x.state = 'fail'; x.why = 'each photo must be under 10 MB'; }
+      else if (room <= 0) { x.state = 'fail'; x.why = 'up to ' + maxPhotos() + ' photos here; add more on your quote'; }
+      else { room--; batch.push({ x: x, file: file }); }
+      S.photos.push(x);
+    });
+    drawPhotos();
+    if (!batch.length) return;
+    /* One signature for the batch: the same folder and timestamp sign every file. */
+    var ts = Math.round(Date.now() / 1000);
+    config().then(function (c) {
+      if (!c || !c.cloudinaryCloudName || !c.cloudinaryApiKey) throw new Error('signature');
+      return fetch('/api/cloudinary-signature', { method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ folder: 'quote_photos', timestamp: ts }) })
+        .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('signature')); })
+        .then(function (sig) {
+          if (!sig || !sig.signature || sig.folder !== 'quote_photos') throw new Error('signature');
+          return Promise.all(batch.map(function (b) {
+            return upload(b.x, b.file, sig, c).catch(function (e) {
+              b.x.state = 'fail';
+              b.x.why = e && e.message === 'rejected' ? 'the upload was refused; try a JPG' : 'it did not upload; try again';
+            }).then(function () { drawPhotos(); drawChecks(); });
+          }));
+        });
+    }).catch(function () {
+      batch.forEach(function (b) {
+        if (b.x.state === 'up') { b.x.state = 'fail'; b.x.why = 'our upload service is down right now; text it to us at (773) 900-4592'; }
+      });
+      drawPhotos(); drawChecks();
+    });
+  }
+  (function () {
+    var pick = $('kit-photo-pick'), fi = $('kit-photo-file');
+    if (!pick || !fi) return;
+    pick.addEventListener('click', function () { fi.click(); });
+    fi.addEventListener('change', function () { addPhotos(fi.files); fi.value = ''; });
+  })();
+
   /* ── Step 5: send the kit ── */
   var ts = (function () {
     var widget = null, failed = false;
@@ -427,6 +611,13 @@
     var built = picksForServer();
     if (!built.picks.length) { say('Add at least one product to your kit in step 4.', true); return; }
     if (built.waiting.length) { say(waitingText(built.waiting), true); return; }
+    if (S.photos.some(function (x) { return x.state === 'up'; })) { say('Your photos are still uploading. Send your kit once they finish.', true); return; }
+    /* A photo that did not upload is never dropped without a word. */
+    if (S.photos.some(function (x) { return x.state === 'fail'; })) {
+      say('A photo in step 2 did not upload. Remove it (×) or add it again, then send your kit.', true);
+      $('kit-photos').scrollIntoView();
+      return;
+    }
     var val = function (n) { var i = form.elements[n]; return i ? String(i.value || '').trim() : ''; };
     if (!val('name') || !val('phone') || !val('email')) { say('Please add your name, phone and email.', true); return; }
     btn.disabled = true;
@@ -436,6 +627,7 @@
       var body = {
         occasion: S.occ.key, design: S.design === 'custom' ? 'custom' : S.design.id,
         answers: S.answers, picks: built.picks,
+        photos: photosReady().map(function (x) { return { url: x.url, name: x.name }; }),
         name: val('name'), phone: val('phone'), email: val('email'),
         sms_transactional: tick('sms_transactional'), sms_marketing: tick('sms_marketing'),
         website: val('website'), 'cf-turnstile-response': ts.token(),
