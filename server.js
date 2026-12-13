@@ -45492,6 +45492,8 @@ app.post('/admin/weekly-priority',requireAdmin,async(req,res)=>{
     return back(res,'/admin/dashboard#weekly-priority','ok','Priority updated. Refresh My Day to see the new focus.');
   }catch{return back(res,'/admin/dashboard#weekly-priority','err','Could not save this week. Refresh and check the priority.');}
 });
+require('./tools/lib/team-progress').mount(app,requireAdmin,pool,currentActor,isOwner,
+  async()=>listedStaff(await staffRoster()),SHIFT_GUIDE);
 app.get('/admin/shift-reports', requireAdmin, async (req,res)=>{
   const actor=currentActor()||OWNER_ACTOR;
   res.set('Cache-Control','no-store');

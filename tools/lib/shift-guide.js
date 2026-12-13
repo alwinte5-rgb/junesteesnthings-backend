@@ -1,12 +1,13 @@
 'use strict';
 // Mailbox threads are the single source for owner support tasks.
+const progressUI=require('./team-progress');
 const shifts=require('./work-shifts');
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const day = date => new Intl.DateTimeFormat('sv-SE', {timeZone:'America/Chicago'}).format(date);
 const role = name => /^myra\b/i.test(name.trim()) ? 'sales' : /^(ely|eli|ellie|eleazr)\b/i.test(name.trim()) ? 'creative' : '';
 const fields = {
   sales: ['Meaningful interactions','Inquiries helped','Qualified organic leads','Quote drafts','Posts scheduled','Posts published','Customer comments answered','Inquiries from comments','Orders from comments','Stories published','Social inquiries','Blog drafts','Orders confirmed','Decisions reviewed with June','Correct first decisions'],
-  creative: ['Graphics uploaded','Videos delivered','Profiles improved','Experiments run','Website clicks','Organic inquiries attributed','Profile visits','Daily reach (sum)']
+  creative: ['Graphics uploaded','Videos delivered','Profiles improved','Experiments run','Website clicks','Organic inquiries attributed','Profile visits','Blog visuals','Daily reach (sum)']
 };
 const cases = [
  ['Can you embroider my jacket?', 'Information first. Check the customer-supplied garment policy and fabric. Do not promise acceptance.'],
@@ -61,15 +62,6 @@ function client(){
    request.querySelector('button').disabled=true;
  };
  request.querySelector('button').disabled=false;
- const key = 'jtees.shift.'+root.dataset.person+'.'+root.dataset.day+'.'+root.dataset.version;
- root.querySelectorAll('[data-check]').forEach((el,i)=>{
-   if(el.closest('label').hasAttribute('data-focus'))i='focus.'+root.dataset.revision;
-   try { el.checked=localStorage.getItem(key+'.'+i)==='1'; } catch {}
-   const choice=el.closest('label').nextElementSibling;
-   try{choice.value=localStorage.getItem(key+'.status.'+i)||'Unmarked';}catch{}
-   choice.hidden=el.checked;
-   choice.onchange=el.onchange=()=>{choice.hidden=el.checked;try{localStorage.setItem(key+'.'+i,el.checked?'1':'0');localStorage.setItem(key+'.status.'+i,choice.value);}catch{}};
- });
  for (const form of root.querySelectorAll('[data-report]')) {
    const subject = form.elements.namedItem('subject').value;
    const compose = () => {
@@ -102,7 +94,7 @@ function staff(actor,now=new Date(),context={}){
  return css+`<section id="shift-guide" class="card shiftbox" data-person="${Number(actor.id)}" data-day="${d}" data-version="3" data-revision="${Number(context.priority?.revision||0)}">
  <a href="/admin/shift-reports">My shift reports</a> ${requestForm()}
  ${context.off?`<p>${esc(context.off)}</p>`:r?`<h2 class="card-title">${sales?'Community engagement & customer support':'Marketing lead & graphic design'} · ${d}</h2>
- <small>Chicago time · On scheduled shifts only. Checks are personal to this browser. Urgent customer needs come first.</small>
+ <small>Chicago time · On scheduled shifts only. Checks sync across devices and are visible to June. Urgent customer needs come first.</small>
  ${context.priority?`<p><b>Weekly priority</b> ${esc(context.priority.goal)}</p>`:''}
  <a href="https://coscreatorstudio.com/analytics" target="_blank" rel="noopener">Open COS analytics</a>
  ${context.notice||""}
@@ -115,7 +107,7 @@ function staff(actor,now=new Date(),context={}){
  <a href="/admin/training">Review sales lessons</a></details>
  <details><summary>30-day goals</summary>150–200 meaningful interactions, 8–12 qualified organic opportunities, 21 scheduled posts per week including weekends, 20 Stories, two blog drafts for June and four weekly reports. Review decisions with June at 11 AM. Aim for 90% correct and zero unauthorized commitments.</details>`:
  `<details><summary>Marketing ownership and deadlines</summary>Lead Meta, TikTok and COS profile planning. Monday set direction. Wednesday review profile improvements. Friday compare reach, clicks and inquiries, then give Myra the next experiment. Use ElevenLabs exclusively for new creative from approved visuals. Deliver one finished video every 14 days with source, cover and captions. Aim for 12–16 graphics and two blog visuals per month. Use spare time for business improvements.</details>`}
- ${report(true)}`:''}</section><script>(${client.toString()})()</script>`;
+ ${report(true)}`:''}</section><script>(${client.toString()})();(${progressUI.watch.toString()})()</script>`;
 }
 
 function totals(reports,labels){
@@ -158,6 +150,8 @@ async function owner(pool,roster,now=new Date(),split=false){
  });
  const metrics=['Tasks closed personally','On time among dated completions','Days with results',...labels,...(role(p.name)==='sales'?['Decision accuracy']:[])];
  return `<details open><summary>${esc(p.name)} · progress</summary>
+ <p data-live-person="${Number(p.id)}">Loading today’s checklist…</p>
+ ${progressUI.bars(role(p.name),recent,now,totals)}
  <p>Today’s reports · ${mine.filter(x=>x.age===0).map(x=>link(x,x.subject)).join(' · ')|| (logs.value?'None yet':'Unavailable')}</p>
  <p>Last 7 days · ${!logs.value?'Unavailable':recent.filter(x=>x.age<7).length} result reports. ${!logs.value?'—':recent.filter(x=>x.age<7&&/\nBlocked \|/.test(x.body)).length} with blockers.</p>
  <table style="width:100%;text-align:left"><thead><tr><th>Measure</th><th>Last 30 days</th><th>Prior 30</th></tr></thead>
@@ -178,7 +172,7 @@ async function owner(pool,roster,now=new Date(),split=false){
  </section>`;
  const progress=css+`<section class="card shiftbox" id="staff-progress"><h2 class="card-title">Team progress · 30-day comparison <a href="/admin/shift-reports">All shift reports</a></h2><div class="tiles">
  ${!logs.value||!work.value?'Some performance records could not load.':''}
- ${scores||'No matching active Myra or Ely profile. Check staff names.'}</div></section>`;
+ ${scores||'No matching active Myra or Ely profile. Check staff names.'}</div></section><script>(${progressUI.watch.toString()})()</script>`;
  return split?{progress,requests:requestsHtml}:progress+requestsHtml;
 }
 async function hours(pool,roster,week,today,clock){
@@ -286,7 +280,8 @@ async function daily(pool,actor,rows,tasks,now=new Date()){
  const notice='<p>'+reminder+'</p>'+(active.length?'<b>Next assigned deadlines</b>'+active.map(t=>'<div>'+esc(new Date(t.due_on).toISOString().slice(0,10))+' · '+esc(t.title)+'</div>').join(''):'')+
  (shifts.weekdayOfDate(d)===5?'<p>Friday check-in • Include one result and one improvement for next week.</p>':'');
  const priority=await getPriority(pool,now).catch(()=>null);
- return staff(actor,now,{sent,notice,priority});
+ const stats=await progressUI.personal(pool,actor.id,d).catch(()=>'<p>Task counts unavailable.</p>');
+ return staff(actor,now,{sent,notice:stats+progressUI.bars(r,results,now,totals)+notice,priority});
 }
 function readReports(pool,d,ids){
  return pool.query(`SELECT DISTINCT ON (staff_id,action,subject_id)
