@@ -236,10 +236,7 @@ function cleanFeed(d) {
   }
   const names = {};
   for (const o of d.occasions) if (o && OCC_RE.test(String(o.key || '')) && String(o.key).length <= 40) names[o.key] = oneLine(o.name, 60) || o.key;
-  /* The class year the ready-made designs show (the back office's yearly
-     reminder, owner-alerts.js classYearAlert); null when not a year. */
-  const classYear = Number.isInteger(d.class_year) && d.class_year >= 2000 && d.class_year <= 2099 ? d.class_year : null;
-  return { designs, names, complete: d.complete === true, class_year: classYear };
+  return { designs, names, complete: d.complete === true };
 }
 
 /** A cached reader of the feed: the last good copy is kept when the designer

@@ -167,10 +167,6 @@ test('the designer feed is checked field by field', () => {
   assert.strictEqual(d.designs[1].kind, 'apparel', 'an unknown kind is apparel');
   assert.strictEqual(d.designs[1].name.length, 120, 'a name is capped');
   assert.deepStrictEqual(Object.keys(d.names), ['graduation']);
-  assert.strictEqual(d.class_year, null, 'no class year sent: none');
-  const base = { ok: true, occasions: [], designs: [] };
-  assert.strictEqual(KIT.cleanFeed({ ...base, class_year: 2027 }).class_year, 2027, 'the class year the designs show');
-  for (const bad of ['2027', 1999, 2100, 2027.5]) assert.strictEqual(KIT.cleanFeed({ ...base, class_year: bad }).class_year, null, String(bad));
 });
 
 test('a design picture is only ever the designer\'s own or Cloudinary\'s', () => {
