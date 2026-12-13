@@ -217,7 +217,7 @@ test('the bell is in the side menu and the phone top bar, filled by the menu cou
   assert.match(bell, /data-badge="notify" hidden/);
   assert.match(fn('function adminNav('), /\$\{notifyBell\(\)\}/);
   assert.match(fn('function adminPage('), /\$\{clockChip\(\)\}\s*\$\{notifyBell\(\)\}/);
-  assert.match(src, /items: \['dashboard', 'notifications', 'tasks', 'mailbox', 'chat'\]/);
+  assert.match(src, /items: \['dashboard', 'notifications', 'tasks', 'shiftreports', 'mailbox', 'chat'\]/);
 });
 
 /* ── Code review fixes, 2026-10-19 ───────────────────────────────────────── */

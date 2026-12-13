@@ -455,6 +455,8 @@ const ROUTES = {
 
   // The staff workspace itself.
   'GET /admin/my-day': 'any',
+  'GET /admin/shift-reports': 'any',
+  'POST /admin/shift-reports': 'any',
   /* A helper answers which time zone they work from, once (owner, 2026-10-16). */
   'POST /admin/my-time-zone': 'any',
   'GET /admin/agreement': 'any',
@@ -494,6 +496,7 @@ const ROUTES = {
   'POST /admin/leads/find': 'leads.view',
   'POST /admin/leads/call': 'leads.view',
   'POST /admin/quote/:code/note': 'quotes.view',
+  'POST /admin/weekly-priority': 'owner',
   'GET /admin/tasks': 'owner',
   'POST /admin/tasks': 'any',
   'POST /admin/tasks/:id/done': 'any',

@@ -125,6 +125,9 @@ test('a failure is reported, cached, and never echoes a credential', async () =>
 
 test('the card is on the dashboard for the owner only, beside Google Ads', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
-  assert.match(src, /isOwner\(\) \? safe\(GOOGLE_ANALYTICS\.overview\(\)/);
+  const dash = src.split("app.get('/admin/dashboard'")[1].split("\n});")[0];
+  assert.match(dash, /const owner = isOwner\(\);/);
+  assert.match(dash, /owner \? safe\(GOOGLE_ANALYTICS\.overview\(\), null, '[^']+'\) : Promise\.resolve\(undefined\)/);
+  assert.equal(dash.split('GOOGLE_ANALYTICS.overview(').length, 2);
   assert.match(src, /traffic === undefined \? '' : googleAnalyticsCard\(traffic\)/);
 });
