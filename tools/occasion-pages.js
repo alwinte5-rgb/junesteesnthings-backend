@@ -275,6 +275,11 @@ function textButton(page, from) {
   return `<a href="sms:+17739004592?&amp;body=${page.text}" class="btn btn-outline-white" data-from="${from}">💬 Text ${page.text} to (773) 900-4592</a>`;
 }
 
+/* The occasion toolkit's gold button (tools/lib/kit-link.js: shown only
+   while the kit is on, or in --preview; checked either way). */
+const kitLink = (page, opts) => require('./lib/kit-link').kitLink(page.kit, page.path, opts);
+const kitButton = (kit, from) => (kit ? `<a href="${esc(kit.href)}" class="btn btn-gold" data-from="${from}">✨ ${esc(kit.label)} &rarr;</a>` : '');
+
 /* GRAD ERA EXTRAS (owner, 2026-12-07: "Lets do 1-4 dont activate anything
    right now"): packages, more products and a photo guide, brought over from
    the retired 2026 grad pages. Each block in the page data has its own
@@ -432,8 +437,11 @@ const EXTRAS_STYLE = `<style>
 function render(page, style, business, now, opts = {}) {
   const url = `${SITE}/${page.path}`;
   const print = page.kind === 'print';
-  if (print && (page.design !== undefined || page.text !== undefined)) throw new Error(`${page.path}: "design" and "text" are for event pages; a print page has no Design Your Own or Text button`);
+  if (print && (page.design !== undefined || page.text !== undefined || page.kit !== undefined)) throw new Error(`${page.path}: "design", "text" and "kit" are for event pages; a print page has no Design Your Own, Text or kit button`);
   checkExtras(page);
+  /* With the kit on, it is the page's gold button and Design Your Own steps
+     back to a plain one. */
+  const kit = kitLink(page, opts);
   const extrasTop = print ? '' : packagesSection(page, opts) + moreProductsSection(page, opts);
   const extrasGuide = print ? '' : photoGuideSection(page, opts);
   const fams = print ? printFamilies(page) : null;
@@ -498,7 +506,7 @@ ${page.banner ? bannerHtml(page.banner, require('./page-blocks').fromTag(page.pa
     <p>${esc(page.pitch)}</p>
     <div class="hero-btns">${print
       ? `<a href="#get-quote" class="btn btn-gold">Get a Free Quote &rarr;</a><a href="#prices" class="btn btn-outline-white">See Prices</a>`
-      : `<a href="${esc(designHref(page))}" class="btn btn-gold">🎨 Design Your Own &rarr;</a>${textButton(page, 'hero_text')}<a href="${quoteHref(page)}" class="btn btn-outline-white">Request a Quote</a>`}<a href="tel:+17739004592" class="btn btn-outline-white">📞 Call Us</a></div>
+      : `${kitButton(kit, 'hero_kit')}<a href="${esc(designHref(page))}" class="btn ${kit ? 'btn-outline-white' : 'btn-gold'}">🎨 Design Your Own &rarr;</a>${textButton(page, 'hero_text')}<a href="${quoteHref(page)}" class="btn btn-outline-white">Request a Quote</a>`}<a href="tel:+17739004592" class="btn btn-outline-white">📞 Call Us</a></div>
     <div class="hero-badges">${print ? `<span class="hero-badge">From ${money(sum.low.each)} each at ${lowAt(sum.low)}${sum.low.estimate ? ' (estimate)' : ''}</span>` : ''}${page.badges.map((b) => `<span class="hero-badge">${b}</span>`).join('')}</div>
   ${/* the blank line is where page-blocks.js puts the main photo; it keeps the same shape on every run */ ''}
 </div>
@@ -518,7 +526,7 @@ ${print ? pricesSection(page, fams, sum) + '\n' : ''}${extrasTop}${sections}${ex
     <div class="section-tag">Ready to order?</div>
     <h2>${esc(page.cta.h2)}</h2>
     <p>${esc(page.cta.p)} We reply within one business day.</p>
-    <div class="hero-btns" style="justify-content:center"><a href="${print ? '#get-quote' : quoteHref(page)}" class="btn btn-gold">Get a Quote</a>${print ? '' : textButton(page, 'cta_text')}<a href="tel:+17739004592" class="btn btn-outline-white">📞 Call Now</a></div>
+    <div class="hero-btns" style="justify-content:center">${kitButton(kit, 'cta_kit')}<a href="${print ? '#get-quote' : quoteHref(page)}" class="btn ${kit ? 'btn-outline-white' : 'btn-gold'}">Get a Quote</a>${print ? '' : textButton(page, 'cta_text')}<a href="tel:+17739004592" class="btn btn-outline-white">📞 Call Now</a></div>
   </div>
 </section>
 <section style="background:#fff;padding:3rem 0;border-top:1px solid #E5E7EB;">
@@ -567,7 +575,7 @@ function build(page, now, ctx = context(), opts = {}) {
   const PB = require('./page-blocks');
   const NAV = require('./site-nav');
   let html = render(page, ctx.style, ctx.business, now, opts);
-  html = PB.apply(html, page.path, ctx.data, ctx.reviews);
+  html = PB.apply(html, page.path, ctx.data, ctx.reviews, opts);
   html = NAV.finish(html, page.path);
   return html;
 }

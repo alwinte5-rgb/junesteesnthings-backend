@@ -242,12 +242,15 @@ function labSection(from) {
 /* The phone's sticky "Design yours" opens the page's own designs when the
    page names them (occasion-pages.json "design", checked by
    tools/occasion-pages.js; owner, 2026-12-02: the grad page's design buttons
-   go to the grad designs), else the whole catalog. */
-function productsBlock(data, page, rel) {
+   go to the grad designs), else the whole catalog. A page with a `kit` has
+   "Build your kit" there instead while the kit is on (tools/lib/kit-link.js;
+   owner, 2026-12-13: "phone bar make the best choice for the customer"). */
+function productsBlock(data, page, rel, opts = {}) {
   /* A printed-product page (calendars, pouches: tools/occasion-pages.js kind
      "print") is about one item the Design Studio does not sell; apparel
      shelves and the garment Design Lab there would be off the subject. */
   if (page.print) return '';
+  const kit = require('./lib/kit-link').kitLink(page.kit, rel, opts);
   const [s, e] = mark('pb-products');
   const from = fromTag(rel);
   return `${s}
@@ -263,7 +266,9 @@ ${featuredBlock(data, rel, from)}
     <p class="pb-note">Pick a product, add your text, photo or logo, and see the price as you go. Prefer help? <a href="/contact">Send us your idea</a>, call <a href="tel:${PHONE.tel}">${PHONE.display}</a> or email <!--email_off--><a href="mailto:${EMAIL}">${EMAIL}</a><!--/email_off-->.</p>
   </div>
 </section>
-<div class="pb-sticky" aria-label="Quick actions"><a href="${esc(page.studio || STUDIO)}" class="pb-sticky-go" data-from="${from}_sticky">Design yours</a><a href="tel:${PHONE.tel}" class="pb-sticky-call" aria-label="Call ${PHONE.display}">📞</a></div>
+<div class="pb-sticky" aria-label="Quick actions">${kit
+    ? `<a href="${esc(kit.href)}" class="pb-sticky-go" data-from="${from}_kit_sticky">Build your kit</a>`
+    : `<a href="${esc(page.studio || STUDIO)}" class="pb-sticky-go" data-from="${from}_sticky">Design yours</a>`}<a href="tel:${PHONE.tel}" class="pb-sticky-call" aria-label="Call ${PHONE.display}">📞</a></div>
 ${e}`;
 }
 
@@ -557,14 +562,14 @@ ${e}`;
 }
 
 let ORDER = null;
-function apply(html, rel, data, reviews) {
+function apply(html, rel, data, reviews, opts = {}) {
   const page = data.pages[rel];
   if (!ORDER || ORDER.data !== data) ORDER = { data, list: Object.keys(data.pages).sort() };
   for (const name of BLOCKS) html = drop(html, name);
   html = put(html, 'pb-hero', heroBlock(data, page), where.hero);
   if (html.includes('<section class="hero"')) html = put(html, 'pb-rating', ratingBlock(reviews), where.rating);
   html = put(html, 'pb-work', workBlock(data, page), where.work);
-  html = put(html, 'pb-products', productsBlock(data, page, rel), where.products);
+  html = put(html, 'pb-products', productsBlock(data, page, rel, opts), where.products);
   html = put(html, 'pb-reviews', reviewsBlock(reviews, ORDER.list.indexOf(rel)), where.reviews);
   html = put(html, 'pb-quote', quoteBlock(html), where.quote);
   const quote = html.includes(mark('pb-quote')[0]);
@@ -588,7 +593,7 @@ function load() {
   const data = JSON.parse(fs.readFileSync(DATA, 'utf8'));
   if (fs.existsSync(OCCASION_DATA)) {
     for (const o of JSON.parse(fs.readFileSync(OCCASION_DATA, 'utf8')).pages) {
-      data.pages[o.path] = { heading: o.heading, products: o.products, hero: o.hero, work: o.work, ...(o.short_gallery ? { short_gallery: o.short_gallery } : {}), ...(o.design ? { studio: o.design } : {}), ...(o.kind === 'print' ? { print: true } : {}) };
+      data.pages[o.path] = { heading: o.heading, products: o.products, hero: o.hero, work: o.work, ...(o.short_gallery ? { short_gallery: o.short_gallery } : {}), ...(o.design ? { studio: o.design } : {}), ...(o.kit !== undefined ? { kit: o.kit } : {}), ...(o.kind === 'print' ? { print: true } : {}) };
     }
   }
   return { data, reviews: JSON.parse(fs.readFileSync(REVIEWS, 'utf8')) };

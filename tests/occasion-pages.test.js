@@ -108,8 +108,10 @@ test('the graduation page texts GRAD and opens the grad designs', () => {
     assert.strictEqual(bodies.length, 1, `${name}: one Text GRAD button`);
     assert.ok(GK.isKeyword(bodies[0]), `${name}: "${bodies[0]}" gets the GRAD reply`);
   }
-  assert.match(hero, /<a href="https:\/\/design\.jtees\.net\/collection\.php\?c=graduation" class="btn btn-gold">🎨 Design Your Own/);
-  assert.match(html, /<div class="pb-sticky"[^>]*><a href="https:\/\/design\.jtees\.net\/collection\.php\?c=graduation" class="pb-sticky-go"/, 'the phone sticky Design yours too');
+  /* Gold while the kit is off; once it is on, the kit is the gold button. */
+  const designCls = require('../tools/lib/kit').KIT_ON ? 'btn-outline-white' : 'btn-gold';
+  assert.ok(hero.includes(`<a href="https://design.jtees.net/collection.php?c=graduation" class="btn ${designCls}">🎨 Design Your Own`), 'Design Your Own opens the grad designs');
+  if (!require('../tools/lib/kit').KIT_ON) assert.match(html, /<div class="pb-sticky"[^>]*><a href="https:\/\/design\.jtees\.net\/collection\.php\?c=graduation" class="pb-sticky-go"/, 'the phone sticky Design yours too');
 });
 
 test('a page button that cannot work fails the build', () => {
@@ -124,4 +126,121 @@ test('a page button that cannot work fails the build', () => {
   assert.ok(html.includes('<a href="https://design.jtees.net/products.php" class="btn btn-gold">'), 'other pages keep the whole catalog');
   assert.doesNotMatch(html, /body=GRAD/, 'other pages get no GRAD button');
   assert.ok(read(other.path).includes('<a href="https://design.jtees.net/products.php" class="pb-sticky-go"'), 'other pages keep the catalog on the sticky bar');
+});
+
+/* The occasion toolkit (owner, 2026-12-12; plan: "each occasion page links to
+   its own card"). The grad page's gold button opens /kit at the graduation
+   card, but only once the kit is on: before that /kit answers 404. */
+test('the kit button shows only while the kit is on, and opens the page\'s own card', () => {
+  const KIT = require('../tools/lib/kit');
+  const p = pages.find((x) => x.calendar === 'graduation');
+  assert.deepStrictEqual(p.kit, { occasion: 'graduation', label: 'Build your grad kit' });
+  const linksKit = (html) => /href="\/kit[?"]/.test(html);
+  for (const page of pages) {
+    const html = read(page.path);
+    if (!KIT.KIT_ON) assert.ok(!linksKit(html), `${page.path}: no kit link while the kit is off`);
+    else if (page.kit) assert.ok(html.includes(`href="/kit?o=${page.kit.occasion}"`), `${page.path}: links its kit card`);
+  }
+  if (KIT.KIT_ON) assert.ok(read('sitemap.xml').includes('<loc>https://www.jtees.net/kit</loc>'), 'the kit page is in the sitemap once it is on');
+
+  /* What it looks like on: --preview turns it on. */
+  const html = O.preview(p.path);
+  const part = (open) => { const a = html.indexOf(open); return html.slice(a, html.indexOf('</section>', a)); };
+  const hero = part('<section class="hero">');
+  const cta = part('<section class="cta-band">');
+  for (const [name, part, from] of [['hero', hero, 'hero_kit'], ['bottom', cta, 'cta_kit']]) {
+    const kits = [...part.matchAll(/<a href="\/kit\?o=([a-z-]+)" class="btn btn-gold" data-from="([a-z_]+)">✨ Build your grad kit &rarr;<\/a>/g)];
+    assert.strictEqual(kits.length, 1, `${name}: one kit button`);
+    assert.deepStrictEqual([kits[0][1], kits[0][2]], ['graduation', from], `${name}: the graduation card`);
+    assert.strictEqual((part.match(/class="btn btn-gold"/g) || []).length, 1, `${name}: the kit is the only gold button`);
+    assert.ok(part.indexOf('href="/kit?o=') < part.indexOf('class="btn btn-outline-white"'), `${name}: the kit comes first`);
+  }
+  assert.ok(hero.includes('<a href="https://design.jtees.net/collection.php?c=graduation" class="btn btn-outline-white">🎨 Design Your Own'), 'Design Your Own stays');
+  assert.match(cta, /class="btn btn-outline-white">Get a Quote<\/a>/, 'Get a Quote stays');
+  /* The phone bar opens the kit too (owner, 2026-12-13: "phone bar make the
+     best choice for the customer"); off, it is Design yours (test above). */
+  assert.match(html, /<div class="pb-sticky"[^>]*><a href="\/kit\?o=graduation" class="pb-sticky-go" data-from="[a-z0-9_]+_kit_sticky">Build your kit<\/a>/, 'the phone bar builds the kit');
+  if (require('../tools/lib/kit').KIT_ON) assert.match(read(p.path), /<a href="\/kit\?o=graduation" class="pb-sticky-go"/, 'the written page has it once on');
+  const other = pages.find((x) => x.kind === 'event' && !x.kit);
+  const otherHtml = O.preview(other.path);
+  assert.ok(!linksKit(otherHtml), 'a page with no kit gets no kit button');
+  const studio = other.design || 'https://design.jtees.net/products.php';
+  assert.ok(otherHtml.includes(`<a href="${studio}" class="pb-sticky-go" data-from="`) && otherHtml.includes('>Design yours</a>'), 'and keeps Design yours on its phone bar');
+});
+
+test('a kit button that cannot work fails the build', () => {
+  const p = pages.find((x) => x.calendar === 'graduation');
+  const r = (kit) => O.render({ ...p, kit }, '<style></style>', '', new Date(), { preview: true });
+  assert.throws(() => r({ occasion: 'graduaton', label: 'Build your grad kit' }), /own questions for/);
+  assert.throws(() => r({ occasion: 'toString', label: 'Build your grad kit' }), /own questions for/);
+  assert.throws(() => r({ occasion: 'constructor', label: 'Build your grad kit' }), /own questions for/);
+  assert.throws(() => r('graduation'), /own questions for/);
+  assert.throws(() => r(null), /own questions for/);
+  assert.throws(() => r({ occasion: 'graduation', label: '<b>Kit</b>' }), /kit\.label/);
+  assert.throws(() => r({ occasion: 'graduation' }), /kit\.label/);
+  assert.throws(() => r({ occasion: 'graduation', label: '- - -' }), /kit\.label/);
+  assert.throws(() => r({ occasion: 'graduation', label: ' Kit ' }), /kit\.label/);
+  assert.throws(() => r({ occasion: 'graduation', label: 'Build   kit' }), /kit\.label/);
+  assert.ok(r({ occasion: 'family-reunion', label: 'Mom & Dad\'s reunion kit!' }).includes('✨ Mom &amp; Dad&#39;s reunion kit! &rarr;'), 'punctuation is allowed and escaped');
+  assert.ok(r({ occasion: 'prom', label: 'Build your prom kit' }).includes('href="/kit?o=prom"'));
+  const printPage = pages.find((x) => x.kind === 'print');
+  assert.throws(() => O.render({ ...printPage, kit: p.kit }, '<style></style>', '', new Date()), /for event pages/);
+});
+
+/* The button goes where the kit's own switch opens a page: the same KIT_ON
+   that draws it makes tools/lib/kit.js serve GET /kit (a 404 while off). */
+test('the kit button only ever links to a page the kit serves', async () => {
+  const KIT = require('../tools/lib/kit');
+  const got = new Map();
+  const app = new Proxy({}, { get: (_, m) => (p, ...fns) => { got.set(`${String(m).toUpperCase()} ${p}`, fns[fns.length - 1]); } });
+  /* Any dependency the routes name: callable, with any field, spreadable. */
+  const stub = () => new Proxy(function () {}, { get: (_, k) => (k === Symbol.iterator ? function* () {} : k === 'then' ? undefined : stub()), apply: () => stub() });
+  const deps = stub();
+  KIT.register(app, deps);
+  const kitPage = got.get('GET /kit');
+  assert.ok(kitPage, 'tools/lib/kit.js registers GET /kit');
+  /* Off: it steps aside (the site's 404). On: it sends a page. */
+  let next = false, sent = null;
+  const res = { set() { return res; }, type() { return res; }, send(h) { sent = h; return res; } };
+  await kitPage({ query: {} }, res, () => { next = true; });
+  if (KIT.KIT_ON) assert.ok(typeof sent === 'string' && sent.includes('<html'), 'the kit page is served once it is on');
+  else assert.ok(next && sent === null, 'the kit page is a 404 while it is off');
+});
+
+/* The kit buttons' data-from reaches analytics: a /kit link is a kit_open
+   event naming the button. Runs the real analytics.js click listener. */
+test('a click on a kit button is counted, naming which button', () => {
+  const vm = require('node:vm');
+  const src = fs.readFileSync(path.join(PUBLIC, 'assets', 'js', 'analytics.js'), 'utf8');
+  let onClick = null;
+  const el = () => ({ parentNode: { insertBefore() {} } });
+  const document = {
+    cookie: '', head: { appendChild() {} }, createElement: el, getElementsByTagName: () => [el()],
+    addEventListener(type, fn) { if (type === 'click') onClick = fn; },
+  };
+  const ctx = { document, location: { pathname: '/occasions/graduation-prom-chicago.html', search: '', hostname: 'www.jtees.net', origin: 'https://www.jtees.net', protocol: 'https:' }, URLSearchParams, Date, JSON, encodeURIComponent };
+  ctx.window = ctx;
+  vm.runInNewContext(src, ctx);
+  assert.ok(onClick, 'one click listener on the document');
+  const sent = [];
+  ctx.jtTrack = (name, params) => sent.push(`${name} ${JSON.stringify(params)}`);
+  const click = (href, from) => {
+    const a = { getAttribute: (k) => (k === 'href' ? href : k === 'data-from' ? from : null), hasAttribute: () => false, closest: () => null };
+    onClick({ target: { closest: () => a } });
+  };
+  click('/kit?o=graduation', 'hero_kit');
+  click('/kit?o=graduation', 'occasions_graduation_prom_chicago_kit_sticky');
+  click('https://www.jtees.net/kit', 'cta_kit');
+  click('/kit/', 'slash');
+  click('https://jtees.net/kit?o=prom', 'bare');
+  click('/kits', 'x');
+  click('/kitchen-towels', 'x');
+  click('https://evil.example/kit', 'x');
+  assert.deepStrictEqual(sent, [
+    'kit_open {"from":"hero_kit"}',
+    'kit_open {"from":"occasions_graduation_prom_chicago_kit_sticky"}',
+    'kit_open {"from":"cta_kit"}',
+    'kit_open {"from":"slash"}',
+    'kit_open {"from":"bare"}',
+  ]);
 });

@@ -74,7 +74,7 @@ test('the report asks for every funnel event the sites send', () => {
   const body = GA.requestBody();
   assert.strictEqual(body.requests.length, 5, 'batchRunReports takes at most 5');
   const asked = body.requests[2].dimensionFilter.filter.inListFilter.values;
-  for (const e of ['designer_open', 'design_started', 'add_to_cart', 'begin_checkout', 'quote_submitted', 'quote_accepted', 'purchase']) {
+  for (const e of ['designer_open', 'design_started', 'add_to_cart', 'begin_checkout', 'quote_submitted', 'quote_accepted', 'purchase', 'kit_open']) {
     assert.ok(asked.includes(e), e);
   }
 });
@@ -121,6 +121,25 @@ test('a failure is reported, cached, and never echoes a credential', async () =>
   const n = calls.length;
   await c.overview();
   assert.strictEqual(calls.length, n);
+});
+
+/* The kit (/kit) takes the occasion pages' main button once it is on, so
+   its opens are counted beside the designer's, but shown only once there
+   are any (before the kit is on, a row of zeros is noise). */
+test('the kit step is counted, and shown on the dashboard once anyone opened the kit', () => {
+  const withKit = REPORTS.map((r, i) => (i === 2 ? { rows: [...r.rows, row(['kit_open'], [7])] } : r));
+  assert.deepStrictEqual(GA.summarise(withKit).kitFunnel.map((x) => [x.name, x.label, x.count]), [['kit_open', 'Opened the kit', 7]]);
+  assert.deepStrictEqual(GA.summarise(REPORTS).kitFunnel.map((x) => x.count), [0]);
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const a = src.indexOf('function googleAnalyticsCard(o) {');
+  const fnSrc = src.slice(a, src.indexOf('\n}\n', a) + 2);
+  const card = new Function('escEmail', 'emptyState', `${fnSrc}; return googleAnalyticsCard;`)(
+    (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`), (s) => `<p>${s}</p>`);
+  const on = card({ ok: true, ...GA.summarise(withKit) });
+  assert.match(on, /Build a kit<\/div>[\s\S]*?Opened the kit<\/span>[\s\S]*?<b>7<\/b>/);
+  const off = card({ ok: true, ...GA.summarise(REPORTS) });
+  assert.doesNotMatch(off, /Build a kit|Opened the kit/);
+  assert.match(off, /Design it yourself/);
 });
 
 test('the card is on the dashboard for the owner only, beside Google Ads', () => {
