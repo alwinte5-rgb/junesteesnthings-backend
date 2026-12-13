@@ -833,3 +833,36 @@ test('the kit card survives an odd design line: a space in the picture, a long n
   assert.deepStrictEqual(memorial.answers, [{ label: 'Born and passed (e.g. 1950 - 2026)', value: '1950 - 2026' }, { label: 'Note', value: 'x: y' }],
     'our own labels read whole, anything else split at the first ": "');
 });
+
+/* ── The design on each product (plan step 5, owner 2026-12-13) ── */
+
+test('kit cards: each product the designer has a photo and print box for carries it, found as the quote form prices it', async () => {
+  const SPOTS = require('../tools/lib/spots');
+  const sp = (id, name) => ({ id, name, shelf: 'apparel', photo: `https://res.cloudinary.com/x/p${id}.webp`, bg: null, box: { x: 10, y: 20, w: 30, h: 40 }, price_label: '' });
+  const spots = SPOTS.cleanSpots({ ok: true, spots: [sp(12, 'Gildan 5000'), sp(21, 'Gildan 18500'), sp(539, 'Custom Graduation Stole'),
+    sp(188, 'Big Head Cutouts'), sp(900, 'White Skinny Sublimation Tumbler with Straw — 18.5 oz')] });
+  const by = Object.fromEntries(KIT.payload(null, env(), spots).products.map((x) => [x.key, x]));
+  assert.deepStrictEqual(by.tee.mockup, { photo: 'https://res.cloudinary.com/x/p12.webp', bg: null, box: { x: 10, y: 20, w: 30, h: 40 } });
+  assert.strictEqual(by.hoodie.mockup.photo, 'https://res.cloudinary.com/x/p21.webp');
+  assert.strictEqual(by.stole.mockup.photo, 'https://res.cloudinary.com/x/p539.webp');
+  assert.strictEqual(by.big_head.mockup.photo, 'https://res.cloudinary.com/x/p188.webp');
+  assert.strictEqual(by.tumbler.mockup.photo, 'https://res.cloudinary.com/x/p900.webp', 'by its exact name');
+  for (const k of ['yard_sign', 'banner_4x2', 'buttons', 'koozies', 'standee']) assert.strictEqual(by[k].mockup, null, k + ': no photo, no picture');
+  assert.ok(KIT.payload(null, env(), null).products.every((p) => p.mockup === null), 'the designer down: the cards come without pictures');
+  /* The route: the spots are read, and never hold the cards up for long. */
+  const routes = [];
+  const app = { get: (p, ...h) => routes.push([p, h]), post() {} };
+  KIT.register(app, { requireAdmin: () => {}, rateLimit: () => {}, getCatalog: async () => CATALOG, getFeed: async () => null,
+    getSpots: async () => spots, env: () => env() });
+  let body = null;
+  const show = routes.find((r) => r[0] === '/admin/api/kit')[1][1];
+  await show({}, { set() { return this; }, status() { return this; }, json(b) { body = b; return this; } });
+  assert.strictEqual(body.products.find((p) => p.key === 'tee').mockup.photo, 'https://res.cloudinary.com/x/p12.webp');
+});
+
+test('kit cards: the page lays the chosen design on the product, and "Design it for me" shows no picture', () => {
+  const js = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'js', 'kit.js'), 'utf8');
+  assert.match(js, /var d = S\.design && S\.design !== 'custom' \? S\.design : null;/);
+  assert.match(js, /IMG\.test\(d\.image\) && mockupOk\(p\.mockup\)/, 'both pictures from the two allowed hosts');
+  assert.match(require('../tools/lib/kit-page').pageHtml(true), /\.kt-mock\{/);
+});

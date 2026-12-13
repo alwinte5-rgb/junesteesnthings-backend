@@ -76,6 +76,7 @@ const STYLE = `<style>
     .kt-prod.on{border-color:var(--pink);}
     .kt-prod h3{font-size:1rem;font-weight:800;color:var(--navy);line-height:1.3;}
     .kt-from{font-size:.88rem;color:var(--muted);}
+    .kt-mock{align-self:center;width:100%;max-width:200px;aspect-ratio:1/1;background:#F3F4F6;border-radius:8px;display:flex;align-items:center;justify-content:center;overflow:hidden;}
     .kt-badge{align-self:flex-start;font-size:.72rem;font-weight:700;color:var(--ok);background:#ECFDF5;border-radius:100px;padding:.15rem .6rem;}
     .kt-qty{display:flex;align-items:center;gap:.5rem;font-size:.88rem;font-weight:600;color:var(--navy);}
     .kt-qty input{font:inherit;width:5.5rem;border:1px solid #D1D5DB;border-radius:8px;padding:.45rem .6rem;}

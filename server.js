@@ -74,6 +74,7 @@ const SHOPDIGEST = require('./tools/lib/shop-digest');
 const QPICKS = require('./tools/lib/quote-picks');
 const GRADPKG = require('./tools/lib/grad-packages');
 const KIT = require('./tools/lib/kit');
+const SPOTS = require('./tools/lib/spots');
 const KITENH = require('./tools/lib/kit-enhance');
 const PARTYFAVORS = require('./tools/lib/party-favors');
 const ZIPSTREAM = require('./tools/lib/zip-stream');
@@ -23927,10 +23928,17 @@ const getOccasionFeed = KIT.feedCache({
   report: (err) => { reportError('occasion-feed', err).catch(() => {}); },
   hasKey: () => !!process.env.JT_INTERNAL_KEY,
 });
+/* Product spots (tools/lib/spots.js): each product's photo and print box, so
+   a design can be shown on any product (the homepage's "One design, every
+   product" strip and the toolkit's product cards). Public on the designer. */
+const getSpots = SPOTS.spotsCache({
+  fetch: (url) => studioFetch(url),
+  report: (err) => { reportError('product-spots', err).catch(() => {}); },
+});
 /* A kit's quote is written by the toolkit, not a person: its own name in the
    activity log, the owner's limits (nothing typed is priced). */
 const KIT_ACTOR = Object.freeze({ ...OWNER_ACTOR, name: 'Occasion kit (online)' });
-KIT.register(app, { requireAdmin, rateLimit: kitRateLimit, getCatalog, getFeed: getOccasionFeed,
+KIT.register(app, { requireAdmin, rateLimit: kitRateLimit, getCatalog, getFeed: getOccasionFeed, getSpots,
   env: (catalog) => ({ catalog, priceLine, addonsFor, blankTiers: BLANK_TIERS,
     design: ADDONS.find((a) => a.code === 'design_setup'), commission: ADDONS.find((a) => a.code === 'design_commission'),
     deals: packageDeals(catalog), isCut: (m) => SUPPLIER_PRODUCT_RE.test(String(m.title || '')) }),
@@ -32177,8 +32185,12 @@ async function requestReview({ token, name, email, phone, product, order_ref, qu
 app.get('/api/shop-feed', signatureRateLimit, async (_req, res) => {
   const d = await getShopFeed();
   if (!d) return res.status(204).end();
+  /* The homepage's "One design, every product" strip (tools/lib/spots.js).
+     The spots wait at most 1.5 s: a slow designer never holds up the cards,
+     and the fetch carries on to fill the cache for the next visitor. */
+  const showcase = SPOTS.showcase(d.readymades, await SPOTS.within(getSpots(), 1500), Date.now());
   res.set('Cache-Control', 'public, max-age=300');
-  res.json(d);
+  res.json(showcase ? { ...d, showcase } : d);
 });
 
 /* Public feed for the storefront + schema. */

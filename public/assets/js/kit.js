@@ -224,10 +224,54 @@
     });
     list.forEach(function (p) { box.appendChild(productCard(p, has(mine, p.kind))); });
   }
+  /* The chosen design on the product (owner, 2026-12-13: the design on other
+     products in the toolkit too): the product's photo from the designer's
+     spots (tools/lib/kit.js mockupFor), the design's picture in its print
+     box, in percent of the photo. The photo keeps its own shape inside a
+     square. Style properties only, never markup. The twin of shop-feed.js
+     mockup(). Redrawn with the cards when another design is picked. */
+  var BG_OK = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+  function mockupOk(m) {
+    var n = function (v) { return typeof v === 'number' && isFinite(v); };
+    var b = m && m.box;
+    return !!b && typeof m.photo === 'string' && IMG.test(m.photo) && n(b.x) && n(b.y) && n(b.w) && n(b.h)
+      && b.w > 0 && b.h > 0 && b.w <= 200 && b.h <= 200;
+  }
+  function mockup(m, art, alt) {
+    var sq = el('div', 'kt-mock');
+    var fr = document.createElement('div');
+    fr.style.position = 'relative'; fr.style.width = '100%'; fr.style.aspectRatio = '1'; fr.style.overflow = 'hidden';
+    var ph = document.createElement('img');
+    ph.alt = alt; ph.loading = 'lazy'; ph.decoding = 'async';
+    ph.style.display = 'block'; ph.style.width = '100%'; ph.style.height = '100%';
+    ph.onload = function () {
+      var r = ph.naturalWidth / ph.naturalHeight;
+      if (r > 0 && isFinite(r)) { fr.style.aspectRatio = String(r); fr.style.width = (Math.min(1, r) * 100) + '%'; }
+      /* An outline photo is painted the product's colour, once it is there
+         (before, the colour alone filled the square). */
+      if (m.bg && BG_OK.test(m.bg)) fr.style.background = m.bg;
+    };
+    ph.onerror = function () { sq.hidden = true; };
+    var a = document.createElement('img');
+    a.alt = ''; a.loading = 'lazy'; a.decoding = 'async';
+    a.style.position = 'absolute'; a.style.objectFit = 'contain'; a.style.pointerEvents = 'none';
+    a.style.left = m.box.x + '%'; a.style.top = m.box.y + '%'; a.style.width = m.box.w + '%'; a.style.height = m.box.h + '%';
+    /* Without the design it is not a picture of their design: none at all. */
+    a.onerror = function () { sq.hidden = true; };
+    ph.src = m.photo; a.src = art;
+    fr.appendChild(ph); fr.appendChild(a); sq.appendChild(fr);
+    return sq;
+  }
   function productCard(p, mine) {
     var on = has(S.picks, p.key);
     var c = el('div', 'kt-prod' + (on ? ' on' : ''));
     if (mine) c.appendChild(el('span', 'kt-badge', 'Your design is made for this'));
+    /* "Design it for me" has no picture yet, and a product the designer has
+       no photo for shows none, as before. */
+    var d = S.design && S.design !== 'custom' ? S.design : null;
+    if (d && typeof d.image === 'string' && IMG.test(d.image) && mockupOk(p.mockup)) {
+      c.appendChild(mockup(p.mockup, d.image, (d.name || 'Your design') + ' on ' + p.label));
+    }
     c.appendChild(el('h3', null, p.label));
     c.appendChild(el('div', 'kt-from', typeof p.from === 'number' && p.from > 0
       ? 'from ' + money(p.from) + (p.favor ? ' a set' : ' each') : 'Priced on your quote'));

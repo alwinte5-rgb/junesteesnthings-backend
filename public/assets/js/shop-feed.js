@@ -59,7 +59,94 @@
     host.insertBefore(shelf, host.firstChild);
   }
 
+  /* A design laid on a product's photo (tools/lib/spots.js): the photo keeps
+     its own shape inside the square card picture, and the design sits in its
+     print box, in percent of the photo, as the designer places it. Style
+     properties only, never markup. The twin of kit.js mockup(). */
+  var IMG_OK = /^https:\/\/(design\.jtees\.net|res\.cloudinary\.com)\/[^\s"'<>()\\]*$/;
+  var BG_OK = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+  function boxOk(b) {
+    var n = function (v) { return typeof v === 'number' && isFinite(v); };
+    return !!b && n(b.x) && n(b.y) && n(b.w) && n(b.h) && b.w > 0 && b.h > 0 && b.w <= 200 && b.h <= 200;
+  }
+  function mockup(photo, art, b, bg, alt, onfail) {
+    var fr = document.createElement('div');
+    fr.style.position = 'relative'; fr.style.width = '100%'; fr.style.aspectRatio = '1'; fr.style.overflow = 'hidden';
+    var ph = document.createElement('img');
+    ph.alt = alt; ph.loading = 'lazy'; ph.decoding = 'async';
+    ph.style.display = 'block'; ph.style.width = '100%'; ph.style.height = '100%';
+    ph.onload = function () {
+      var r = ph.naturalWidth / ph.naturalHeight;
+      if (r > 0 && isFinite(r)) { fr.style.aspectRatio = String(r); fr.style.width = (Math.min(1, r) * 100) + '%'; }
+      /* An outline photo is painted the product's colour, once it is there
+         (before, the colour alone filled the square). */
+      if (bg && BG_OK.test(bg)) fr.style.background = bg;
+    };
+    ph.onerror = function () { if (onfail) onfail(); };
+    var a = document.createElement('img');
+    a.alt = ''; a.loading = 'lazy'; a.decoding = 'async';
+    a.style.position = 'absolute'; a.style.objectFit = 'contain'; a.style.pointerEvents = 'none';
+    a.style.left = b.x + '%'; a.style.top = b.y + '%'; a.style.width = b.w + '%'; a.style.height = b.h + '%';
+    /* Without the design it is not a picture of it: the tile goes too. */
+    a.onerror = function () { if (onfail) onfail(); };
+    ph.src = photo; a.src = art;
+    fr.appendChild(ph); fr.appendChild(a);
+    return fr;
+  }
+
+  /* The homepage's "One design, every product" strip (owner, 2026-12-13:
+     "everything that we've uploaded can go on anything"): one ready-made
+     design on a product from each shelf (tools/lib/spots.js showcase), each
+     tile opening that design on that product in the designer. After the
+     shelves; removed again when the feed has none. */
+  var TILE_LINK = /^https:\/\/design\.jtees\.net\/editor\.php\?product_base=\d+&readymade=\d+$/;
+  var DESIGN_LINK = /^https:\/\/design\.jtees\.net\/ready-made\.php\?id=\d+$/;
+  function showcase(sc) {
+    var host = document.querySelector ? document.querySelector('#shop .pb-more') : null;
+    if (!host) return;
+    var old = document.getElementById('pb-showcase');
+    if (old) old.parentNode.removeChild(old);
+    if (!sc || !Array.isArray(sc.tiles) || typeof sc.name !== 'string' || !IMG_OK.test(sc.art || '') || !DESIGN_LINK.test(sc.link || '')) return;
+    var el = function (tag, cls, txt) { var n = document.createElement(tag); if (cls) n.className = cls; if (txt != null) n.textContent = txt; return n; };
+    var shelf = el('div', 'pb-shelf'); shelf.id = 'pb-showcase';
+    var head = el('div', 'pb-shelf-h');
+    head.appendChild(el('h3', null, 'One design, every product'));
+    var all = el('a', null, 'See this design \u2192'); all.href = sc.link; all.setAttribute('data-from', 'home_showcase');
+    head.appendChild(all);
+    shelf.appendChild(head);
+    shelf.appendChild(el('p', 'pb-sc-note', 'Any design goes on anything we sell. Here is \u201c' + sc.name + '\u201d on a few: tap one to open it in the designer.'));
+    var tiles = [];
+    sc.tiles.forEach(function (t) {
+      if (!t || typeof t.name !== 'string' || !IMG_OK.test(t.photo || '') || !boxOk(t.box) || !TILE_LINK.test(t.link || '')) return;
+      var a = el('a', 'pb-card'); a.href = t.link; a.setAttribute('data-from', 'home_showcase'); a.setAttribute('data-card', 'showcase');
+      var im = el('div', 'pb-im');
+      im.appendChild(mockup(t.photo, sc.art, t.box, t.bg, sc.name + ' on ' + t.name, function () { a.hidden = true; even(); }));
+      a.appendChild(im);
+      var bd = el('div', 'pb-bd');
+      bd.appendChild(el('div', 'pb-nm', t.name));
+      if (typeof t.price === 'string' && t.price) bd.appendChild(el('div', 'pb-pr', t.price));
+      bd.appendChild(el('span', 'pb-go', 'Put it on this \u2192'));
+      a.appendChild(bd);
+      tiles.push(a);
+    });
+    /* Phones show two a row: an odd last tile would sit alone. A tile whose
+       picture fails later goes, and so does the last one then left over; the
+       strip goes when fewer than four are left. */
+    if (tiles.length % 2) tiles.pop();
+    if (tiles.length < 4) return;
+    function even() {
+      var shown = tiles.filter(function (a) { return !a.hidden; });
+      if (shown.length % 2) { shown[shown.length - 1].hidden = true; shown.pop(); }
+      if (shown.length < 4) shelf.hidden = true;
+    }
+    var row = el('div', 'pb-row');
+    tiles.forEach(function (a) { row.appendChild(a); });
+    shelf.appendChild(row);
+    host.appendChild(shelf);
+  }
+
   function refresh(d) {
+    showcase(d.showcase);
     /* The homepage's "Ready-made designs" link (index.html) shows only while
        the designer lists a live one, so it never opens an empty page. */
     var rmLink = document.getElementById ? document.getElementById('jt-rm-link') : null;
