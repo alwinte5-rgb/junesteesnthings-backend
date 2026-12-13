@@ -179,6 +179,7 @@
     S.design = d;
     drawDesigns();
     drawProducts();
+    drawChecks();
     /* Keep the keyboard on the card just picked; move on to the details only
        after the first pick, so comparing designs never jumps the page. */
     var on = document.querySelector('.kt-des[aria-pressed="true"]');
@@ -274,10 +275,6 @@
       q.appendChild(n);
       c.appendChild(q);
     }
-    var chk = el('div', 'kt-pchk');
-    chk.setAttribute('data-chk', p.key);
-    c.appendChild(chk);
-    drawCheck(chk, p);
     return c;
   }
 
@@ -303,6 +300,7 @@
   }
 
   function price() {
+    drawChecks();
     clearTimeout(S.timer);
     S.timer = setTimeout(sendPrice, 300);
   }
@@ -424,20 +422,42 @@
     }
     return Array.isArray(p.photo_in) && p.photo_in[0] > 0 && p.photo_in[1] > 0 ? p.photo_in : null;
   }
-  /* The designer's check: pixels per inch along the blurrier side of the
-     spot the photo fills, against the product's target. */
-  function drawCheck(box, p) {
+  /* The photo the kit asks for (owner, 2026-12-13: "the sizes vary. Just ask
+     for the biggest version and it should fit on the smaller items"): the
+     picked item whose photo needs the most pixels. A photo sharp enough for
+     it is sharp enough for everything smaller. The server works out the same
+     (tools/lib/kit.js photoNeed), and the enhancer brings a smaller photo up
+     to it once the kit is paid for. */
+  function biggest() {
+    var best = null;
+    S.order.forEach(function (key) {
+      var p = S.data.products.filter(function (x) { return x.key === key; })[0];
+      var spot = p ? spotFor(p) : null;
+      if (!spot) return;
+      var dpi = p.dpi > 0 ? p.dpi : 150;
+      var px = Math.ceil(spot[0] * dpi - 1e-6) * Math.ceil(spot[1] * dpi - 1e-6);
+      if (!best || px > best.px) best = { p: p, spot: spot, dpi: dpi, px: px };
+    });
+    return best;
+  }
+  /* The designer's check (php_connector jt_print_quality), once, against the
+     biggest item: pixels per inch along the blurrier side of its photo spot. */
+  function drawChecks() {
+    var box = $('kit-photo-check');
+    if (!box || !S.data) return;
     clear(box);
-    var spot = spotFor(p);
+    var b = biggest();
     var measured = photosReady().filter(function (x) { return x.w > 0 && x.h > 0; });
-    if (!spot || !measured.length) return;
-    var target = p.dpi > 0 ? p.dpi : 150, low = [];
+    if (!b || !measured.length) return;
+    var spot = b.spot, target = b.dpi, low = [];
+    box.appendChild(el('p', 'kt-note', 'Your photos are checked against your biggest item, the ' + b.p.label +
+      ': a photo sharp enough for it is sharp enough for everything else in your kit.'));
     measured.forEach(function (x) {
       var dpi = Math.min(x.w / spot[0], x.h / spot[1]);
       if (dpi < target) low.push({ x: x, dpi: dpi });
     });
     if (!low.length) {
-      box.appendChild(el('p', 'ok', measured.length === 1 ? '✓ Your photo is sharp enough for this.' : '✓ Your photos are sharp enough for this.'));
+      box.appendChild(el('p', 'ok', measured.length === 1 ? '✓ Your photo is sharp enough.' : '✓ Your photos are sharp enough.'));
       return;
     }
     var one = measured.length === 1;
@@ -446,15 +466,7 @@
         Math.round(spot[0]) + '" wide). We will enhance it automatically before printing. For the sharpest result, upload a file at least ' +
         Math.ceil(l.x.w * target / l.dpi - 1e-6) + 'px wide.'));
     });
-    if (low.length > 3) box.appendChild(el('p', 'low', (low.length - 3) + ' more of your photos are small for this too.'));
-  }
-  function drawChecks() {
-    if (!S.data) return;
-    Array.prototype.forEach.call(document.querySelectorAll('[data-chk]'), function (box) {
-      var key = box.getAttribute('data-chk');
-      var p = S.data.products.filter(function (x) { return x.key === key; })[0];
-      if (p) drawCheck(box, p);
-    });
+    if (low.length > 3) box.appendChild(el('p', 'low', (low.length - 3) + ' more of your photos are small for it too.'));
   }
 
   function thumbOf(x) {

@@ -115,7 +115,7 @@ const STYLE = `<style>
     .kt-ph .kt-pn{font-size:.7rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px;}
     .kt-ph .kt-pn.bad{color:#B91C1C;white-space:normal;}
     .kt-ph button{position:absolute;top:-7px;right:-7px;width:26px;height:26px;border-radius:13px;border:0;background:var(--navy);color:#fff;font-size:15px;line-height:26px;padding:0;cursor:pointer;}
-    .kt-pchk{font-size:.8rem;line-height:1.45;}
+    .kt-pchk{font-size:.85rem;line-height:1.45;margin:.9rem 0 0;}
     .kt-pchk:empty{display:none;}
     .kt-pchk p{margin:0 0 .3rem;}
     .kt-pchk .ok{color:var(--ok);font-weight:600;}
@@ -202,6 +202,7 @@ ${preview ? `<div class="kt-preview"><div class="kt-wrap">${banner}</div></div>`
       <h2>Build your kit</h2>
       <p class="kt-lead" id="kit-build-lead">Add what you need. One setup fee puts your design on everything (party favor sets include their design).</p>
       <div class="kt-prods" id="kit-products"></div>
+      <div class="kt-pchk" id="kit-photo-check" aria-live="polite"></div>
       <div class="kt-sum" id="kit-sum" aria-live="polite">
         <h3>Your kit</h3>
         <div id="kit-sum-body"><p class="kt-note">Add products to see your price.</p></div>
