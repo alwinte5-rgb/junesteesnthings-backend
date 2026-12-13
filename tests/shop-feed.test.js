@@ -339,7 +339,13 @@ test('product cards hold an empty colour row from the start, so nothing shifts w
   const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'public', 'index.html'), 'utf8');
   const cards = html.match(/<a class="pb-card" href="https:\/\/design\.jtees\.net\/product\.php\?product_id=\d+"[\s\S]*?<\/a>/g) || [];
   assert.ok(cards.length > 0);
-  for (const c of cards) assert.match(c, /<div class="pb-dots" aria-hidden="true"><\/div>/);
+  /* A card with its own photo and line (data-own: stoles, big heads, on the
+     homepage since 2026-12-13) is left alone by the feed, so it gets no
+     colours and needs no row held for them. */
+  for (const c of cards) {
+    if (/ data-own="1"/.test(c)) assert.doesNotMatch(c, /pb-dots/, 'an own card shows no colours');
+    else assert.match(c, /<div class="pb-dots" aria-hidden="true"><\/div>/);
+  }
   const cats = html.match(/<a class="pb-card" href="https:\/\/design\.jtees\.net\/products\.php[\s\S]*?<\/a>/g) || [];
   for (const c of cats) assert.doesNotMatch(c, /pb-dots/, 'a category card has no colours');
 });

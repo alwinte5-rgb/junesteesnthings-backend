@@ -134,7 +134,9 @@
     if (!a) return;
     var href = a.getAttribute('href') || '';
     if (a.hasAttribute('data-card')) {
-      var nm = a.querySelector('.nm');
+      /* Shelf cards (page-blocks.js) name the product in .pb-nm; the older
+         cards in .nm. Reading only .nm sent every shelf click unnamed. */
+      var nm = a.querySelector('.pb-nm, .nm');
       window.jtTrack('shop_card_click', {
         kind: a.getAttribute('data-card'),
         name: nm ? nm.textContent.trim().slice(0, 100) : '',

@@ -45,7 +45,7 @@ const REVIEWS = path.join(PUBLIC, 'assets', 'data', 'reviews.json');
 // Hash-stamped (tools/lib/css-tag.js), like site-nav.css.
 const BLOCKS_CSS = require('./lib/css-tag').cssTag('/assets/css/page-blocks.css');
 const { assetStamp } = require('./lib/css-tag');
-const FEED_TAG = '<script src="/assets/js/shop-feed.js?v=20261025a" defer></script>';
+const FEED_TAG = '<script src="/assets/js/shop-feed.js?v=20261213a" defer></script>';
 // Any older shop-feed tag is swapped for FEED_TAG, so a script change reaches every page.
 const FEED_ANY = /<script src="\/assets\/js\/shop-feed\.js(?:\?v=[\w.-]+)?" defer><\/script>/;
 const PHONE = { tel: '+17739004592', display: '(773) 900-4592' };
@@ -255,6 +255,19 @@ ${featuredBlock(data, rel, from)}
 ${e}`;
 }
 
+/* The homepage's shelves for everything that is not apparel, under the
+   three category shelves (owner, 2026-12-13: the homepage shows every
+   product type): home.more, each a heading and 2 or 4 product cards with
+   real photos. data-from home_more tells their clicks apart in GA4. */
+function moreShelves(data) {
+  return ((data.home || {}).more || []).map((m) => `<div class="pb-shelf">
+      <div class="pb-shelf-h"><h3>${esc(m.heading)}</h3></div>
+      <div class="pb-row">
+      ${m.products.map((id) => card(data.catalog[id], 'home_more', 'product')).join('\n      ')}
+      </div>
+    </div>`).join('\n    ');
+}
+
 /* The homepage keeps its own layout; only its shop shelves are written here,
    between markers it already carries. */
 function applyHome(html, data) {
@@ -264,7 +277,16 @@ function applyHome(html, data) {
     ${shelves(data, data.home.shelves, 'home_shop')}
 </div>
 ${e}`;
-  return BLOCKS_CSS.put(put(html, 'pb-shelves', block, () => -1)).replace(FEED_ANY, FEED_TAG);
+  const more = moreShelves(data);
+  const [ms, me] = mark('pb-more');
+  const moreBlock = more ? `${ms}
+<div class="pb-shelves pb-more">
+    ${more}
+</div>
+${me}` : '';
+  /* No markers yet: straight after the category shelves. */
+  const afterShelves = (h) => { const i = h.indexOf(e); return i === -1 ? -1 : i + e.length + 1; };
+  return BLOCKS_CSS.put(put(put(html, 'pb-shelves', block, () => -1), 'pb-more', moreBlock, afterShelves)).replace(FEED_ANY, FEED_TAG);
 }
 
 function stars(n) { return '★★★★★'.slice(0, Math.round(n)); }
@@ -525,6 +547,20 @@ function validate(data) {
     }
   }
   for (const c of [...SHELF_ORDER, ...((data.home || {}).shelves || [])]) if (!(data.rows || {})[c]) bad.push(`rows: no shelf for ${c}`);
+  /* The homepage's other shelves: real product photos only, 2 or 4 a row
+     (a phone shows 2), no product twice on the page. */
+  const homeIds = new Set(((data.home || {}).shelves || []).flatMap((c) => (data.rows || {})[c] || []));
+  for (const [i, m] of ((data.home || {}).more || []).entries()) {
+    if (!m || typeof m.heading !== 'string' || !m.heading.trim()) bad.push(`home.more[${i}]: needs a heading`);
+    const ids = (m && Array.isArray(m.products)) ? m.products : [];
+    if (![2, 4].includes(ids.length)) bad.push(`home.more[${i}]: ${ids.length} products, not 2 or 4`);
+    for (const id of ids) {
+      if (!data.catalog[id] || !PRODUCT_LINK.test(data.catalog[id].link)) bad.push(`home.more[${i}]: ${id} is not a product`);
+      else if (!/\.jpe?g$/i.test(data.catalog[id].image)) bad.push(`home.more[${i}]: ${id} has no photo`);
+      if (homeIds.has(id)) bad.push(`home.more[${i}]: ${id} is already on the homepage`);
+      homeIds.add(id);
+    }
+  }
   for (const [rel, f] of Object.entries(data.featured || {})) {
     if (!data.pages[rel]) bad.push(`featured: no page ${rel}`);
     if (!(f.products || []).length) bad.push(`featured.${rel}: no products`);
@@ -578,7 +614,7 @@ function run(mode) {
   return drifted;
 }
 
-module.exports = { apply, applyHome, load, validate, run, mark, BLOCKS, fromTag, shelvesFor, card, shelves };
+module.exports = { apply, applyHome, load, validate, run, mark, BLOCKS, fromTag, shelvesFor, card, shelves, moreShelves };
 
 if (require.main === module) {
   const mode = process.argv.includes('--write') ? 'write' : 'check';

@@ -71,6 +71,11 @@
         designs.sort(function(a,b){ return Number(b.featured) - Number(a.featured); });
         readyShelf(designs);
         if (rmLink) rmLink.hidden = designs.length === 0;
+        /* The hero's "Pick a ready-made" door shows from the start (most
+           visits have designs to pick); it goes only when the library
+           answers that none is live, so it never opens an empty page. */
+        var door = document.getElementById ? document.getElementById('hero-door-rm') : null;
+        if (door) door.hidden = designs.length === 0;
       }).catch(function(){});
     var byLink = {};
     var products = d.products || [];

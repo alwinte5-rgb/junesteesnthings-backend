@@ -1900,7 +1900,22 @@
     ============================ */
     .hero-tags{display:flex;flex-wrap:wrap;gap:.5rem;justify-content:flex-start;margin-bottom:1.1rem;}
     .hero-tags span{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.35);color:#fff;border-radius:999px;padding:.3rem .8rem;font-size:.78rem;font-weight:600;letter-spacing:.02em;}
-    .hero-or{margin-top:1rem;color:rgba(255,255,255,.9);font-size:.92rem;}
+    /* The hero's doors: one card each, the button at the foot. */
+    .hero-content:has(.hero-doors){max-width:1000px;}
+    .hero-doors{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.9rem;max-width:940px;}
+    .hero-door{display:flex;flex-direction:column;gap:.45rem;background:rgba(13,13,18,.55);border:1px solid rgba(255,255,255,.25);border-radius:14px;padding:1rem 1rem 1.1rem;backdrop-filter:blur(4px);}
+    .hero-door b{color:#fff;font-size:1.05rem;font-weight:800;}
+    .hero-door span{color:rgba(255,255,255,.88);font-size:.88rem;line-height:1.45;flex:1;}
+    .hero-door .btn{align-self:flex-start;margin-top:.35rem;}
+    .hero-door[hidden]{display:none;}
+    .jt-tools{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1.1rem;}
+    .jt-tool{display:flex;flex-direction:column;gap:.35rem;background:#fff;border:1px solid #E7E3DB;border-radius:14px;padding:1.2rem;text-decoration:none;color:inherit;transition:box-shadow .2s,transform .2s;}
+    .jt-tool:hover{box-shadow:0 10px 24px rgba(13,13,18,.12);transform:translateY(-2px);}
+    .jt-tool i{font-style:normal;font-size:1.6rem;line-height:1;}
+    .jt-tool b{color:#0D0D12;font-size:1.02rem;}
+    .jt-tool span{color:#6B7280;font-size:.9rem;line-height:1.5;}
+    .jt-tools-box{margin-top:3.2rem;padding-top:2.6rem;border-top:1px solid #E7E3DB;scroll-margin-top:150px;}
+    .pb-more{margin-top:1.8rem;}
     .jt-sec{padding:4.5rem 0;background:#fff;}
     .jt-sec.alt{background:#F7F6F3;}
     .jt-head{display:flex;justify-content:space-between;align-items:flex-end;gap:1rem;flex-wrap:wrap;margin-bottom:1.8rem;}
@@ -1965,6 +1980,8 @@
       .jt-trust,.jt-grid,.jt-steps{grid-template-columns:repeat(2,1fr);}
       .jt-occ,.jt-blog{grid-template-columns:repeat(2,1fr);}
       .jt-lab{grid-template-columns:1fr;}
+      .jt-tools{grid-template-columns:repeat(2,minmax(0,1fr));}
+      .hero-doors{grid-template-columns:1fr;max-width:520px;}
     }
     @media(max-width:520px){
       .jt-sec{padding:3.2rem 0;}
@@ -1983,6 +2000,16 @@
       .hero-scroll{display:none;}
       .hero-tags{margin-bottom:.8rem;}
       .hero-tags span{font-size:.72rem;padding:.25rem .65rem;}
+      /* Phones: the three buttons alone, full width, so every door shows
+         above the sticky bar. */
+      .hero{padding-top:1.6rem;}
+      .hero-eyebrow{margin-bottom:.7rem;}
+      .hero h1{margin-bottom:.8rem;}
+      .hero-sub{margin-bottom:1.2rem;}
+      .hero-doors{grid-template-columns:1fr;gap:.5rem;}
+      .hero-door{background:none;border:0;padding:0;backdrop-filter:none;}
+      .hero-door b,.hero-door span{display:none;}
+      .hero-door .btn{align-self:stretch;margin-top:0;}
     }
     /* Homepage order (owner, #345): sections alternate white and warm grey. */
     #design-lab,#reviews{background:#F7F6F3!important;}
@@ -2074,11 +2101,26 @@
       <div class="hero-tags"><span>📍 Chicago</span><span>Black-Owned &amp; Women-Owned</span><span>No Minimums</span></div>
       <h1>Your Vision.<br /><em>Our Craft.</em></h1>
       <p class="hero-sub">Screen printing, embroidery, DTF transfers & more. From concept to custom — we bring your ideas to life.</p>
-      <div class="hero-ctas">
-        <a href="https://design.jtees.net/editor.php?product_base=12" class="btn btn-primary" data-from="hero">🎨 Start Designing &rarr;</a>
-        <a href="#quote-form" class="btn btn-secondary" data-from="hero">Get a Free Quote</a>
+      <!-- Four doors (owner, 2026-12-13): design it yourself, pick a
+           ready-made, plan an event (added when the occasion kit is switched
+           on), or get a quote. Phones show the three buttons alone. -->
+      <div class="hero-ctas hero-doors">
+        <div class="hero-door">
+          <b>🎨 Design it yourself</b>
+          <span>Your words, photo or logo on a tee, hoodie, hat, mug or tote, priced as you go.</span>
+          <a href="https://design.jtees.net/editor.php?product_base=12" class="btn btn-primary" data-from="hero">Start Designing &rarr;</a>
+        </div>
+        <div class="hero-door" id="hero-door-rm">
+          <b>✨ Pick a ready-made</b>
+          <span>Finished designs for birthdays, grads, teams and more. Change the words, then order.</span>
+          <a href="/shop-designs" class="btn btn-primary" data-from="hero_readymade">Browse Designs &rarr;</a>
+        </div>
+        <div class="hero-door">
+          <b>💬 Get a quote</b>
+          <span>A big order, a team or an event? Tell us what you need and we'll price it.</span>
+          <a href="#quote-form" class="btn btn-secondary" data-from="hero">Get a Free Quote</a>
+        </div>
       </div>
-      <p class="hero-or">Design it yourself and order online, or tell us what you need and we'll quote it.</p>
     </div>
     <div class="hero-scroll">Scroll</div>
   </section>
@@ -2251,6 +2293,27 @@
           <a href="https://design.jtees.net/editor.php?product_base=12" class="btn btn-primary" data-from="home_lab">Start Designing &rarr;</a>
         </div>
       </div>
+      <!-- BUILT-IN TOOLS (owner, 2026-12-13: the homepage shows our products
+           and our built-in tools). Inside the Design Lab section, so the
+           sections still alternate white and grey (#345). Every card opens a
+           tool that is live today. -->
+      <div class="jt-tools-box" id="tools" role="region" aria-labelledby="tools-h">
+        <div class="jt-head">
+          <div>
+            <div class="section-tag">Built-In Tools</div>
+            <h2 id="tools-h">Everything You Need to Make It Yours</h2>
+            <p>Free to use, no account needed to start. Design it, pick it, or hand it to us.</p>
+          </div>
+        </div>
+        <div class="jt-tools">
+          <a class="jt-tool" href="https://design.jtees.net/editor.php?product_base=12" data-from="home_tools"><i aria-hidden="true">🎨</i><b>Design Lab</b><span>Upload a logo or photo, add text, and see it on the product with the price as you go.</span></a>
+          <a class="jt-tool" href="https://design.jtees.net/editor.php?product_base=12" data-from="home_tools"><i aria-hidden="true">✨</i><b>AI Design Help</b><span>Describe your idea in a sentence and get a starting design you can change.</span></a>
+          <a class="jt-tool" href="/shop-designs" data-from="home_tools"><i aria-hidden="true">🖼️</i><b>Ready-Made Designs</b><span>Finished designs for every occasion. Change the words and colors, then order.</span></a>
+          <a class="jt-tool" href="https://design.jtees.net/products.php" data-from="home_tools"><i aria-hidden="true">🛍️</i><b>Every Product, One Designer</b><span>Tees, hoodies, hats, totes, mugs, pillows and stoles, all designed the same way.</span></a>
+          <a class="jt-tool" href="#quote-form" data-from="home_tools"><i aria-hidden="true">💬</i><b>Free Quote Form</b><span>Big orders, teams, events and anything custom. We reply with a price.</span></a>
+          <a class="jt-tool" href="sms:+17739004592" data-from="home_tools"><i aria-hidden="true">📱</i><b>Text Us Your Idea</b><span>Send a photo or a sketch to (773) 900-4592 and a real person answers.</span></a>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -2340,6 +2403,44 @@
     </div>
 </div>
 <!-- pb-shelves:end -->
+<!-- pb-more:start — generated by tools/page-blocks.js from assets/data/page-blocks.json -->
+<div class="pb-shelves pb-more">
+    <div class="pb-shelf">
+      <div class="pb-shelf-h"><h3>Mugs, Pillows &amp; Totes</h3></div>
+      <div class="pb-row">
+      <a class="pb-card" href="https://design.jtees.net/product.php?product_id=523" data-from="home_more" data-card="product" data-all-in="1">
+      <div class="pb-im"><img src="/assets/images/shop/listing-p523-6ab4c416.jpg" alt="Custom White Ceramic Sublimation Mug, 11.8 oz by June's Tees" loading="lazy" width="300" height="300" /></div>
+      <div class="pb-bd"><div class="pb-nm">White Ceramic Sublimation Mug, 11.8 oz</div><div class="pb-pr">From $13.98 each, printing included</div><div class="pb-dots" aria-hidden="true"></div><span class="pb-go">Design This &rarr;</span></div>
+    </a>
+      <a class="pb-card" href="https://design.jtees.net/product.php?product_id=524" data-from="home_more" data-card="product" data-all-in="1">
+      <div class="pb-im"><img src="/assets/images/shop/listing-p524-7df5208d.jpg" alt="Custom White Ceramic Sublimation Mug, 15 oz by June's Tees" loading="lazy" width="300" height="300" /></div>
+      <div class="pb-bd"><div class="pb-nm">White Ceramic Sublimation Mug, 15 oz</div><div class="pb-pr">From $16.98 each, printing included</div><div class="pb-dots" aria-hidden="true"></div><span class="pb-go">Design This &rarr;</span></div>
+    </a>
+      <a class="pb-card" href="https://design.jtees.net/product.php?product_id=530" data-from="home_more" data-card="product" data-all-in="1">
+      <div class="pb-im"><img src="/assets/images/shop/listing-p530-cd96dff6.jpg" alt="Custom White Throw Pillow, 16x16, filled by June's Tees" loading="lazy" width="300" height="300" /></div>
+      <div class="pb-bd"><div class="pb-nm">White Throw Pillow, 16x16, filled</div><div class="pb-pr">From $21.00 each, printing included</div><div class="pb-dots" aria-hidden="true"></div><span class="pb-go">Design This &rarr;</span></div>
+    </a>
+      <a class="pb-card" href="https://design.jtees.net/product.php?product_id=27" data-from="home_more" data-card="product">
+      <div class="pb-im"><img src="/assets/images/shop/ssa-45018_f_fm.jpg" alt="Custom Liberty Bags 8502 Cotton Tote Bag by June's Tees" loading="lazy" width="300" height="300" /></div>
+      <div class="pb-bd"><div class="pb-nm">Liberty Bags 8502 Cotton Tote Bag</div><div class="pb-pr">From $3.50 + printing</div><div class="pb-dots" aria-hidden="true"></div><span class="pb-go">Design This &rarr;</span></div>
+    </a>
+      </div>
+    </div>
+    <div class="pb-shelf">
+      <div class="pb-shelf-h"><h3>Graduation &amp; Events</h3></div>
+      <div class="pb-row">
+      <a class="pb-card" href="https://design.jtees.net/product.php?product_id=539" data-from="home_more" data-card="product" data-own="1">
+      <div class="pb-im"><img src="/assets/images/products/graduation-stole.jpg" alt="Custom Graduation Stoles by June's Tees" loading="lazy" width="300" height="300" /></div>
+      <div class="pb-bd"><div class="pb-nm">Graduation Stoles</div><div class="pb-pr">Your photo, name and school colors</div><span class="pb-go">Design This &rarr;</span></div>
+    </a>
+      <a class="pb-card" href="https://design.jtees.net/product.php?product_id=188" data-from="home_more" data-card="product" data-own="1">
+      <div class="pb-im"><img src="/assets/images/work/big-head-cutouts-row.jpg" alt="Custom Big Head Cutouts by June's Tees" loading="lazy" width="300" height="300" /></div>
+      <div class="pb-bd"><div class="pb-nm">Big Head Cutouts</div><div class="pb-pr">12″ to 36″, by the pack or one at a time</div><span class="pb-go">Design This &rarr;</span></div>
+    </a>
+      </div>
+    </div>
+</div>
+<!-- pb-more:end -->
     </div>
   </section>
 
@@ -3232,7 +3333,7 @@ s0.parentNode.insertBefore(s1,s0);
     <a href="tel:+17739004592">📞 Call</a>
   </div>
 
-<script src="/assets/js/shop-feed.js?v=20261025a" defer></script>
+<script src="/assets/js/shop-feed.js?v=20261213a" defer></script>
 <script src="/assets/js/jt-chat.js?v=20261015b" defer></script>
 <script src="/assets/js/texts-popup.js?v=c696f647" defer></script>
 </body>

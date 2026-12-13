@@ -301,3 +301,31 @@ test('the bar, homepage and service pages say small orders 5–10 days, larger 7
     assert.match(read(rel), /<span class="hero-badge">⚡ Fast Turnaround<\/span>/, rel);
   }
 });
+
+/* The homepage's other shelves (owner, 2026-12-13): 2 or 4 real product
+   photos each, never a product already on the page. */
+test('home.more is checked before anything is written', () => {
+  const PB = require('../tools/page-blocks');
+  const { data } = PB.load();
+  const withMore = (more) => ({ ...data, home: { ...data.home, more } });
+  assert.deepStrictEqual(PB.validate(data), []);
+  assert.match(PB.validate(withMore([{ heading: 'X', products: ['p523', 'p524', 'p530'] }])).join('\n'), /3 products, not 2 or 4/);
+  assert.match(PB.validate(withMore([{ heading: '', products: ['p523', 'p524'] }])).join('\n'), /needs a heading/);
+  assert.match(PB.validate(withMore([{ heading: 'X', products: ['c58', 'p523'] }])).join('\n'), /c58 is not a product/);
+  assert.match(PB.validate(withMore([{ heading: 'X', products: ['p12', 'p523'] }])).join('\n'), /p12 is already on the homepage/);
+  assert.match(PB.validate(withMore([{ heading: 'X', products: ['p523', 'p524'] }, { heading: 'Y', products: ['p523', 'p530'] }])).join('\n'), /p523 is already on the homepage/);
+  const drawn = { ...data, catalog: { ...data.catalog, p999: { name: 'Sign', link: 'https://design.jtees.net/product.php?product_id=999', image: '/assets/images/products/yard-signs.svg', price: 'x' } } };
+  assert.match(PB.validate({ ...drawn, home: { ...data.home, more: [{ heading: 'X', products: ['p999', 'p523'] }] } }).join('\n'), /p999 has no photo/);
+});
+
+test('the homepage writer puts the other shelves after the category shelves, and none leaves no markers', () => {
+  const PB = require('../tools/page-blocks');
+  const { data } = PB.load();
+  const [s, e] = PB.mark('pb-shelves');
+  const bare = `<section id="shop">${s}\nold\n${e}\n</section>`;
+  const out = PB.applyHome(bare, data);
+  assert.ok(out.indexOf('<!-- pb-more:start') > out.indexOf(e), 'placed after the shelves on a page without markers');
+  assert.strictEqual(PB.applyHome(out, data), out, 'a second run changes nothing');
+  const none = PB.applyHome(out, { ...data, home: { ...data.home, more: [] } });
+  assert.doesNotMatch(none, /pb-more/, 'no shelves, no markers');
+});
