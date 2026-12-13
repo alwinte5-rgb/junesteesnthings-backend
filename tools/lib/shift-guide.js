@@ -99,6 +99,7 @@ function staff(actor,now=new Date(),context={}){
  <a href="https://coscreatorstudio.com/analytics" target="_blank" rel="noopener">Open COS analytics</a>
  ${context.notice||""}
  ${report(false)}
+ <p role="status" data-sync-message>Loading checklist…</p>
  ${plan(sales,d,context.priority).map(([time,task])=>`<label ${time==='1–1:45'||time==='11:30–12:40'?'data-focus':''}><input type="checkbox" data-check> <span><b>${time}</b> ${esc(task)}</span></label><select aria-label="Status for ${time}" style="margin-bottom:6px"><option>Unmarked</option><option>Blocked</option><option>Not needed</option><option>Deferred</option></select>`).join('')}
  ${sales?`<details><summary>Before a quote • practice today’s decision</summary>
  <p>Does the customer need information, clarification, a quote or June? <a href="/admin/playbook">Look up the relevant article</a>. Include its title and your reasoning with the draft. If guidance is missing, ask June.</p>

@@ -49,3 +49,27 @@ test('automatic metrics count only tasks personally closed, with dated denominat
  }},9,'2026-12-14');
  assert.match(html,/75% on time/);
 });
+test('checklist clients save a click, refresh another device and flag stale changes',async()=>{
+ const vm=require('node:vm');
+ let status='Unmarked',conflict=false;
+ const tick=()=>new Promise(resolve=>setImmediate(resolve));
+ function device(){
+   const choice={},box={closest:()=>({nextElementSibling:choice})},msg={};
+   const root={dataset:{person:'7',day:'2026-12-14',revision:'0'},querySelectorAll:s=>s==='[data-check]'?[box]:[]};
+   const document={getElementById:()=>root,querySelector:()=>msg,querySelectorAll:()=>[]};
+   let poll;
+   const fetch=async(url,opts)=>{
+     if(conflict)return {status:409};
+     if(opts.body)status=JSON.parse(opts.body).status;
+     return {ok:true,json:async()=>({day:root.dataset.day,revision:0,people:[{id:7,items:[{status,version:'1'}]}]})};
+   };
+   vm.runInNewContext('('+ui.watch.toString()+')()',{document,fetch,setInterval:f=>{poll=f;}});
+   return {box,choice,msg,poll};
+ }
+ const a=device(),b=device();await tick();
+ a.box.checked=true;a.box.onchange();await tick();
+ b.poll();await tick();assert.equal(b.box.checked,true);assert.match(b.msg.textContent,/1 of 1/);
+ conflict=true;b.box.checked=false;b.box.onchange();await tick();
+ assert.equal(b.box.disabled,true);assert.match(b.msg.textContent,/Refresh/);
+ assert.match(guide.staff({id:7,name:'Myra'},now),/data-sync-message/);
+});
