@@ -292,10 +292,13 @@ app.use(['/api/kit', '/admin/api/kit'], express.json({ limit: '32kb' }));
    413 in the toolkit's own shape, never a 500 in the error digest (the
    wholesale API's rule above). */
 app.use(['/api/kit', '/admin/api/kit'], (err, _req, res, next) => {
-  if (!err || !err.type) return next(err);
-  const big = err.type === 'entity.too.large';
+  /* Only the parser's own 4xx answers (body-parser sets type + status);
+     anything else is ours to report, so it goes on to the error handler. */
+  const status = err && err.type ? Number(err.status || err.statusCode) || 0 : 0;
+  if (!(status >= 400 && status < 500)) return next(err);
   res.set('Cache-Control', 'no-store');
-  res.status(big ? 413 : 400).json({ error: big ? 'Too many picks in one request.' : 'Send the picks as JSON.' });
+  res.status(status).json({ error: status === 413 ? 'Too many picks in one request.'
+    : err.type === 'entity.parse.failed' ? 'Send the picks as JSON.' : 'That request could not be read.' });
 });
 app.use(express.json({
   limit: '1mb',

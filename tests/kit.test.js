@@ -78,12 +78,35 @@ test('the public toolkit is off, and the owner preview is owner-only', () => {
   for (const [m, p] of [['GET', '/admin/api/kit'], ['POST', '/admin/api/kit/price']]) {
     assert.ok(find(m, p) && find(m, p)[2][0] === requireAdmin, `${m} ${p} needs an admin`);
   }
-  assert.match(SERVER, /KIT\.register\(app, \{ requireAdmin, rateLimit: kitRateLimit,/);
-  assert.match(SERVER, /app\.use\(\['\/api\/kit', '\/admin\/api\/kit'\], express\.json\(\{ limit: '32kb' \}\)\);/);
-  /* A refused body (too large, not JSON) is a 400/413, never a 500 reported to the error digest. */
-  const errAt = SERVER.indexOf("app.use(['/api/kit', '/admin/api/kit'], (err, _req, res, next) => {");
-  assert.ok(errAt > 0 && errAt < SERVER.indexOf('app.use(express.json({'), 'the toolkit has its own body-error handler, before the general parser');
-  assert.match(SERVER.slice(errAt, errAt + 400), /res\.status\(big \? 413 : 400\)/);
+  /* Short anchors (AGENTS.md): what is checked is the wiring, not its spelling. */
+  const reg = SERVER.slice(SERVER.indexOf('KIT.register(app'), SERVER.indexOf('KIT.register(app') + 300);
+  assert.match(reg, /requireAdmin/);
+  assert.match(reg, /rateLimit: kitRateLimit/);
+  const general = SERVER.indexOf('app.use(express.json({');
+  const parser = SERVER.indexOf("express.json({ limit: '32kb' })");
+  assert.ok(parser > 0 && parser < general && /'\/api\/kit'/.test(SERVER.slice(parser - 80, parser)), 'the kit paths are parsed at 32 kB, before the general 1 MB parser');
+});
+
+test('a body the parser refuses is a 400 or 413 in the toolkit\'s shape, anything else goes on to be reported', () => {
+  const at = SERVER.indexOf("'/admin/api/kit'], (err");
+  assert.ok(at > 0 && at < SERVER.indexOf('app.use(express.json({'), 'the toolkit has its own body-error handler, before the general parser');
+  const from = SERVER.indexOf('(err', at);
+  const handler = vm.runInThisContext('(' + SERVER.slice(from, SERVER.indexOf('\n});', from)) + '\n})');
+  const run = (err) => {
+    const out = { next: null };
+    const res = { set() {}, status(c) { out.code = c; return this; }, json(b) { out.body = b; return this; } };
+    handler(err, {}, res, (e) => { out.next = e; });
+    return out;
+  };
+  const err = (type, status) => Object.assign(new Error(type), { type, status });
+  assert.deepStrictEqual([run(err('entity.too.large', 413)).code, run(err('entity.parse.failed', 400)).body.error],
+    [413, 'Send the picks as JSON.']);
+  assert.strictEqual(run(err('encoding.unsupported', 415)).code, 415, 'the parser\'s own status');
+  assert.strictEqual(run(err('encoding.unsupported', 415)).body.error, 'That request could not be read.', 'never the wrong reason');
+  const ours = err('stream.not.readable', 500);
+  assert.strictEqual(run(ours).next, ours, 'a 5xx is passed on to the error handler, which reports it');
+  const bug = new Error('boom');
+  assert.strictEqual(run(bug).next, bug, 'an error that is not the parser\'s is passed on');
 });
 
 test('with the catalogue down the toolkit answers 503 once, never twice', async () => {
@@ -153,6 +176,31 @@ test('a design picture is only ever the designer\'s own or Cloudinary\'s', () =>
   assert.deepStrictEqual(d.designs.map((x) => x.id), [1, 2]);
 });
 
+test('the feed: a failure waits a minute even with no copy held, and visitors together share one fetch', async () => {
+  let fetches = 0, reports = 0, ok = false, release;
+  const gate = () => new Promise((r) => { release = r; });
+  let waitFor = null;
+  const get = KIT.feedCache({ hasKey: () => true, report: () => { reports++; },
+    fetch: async () => { fetches++; if (waitFor) await waitFor;
+      return ok ? { ok: true, json: async () => ({ ok: true, designs: [], occasions: [] }) } : { ok: false, status: 502 }; } });
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  try {
+    assert.strictEqual(await get(), null, 'the designer down, nothing held');
+    assert.strictEqual(await get(), null);
+    assert.deepStrictEqual([fetches, reports], [1, 1], 'the second visit within the minute neither fetches nor reports');
+    now += 61 * 1000; ok = true; waitFor = gate();
+    const both = Promise.all([get(), get(), get()]);
+    release(); const got = await both;
+    assert.strictEqual(fetches, 2, 'three visitors at once: one fetch');
+    assert.ok(got.every((d) => d && Array.isArray(d.designs)));
+    waitFor = null;
+    assert.strictEqual(await get(), got[0], 'then served from the copy');
+    assert.strictEqual(fetches, 2);
+  } finally { Date.now = realNow; }
+});
+
 test('occasion cards: the designer\'s occasions first, then the ones with questions', () => {
   const feed = { names: { team: 'Teams', graduation: 'Graduation' }, designs: [
     { occasion: 'graduation' }, { occasion: 'graduation' }, { occasion: 'team' }] };
@@ -176,6 +224,10 @@ test('picks are checked: known products, once each, whole quantities, real sizes
   bad([{ key: 'tee', qty: 501 }], /1 to 500/);
   bad([{ key: 'tee', sizes: { XXXXL: 1 } }], /do not come in size/);
   bad([{ key: 'tee', sizes: { S: -1 } }], /whole numbers/);
+  bad([{ key: 'tee', qty: '5' }], /1 to 500/);
+  bad([{ key: 'tee', qty: true }], /1 to 500/);
+  bad([{ key: 'tee', qty: [3] }], /1 to 500/);
+  bad([{ key: 'tee', sizes: { S: '2' } }], /whole numbers/);
   bad(Array.from({ length: 13 }, (_, i) => ({ key: 'tee', qty: i + 1 })), /up to 12/);
   assert.deepStrictEqual(KIT.cleanPicks([{ key: 'tee', qty: 99, sizes: { S: 2, M: 0, '2XL': 1 } }], CATALOG).picks,
     [{ key: 'tee', qty: 3, sizes: { S: 2, '2XL': 1 } }], 'given sizes ARE the quantity');
@@ -207,6 +259,16 @@ test('3 or more products: 10% off the items, never off the setup fee or delivery
   assert.strictEqual(r.total, expected, 'items less 10%, fees passed on, rounded down to the dollar');
   assert.ok(r.saving >= items * 0.10 - 1e-9, 'the saving is never under 10% of the items');
   assert.match(r.note, /^Kit price: 10% off the items/);
+});
+
+test('sizes on a product the catalogue cannot price: no blame on the size, the kit names it unpriced', () => {
+  const cat = { ...CATALOG, methods: CATALOG.methods.filter((m) => m.title !== 'DTF Printing') };
+  const r = KIT.cleanPicks([{ key: 'tee', sizes: { S: 2, '2XL': 1 } }], cat);
+  assert.ok(!r.error, r.error);
+  assert.deepStrictEqual(r.picks, [{ key: 'tee', qty: 3, sizes: null }], 'the sizes count the pieces');
+  const k = KIT.priceKit(r.picks, env({ catalog: cat }));
+  assert.strictEqual(k.complete, false);
+  assert.match(line(k, 'tee').why, /DTF Printing/);
 });
 
 test('favors carry their own design: a favors-only kit has no setup fee', () => {

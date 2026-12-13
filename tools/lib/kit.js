@@ -159,22 +159,31 @@ function cleanFeed(d) {
  *  Response, report(err), hasKey() }. */
 function feedCache(deps) {
   let cache = { at: 0, data: null };
-  return async function get() {
-    if (cache.data && Date.now() - cache.at < FEED_TTL) return cache.data;
-    if (!deps.hasKey()) return cache.data;
+  /* A failure waits a minute before the next try, whether or not a good copy
+     is held (with none, every visit would otherwise fetch and report again),
+     and visitors arriving together share one fetch. */
+  let retryAt = 0, pending = null;
+  const load = async () => {
     try {
       const r = await deps.fetch(FEED_URL);
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const d = cleanFeed(await r.json());
       if (!d) throw new Error('the designer sent no usable occasion feed');
       cache = { at: Date.now(), data: d };
+      retryAt = 0;
       return d;
     } catch (err) {
       console.error('occasion feed fetch failed:', err.message);
-      cache.at = Date.now() - FEED_TTL + 60 * 1000;
+      retryAt = Date.now() + 60 * 1000;
       deps.report(err);
       return cache.data;
     }
+  };
+  return async function get() {
+    if (cache.data && Date.now() - cache.at < FEED_TTL) return cache.data;
+    if (Date.now() < retryAt || !deps.hasKey()) return cache.data;
+    if (!pending) pending = load().finally(() => { pending = null; });
+    return pending;
   };
 }
 
@@ -205,19 +214,25 @@ function cleanPicks(raw, catalog) {
     if (!has(PRODUCT, key)) return { error: 'That product is not in the toolkit.' };
     if (seen.has(key)) return { error: `${PRODUCT[key].label} is picked twice.` };
     seen.add(key);
-    let sizes = null, qty = Number(p.qty);
+    /* Numbers only: "5", true and [3] are not quantities. */
+    let sizes = null, qty = typeof p.qty === 'number' ? p.qty : NaN;
     if (PRODUCT[key].sizes && p.sizes && typeof p.sizes === 'object' && !Array.isArray(p.sizes)) {
       const found = GRADPKG.resolve(key, catalog);
-      const known = found.prod && Array.isArray(found.prod.sizes) ? found.prod.sizes.map((s) => String(s.size)) : [];
+      /* A product the catalogue cannot price right now has no size list to
+         check against: its sizes only count the pieces, and priceKit names
+         it as not priced. Blaming the customer's size would send them round
+         retrying sizes that were never the problem. */
+      const known = found.prod ? (Array.isArray(found.prod.sizes) ? found.prod.sizes.map((s) => String(s.size)) : []) : null;
       sizes = {};
       let n = 0;
       for (const [s, v] of Object.entries(p.sizes)) {
-        if (!known.includes(s)) return { error: `${PRODUCT[key].label} do not come in size ${String(s).slice(0, 8)}.` };
-        const c = Number(v);
-        if (!Number.isInteger(c) || c < 0 || c > MAX_QTY) return { error: `Sizes must be whole numbers from 0 to ${MAX_QTY}.` };
-        if (c) { sizes[s] = c; n += c; }
+        if (known && !known.includes(s)) return { error: `${PRODUCT[key].label} do not come in size ${String(s).slice(0, 8)}.` };
+        if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > MAX_QTY) return { error: `Sizes must be whole numbers from 0 to ${MAX_QTY}.` };
+        if (v && known) sizes[s] = v;
+        n += v;
       }
-      if (n) qty = n; else sizes = null;
+      if (n) qty = n;
+      if (!n || !known) sizes = null;
     }
     if (!Number.isInteger(qty) || qty < 1 || qty > MAX_QTY) return { error: `How many ${PRODUCT[key].label.toLowerCase()}? 1 to ${MAX_QTY}.` };
     out.push({ key, qty, sizes });
