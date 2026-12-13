@@ -1207,6 +1207,10 @@
    "hero": "graduation-stacked-word-tee",
    "design": "https://design.jtees.net/collection.php?c=graduation",
    "text": "GRAD",
+   "kit": {
+    "occasion": "graduation",
+    "label": "Build your grad kit"
+   },
    "packages": {
     "live": false,
     "h2": "Grad packages",
