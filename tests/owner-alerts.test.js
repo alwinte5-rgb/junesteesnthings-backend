@@ -212,11 +212,19 @@ test('the ready-made designs on last year\'s class: a row from July 1 until they
   assert.ok(NOTIFY.kindsFor('owner').includes('designs'));
   assert.equal(NOTIFY.emailOn('designs', {}), false);
   assert.deepEqual(Object.keys(A.counts([r])), ['hours', 'training', 'team']);
-  // Wired: read from the designer's feed each sweep; no feed is a failed part
-  // (the bell clears nothing), and the dashboard shows the section only when due.
-  assert.match(SRC, /const classYearP = getOccasionFeed\(\)\.then/);
-  assert.match(SRC, /if \(!f\) \{ const e = new Error\('no occasion feed from the designer'\); e\.quiet = true; throw e; \}/);
+  // The sweep's part: no feed, or a feed with no class year (a designer
+  // without class-year.json), is a failure, so the bell clears nothing.
+  for (const feed of [null, undefined, { designs: [] }, { class_year: null }, { class_year: '2027' }]) {
+    assert.throws(() => A.classYearPart(feed, '2027-07-01'), (e) => e.quiet === true, JSON.stringify(feed));
+  }
+  assert.deepEqual(A.classYearPart({ class_year: 2027 }, '2026-12-12'), []);
+  assert.equal(A.classYearPart({ class_year: 2027 }, '2027-07-01')[0].ref, 'class-year:2028');
+  assert.match(A.classYearPart({ class_year: 2025 }, '2026-12-12')[0].sub, /This school year's class is 2027/);
+  // Wired: each sweep reads the feed through classYearPart; no studio key is
+  // skipped (like the design library); the dashboard shows the section only when due.
+  assert.match(SRC, /getOccasionFeed\(\)\.then\(\(f\) => OWNER_ALERTS\.classYearPart\(f, TIMECLOCK\.dayOf\(new Date\(\)\)\)\)/);
+  assert.match(SRC, /const skipped = studioOff \? \['design library', 'class year'\] : \[\];/);
   assert.match(SRC, /part\('class year', classYearP, null\)/);
   assert.match(SRC, /designs: \['class year'\] \};/);
-  assert.match(SRC, /alertGroups\.designs\.length \? alertSection\('designs', alertGroups\.designs\) : ''/);
+  assert.match(SRC, /alertGroups\.designs\.length \|\| alertFailed\.includes\('class year'\) \? alertSection\('designs', alertGroups\.designs\) : ''/);
 });

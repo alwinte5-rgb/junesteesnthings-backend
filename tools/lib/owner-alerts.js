@@ -262,16 +262,30 @@ function schoolClassYear(today) {
  *  year the designer's occasion feed reports (its assets/premade/
  *  class-year.json, written when the designs are changed). From July 1 the
  *  designs should say the next class; the row stays until they do. A
- *  missing year is no row: the caller treats an unread feed as a failed
- *  part, so the bell clears nothing on a guess. */
+ *  missing year is no row here; classYearPart refuses it, so the bell
+ *  clears nothing on a guess. */
 function classYearAlert({ shown, today }) {
   if (!Number.isInteger(shown) || !/^\d{4}-\d{2}-\d{2}$/.test(String(today))) return [];
   const due = schoolClassYear(today);
   if (shown >= due) return [];
   return [{ group: 'designs', kind: 'designs', ref: `class-year:${due}`, tone: 'amber', icon: 'edit',
     title: `Ready-made designs still say Class of ${shown}`,
-    sub: `A new school year started July 1: ask Claude to "change the ready-made designs to ${due}"`,
-    href: '/admin/design-library' }];
+    sub: `This school year's class is ${due}: ask Claude to "change the ready-made designs to ${due}"`,
+    href: '/admin/studio-controls?tab=collections' }];
+}
+
+/** The sweep's 'class year' part, from the designer's occasion feed (null
+ *  when it could not be read). No feed, or a feed that names no class year
+ *  (a designer without class-year.json), throws, so the part counts as
+ *  failed and the bell clears nothing: an unknown year is never "up to
+ *  date". `quiet`: the feed reader reports its own failures. */
+function classYearPart(feed, today) {
+  if (!feed || !Number.isInteger(feed.class_year)) {
+    const e = new Error(feed ? 'the designer\'s occasion feed names no class year' : 'no occasion feed from the designer');
+    e.quiet = true;
+    throw e;
+  }
+  return classYearAlert({ shown: feed.class_year, today });
 }
 
 /** Rows by group, in dashboard order, with counts. */
@@ -289,5 +303,5 @@ function counts(rows) {
 
 module.exports = { heldAlerts,
   GROUPS, GROUP_KEYS, weekApproved, hoursAlerts, trainingAlerts, agreementAlert, taskAlerts, noteAlerts,
-  artAlerts, customerAlerts, byGroup, counts, schoolClassYear, classYearAlert,
+  artAlerts, customerAlerts, byGroup, counts, schoolClassYear, classYearAlert, classYearPart,
 };

@@ -31179,13 +31179,14 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
         ? `<details style="margin-top:6px"><summary class="muted">${shown.length - 8} more</summary><div class="rows">${shown.slice(8).join('')}</div></details>` : ''}`
         : why.length ? '' : emptyState(OWNER_ALERTS.GROUPS[g].empty)}`;
   };
-  /* Designs (the yearly class-year change) shows only when there is one:
+  /* Designs (the yearly class-year change) shows only when there is one, or
+     when the class year could not be read (silence is never "up to date"):
      it is due once a year, and an empty section all year is noise. */
   const ownerSections = owner ? [
     alertSection('hours', alertGroups.hours),
     alertSection('training', alertGroups.training),
     alertSection('team', alertGroups.team.filter((r) => !r.ref.startsWith('note:'))),
-    alertGroups.designs.length ? alertSection('designs', alertGroups.designs) : '',
+    alertGroups.designs.length || alertFailed.includes('class year') ? alertSection('designs', alertGroups.designs) : '',
   ].join('') : '';
   const ownerExtraCount = owner ? alertGroups.hours.length + alertGroups.training.length
     + alertGroups.team.filter((r) => !r.ref.startsWith('note:')).length + alertGroups.designs.length : 0;
@@ -44901,7 +44902,7 @@ async function readOwnerAlerts() {
   /* Asked of the studio feed (read every sweep anyway), which knows whether
      a studio key is set. */
   const studioOff = await fetchStudioOrders().then((f) => f.error === 'JT_INTERNAL_KEY not set').catch(() => false);
-  const skipped = studioOff ? ['design library'] : [];
+  const skipped = studioOff ? ['design library', 'class year'] : [];
   const libraryP = libraryWaiting({ studioOff }).then((library) => OWNER_ALERTS.artAlerts({ library }));
   /* Helpers' held quotes with no request open (owner, 2026-11-25): in the
      approvals group, so the dashboard, the bell and the badge agree. */
@@ -44926,11 +44927,10 @@ async function readOwnerAlerts() {
 
   /* Ready-made designs still on last year's class (owner, 2026-12-12): the
      designer's occasion feed (cached, KIT.feedCache) says which class year
-     they show. No feed is a failed part, never "up to date". */
-  const classYearP = getOccasionFeed().then((f) => {
-    if (!f) { const e = new Error('no occasion feed from the designer'); e.quiet = true; throw e; }
-    return OWNER_ALERTS.classYearAlert({ shown: f.class_year, today: TIMECLOCK.dayOf(new Date()) });
-  });
+     they show. No feed, or no year in it, is a failed part, never "up to
+     date"; no studio key is skipped, like the design library. */
+  const classYearP = studioOff ? Promise.resolve([])
+    : getOccasionFeed().then((f) => OWNER_ALERTS.classYearPart(f, TIMECLOCK.dayOf(new Date())));
 
   /* No roster is no helpers to check, not "no problems": their sections
      say they could not be checked, and the bell clears nothing of theirs. */
