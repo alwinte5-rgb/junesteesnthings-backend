@@ -112,8 +112,53 @@ test('the Google Ads tag loads with GA4, but never on a private quote page', () 
 
 test('the homepage keeps the service-page order and never slides photos sideways (#345); Design Lab before the products', () => {
   const at = (id) => { const i = page.indexOf(`id="${id}"`); assert.ok(i !== -1, id); return i; };
-  const order = ['home', 'portfolio', 'design-lab', 'shop', 'reviews', 'contact', 'faq'];
+  const order = ['home', 'portfolio', 'design-lab', 'tools', 'shop', 'reviews', 'contact', 'faq'];
   for (let i = 1; i < order.length; i++) assert.ok(at(order[i - 1]) < at(order[i]), `${order[i - 1]} before ${order[i]}`);
   assert.doesNotMatch(page, /splide/i, 'no carousel library');
   assert.doesNotMatch(page, /alt=""[^\s>]/, 'no alt cut short by a stray quote');
+});
+
+/* Owner, 2026-12-13: the homepage leads with four doors (design it yourself,
+   pick a ready-made, plan an event once the occasion kit is on, get a quote),
+   then shows every product type and the built-in tools. */
+test('the hero opens with the doors: design it, pick a ready-made, get a quote', () => {
+  const hero = page.slice(page.indexOf('<section class="hero" id="home">'), page.indexOf('</section>', page.indexOf('<section class="hero" id="home">')));
+  const doors = [...hero.matchAll(/<div class="hero-door"[^>]*>\s*<b>([^<]+)<\/b>/g)].map((m) => m[1]);
+  assert.deepStrictEqual(doors, ['🎨 Design it yourself', '✨ Pick a ready-made', '💬 Get a quote']);
+  assert.match(hero, /href="https:\/\/design\.jtees\.net\/editor\.php\?product_base=12" class="btn btn-primary" data-from="hero">Start Designing/);
+  assert.match(hero, /id="hero-door-rm"[\s\S]*?href="\/shop-designs" class="btn btn-primary" data-from="hero_readymade">/);
+  assert.match(hero, /href="#quote-form" class="btn btn-secondary" data-from="hero">Get a Free Quote/);
+  assert.doesNotMatch(hero, /Plan an event|\/kit/, 'no event door until the occasion kit is switched on');
+  /* The phone rules sit in the 600px block that also holds the hero's own
+     phone sizing, not in some other breakpoint. */
+  const phone = page.slice(page.indexOf('@media(max-width:600px){\n      .hero{min-height:0;'), page.indexOf('\n    }', page.indexOf('@media(max-width:600px){\n      .hero{min-height:0;')));
+  assert.ok(phone.length > 0, 'the hero phone block');
+  assert.match(phone, /\.hero-door b,\.hero-door span\{display:none;\}/, 'phones show the three buttons alone');
+  assert.match(phone, /\.hero-doors\{grid-template-columns:1fr;/, 'one under another');
+  assert.doesNotMatch(page, /:has\(/, 'no :has(): older browsers drop the whole rule');
+});
+
+test('the built-in tools sit in the Design Lab section and open live tools only', () => {
+  const lab = page.slice(page.indexOf('id="design-lab"'), page.indexOf('</section>', page.indexOf('id="design-lab"')));
+  const box = lab.slice(lab.indexOf('id="tools"'));
+  assert.ok(box.length > 0, 'the tools are inside the Design Lab section, so the sections still alternate (#345)');
+  const cards = [...box.matchAll(/<a class="jt-tool"(?: id="tool-rm")? href="([^"]+)" data-from="home_tools">/g)].map((m) => m[1]);
+  assert.strictEqual(cards.length, 6);
+  for (const h of cards) assert.match(h, /^(https:\/\/design\.jtees\.net\/(editor|products)\.php(\?product_base=12)?|\/shop-designs|#quote-form|sms:\+17739004592)$/, h);
+  assert.doesNotMatch(box, /See it in place/, 'not before the Gooten preview is live');
+});
+
+test('under the category shelves: every other product type, real photos, into the designer', () => {
+  const PB = require('../tools/page-blocks');
+  const { data } = PB.load();
+  const box = page.slice(page.indexOf('<!-- pb-more:start'), page.indexOf('<!-- pb-more:end'));
+  assert.ok(page.indexOf('<!-- pb-shelves:end') < page.indexOf('<!-- pb-more:start'), 'after the category shelves');
+  assert.ok(page.indexOf('<!-- pb-more:end') < page.indexOf('id="reviews"'), 'inside the Shop section');
+  assert.deepStrictEqual([...box.matchAll(/<h3>([^<]+)<\/h3>/g)].map((m) => m[1]), data.home.more.map((m) => m.heading.replace(/&/g, '&amp;')));
+  const links = [...box.matchAll(/<a class="pb-card" href="([^"]+)" data-from="home_more"/g)].map((m) => m[1]);
+  assert.deepStrictEqual(links, data.home.more.flatMap((m) => m.products).map((id) => data.catalog[id].link));
+  for (const l of links) assert.match(l, /^https:\/\/design\.jtees\.net\/product\.php\?product_id=\d+$/);
+  assert.match(box, /product_id=523"/); assert.match(box, /product_id=524"/); assert.match(box, /product_id=530"/); assert.match(box, /product_id=539"/);
+  assert.doesNotMatch(box, /\.svg"/, 'no drawn placeholders');
+  assert.strictEqual((box.match(/printing included/g) || []).length, 3, 'mugs and pillow show their all-in price');
 });

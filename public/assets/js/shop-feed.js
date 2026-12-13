@@ -71,6 +71,14 @@
         designs.sort(function(a,b){ return Number(b.featured) - Number(a.featured); });
         readyShelf(designs);
         if (rmLink) rmLink.hidden = designs.length === 0;
+        /* The hero's "Pick a ready-made" door and the tools card for the
+           same page show from the start: the shop keeps designs live, and a
+           main door must not wait on a fetch or vanish in an outage. They go
+           when the library answers that none is live. */
+        ['hero-door-rm', 'tool-rm'].forEach(function (id) {
+          var n = document.getElementById ? document.getElementById(id) : null;
+          if (n) n.hidden = designs.length === 0;
+        });
       }).catch(function(){});
     var byLink = {};
     var products = d.products || [];
@@ -104,6 +112,12 @@
       else if (pr) pr.textContent = typeof it.from_price !== 'number' ? 'Priced as you design'
         : 'From $' + it.from_price.toFixed(2) + (it.all_in ? ' each, printing included' : ' + printing');
       if (pr) dots(pr, it.colors, it.color_count);
+    });
+    /* A shelf whose every card is switched off goes too, so no heading sits
+       over an empty row (the homepage's two-card Graduation & Events shelf). */
+    Array.prototype.forEach.call(pageCards, function (a) {
+      var sh = a.hidden && a.closest ? a.closest('.pb-shelf') : null;
+      if (sh && !sh.hidden && Array.prototype.every.call(sh.querySelectorAll('a.pb-card'), function (c) { return c.hidden; })) sh.hidden = true;
     });
   }
 

@@ -158,6 +158,7 @@ function runPageScript(feed, attrs = {}, extra = {}) {
     card(D + 'product.php?product_id=99', 'From $3.00 + printing'),
     card(D + 'products.php?category_id=52', 'From $4.00 + printing')];
   for (const [i, a] of Object.entries(attrs)) Object.assign(cards[i], a);
+  if (extra.onCards) extra.onCards(cards);
   const store = { jt_shop_feed6: JSON.stringify({ at: Date.now(), d: feed }) };
   const on = {};
   vm.runInNewContext(src, {
@@ -339,8 +340,47 @@ test('product cards hold an empty colour row from the start, so nothing shifts w
   const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'public', 'index.html'), 'utf8');
   const cards = html.match(/<a class="pb-card" href="https:\/\/design\.jtees\.net\/product\.php\?product_id=\d+"[\s\S]*?<\/a>/g) || [];
   assert.ok(cards.length > 0);
-  for (const c of cards) assert.match(c, /<div class="pb-dots" aria-hidden="true"><\/div>/);
+  /* A card with its own photo and line (data-own: stoles, big heads, on the
+     homepage since 2026-12-13) is left alone by the feed, so it gets no
+     colours and needs no row held for them. */
+  for (const c of cards) {
+    if (/ data-own="1"/.test(c)) assert.doesNotMatch(c, /pb-dots/, 'an own card shows no colours');
+    else assert.match(c, /<div class="pb-dots" aria-hidden="true"><\/div>/);
+  }
   const cats = html.match(/<a class="pb-card" href="https:\/\/design\.jtees\.net\/products\.php[\s\S]*?<\/a>/g) || [];
   for (const c of cats) assert.doesNotMatch(c, /pb-dots/, 'a category card has no colours');
 });
 
+
+/* Owner, 2026-12-13: the hero's "Pick a ready-made" door and the tools card
+   for the same page show from the start, and go only when the library answers
+   that no design is live (code review: run the script, not a regex). */
+test('the ready-made door and tools card go when no design is live, and come back with one', () => {
+  const door = { hidden: false }, tool = { hidden: false };
+  const byId = { 'hero-door-rm': door, 'tool-rm': tool };
+  const feed = { categories: [], best: [], products: [] };
+  runPageScript(feed, {}, { byId, designs: [] });
+  assert.deepStrictEqual([door.hidden, tool.hidden], [true, true], 'none live: both go');
+  runPageScript(feed, {}, { byId, designs: [{ kind: 'readymade', name: 'D', image: 'https://x/a.png', link: D + 'ready-made.php?id=7' }] });
+  assert.deepStrictEqual([door.hidden, tool.hidden], [false, false], 'one live: both back');
+  const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  assert.match(html, /<div class="hero-door" id="hero-door-rm">/, 'the door is not hidden in the page');
+  assert.match(html, /<a class="jt-tool" id="tool-rm" href="\/shop-designs"/, 'nor the tools card');
+});
+
+test('a shelf whose every card is switched off goes with them; a shelf with one left stays', () => {
+  const shelf = () => ({ hidden: false, cards: [], querySelectorAll(q) { assert.strictEqual(q, 'a.pb-card'); return this.cards; } });
+  const a = shelf(), b = shelf();
+  const on = (sh) => ({ shelf: sh, closest(q) { return q === '.pb-shelf' ? this.shelf : null; } });
+  /* Cards 0-1 (products 21, 22: not in the feed) on shelf a; cards 2-3
+     (product 99 in the feed, a category card) on shelf b. */
+  const c = runPageScript({ categories: [], best: [], products_complete: true, products: [
+    { link: D + 'product.php?product_id=99', image: 'https://x/y.jpg', from_price: 3 },
+  ] }, { 0: on(a), 1: on(a), 2: on(b), 3: on(b) }, { onCards: (cards) => { a.cards = cards.slice(0, 2); b.cards = cards.slice(2); } });
+  assert.ok(c[0].hidden && c[1].hidden && !c[2].hidden && !c[3].hidden);
+  assert.strictEqual(a.hidden, true, 'every card off: the shelf and its heading go');
+  assert.strictEqual(b.hidden, false, 'one card left: the shelf stays');
+  const b2 = shelf(); const c2 = runPageScript({ categories: [], best: [], products_complete: false, products: [] },
+    { 0: on(b2), 1: on(b2) }, { onCards: (cards) => { b2.cards = cards.slice(0, 2); } });
+  assert.ok(!c2[0].hidden && b2.hidden === false, 'a partial feed hides nothing, so no shelf goes');
+});
