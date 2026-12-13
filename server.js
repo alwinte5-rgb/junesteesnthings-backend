@@ -73,6 +73,7 @@ const LEADFILES = require('./tools/lib/lead-files');
 const SHOPDIGEST = require('./tools/lib/shop-digest');
 const QPICKS = require('./tools/lib/quote-picks');
 const GRADPKG = require('./tools/lib/grad-packages');
+const KIT = require('./tools/lib/kit');
 const PARTYFAVORS = require('./tools/lib/party-favors');
 const ZIPSTREAM = require('./tools/lib/zip-stream');
 const { Readable, pipeline } = require('node:stream');
@@ -285,6 +286,17 @@ app.use('/api/wholesale', (err, _req, res, next) => {
 });
 /* A customer's email, parsed by Brevo: long HTML threads run past 1mb. */
 app.use('/webhooks/brevo/inbound', express.json({ limit: '8mb' }));
+/* The occasion toolkit's prices take a short list of picks (tools/lib/kit.js). */
+app.use(['/api/kit', '/admin/api/kit'], express.json({ limit: '32kb' }));
+/* A body it refused (too large, not JSON) is the caller's mistake: a 400 or
+   413 in the toolkit's own shape, never a 500 in the error digest (the
+   wholesale API's rule above). */
+app.use(['/api/kit', '/admin/api/kit'], (err, _req, res, next) => {
+  if (!err || !err.type) return next(err);
+  const big = err.type === 'entity.too.large';
+  res.set('Cache-Control', 'no-store');
+  res.status(big ? 413 : 400).json({ error: big ? 'Too many picks in one request.' : 'Send the picks as JSON.' });
+});
 app.use(express.json({
   limit: '1mb',
   verify: (req, _res, buf) => {
@@ -4506,6 +4518,9 @@ const quoteToolRateLimit = makeRateLimit(60, 60 * 60 * 1000);
 /* The grad page's package prices: its own budget, so reading the page never
    uses up the quote form's limits. The answer is cached for 5 minutes. */
 const gradPriceRateLimit = makeRateLimit(120, 60 * 60 * 1000);
+/* The occasion toolkit re-prices as a customer builds a kit, so more than a
+   page of package cards does. */
+const kitRateLimit = makeRateLimit(300, 60 * 60 * 1000);
 
 /* One day's distinct rows per kind are capped, so a flood of made-up paths
    cannot grow the table without limit; the count on an existing row still
@@ -23830,6 +23845,20 @@ require('./tools/lib/studio-controls').registerStudioControls(app,{requireAdmin,
    answers only once the graduation page's packages block is switched on. */
 GRADPKG.register(app, { requireAdmin, isOwner, adminPage, pageHeader, getCatalog, priceLine, addonsFor, blankTiers: BLANK_TIERS,
   design: ADDONS.find((a) => a.code === 'design_setup'), rateLimit: gradPriceRateLimit });
+
+/* THE OCCASION TOOLKIT (tools/lib/kit.js, owner 2026-12-12): occasion cards,
+   the designer's designs for each, a kit of products priced by the quote
+   form's own engine. The public routes answer 404 until kit.js KIT_ON; the
+   owner previews at /admin/api/kit. */
+const getOccasionFeed = KIT.feedCache({
+  fetch: (url) => studioFetch(url),
+  report: (err) => { reportError('occasion-feed', err).catch(() => {}); },
+  hasKey: () => !!process.env.JT_INTERNAL_KEY,
+});
+KIT.register(app, { requireAdmin, rateLimit: kitRateLimit, getCatalog, getFeed: getOccasionFeed,
+  env: (catalog) => ({ catalog, priceLine, addonsFor, blankTiers: BLANK_TIERS,
+    design: ADDONS.find((a) => a.code === 'design_setup'), deals: packageDeals(catalog),
+    isCut: (m) => SUPPLIER_PRODUCT_RE.test(String(m.title || '')) }) });
 
 /* PACKAGES ON THE QUOTE FORM (tools/lib/grad-packages.js). Both only while
    the graduation page's packages are switched on, and worked out once a

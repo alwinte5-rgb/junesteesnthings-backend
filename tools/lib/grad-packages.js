@@ -253,8 +253,11 @@ function resolve(key, catalog) {
 
 /* One item, priced the way the quote form prices it. `state` carries what is
    charged once an order across the package: Signs365 delivery on the first
-   sign, and each once-an-order add-on on the first line that attaches it. */
-function priceItem(key, qty, env, state) {
+   sign, and each once-an-order add-on on the first line that attaches it.
+   `sizeMix` ({ size: pieces }, the quote form's size boxes) adds the bigger
+   sizes' upcharges, as a quote line with sizes is charged (the occasion
+   toolkit asks shirt sizes, tools/lib/kit.js); packages leave it out. */
+function priceItem(key, qty, env, state, sizeMix = null) {
   const it = ITEMS[key];
   const base = { key, qty, text: itemText(key, qty) };
   const miss = (why) => ({ ...base, ok: false, why });
@@ -285,7 +288,7 @@ function priceItem(key, qty, env, state) {
     }
     addons.push({ code: a.code, label: a.label, kind: a.kind, rate: a.rate });
   }
-  const r = env.priceLine({ product: prod, method, qty, addons, blankTiers: env.blankTiers,
+  const r = env.priceLine({ product: prod, method, qty, addons, blankTiers: env.blankTiers, sizeMix,
     prints: [{ loc: 'front', method, colours: '' }] });
   const total = r ? Number(r.lineTotal) : NaN;
   if (!(total > 0)) return miss(`The quote form gives ${prod.name} no price at ${qty}.`);
