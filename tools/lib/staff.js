@@ -464,6 +464,10 @@ const ROUTES = {
   'GET /admin/agreement': 'any',
   'POST /admin/agreement': 'any',
   'GET /admin/agreement/:id': 'owner',
+  /* Homepage picks (tools/lib/home-picks.js): every helper may look; the
+     save itself checks it is the helper's own turn this week, or the owner. */
+  'GET /admin/home-picks': 'any',
+  'POST /admin/home-picks': 'any',
   'GET /admin/playbook': 'any',
   'GET /admin/playbook/:id': 'any',
   'POST /admin/playbook': 'kb.edit',

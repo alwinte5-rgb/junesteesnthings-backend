@@ -37,6 +37,9 @@ function cleanDesignCard(r) {
   });
   return { id: r.id, kind: r.kind, name: String(r.name || '').slice(0, 120), image: image.href,
     link: link.href, mockups, collection: String(r.collection || '').slice(0, 60), featured: r.featured === true,
+    /* Still shows the gray "add your photo" box (designer jt_library_gray_photo):
+       never on the homepage shelf (tools/lib/home-picks.js). */
+    stand_in: r.stand_in === true,
     from_price: typeof r.from_price === 'number' && Number.isFinite(r.from_price) && r.from_price > 0 ? r.from_price : null };
 }
 
@@ -243,7 +246,10 @@ function registerDesignLibrary(app, d) {
   app.get('/api/design-library', async (_req, res) => {
     try {
       cache=await publicRead();
-      res.set('Cache-Control', 'public, max-age=30').json({ ok: true, items: cache });
+      /* The homepage shelf's eight (tools/lib/home-picks.js): this week's
+         staff picks or the holiday mix. Never fails the feed. */
+      const home = typeof d.homeShelf === 'function' ? await d.homeShelf(cache) : null;
+      res.set('Cache-Control', 'public, max-age=30').json({ ok: true, items: cache, ...(home ? { home } : {}) });
     } catch (e) { console.error('design-library feed:', e.message); res.status(503).json({ error: 'Designs could not be loaded. Please try again.' }); }
   });
   app.get('/admin/design-library', requireAdmin, async (req, res) => {
@@ -524,6 +530,9 @@ function registerDesignLibrary(app, d) {
       res.json({ok:true});
     } catch(e) { console.error('library notification:',e.message);res.status(503).json({error:'Notification could not be delivered; retry required'}); }
   });
+  /* The live designs, as customers see them (60 s cache): Homepage picks reads
+     the same list the homepage does. */
+  return { publicRead };
 }
 module.exports = { cleanDesignCard, libraryPage, libraryPageScript, registerDesignLibrary };
 

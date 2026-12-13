@@ -162,7 +162,7 @@ function runPageScript(feed, attrs = {}, extra = {}) {
   const store = { jt_shop_feed6: JSON.stringify({ at: Date.now(), d: feed }) };
   const on = {};
   vm.runInNewContext(src, {
-    window: { fetch: (url) => { assert.strictEqual(url, '/api/design-library'); const sync = v => ({ then(fn) { return sync(fn(v)); }, catch() { return this; } }); return sync({ ok: true, json: () => ({ok:true, items: (extra.designs || feed.readymades || []).map(r => ({kind:'readymade',...r}))}) }); } },
+    window: { fetch: (url) => { assert.strictEqual(url, '/api/design-library'); const sync = v => ({ then(fn) { return sync(fn(v)); }, catch() { return this; } }); return sync({ ok: true, json: () => ({ok:true, items: (extra.designs || feed.readymades || []).map(r => ({kind:'readymade',...r})), ...(extra.home ? { home: extra.home } : {})}) }); } },
     document: { querySelectorAll: () => cards,
       getElementById: (id) => (extra.byId || {})[id] || null,
       querySelector: (q) => (extra.query || {})[q] || null,
@@ -228,6 +228,35 @@ test('ready-made designs: the homepage shows them after the apparel shelves as p
   assert.strictEqual(card.kids[1].kids[2].kids[0].textContent, 'Change the words', 'its trust mark, as text');
   runPageScript(feed([]), {}, { byId, query });
   assert.strictEqual(kids.length, 3, 'gone when none is live; the apparel shelves stay');
+});
+
+/* Owner, 2026-12-13: the shelf is the team's weekly picks ("Staff picks", no
+   name), or the holiday mix; never a design still showing the gray photo box. */
+test('ready-made shelf: the server eight in its order, "Staff picks" only for staff picks, and never the gray photo box', () => {
+  const kids = [];
+  const host = { appendChild(n) { kids.push(n); n.parentNode = host; }, removeChild(n) { kids.splice(kids.indexOf(n), 1); } };
+  const byId = {}, query = { '#shop .pb-shelves': host };
+  const d = (id, extra = {}) => ({ id, featured: false, name: 'Design ' + id, image: 'https://x/' + id + '.png', link: D + 'editor.php?product_base=12&readymade=' + id, ...extra });
+  const designs = [d(7), d(8), d(9, { stand_in: true }), d(10, { featured: true })];
+  const shelf = () => { const s = kids[kids.length - 1]; byId['pb-shelf-ready'] = s; return s; };
+  const names = (s) => s.kids[s.kids.length - 1].kids.map((c) => c.kids[1].kids[0].textContent);
+
+  runPageScript({ categories: [], best: [], products: [] }, {}, { byId, query, designs, home: { staff: true, keys: ['readymade-8', 'readymade-7', 'readymade-404', 'toString'] } });
+  let s = shelf();
+  assert.strictEqual(s.kids[0].kids[0].textContent, 'Staff picks');
+  assert.strictEqual(s.kids[1].className, 'pb-sc-note', 'a line says what they are');
+  assert.deepStrictEqual(names(s), ['Design 8', 'Design 7'], "the server's order; a key it does not list is skipped");
+
+  runPageScript({ categories: [], best: [], products: [] }, {}, { byId, query, designs, home: { staff: false, keys: ['readymade-10', 'readymade-7'] } });
+  s = shelf();
+  assert.strictEqual(s.kids[0].kids[0].textContent, 'Ready-Made Designs', 'the holiday mix keeps the plain heading');
+  assert.strictEqual(s.kids.length, 2, 'and no note');
+  assert.deepStrictEqual(names(s), ['Design 10', 'Design 7']);
+
+  runPageScript({ categories: [], best: [], products: [] }, {}, { byId, query, designs });
+  s = shelf();
+  assert.strictEqual(s.kids[0].kids[0].textContent, 'Ready-Made Designs');
+  assert.deepStrictEqual(names(s), ['Design 10', 'Design 7', 'Design 8'], 'an older server: featured first, and never the gray photo box');
 });
 
 test('the page script reprices every listed card and hides a switched-off product only with a complete list', () => {
