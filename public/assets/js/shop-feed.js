@@ -193,7 +193,8 @@
         /* A homepage category tile whose category the designer no longer
            lists (switched off, or no live product left) goes too, so a tile
            never opens an empty page; only when the list is the whole one. */
-        if (d.categories_complete === true && /\/products\.php\?category_id=\d+$/.test(a.href)) a.hidden = true;
+        if (d.categories_complete === true && a.getAttribute('data-from') === 'home_cats'
+          && /\/products\.php\?category_id=\d+$/.test(a.href)) a.hidden = true;
         return;
       }
       /* A card with its own photo and line (data-own) keeps them: the feed's
@@ -219,13 +220,15 @@
       var sh = a.hidden && a.closest ? a.closest('.pb-shelf') : null;
       if (sh && !sh.hidden && Array.prototype.every.call(sh.querySelectorAll('a.pb-card'), function (c) { return c.hidden; })) sh.hidden = true;
     });
-    /* The same for the "More to customize" tile row and its heading. */
-    var more = document.querySelector ? document.querySelector('.pb-cats-more') : null;
-    if (more && Array.prototype.every.call(more.querySelectorAll('a.pb-card'), function (c) { return c.hidden; })) {
-      more.hidden = true;
-      var mh = more.previousElementSibling;
-      if (mh && /\bpb-cats-h\b/.test(mh.className)) mh.hidden = true;
-    }
+    /* The same for each "Shop by category" row (the "More to customize"
+       one takes its heading with it). */
+    ['.pb-cats-main', '.pb-cats-more'].forEach(function (q) {
+      var row = document.querySelector ? document.querySelector(q) : null;
+      if (!row || !Array.prototype.every.call(row.querySelectorAll('a.pb-card'), function (c) { return c.hidden; })) return;
+      row.hidden = true;
+      var rh = row.previousElementSibling;
+      if (rh && /\bpb-cats-h\b/.test(rh.className)) rh.hidden = true;
+    });
   }
 
   /* Up to 8 colour dots under the price, then "+N more" (the designer's own

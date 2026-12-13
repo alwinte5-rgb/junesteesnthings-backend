@@ -80,12 +80,14 @@ function cleanShopFeed(d) {
   })).filter((c) => c.name && c.image && c.link);
   const categories = cleanCats.slice(0, MAX_CATEGORIES);
 
-  /* The designer lists every top-level category with a live product. The
-     homepage hides a category tile missing from the list (switched off in
-     the Design Studio) only when nothing was dropped or cut here, so a
-     card this cleaner refused never takes a live category's tile with it. */
-  const categories_complete = d.categories.length > 0 && cleanCats.length === d.categories.length
-    && d.categories.length <= MAX_CATEGORIES;
+  /* The designer lists every top-level category with a live product, and
+     says so (categories_complete) only when every read behind the list
+     answered. The homepage hides a category tile missing from the list
+     (switched off in the Design Studio) only then, and only when nothing
+     was dropped or cut here, so neither a database hiccup there nor a card
+     this cleaner refused takes a live category's tile with it. */
+  const categories_complete = d.categories_complete === true && d.categories.length > 0
+    && cleanCats.length === d.categories.length && d.categories.length <= MAX_CATEGORIES;
 
   const best = d.best.slice(0, MAX_BEST * 2).map((p) => ({
     name: text(p && p.name, 120),

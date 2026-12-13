@@ -250,38 +250,49 @@ test('the page script reprices every listed card and hides a switched-off produc
 
 test('a homepage category tile goes when the designer stops listing its category, but only from a whole list (code review, PR #645)', () => {
   /* Card 3 is the T-Shirts tile (products.php?category_id=52). */
+  const tile = { 3: { 'data-from': 'home_cats' } };
   const hats = { name: 'Hats', image: 'https://x/y.jpg', link: D + 'products.php?category_id=57' };
   const shirts = { name: 'T-Shirts', image: 'https://x/y.jpg', link: D + 'products.php?category_id=52', from_price: 5 };
-  let c = runPageScript({ categories: [hats], categories_complete: true, best: [], products: [] });
+  let c = runPageScript({ categories: [hats], categories_complete: true, best: [], products: [] }, tile);
   assert.strictEqual(c[3].hidden, true, 'switched off: the tile goes, so it never opens an empty page');
-  c = runPageScript({ categories: [hats, shirts], categories_complete: true, best: [], products: [] });
+  c = runPageScript({ categories: [hats, shirts], categories_complete: true, best: [], products: [] }, tile);
   assert.strictEqual(c[3].hidden, false, 'still listed: the tile stays');
-  c = runPageScript({ categories: [hats], best: [], products: [] });
+  c = runPageScript({ categories: [hats], best: [], products: [] }, tile);
   assert.strictEqual(c[3].hidden, false, 'an older or partial feed hides no tile');
-  c = runPageScript({ categories: [], categories_complete: false, best: [], products: [], products_complete: true });
+  c = runPageScript({ categories: [], categories_complete: false, best: [], products: [], products_complete: true }, tile);
   assert.strictEqual(c[3].hidden, false, 'a whole product list says nothing about categories');
+  c = runPageScript({ categories: [hats], categories_complete: true, best: [], products: [] });
+  assert.strictEqual(c[3].hidden, false, 'only the homepage tiles: another page\'s category card is left alone');
 });
 
 test('the "More to customize" row and its heading go once every tile in it is hidden', () => {
   const heading = { className: 'pb-cats-h', hidden: false };
   const row = (cards) => ({ hidden: false, previousElementSibling: heading, querySelectorAll: (q) => { assert.strictEqual(q, 'a.pb-card'); return cards; } });
   let more;
-  runPageScript({ categories: [], categories_complete: true, best: [], products: [] }, {},
+  const tile = { 3: { 'data-from': 'home_cats' } };
+  runPageScript({ categories: [], categories_complete: true, best: [], products: [] }, tile,
     { query: { get '.pb-cats-more'() { return more; } }, onCards: (cards) => { more = row([cards[3]]); } });
   assert.deepStrictEqual([more.hidden, heading.hidden], [true, true], 'its only tile off: row and heading go');
   heading.hidden = false;
-  runPageScript({ categories: [], categories_complete: true, best: [], products: [] }, {},
+  runPageScript({ categories: [], categories_complete: true, best: [], products: [] }, tile,
     { query: { get '.pb-cats-more'() { return more; } }, onCards: (cards) => { more = row([cards[2], cards[3]]); } });
   assert.deepStrictEqual([more.hidden, heading.hidden], [false, false], 'one tile left: both stay');
+  let main;
+  runPageScript({ categories: [], categories_complete: true, best: [], products: [] }, tile,
+    { query: { get '.pb-cats-main'() { return main; } }, onCards: (cards) => { main = { hidden: false, previousElementSibling: null, querySelectorAll: () => [cards[3]] }; } });
+  assert.strictEqual(main.hidden, true, 'the apparel row goes too once every tile in it is off');
 });
 
-test('the category list counts as whole only when nothing was dropped or cut', () => {
-  assert.strictEqual(cleanShopFeed(good).categories_complete, true);
-  assert.strictEqual(cleanShopFeed({ ...good, categories: [] }).categories_complete, false, 'an empty list is not a whole one');
-  assert.strictEqual(cleanShopFeed({ ...good, categories: [...good.categories, { name: 'Bad', image: 'javascript:alert(1)', link: D + 'products.php?category_id=9' }] }).categories_complete, false,
+test('the category list counts as whole only when the designer says so and nothing was dropped or cut', () => {
+  const whole = { ...good, categories_complete: true };
+  assert.strictEqual(cleanShopFeed(whole).categories_complete, true);
+  assert.strictEqual(cleanShopFeed(good).categories_complete, false, 'an older designer, or one whose read failed, sends no flag');
+  assert.strictEqual(cleanShopFeed({ ...good, categories_complete: 'yes' }).categories_complete, false, 'only a real true');
+  assert.strictEqual(cleanShopFeed({ ...whole, categories: [] }).categories_complete, false, 'an empty list is not a whole one');
+  assert.strictEqual(cleanShopFeed({ ...whole, categories: [...good.categories, { name: 'Bad', image: 'javascript:alert(1)', link: D + 'products.php?category_id=9' }] }).categories_complete, false,
     'a card refused here might be a live category');
   const many = Array.from({ length: 17 }, (_, i) => ({ name: 'C' + i, image: 'https://www.ssactivewear.com/a.jpg', link: D + 'products.php?category_id=' + (100 + i) }));
-  const d = cleanShopFeed({ ...good, categories: many });
+  const d = cleanShopFeed({ ...whole, categories: many });
   assert.strictEqual(d.categories.length, 16);
   assert.strictEqual(d.categories_complete, false, 'cut at the cap');
 });
