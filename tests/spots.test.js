@@ -70,10 +70,12 @@ test('spots: a designer product is found by id, else by its exact name', () => {
 
 test('the homepage strip: one design on a product from each shelf in turn, mugs first, opening that design on that product', () => {
   const c = SPOTS.cleanSpots(FEED);
-  const day = 20000 * 86400000;
-  const sc = SPOTS.showcase([RM(7), RM(8), RM(9)], c, day + 5000);
+  const day = 20000 * 86400000 + 18 * 3600000;   // 1 pm in Chicago (CDT)
+  const sc = SPOTS.showcase([RM(7), RM(8), RM(9)], c, day);
   assert.strictEqual(sc.name, `Design ${[7, 8, 9][20000 % 3]}`, 'a different design each day');
   assert.strictEqual(SPOTS.showcase([RM(7), RM(8), RM(9)], c, day + 86400000).name, `Design ${[7, 8, 9][20001 % 3]}`);
+  assert.strictEqual(SPOTS.showcase([RM(7), RM(8), RM(9)], c, day + 6 * 3600000).name, sc.name,
+    'still the same design at 7 pm in Chicago, after UTC has turned the day');
   const id = Number(/id=(\d+)/.exec(sc.link)[1]);
   assert.strictEqual(sc.art, D + `data/templates/2026/11/d${id}.png?v=1`);
   assert.deepStrictEqual(sc.tiles.map((t) => /product_base=(\d+)/.exec(t.link)[1]).map(Number),
@@ -199,6 +201,11 @@ for (const [file, call] of [
     ph.onerror();
     if (file === 'kit.js') assert.strictEqual(out.hidden, true, 'a photo that fails takes its picture away');
     else assert.strictEqual(ctx.failed, true, 'a photo that fails takes its tile away');
+    ctx.failed = false;
+    const again = call(ctx, m, D + 'data/templates/a.png');
+    (file === 'kit.js' ? again.kids[0] : again).kids[1].onerror();
+    if (file === 'kit.js') assert.strictEqual(again.hidden, true, 'a design picture that fails: no picture, not a bare product');
+    else assert.strictEqual(ctx.failed, true, 'a design picture that fails takes its tile away');
     const plain = call(ctx, { ...m, bg: 'red;x:y' }, D + 'a.png');
     const pf = file === 'kit.js' ? plain.kids[0] : plain;
     pf.kids[0].naturalWidth = 10; pf.kids[0].naturalHeight = 10; pf.kids[0].onload();

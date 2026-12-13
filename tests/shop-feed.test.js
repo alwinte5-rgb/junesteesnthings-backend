@@ -414,7 +414,19 @@ test('"One design, every product": the homepage builds the strip after the shelv
   assert.strictEqual(art.style.left, '18.93%');
   assert.strictEqual(card.kids[1].kids[0].textContent, 'Mug <b>523</b>', 'product names are text');
   assert.strictEqual(card.kids[1].kids[1].textContent, 'From $13.98 each');
+  /* A picture that fails later: its tile goes, and the one left over, so
+     rows stay full; under four, the strip goes. */
+  const photo = (c) => c.kids[0].kids[0].kids[0];
+  photo(cards[1]).onerror();
+  assert.deepStrictEqual(cards.map((c) => !!c.hidden), [false, true, false, true]);
+  assert.strictEqual(strip.hidden, true, 'two left: no strip');
   byId['pb-showcase'] = strip;
+  runPageScript(feed({ ...sc, tiles: [tile(1), tile(2), tile(3), tile(4), tile(5), tile(6)] }), {}, { byId, query });
+  const six = kids[0].kids[2].kids;
+  six[0].kids[0].kids[0].kids[1].onerror();
+  assert.deepStrictEqual(six.map((c) => !!c.hidden), [true, false, false, false, false, true], 'a design that fails: four left, two a row');
+  assert.ok(!kids[0].hidden);
+  byId['pb-showcase'] = kids[0];
   runPageScript(feed(null), {}, { byId, query });
   assert.strictEqual(kids.length, 0, 'gone when the feed has none');
   runPageScript(feed({ ...sc, tiles: sc.tiles.slice(0, 3) }), {}, { byId: {}, query });

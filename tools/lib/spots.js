@@ -106,6 +106,16 @@ function spotFor(spots, product) {
   return name ? spots.spots.find((s) => s.name.toLowerCase() === name) || null : null;
 }
 
+/** The day number in Chicago (the shop's day, not UTC's, which turns at 6 or
+ *  7 pm here), composed from the date's parts. */
+const CHICAGO = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', year: 'numeric', month: 'numeric', day: 'numeric' });
+function chicagoDay(now) {
+  const t = Number(now);
+  if (!Number.isFinite(t)) return 0;
+  const p = Object.fromEntries(CHICAGO.formatToParts(new Date(t)).filter((x) => x.type !== 'literal').map((x) => [x.type, Number(x.value)]));
+  return Math.round(Date.UTC(p.year, p.month - 1, p.day) / 86400000);
+}
+
 /** p's answer, or null when it takes longer than ms (p carries on). */
 function within(p, ms) {
   let timer;
@@ -115,7 +125,7 @@ function within(p, ms) {
 
 /**
  * The homepage's "One design, every product" strip: one live ready-made
- * design (a different one each day, from the shop feed's list) laid on one
+ * design (a different one each Chicago day, from the shop feed's list) laid on one
  * product from each shelf in turn, mugs and home first, up to SHOWCASE_MAX
  * (a shirt drawing standing in for something else left out).
  * Each tile opens that design on that product in the designer
@@ -136,7 +146,7 @@ function showcase(readymades, spots, now) {
     if (m && art && name) designs.push({ id: Number(m[1]), name, art, link: r.link });
   }
   if (!designs.length) return null;
-  const day = Math.floor(Number(now) / 86400000);
+  const day = chicagoDay(now);
   const d = designs[((Number.isFinite(day) ? day : 0) % designs.length + designs.length) % designs.length];
 
   /* Shelves in the designer's order (its feed lists them mugs first), each a

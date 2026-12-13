@@ -256,6 +256,8 @@
     a.alt = ''; a.loading = 'lazy'; a.decoding = 'async';
     a.style.position = 'absolute'; a.style.objectFit = 'contain'; a.style.pointerEvents = 'none';
     a.style.left = m.box.x + '%'; a.style.top = m.box.y + '%'; a.style.width = m.box.w + '%'; a.style.height = m.box.h + '%';
+    /* Without the design it is not a picture of their design: none at all. */
+    a.onerror = function () { sq.hidden = true; };
     ph.src = m.photo; a.src = art;
     fr.appendChild(ph); fr.appendChild(a); sq.appendChild(fr);
     return sq;

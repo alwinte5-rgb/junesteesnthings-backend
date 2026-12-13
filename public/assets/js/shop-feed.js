@@ -87,6 +87,8 @@
     a.alt = ''; a.loading = 'lazy'; a.decoding = 'async';
     a.style.position = 'absolute'; a.style.objectFit = 'contain'; a.style.pointerEvents = 'none';
     a.style.left = b.x + '%'; a.style.top = b.y + '%'; a.style.width = b.w + '%'; a.style.height = b.h + '%';
+    /* Without the design it is not a picture of it: the tile goes too. */
+    a.onerror = function () { if (onfail) onfail(); };
     ph.src = photo; a.src = art;
     fr.appendChild(ph); fr.appendChild(a);
     return fr;
@@ -118,7 +120,7 @@
       if (!t || typeof t.name !== 'string' || !IMG_OK.test(t.photo || '') || !boxOk(t.box) || !TILE_LINK.test(t.link || '')) return;
       var a = el('a', 'pb-card'); a.href = t.link; a.setAttribute('data-from', 'home_showcase'); a.setAttribute('data-card', 'showcase');
       var im = el('div', 'pb-im');
-      im.appendChild(mockup(t.photo, sc.art, t.box, t.bg, sc.name + ' on ' + t.name, function () { a.hidden = true; }));
+      im.appendChild(mockup(t.photo, sc.art, t.box, t.bg, sc.name + ' on ' + t.name, function () { a.hidden = true; even(); }));
       a.appendChild(im);
       var bd = el('div', 'pb-bd');
       bd.appendChild(el('div', 'pb-nm', t.name));
@@ -127,9 +129,16 @@
       a.appendChild(bd);
       tiles.push(a);
     });
-    /* Phones show two a row: an odd last tile would sit alone. */
+    /* Phones show two a row: an odd last tile would sit alone. A tile whose
+       picture fails later goes, and so does the last one then left over; the
+       strip goes when fewer than four are left. */
     if (tiles.length % 2) tiles.pop();
     if (tiles.length < 4) return;
+    function even() {
+      var shown = tiles.filter(function (a) { return !a.hidden; });
+      if (shown.length % 2) { shown[shown.length - 1].hidden = true; shown.pop(); }
+      if (shown.length < 4) shelf.hidden = true;
+    }
     var row = el('div', 'pb-row');
     tiles.forEach(function (a) { row.appendChild(a); });
     shelf.appendChild(row);
