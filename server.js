@@ -31169,7 +31169,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
   const NEW_CUSTOMER_REFS = /^(proof-ok|proof-chg|cnote|gooten):/;
   const custExtra = alertGroups.customers.filter((r) => NEW_CUSTOMER_REFS.test(r.ref)).map(alertRow);
   const fromTeamExtra = alertGroups.approvals.map(alertRow);
-  const SECTION_SOURCES = { hours: ['hours'], training: ['training'], team: ['agreements', 'tasks', 'job notes', 'team'] };
+  const SECTION_SOURCES = { hours: ['hours'], training: ['training'], team: ['agreements', 'tasks', 'job notes', 'team'], designs: ['class year'] };
   const alertSection = (g, list) => {
     const why = alertFailed.filter((f) => SECTION_SOURCES[g].includes(f) || f === 'team alerts');
     const shown = list.map(alertRow);
@@ -31179,13 +31179,17 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
         ? `<details style="margin-top:6px"><summary class="muted">${shown.length - 8} more</summary><div class="rows">${shown.slice(8).join('')}</div></details>` : ''}`
         : why.length ? '' : emptyState(OWNER_ALERTS.GROUPS[g].empty)}`;
   };
+  /* Designs (the yearly class-year change) shows only when there is one, or
+     when the class year could not be read (silence is never "up to date"):
+     it is due once a year, and an empty section all year is noise. */
   const ownerSections = owner ? [
     alertSection('hours', alertGroups.hours),
     alertSection('training', alertGroups.training),
     alertSection('team', alertGroups.team.filter((r) => !r.ref.startsWith('note:'))),
+    alertGroups.designs.length || alertFailed.includes('class year') ? alertSection('designs', alertGroups.designs) : '',
   ].join('') : '';
   const ownerExtraCount = owner ? alertGroups.hours.length + alertGroups.training.length
-    + alertGroups.team.filter((r) => !r.ref.startsWith('note:')).length : 0;
+    + alertGroups.team.filter((r) => !r.ref.startsWith('note:')).length + alertGroups.designs.length : 0;
   const artFailed = alertFailed.filter((f) => ['art', 'design library', 'held quotes', 'team alerts'].includes(f));
 
   /* Money in and out, this month and last, from the same reading as Finances. */
@@ -44898,7 +44902,7 @@ async function readOwnerAlerts() {
   /* Asked of the studio feed (read every sweep anyway), which knows whether
      a studio key is set. */
   const studioOff = await fetchStudioOrders().then((f) => f.error === 'JT_INTERNAL_KEY not set').catch(() => false);
-  const skipped = studioOff ? ['design library'] : [];
+  const skipped = studioOff ? ['design library', 'class year'] : [];
   const libraryP = libraryWaiting({ studioOff }).then((library) => OWNER_ALERTS.artAlerts({ library }));
   /* Helpers' held quotes with no request open (owner, 2026-11-25): in the
      approvals group, so the dashboard, the bell and the badge agree. */
@@ -44921,13 +44925,21 @@ async function readOwnerAlerts() {
     changes: changes.rows, disputes: disputes.rows }))
     .then(async (list) => [...list, ...await GOOTEN.alerts()]);
 
+  /* Ready-made designs still on last year's class (owner, 2026-12-12): the
+     designer's occasion feed (cached, KIT.feedCache) says which class year
+     they show. No feed, or no year in it, is a failed part, never "up to
+     date"; no studio key is skipped, like the design library. */
+  const classYearP = studioOff ? Promise.resolve([])
+    : getOccasionFeed().then((f) => OWNER_ALERTS.classYearPart(f, TIMECLOCK.dayOf(new Date())));
+
   /* No roster is no helpers to check, not "no problems": their sections
      say they could not be checked, and the bell clears nothing of theirs. */
   if (failed.includes('team')) failed.push('hours', 'training');
   const parts = await Promise.all([
     part('hours', hoursP, null), part('training', trainingP, null), part('agreements', agreementsP, null),
     part('tasks', tasksP, null), part('job notes', notesP, null), part('art', artP, null),
-    part('design library', libraryP, null), part('held quotes', heldP, null), part('customers', customersP, null)]);
+    part('design library', libraryP, null), part('held quotes', heldP, null), part('customers', customersP, null),
+    part('class year', classYearP, null)]);
   for (const p of parts) if (p) rows.push(...p);
   return { rows, failed, skipped, at: Date.now() };
 }
@@ -44988,7 +45000,7 @@ async function ownerNotices(roster, leads) {
      source behind it was read, so a failed read never reads as "dealt with". */
   if (alerts) {
     const ALERT_SOURCES = { approval: ['art'], held: ['held quotes'], art: ['art'], library: ['design library'], hours: ['hours'],
-      training: ['training'], team: ['agreements', 'tasks', 'job notes'], customer: ['customers'] };
+      training: ['training'], team: ['agreements', 'tasks', 'job notes'], customer: ['customers'], designs: ['class year'] };
     const { rows: hooked } = await pool.query(
       `SELECT DISTINCT regexp_replace(ref, ':.*$', '') AS key FROM notifications
         WHERE recipient = 'owner' AND kind = 'library' AND ref NOT LIKE 'poll:%'`).catch(() => ({ rows: [] }));
