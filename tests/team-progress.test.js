@@ -30,8 +30,7 @@ test('stale device gets conflict without writing, valid write uses session ident
 });
 test('route restricts reads and rejects owner edits or stale days',async()=>{
  let handler,owner=false,me={kind:'staff',name:'Myra',id:7};
- const app={get(path,m,h){handler=h;},post(){}};
- ui.mount(app,()=>{},{query:async()=>({rows:[]})},()=>me,()=>owner,async()=>[{id:7,name:'Myra'},{id:8,name:'Ely'}],guide);
+ handler=ui.handler({query:async()=>({rows:[]})},()=>me,()=>owner,async()=>[{id:7,name:'Myra'},{id:8,name:'Ely'}],guide);
  const res={set(){},json:x=>x,sendStatus:x=>x};
  const req={method:'GET',get:()=>'1',is:()=>true,body:{day:'1999-01-01'}};
  assert.deepEqual((await handler(req,res)).people.map(x=>x.id),[7]);

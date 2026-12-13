@@ -33,7 +33,7 @@ async function write(pool,p,d,v,input){
  finally{db.release();}
 }
 
-function mount(app,admin,pool,actor,owner,roster,guide){
+function handler(pool,actor,owner,roster,guide){
  async function handle(req,res){
    res.set('Cache-Control','private, no-store');
    try{
@@ -54,8 +54,7 @@ function mount(app,admin,pool,actor,owner,roster,guide){
      return res.json({day:d,revision,people:await read(pool,people,d,revision)});
    }catch{return res.sendStatus(503);}
  }
- app.get('/admin/my-day/checklist',admin,handle);
- app.post('/admin/my-day/checklist',admin,handle);
+ return handle;
 }
 
 function watch(){
@@ -149,4 +148,4 @@ async function personal(pool,id,d){
  AND done_at < (($2::date+1)::timestamp AT TIME ZONE 'America/Chicago')`,[id,d]);
  return '<p><b>JTees · last 30 days</b> · '+Number(r.closed)+' tasks closed personally · '+(r.dated?Math.round(100*r.timely/r.dated)+'% on time ('+Number(r.timely)+'/'+Number(r.dated)+' dated)':'No dated completions')+'</p>';
 }
-module.exports={mount,watch,bars,personal,read,write};
+module.exports={handler,watch,bars,personal,read,write};
