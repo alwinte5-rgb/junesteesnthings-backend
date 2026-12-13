@@ -131,8 +131,8 @@ async function requestChangesMany(d, { items, note }) {
         proof: 'Say what you changed on each, or link the new drafts.',
         resources: list.slice(0, 100).map((it) => ({ label: label(it), url: link(it) })),
       });
-      /* Every design named, whatever the note's length (code review
-         2026-12-13: a cut at 8000 characters dropped the last ones). */
+      /* All of the designs are listed, however long the note: a cut at
+         8000 characters dropped the last ones (2026-12-13). */
       const lines = list.map((it) => '- ' + label(it).slice(0, 60));
       const description = `${note.slice(0, 2000)}\n\nThe designs (${list.length}):\n${lines.join('\n')}`;
       await db.query(
