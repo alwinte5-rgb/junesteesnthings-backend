@@ -20,9 +20,10 @@
      is the whole catalogue, so an outage or partial answer never empties a
      shelf. */
   /* The homepage's Ready-Made shelf: the designs themselves, as product cards,
-     first among the shelves. Built from the feed (DOM calls and textContent,
-     never innerHTML) and only when at least one design is live; it is removed
-     again when none is. */
+     right after the apparel shelves (owner, 2026-12-13: apparel is still the
+     biggest seller, so it leads). Built from the feed (DOM calls and
+     textContent, never innerHTML) and only when at least one design is live;
+     it is removed again when none is. */
   function readyShelf(list) {
     var host = document.querySelector ? document.querySelector('#shop .pb-shelves') : null;
     if (!host) return;
@@ -52,11 +53,14 @@
       var bd = el('div', 'pb-bd');
       bd.appendChild(el('div', 'pb-nm', r.name));
       if (typeof r.from_price === 'number') bd.appendChild(el('div', 'pb-pr', 'From $' + r.from_price.toFixed(2) + ' each, printing included'));
+      /* Its trust mark, like the product cards' (page-blocks.js badges). */
+      var marks = el('div', 'pb-badges'); marks.appendChild(el('span', null, 'Change the words'));
+      bd.appendChild(marks);
       bd.appendChild(el('span', 'pb-go', 'Customize this design \u2192'));
       a.appendChild(bd); row.appendChild(a);
     });
     shelf.appendChild(row);
-    host.insertBefore(shelf, host.firstChild);
+    host.appendChild(shelf);
   }
 
   /* A design laid on a product's photo (tools/lib/spots.js): the photo keeps
@@ -158,14 +162,19 @@
         designs.sort(function(a,b){ return Number(b.featured) - Number(a.featured); });
         readyShelf(designs);
         if (rmLink) rmLink.hidden = designs.length === 0;
-        /* The hero's "Pick a ready-made" door and the tools card for the
-           same page show from the start: the shop keeps designs live, and a
+        /* The hero's "Pick a ready-made" door, the tools card and the shop's
+           category tile for the same page show from the start: the shop keeps designs live, and a
            main door must not wait on a fetch or vanish in an outage. They go
            when the library answers that none is live. */
-        ['hero-door-rm', 'tool-rm'].forEach(function (id) {
+        ['hero-door-rm', 'tool-rm', 'cat-rm'].forEach(function (id) {
           var n = document.getElementById ? document.getElementById(id) : null;
           if (n) n.hidden = designs.length === 0;
         });
+        /* The category tile shows the design the shelf leads with, so its
+           picture is always one on sale today (the page's own is a sample). */
+        var tileImg = document.getElementById && document.getElementById('cat-rm');
+        tileImg = tileImg && tileImg.querySelector ? tileImg.querySelector('.pb-im img') : null;
+        if (tileImg && designs.length && IMG_OK.test(designs[0].image || '')) { tileImg.src = designs[0].image; tileImg.alt = designs[0].name || tileImg.alt; }
       }).catch(function(){});
     var byLink = {};
     var products = d.products || [];

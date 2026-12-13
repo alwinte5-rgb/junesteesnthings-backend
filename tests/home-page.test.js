@@ -110,9 +110,14 @@ test('the Google Ads tag loads with GA4, but never on a private quote page', () 
   assert.match(js, /if \(!QUOTE_PAGE\) window\.gtag\('config', ADS_ID\)/);
 });
 
-test('the homepage keeps the service-page order and never slides photos sideways (#345); Design Lab before the products', () => {
+/* Owner, 2026-12-13: the homepage doubles as our store and a trust system,
+   so the shop comes straight after the hero and the promises (this replaces
+   the 2026-10-17 order, where Our Work and the Design Lab came before the
+   products); how an order works and the reviews follow it, then our work
+   and the Design Lab. */
+test('the homepage order: hero, promises, shop, how it works, reviews, our work, Design Lab; no sideways photo slider (#345)', () => {
   const at = (id) => { const i = page.indexOf(`id="${id}"`); assert.ok(i !== -1, id); return i; };
-  const order = ['home', 'portfolio', 'design-lab', 'tools', 'shop', 'reviews', 'contact', 'faq'];
+  const order = ['home', 'promises', 'shop', 'how', 'reviews', 'portfolio', 'design-lab', 'tools', 'occasions', 'contact', 'faq'];
   for (let i = 1; i < order.length; i++) assert.ok(at(order[i - 1]) < at(order[i]), `${order[i - 1]} before ${order[i]}`);
   assert.doesNotMatch(page, /splide/i, 'no carousel library');
   assert.doesNotMatch(page, /alt=""[^\s>]/, 'no alt cut short by a stray quote');
@@ -161,4 +166,104 @@ test('under the category shelves: every other product type, real photos, into th
   assert.match(box, /product_id=523"/); assert.match(box, /product_id=524"/); assert.match(box, /product_id=530"/); assert.match(box, /product_id=539"/);
   assert.doesNotMatch(box, /\.svg"/, 'no drawn placeholders');
   assert.strictEqual((box.match(/printing included/g) || []).length, 3, 'mugs and pillow show their all-in price');
+});
+
+/* ── Our store and a trust system (owner, 2026-12-13) ─────────────────── */
+
+test('the hero shows the Google rating from reviews.json, the same as the reviews section and the business data', () => {
+  const rv = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'public', 'assets', 'data', 'reviews.json'), 'utf8'));
+  const hero = page.slice(page.indexOf('<section class="hero" id="home">'), page.indexOf('</section>', page.indexOf('<section class="hero" id="home">')));
+  const line = hero.slice(hero.indexOf('<p class="hero-rating">'));
+  assert.ok(line.length > 0, 'a rating under the doors');
+  assert.ok(hero.indexOf('hero-doors') < hero.indexOf('hero-rating'), 'after the doors');
+  assert.match(line, new RegExp(`<b>${rv.rating}</b> on Google &middot; ${rv.count_on_google} reviews`));
+  assert.match(line, /<a href="https:\/\/g\.page\/r\/CWKc1jS7iFKHEBM" target="_blank" rel="noopener" data-from="hero_rating">Read them on Google/, 'it opens the listing on Google, where every review can be read');
+  assert.match(page, new RegExp(`<div class="rating-number">${rv.rating}</div>`), 'the reviews section says the same');
+  assert.match(page, new RegExp(`Based on ${rv.count_on_google} Google Reviews`));
+  const biz = [...page.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => JSON.parse(m[1])).find((d) => d['@id'] === 'https://www.jtees.net/#business');
+  assert.deepStrictEqual([biz.aggregateRating.ratingValue, biz.aggregateRating.reviewCount], [String(rv.rating), String(rv.count_on_google)], 'and the business data');
+  assert.match(page, /href="https:\/\/g\.page\/r\/CWKc1jS7iFKHEBM" target="_blank" rel="noopener" data-from="home_reviews">Read All Our Reviews on Google/, 'the reviews section links to them too');
+});
+
+test('our promises say only what the shop already keeps', () => {
+  const box = page.slice(page.indexOf('id="promises"'), page.indexOf('</section>', page.indexOf('id="promises"')));
+  const t = box.replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/&middot;/g, '·').replace(/\s+/g, ' ');
+  const heads = [...box.matchAll(/<b>([^<]+)<\/b>/g)].map((m) => m[1]);
+  assert.deepStrictEqual(heads, ['See It Before You Pay', 'Printing Mistakes Made Right', 'Secure Checkout', 'Clear Turnaround', 'No Minimums', 'Real Human Support']);
+  /* A proof is promised only for orders we design (terms: "Orders we design
+     for you get a proof to approve"); a designer order is checked on screen. */
+  assert.match(t, /Orders we design for you get a proof to approve before we print\./);
+  assert.doesNotMatch(t, /proof before (we )?print|every order gets a proof/i);
+  /* The terms: a printing error of ours, within 7 days of delivery, a reprint
+     or store credit; custom items are final sale. Never a refund promise. */
+  assert.match(t, /within 7 days of delivery and we'll make it right with a reprint or store credit\. Custom pieces are final sale/);
+  assert.doesNotMatch(t, /refund|money back|guarantee/i);
+  assert.match(box, /href="https:\/\/design\.jtees\.net\/terms\.php" data-from="home_promises"/);
+  assert.match(t, /Small orders 5–10 business days, larger orders 7–14\. Need it sooner\? Rush is available for a fee\./);
+  assert.match(t, /Black-owned & women-owned · Visits by appointment/);
+  assert.doesNotMatch(t, /free shipping|walk-?ins?|same.day/i, 'no free shipping, walk-ins or same-day (owner rules)');
+});
+
+test('shop by category: apparel first and large, then the rest, every tile a real photo and a real page', () => {
+  const PB = require('../tools/page-blocks');
+  const { data } = PB.load();
+  const box = page.slice(page.indexOf('<!-- pb-cats:start'), page.indexOf('<!-- pb-cats:end'));
+  assert.ok(page.indexOf('<!-- pb-cats:start') > page.indexOf('id="shop-h"') && page.indexOf('<!-- pb-cats:start') < page.indexOf('<!-- pb-shelves:start'), 'under the shop heading, above the shelves');
+  const main = box.slice(box.indexOf('pb-cats-main'), box.indexOf('pb-cats-more'));
+  const names = (html) => [...html.matchAll(/<div class="pb-nm">([^<]+)<\/div>/g)].map((m) => m[1].replace(/&amp;/g, '&').replace(/&#39;/g, "'"));
+  assert.deepStrictEqual(names(main), ['T-Shirts', 'Hoodies & Sweatshirts', 'Hats & Caps', 'Kids & Youth', "Women's", 'Polos & Business']);
+  assert.deepStrictEqual(names(box.slice(box.indexOf('pb-cats-more'))), ['Tote Bags', 'Mugs & Drinkware', 'Pillows & Home Decor', 'Graduation Stoles', 'Big Head Cutouts', 'Ready-Made Designs']);
+  for (const [, href] of box.matchAll(/<a class="pb-card pb-cat" href="([^"]+)"/g)) {
+    assert.match(href, /^(https:\/\/design\.jtees\.net\/(products\.php\?category_id=\d+|product\.php\?product_id=\d+)|\/shop-designs)$/, href);
+  }
+  for (const [, src] of box.matchAll(/<img src="([^"]+)"/g)) {
+    assert.match(src, /\.jpe?g$/, 'a real photo, never a drawing: ' + src);
+    assert.ok(fs.existsSync(path.join(__dirname, '..', 'public', src)), src);
+  }
+  assert.strictEqual((box.match(/data-from="home_cats" data-card="category"/g) || []).length, 12);
+  assert.deepStrictEqual(PB.validate(data), []);
+});
+
+test('trust marks on the homepage cards: "Printed in Chicago" only on what our own shop prints', () => {
+  const PB = require('../tools/page-blocks');
+  const { data } = PB.load();
+  const cards = [...page.matchAll(/<a class="pb-card" href="https:\/\/design\.jtees\.net\/product\.php\?product_id=(\d+)"[\s\S]*?<\/a>/g)];
+  assert.ok(cards.length >= 18);
+  for (const [html, id] of cards) {
+    const it = data.catalog['p' + id];
+    assert.match(html, /<div class="pb-badges"><span>No minimum<\/span>/, 'p' + id);
+    assert.strictEqual(/Printed in Chicago/.test(html), it.local === true, 'p' + id);
+  }
+  /* Never on a supplier's item or one the shop has not said it makes. */
+  for (const id of ['p188', 'p539']) assert.notStrictEqual(data.catalog[id].local, true, id);
+  for (const [id, c] of Object.entries(data.catalog)) if (c.local) assert.match(c.image, /\/shop\/(ssa-|listing-p52[34]|listing-p530)/, id);
+  assert.strictEqual(PB.badges({ link: 'https://design.jtees.net/products.php?category_id=52' }), '', 'not on a category');
+  /* Service pages keep their cards as they were. */
+  const svc = fs.readFileSync(path.join(__dirname, '..', 'public', 'services', 'custom-tshirts-chicago.html'), 'utf8');
+  assert.doesNotMatch(svc, /pb-badges/);
+});
+
+test('how an order works: four steps in the owner\'s words, pickup by appointment', () => {
+  const box = page.slice(page.indexOf('id="how"'), page.indexOf('</section>', page.indexOf('id="how"')));
+  assert.deepStrictEqual([...box.matchAll(/<h3>([^<]+)<\/h3>/g)].map((m) => m[1]), ['Pick it', 'Make it yours', 'We print it', 'Pick up or ship']);
+  assert.match(box, /Small orders take 5–10 business days, larger ones 7–14\./);
+  /* Signs and partner-made items are not printed here: never say every piece is. */
+  assert.match(box, /Most pieces are printed in our Lakeview shop\./);
+  assert.doesNotMatch(box, /<p>Printed in our Lakeview shop/);
+  assert.match(box, /Pick it up in Lakeview by appointment/);
+  assert.match(box, /Orders we design for you get a proof to approve first\./);
+});
+
+test('SEO stays in place: title, description, canonical, one H1, both structured-data blocks', () => {
+  assert.match(page, /<title>Custom T-Shirts &amp; Apparel in Chicago — Design Online or Get a Quote \| June's Tees<\/title>/);
+  assert.match(page, /<meta name="description" content="Design custom t-shirts, hoodies, hats &amp; more online with AI help, or get a free quote for screen printing, embroidery, DTF, banners &amp; event decor\. Chicago, Black-owned &amp; women-owned, no minimums\." \/>/);
+  assert.match(page, /<link rel="canonical" href="https:\/\/www\.jtees\.net\/" \/>/);
+  assert.strictEqual((page.match(/<h1[\s>]/g) || []).length, 1, 'one H1');
+  assert.match(page, /<h1>Your Vision\.<br \/><em>Our Craft\.<\/em><\/h1>/);
+  assert.match(page, /<h2 id="shop-h">Custom T-Shirts, Hoodies &amp; Hats<\/h2>/);
+  const ld = [...page.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => JSON.parse(m[1]));
+  assert.deepStrictEqual(ld.map((d) => d['@type']), [['LocalBusiness', 'ProfessionalService'], 'FAQPage']);
+  /* Every new block is in the page itself, read without any script. */
+  for (const id of ['promises', 'how']) assert.match(page, new RegExp(`<section class="jt-sec alt" id="${id}"`));
+  assert.match(page, /<!-- pb-cats:start[\s\S]*class="pb-card pb-cat"[\s\S]*<!-- pb-cats:end -->/);
 });

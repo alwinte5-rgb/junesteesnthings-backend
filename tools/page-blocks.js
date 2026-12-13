@@ -45,7 +45,7 @@ const REVIEWS = path.join(PUBLIC, 'assets', 'data', 'reviews.json');
 // Hash-stamped (tools/lib/css-tag.js), like site-nav.css.
 const BLOCKS_CSS = require('./lib/css-tag').cssTag('/assets/css/page-blocks.css');
 const { assetStamp } = require('./lib/css-tag');
-const FEED_TAG = '<script src="/assets/js/shop-feed.js?v=20261213b" defer></script>';
+const FEED_TAG = '<script src="/assets/js/shop-feed.js?v=20261213c" defer></script>';
 // Any older shop-feed tag is swapped for FEED_TAG, so a script change reaches every page.
 const FEED_ANY = /<script src="\/assets\/js\/shop-feed\.js(?:\?v=[\w.-]+)?" defer><\/script>/;
 const PHONE = { tel: '+17739004592', display: '(773) 900-4592' };
@@ -121,11 +121,23 @@ const DOTS_ROW = '<div class="pb-dots" aria-hidden="true"></div>';
    price undersells a pack). item.allIn: an all-in item (mugs, pillows) keeps
    its own photo, the feed's being the bare designer drawing, and takes the
    feed's price only when the feed sends a real all-in one. */
-function card(item, from, kind = 'service') {
+function card(item, from, kind = 'service', opts = {}) {
   return `<a class="pb-card" href="${esc(item.link)}" data-from="${from}" data-card="${kind}"${item.own ? ' data-own="1"' : ''}${item.allIn ? ' data-all-in="1"' : ''}>
       <div class="pb-im"><img src="${esc(item.image)}" alt="Custom ${esc(item.name)} by June's Tees" loading="lazy" width="300" height="300" /></div>
-      <div class="pb-bd"><div class="pb-nm">${esc(item.name)}</div><div class="pb-pr">${esc(item.price)}</div>${PRODUCT_LINK.test(item.link) && !item.own ? DOTS_ROW : ''}<span class="pb-go">Design This &rarr;</span></div>
+      <div class="pb-bd"><div class="pb-nm">${esc(item.name)}</div><div class="pb-pr">${esc(item.price)}</div>${PRODUCT_LINK.test(item.link) && !item.own ? DOTS_ROW : ''}${opts.badges ? badges(item) : ''}<span class="pb-go">Design This &rarr;</span></div>
     </a>`;
+}
+
+/* The homepage's trust marks on a product card (owner, 2026-12-13: "badges
+   on product cards"). Every product in the Design Studio can be ordered one
+   at a time; "Printed in Chicago" only on what our own shop prints
+   (catalog `local: true`: the S&S garments, hats and totes, and the
+   sublimation mugs and pillow), never on an item a supplier makes. */
+function badges(item) {
+  if (!PRODUCT_LINK.test(item.link)) return '';
+  const marks = ['No minimum'];
+  if (item.local === true) marks.push('Printed in Chicago');
+  return `<div class="pb-badges">${marks.map((m) => `<span>${m}</span>`).join('')}</div>`;
 }
 
 /* Product shelves (owner, 2026-10-17): three categories, each one row of
@@ -199,11 +211,11 @@ function featuredBlock(data, rel, from) {
 `;
 }
 
-function shelves(data, cats, from) {
+function shelves(data, cats, from, opts = {}) {
   return cats.map((c) => `<div class="pb-shelf">
       <div class="pb-shelf-h"><h3>${esc(data.catalog[c].name)}</h3><a href="${esc(data.catalog[c].link)}" data-from="${from}">See all &rarr;</a></div>
       <div class="pb-row">
-      ${data.rows[c].map((id) => card(data.catalog[id], from, 'product')).join('\n      ')}
+      ${data.rows[c].map((id) => card(data.catalog[id], from, 'product', opts)).join('\n      ')}
       </div>
     </div>`).join('\n    ');
 }
@@ -263,18 +275,63 @@ function moreShelves(data) {
   return ((data.home || {}).more || []).map((m) => `<div class="pb-shelf">
       <div class="pb-shelf-h"><h3>${esc(m.heading)}</h3></div>
       <div class="pb-row">
-      ${m.products.map((id) => card(data.catalog[id], 'home_more', 'product')).join('\n      ')}
+      ${m.products.map((id) => card(data.catalog[id], 'home_more', 'product', { badges: true })).join('\n      ')}
       </div>
     </div>`).join('\n    ');
 }
 
-/* The homepage keeps its own layout; only its shop shelves are written here,
-   between markers it already carries. */
-function applyHome(html, data) {
+/* "Shop by category" at the top of the homepage's shop (owner, 2026-12-13:
+   the homepage doubles as our store, apparel first because apparel is
+   still the biggest seller): home.categories.apparel as large tiles, then
+   home.categories.more as smaller ones. A tile is a catalog category or
+   product, or a home.tiles entry for a page of this site (the ready-made
+   designs). They are product cards to shop-feed.js, so the live feed keeps
+   their photo and "From" price current, as on the shelves. */
+function homeTile(data, id) {
+  return ((data.home || {}).tiles || {})[id] || data.catalog[id];
+}
+function categoryTiles(data) {
+  const cats = (data.home || {}).categories;
+  if (!cats) return '';
+  const tile = (id) => {
+    const it = homeTile(data, id);
+    const el = it.el ? ` id="${esc(it.el)}"` : '';
+    return `<a class="pb-card pb-cat" href="${esc(it.link)}" data-from="home_cats" data-card="category"${el}${it.own ? ' data-own="1"' : ''}${it.allIn ? ' data-all-in="1"' : ''}>
+        <div class="pb-im"><img src="${esc(it.image)}" alt="Custom ${esc(it.name)} by June's Tees" loading="lazy" width="300" height="300" /></div>
+        <div class="pb-bd"><div class="pb-nm">${esc(it.name)}</div><div class="pb-pr">${esc(it.price)}</div><span class="pb-go">Shop &rarr;</span></div>
+      </a>`;
+  };
+  return `<div class="pb-cats" role="navigation" aria-label="Shop by category">
+      <div class="pb-cats-row pb-cats-main">
+      ${cats.apparel.map(tile).join('\n      ')}
+      </div>
+      <div class="pb-cats-h">More to customize</div>
+      <div class="pb-cats-row pb-cats-more">
+      ${cats.more.map(tile).join('\n      ')}
+      </div>
+    </div>`;
+}
+
+/* The Google rating in the homepage hero, under the doors (owner,
+   2026-12-13: the rating up top). The figures come from reviews.json, the
+   one list every page reads, and the link opens the listing on Google,
+   where every review can be read. */
+function homeRatingBlock(reviews) {
+  const [s, e] = mark('pb-home-rating');
+  const g = reviews.google_profile;
+  return `${s}
+      <p class="hero-rating"><span class="pb-stars" aria-hidden="true">${stars(reviews.rating)}</span> <b>${esc(reviews.rating)}</b> on Google &middot; ${esc(reviews.count_on_google)} reviews${GOOGLE_PROFILE.test(g || '') ? ` &middot; <a href="${esc(g)}" target="_blank" rel="noopener" data-from="hero_rating">Read them on Google &rarr;</a>` : ''}</p>
+${e}`;
+}
+const GOOGLE_PROFILE = /^https:\/\/g\.page\/r\/[\w-]+$/;
+
+/* The homepage keeps its own layout; only its shop shelves, category tiles
+   and hero rating are written here, between markers it already carries. */
+function applyHome(html, data, reviews) {
   const [s, e] = mark('pb-shelves');
   const block = `${s}
 <div class="pb-shelves">
-    ${shelves(data, data.home.shelves, 'home_shop')}
+    ${shelves(data, data.home.shelves, 'home_shop', { badges: true })}
 </div>
 ${e}`;
   const more = moreShelves(data);
@@ -286,7 +343,16 @@ ${e}`;
 ${me}` : '';
   /* No markers yet: straight after the category shelves. */
   const afterShelves = (h) => { const i = h.indexOf(e); return i === -1 ? -1 : i + e.length + 1; };
-  return BLOCKS_CSS.put(put(put(html, 'pb-shelves', block, () => -1), 'pb-more', moreBlock, afterShelves)).replace(FEED_ANY, FEED_TAG);
+  const [cs, ce] = mark('pb-cats');
+  const cats = categoryTiles(data);
+  const catsBlock = cats ? `${cs}
+    ${cats}
+${ce}` : '';
+  let out = put(put(html, 'pb-shelves', block, () => -1), 'pb-more', moreBlock, afterShelves);
+  /* The tiles sit right before the shelves; the rating closes the hero's doors. */
+  out = put(out, 'pb-cats', catsBlock, (h) => h.indexOf(s));
+  if (reviews) out = put(out, 'pb-home-rating', homeRatingBlock(reviews), () => -1);
+  return BLOCKS_CSS.put(out).replace(FEED_ANY, FEED_TAG);
 }
 
 function stars(n) { return '★★★★★'.slice(0, Math.round(n)); }
@@ -561,6 +627,25 @@ function validate(data) {
       homeIds.add(id);
     }
   }
+  /* The homepage's category tiles: apparel first, each a real photo and a
+     real page. A home.tiles entry is a page of this site. */
+  const cats = (data.home || {}).categories;
+  if (cats) {
+    if (!Array.isArray(cats.apparel) || !cats.apparel.length || !Array.isArray(cats.more)) bad.push('home.categories: needs apparel and more lists');
+    const seen = new Set();
+    for (const id of [...(cats.apparel || []), ...(cats.more || [])]) {
+      const t = ((data.home || {}).tiles || {})[id];
+      const it = t || data.catalog[id];
+      if (!it) { bad.push(`home.categories: unknown ${id}`); continue; }
+      if (t && !/^\/[a-z0-9][a-z0-9/-]*$/.test(t.link || '')) bad.push(`home.tiles.${id}: link must be a page of this site`);
+      if (t && (!t.name || !t.price || !fs.existsSync(path.join(PUBLIC, t.image || '')))) bad.push(`home.tiles.${id}: needs a name, a line and a photo`);
+      if (!/\.jpe?g$/i.test(it.image || '')) bad.push(`home.categories: ${id} has no photo`);
+      if (seen.has(id)) bad.push(`home.categories: ${id} twice`);
+      seen.add(id);
+    }
+    for (const id of cats.apparel || []) if (!/^c\d+$/.test(id)) bad.push(`home.categories.apparel: ${id} is not a category`);
+  }
+  for (const [id, c] of Object.entries(data.catalog)) if ('local' in c && c.local !== true) bad.push(`${id}: local is true or left out`);
   for (const [rel, f] of Object.entries(data.featured || {})) {
     if (!data.pages[rel]) bad.push(`featured: no page ${rel}`);
     if (!(f.products || []).length) bad.push(`featured.${rel}: no products`);
@@ -605,7 +690,7 @@ function run(mode) {
   if (data.home) {
     const file = path.join(PUBLIC, 'index.html');
     const before = fs.readFileSync(file, 'utf8');
-    const after = applyHome(before, data);
+    const after = applyHome(before, data, reviews);
     if (after !== before) {
       drifted.push('index.html');
       if (mode === 'write') fs.writeFileSync(file, after);
@@ -614,7 +699,7 @@ function run(mode) {
   return drifted;
 }
 
-module.exports = { apply, applyHome, load, validate, run, mark, BLOCKS, fromTag, shelvesFor, card, shelves, moreShelves };
+module.exports = { apply, applyHome, load, validate, run, mark, BLOCKS, fromTag, shelvesFor, card, shelves, moreShelves, badges, categoryTiles, homeRatingBlock, GOOGLE_PROFILE };
 
 if (require.main === module) {
   const mode = process.argv.includes('--write') ? 'write' : 'check';
