@@ -584,6 +584,8 @@ const ROUTES = {
   'GET /admin/art-fix.js': 'owner',
   'POST /admin/quote/:code/art/ack': 'art.work',
   'POST /admin/quote/:code/photo-enhance': 'owner',
+  'POST /admin/quote/:code/art/cut-tag': 'art.work',
+  'POST /admin/quote/:code/art/cut-make': 'owner',
   'POST /admin/job-notes': 'any',
   'POST /admin/job-notes/:id/address': 'any',
   'POST /admin/job-notes/:id/edit': 'any',
