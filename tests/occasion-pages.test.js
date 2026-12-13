@@ -162,7 +162,10 @@ test('the kit button shows only while the kit is on, and opens the page\'s own c
   assert.match(html, /<div class="pb-sticky"[^>]*><a href="\/kit\?o=graduation" class="pb-sticky-go" data-from="[a-z0-9_]+_kit_sticky">Build your kit<\/a>/, 'the phone bar builds the kit');
   if (require('../tools/lib/kit').KIT_ON) assert.match(read(p.path), /<a href="\/kit\?o=graduation" class="pb-sticky-go"/, 'the written page has it once on');
   const other = pages.find((x) => x.kind === 'event' && !x.kit);
-  assert.ok(!linksKit(O.preview(other.path)), 'a page with no kit gets no kit button');
+  const otherHtml = O.preview(other.path);
+  assert.ok(!linksKit(otherHtml), 'a page with no kit gets no kit button');
+  const studio = other.design || 'https://design.jtees.net/products.php';
+  assert.ok(otherHtml.includes(`<a href="${studio}" class="pb-sticky-go" data-from="`) && otherHtml.includes('>Design yours</a>'), 'and keeps Design yours on its phone bar');
 });
 
 test('a kit button that cannot work fails the build', () => {
@@ -176,6 +179,8 @@ test('a kit button that cannot work fails the build', () => {
   assert.throws(() => r({ occasion: 'graduation', label: '<b>Kit</b>' }), /kit\.label/);
   assert.throws(() => r({ occasion: 'graduation' }), /kit\.label/);
   assert.throws(() => r({ occasion: 'graduation', label: '- - -' }), /kit\.label/);
+  assert.throws(() => r({ occasion: 'graduation', label: ' Kit ' }), /kit\.label/);
+  assert.throws(() => r({ occasion: 'graduation', label: 'Build   kit' }), /kit\.label/);
   assert.ok(r({ occasion: 'family-reunion', label: 'Mom & Dad\'s reunion kit!' }).includes('✨ Mom &amp; Dad&#39;s reunion kit! &rarr;'), 'punctuation is allowed and escaped');
   assert.ok(r({ occasion: 'prom', label: 'Build your prom kit' }).includes('href="/kit?o=prom"'));
   const printPage = pages.find((x) => x.kind === 'print');
@@ -226,11 +231,16 @@ test('a click on a kit button is counted, naming which button', () => {
   click('/kit?o=graduation', 'hero_kit');
   click('/kit?o=graduation', 'occasions_graduation_prom_chicago_kit_sticky');
   click('https://www.jtees.net/kit', 'cta_kit');
+  click('/kit/', 'slash');
+  click('https://jtees.net/kit?o=prom', 'bare');
   click('/kits', 'x');
   click('/kitchen-towels', 'x');
+  click('https://evil.example/kit', 'x');
   assert.deepStrictEqual(sent, [
     'kit_open {"from":"hero_kit"}',
     'kit_open {"from":"occasions_graduation_prom_chicago_kit_sticky"}',
     'kit_open {"from":"cta_kit"}',
+    'kit_open {"from":"slash"}',
+    'kit_open {"from":"bare"}',
   ]);
 });

@@ -28,9 +28,9 @@ function kitLink(kit, where, opts = {}) {
     throw new Error(`${where}: "kit.occasion" must be an occasion the kit asks its own questions for (tools/lib/kit.js QUESTIONS), got ${JSON.stringify(kit && kit.occasion)}`);
   }
   /* Plain words (escaped again on the way out): letters, numbers, spaces and
-     ' & ! - , with at least one letter. */
-  if (typeof kit.label !== 'string' || !/^[A-Za-z0-9' &!-]{3,30}$/.test(kit.label) || !/[A-Za-z]/.test(kit.label)) {
-    throw new Error(`${where}: "kit.label" must be 3 to 30 letters, numbers, spaces and ' & ! -, got ${JSON.stringify(kit.label)}`);
+     ' & ! - , with at least one letter, single spaces, none at the ends. */
+  if (typeof kit.label !== 'string' || !/^[A-Za-z0-9' &!-]{3,30}$/.test(kit.label) || !/[A-Za-z]/.test(kit.label) || kit.label !== kit.label.trim() || / {2}/.test(kit.label)) {
+    throw new Error(`${where}: "kit.label" must be 3 to 30 letters, numbers, single spaces and ' & ! -, got ${JSON.stringify(kit.label)}`);
   }
   if (!(KIT.KIT_ON === true || opts.preview)) return null;
   return { href: `/kit?o=${kit.occasion}`, label: kit.label };

@@ -30995,6 +30995,7 @@ function googleAnalyticsCard(o) {
     <div style="display:flex;flex-wrap:wrap;gap:20px;margin-top:14px">
       ${funnel('Design it yourself', o.designFunnel)}
       ${funnel('Ask for a quote', o.quoteFunnel)}
+      ${(o.kitFunnel || []).some((st) => st.count) ? funnel('Build a kit', o.kitFunnel) : ''}
     </div>
     <div class="muted" style="font-size:12px;margin-top:10px">Design steps were first tracked on Oct 2, 2026, so earlier days count none.</div>
   </div>`;

@@ -146,7 +146,7 @@
     }
     if (href.indexOf('design.jtees.net') !== -1) {
       window.jtTrack('designer_open', { href: href, from: whereFrom(a) });
-    } else if (/^(?:https:\/\/www\.jtees\.net)?\/kit(?:[?#]|$)/.test(href)) {
+    } else if (/^(?:https:\/\/(?:www\.)?jtees\.net)?\/kit\/?(?:[?#]|$)/.test(href)) {
       /* The occasion toolkit (/kit). Its buttons carry data-from (hero_kit,
          cta_kit, <page>_kit_sticky on the phone bar), so this tells which
          one sends people to the kit. */

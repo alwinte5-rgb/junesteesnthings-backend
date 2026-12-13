@@ -84,6 +84,11 @@ test('funnel health: last week vs before, drops of 40%+ from 5+ flagged', () => 
   assert.match(noGa, /Website numbers missing: Google Analytics is not connected\./);
   assert.doesNotMatch(noGa, /Visits/);
   assert.strictEqual(F.funnelHealthHtml({ ga: null, db: null, esc }), '');
+  assert.doesNotMatch(html, /Opened the kit/, 'no kit row before anyone opened it');
+  /* Once the kit is on, its opens sit right under the designer's, so a fall in
+     designer opens on the occasion pages reads against them. */
+  const kit = F.funnelHealthHtml({ ga: { ...ga, events: { ...ga.events, kit_open: { now: 12, before: 0 } } }, esc, db: null });
+  assert.match(kit, /Opened the designer<\/td>[\s\S]*?<\/tr><tr><td[^>]*>Opened the kit<\/td><td[^>]*>12<\/td>/);
 });
 
 test('server: wired into the morning email, each source failing on its own', () => {
