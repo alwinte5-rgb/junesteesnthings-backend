@@ -75,8 +75,8 @@ test('checklist clients save a click, refresh another device and flag stale chan
 test('staff middleware admits the authenticated checklist routes only',()=>{
  const {mayUseRoute}=require('../tools/lib/staff');
  for(const m of ['GET','POST']){
-   assert.equal(mayUseRoute({kind:'staff'},m,'/admin/my-day/checklist'),true);
-   assert.equal(mayUseRoute(null,m,'/admin/my-day/checklist'),false);
+   assert.equal(mayUseRoute({kind:'staff'},m,'/admin/my-day/checklist.json'),true);
+   assert.equal(mayUseRoute(null,m,'/admin/my-day/checklist.json'),false);
  }
- assert.equal(mayUseRoute({kind:'staff'},'DELETE','/admin/my-day/checklist'),false);
+ assert.equal(mayUseRoute({kind:'staff'},'DELETE','/admin/my-day/checklist.json'),false);
 });

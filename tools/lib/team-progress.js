@@ -76,7 +76,7 @@ function watch(){
    lock(true);
    if(change)show('Saving…');
    try{
-     const r=await fetch('/admin/my-day/checklist',change?{method:'POST',headers:{'Content-Type':'application/json','X-Shift-Check':'1'},body:JSON.stringify(change)}:{cache:'no-store'});
+     const r=await fetch('/admin/my-day/checklist.json',change?{method:'POST',headers:{'Content-Type':'application/json','X-Shift-Check':'1'},body:JSON.stringify(change)}:{cache:'no-store'});
      if(r.status===409){stale=true;lock(true);show('The checklist changed. Refresh before continuing.');return;}
      if(!r.ok)throw Error();
      const data=await r.json();

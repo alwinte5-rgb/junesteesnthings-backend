@@ -45494,8 +45494,8 @@ app.post('/admin/weekly-priority',requireAdmin,async(req,res)=>{
 });
 const teamChecklist = require('./tools/lib/team-progress').handler(pool,currentActor,isOwner,
   async()=>listedStaff(await staffRoster()),SHIFT_GUIDE);
-app.get('/admin/my-day/checklist', requireAdmin, teamChecklist);
-app.post('/admin/my-day/checklist', requireAdmin, teamChecklist);
+app.get('/admin/my-day/checklist.json', requireAdmin, teamChecklist);
+app.post('/admin/my-day/checklist.json', requireAdmin, teamChecklist);
 app.get('/admin/shift-reports', requireAdmin, async (req,res)=>{
   const actor=currentActor()||OWNER_ACTOR;
   res.set('Cache-Control','no-store');
