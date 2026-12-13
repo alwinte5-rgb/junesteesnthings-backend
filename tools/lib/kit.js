@@ -146,6 +146,9 @@ const PRODUCT = Object.fromEntries(PRODUCTS.map((p) => [p.key, p]));
 /* ── The designer's occasion feed ──────────────────────────────────────── */
 
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+/* A name the designer sends that goes into the lead's words, one line each
+   (leadText, read back by kitBrief): a line break in it would split the line. */
+const oneLine = (v, max) => str(v, max).replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim();
 const inches = (v) => (Array.isArray(v) && v.length === 2 && v.every((n) => Number.isFinite(Number(n)) && Number(n) > 0 && Number(n) <= 200)
   ? [round2(Number(v[0])), round2(Number(v[1]))] : null);
 
@@ -171,7 +174,7 @@ function cleanFeed(d) {
     if (!imageOk(image)) continue;
     if (!OCC_RE.test(String(x.occasion || '')) || String(x.occasion).length > 40) continue;
     designs.push({
-      id: x.id, name: str(x.name, 120), image, occasion: x.occasion,
+      id: x.id, name: oneLine(x.name, 120), image, occasion: x.occasion,
       kind: KINDS.includes(x.kind) ? x.kind : 'apparel',
       canvas_in: inches(x.canvas_in),
       photo_in: (Array.isArray(x.photo_in) ? x.photo_in : []).map(inches).filter(Boolean).slice(0, 12),
@@ -181,7 +184,7 @@ function cleanFeed(d) {
     });
   }
   const names = {};
-  for (const o of d.occasions) if (o && OCC_RE.test(String(o.key || '')) && String(o.key).length <= 40) names[o.key] = str(o.name, 60) || o.key;
+  for (const o of d.occasions) if (o && OCC_RE.test(String(o.key || '')) && String(o.key).length <= 40) names[o.key] = oneLine(o.name, 60) || o.key;
   /* The class year the ready-made designs show (the back office's yearly
      reminder, owner-alerts.js classYearAlert); null when not a year. */
   const classYear = Number.isInteger(d.class_year) && d.class_year >= 2000 && d.class_year <= 2099 ? d.class_year : null;
@@ -509,11 +512,14 @@ function formFields(picks, priced, catalog, deps, extra) {
 }
 
 const sizesText = (sizes) => Object.entries(sizes).map(([s, n]) => `${n} ${s}`).join(', ');
+/* The design line of a "Design it for me" kit (leadText writes it, kitBrief
+   reads it). */
+const CUSTOM_LINE = 'Design: Design it for me (we make it with them)';
 /** The enquiry's words: what the shop and Ely need, read once on the Leads
  *  page, the shop email and the quote's lead. */
 function leadText(o) {
   const out = [`Occasion kit: ${o.occ.name}`,
-    o.design === 'custom' ? 'Design: Design it for me (we make it with them)' : `Design: ${o.design.name} (#${o.design.id}) ${o.design.image}`];
+    o.design === 'custom' ? CUSTOM_LINE : `Design: ${o.design.name} (#${o.design.id}) ${o.design.image}`];
   for (const q of o.occ.questions) if (has(o.answers, q.key)) out.push(`${q.label}: ${o.answers[q.key]}`);
   out.push('Kit: ' + o.picks.map((p) => `${p.qty} x ${PRODUCT[p.key].label}${p.sizes ? ` (${sizesText(p.sizes)})` : ''}`).join('; '));
   out.push(o.priced.complete
@@ -598,6 +604,55 @@ function leadPhotos(description, cloud) {
     if (out.length >= MAX_PHOTOS) break;
   }
   return out;
+}
+
+/** A kit lead's words read back for the design job (step 6; leadText writes
+ *  them): the occasion, the design picked or "Design it for me", and the
+ *  answers. The kit list, its price and the photos below them are never
+ *  read: the job lists the quote's own lines and files, and a design page
+ *  shows no money. null when the words are not a kit's. */
+function kitBrief(description) {
+  const lines = String(description || '').split('\n');
+  const occ = /^Occasion kit: (.+)$/.exec(lines[0] || '');
+  if (!occ) return null;
+  let design;
+  if (lines[1] === CUSTOM_LINE) design = 'custom';
+  else {
+    /* The name is the designer's and may hold anything but a line break
+       (cleanFeed), so the number and picture are read from the end. */
+    const m = /^Design: (.*) \(#(\d{1,9})\) (\S+)$/.exec(lines[1] || '');
+    if (!m) return null;
+    design = { name: m[1].trim().slice(0, 120), id: Number(m[2]), image: imageOk(m[3]) ? m[3] : '' };
+  }
+  const answers = [];
+  for (const ln of lines.slice(2)) {
+    if (ln.startsWith('Kit: ')) break;
+    const i = ln.indexOf(': ');
+    if (i > 0 && answers.length < 12) answers.push({ label: ln.slice(0, i), value: ln.slice(i + 2) });
+  }
+  return { occasion: occ[1].trim().slice(0, 60), design, answers };
+}
+
+/** The design job's card for a kit (server.js kitJobCard): the design they
+ *  chose with its picture, what to do with it, and their answers. esc is the
+ *  page's HTML escape; nothing here is trusted. */
+function briefHtml(b, esc) {
+  if (!b) return '';
+  const custom = b.design === 'custom';
+  const pic = !custom && b.design.image
+    ? `<a href="${esc(b.design.image)}" target="_blank" rel="noopener"><img src="${esc(b.design.image)}" alt="${esc(b.design.name || 'Their design')}" loading="lazy"
+        style="width:180px;max-width:100%;border-radius:8px;border:1px solid #e3e8f2;display:block;background:#fff"></a>` : '';
+  const what = custom
+    ? '<b>Design it for me.</b> They picked no design: make one from their answers and photos, then put it on each item under What to make.'
+    : `<b>${esc(b.design.name || 'Their design')}</b> <span class="muted">(ready-made design #${Number(b.design.id)} in the designer)</span>.
+       Put this design on each item under What to make. An item it has no version for: adapt the design to fit it (their setup fee covers that).`;
+  const rows = b.answers.map((a) => `<div class="row-i"><span class="row-main" style="white-space:normal">
+      <span class="muted">${esc(a.label)}:</span> ${esc(a.value)}</span></div>`).join('');
+  return `<div class="card" id="kit"><h2 class="card-title">${esc(b.occasion)} kit: ${custom ? 'design it for them' : 'the design they chose'}</h2>
+    <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start">${pic}
+      <div style="flex:1 1 260px"><p style="margin:0 0 8px">${what}</p>
+        ${rows ? `<div class="rows">${rows}</div>` : ''}
+        <p class="muted" style="margin:8px 0 0;font-size:12.5px">Lay it out, then send them the proof to approve.</p></div></div></div>`;
 }
 
 /** Put the kit's photos on its quote's customer files (quotes.customer_photos,
@@ -844,4 +899,4 @@ function register(app, deps) {
 
 module.exports = { KIT_ON, KIT_PCT, KIT_MIN_PRODUCTS, MAX_PICKS, QUESTIONS, GENERAL, PRODUCTS, FEED_URL, RECEIVED,
   questionsFor, cleanFeed, feedCache, occasions, cleanPicks, priceKit, fromPrices, payload, register,
-  cleanContact, cleanAnswers, cleanDesign, cleanPhotos, formFields, leadText, leadPhotos, quoteNote, rushLines, placeOrder, addPhotos, MAX_PHOTOS };
+  cleanContact, cleanAnswers, cleanDesign, cleanPhotos, formFields, leadText, leadPhotos, kitBrief, briefHtml, quoteNote, rushLines, placeOrder, addPhotos, MAX_PHOTOS };
