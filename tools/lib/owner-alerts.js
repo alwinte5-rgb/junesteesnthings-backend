@@ -26,7 +26,6 @@ const GROUPS = {
   training:  { label: 'Training', empty: 'No one is waiting on you in training.' },
   team:      { label: 'Team', empty: 'Nothing from the team is waiting on you.' },
   customers: { label: 'Customers', empty: 'No customer is waiting on you.' },
-  designs:   { label: 'Designs', empty: 'The ready-made designs show this school year\'s class.' },
 };
 const GROUP_KEYS = Object.keys(GROUPS);
 
@@ -249,45 +248,6 @@ function customerAlerts({ replies = [], proofOk = [], proofChanges = [], notes =
   ];
 }
 
-/** The school year's class: from July 1 the next one graduates
- *  ('2026-12-12' -> 2027, '2027-07-01' -> 2028). today: 'YYYY-MM-DD' in
- *  the shop's time zone. */
-function schoolClassYear(today) {
-  const [y, m] = String(today).split('-').map(Number);
-  return m >= 7 ? y + 1 : y;
-}
-
-/** The ready-made designs still show last year's class (owner, 2026-12-12:
- *  "make a reminder so they change every school year"). `shown` is the class
- *  year the designer's occasion feed reports (its assets/premade/
- *  class-year.json, written when the designs are changed). From July 1 the
- *  designs should say the next class; the row stays until they do. A
- *  missing year is no row here; classYearPart refuses it, so the bell
- *  clears nothing on a guess. */
-function classYearAlert({ shown, today }) {
-  if (!Number.isInteger(shown) || !/^\d{4}-\d{2}-\d{2}$/.test(String(today))) return [];
-  const due = schoolClassYear(today);
-  if (shown >= due) return [];
-  return [{ group: 'designs', kind: 'designs', ref: `class-year:${due}`, tone: 'amber', icon: 'edit',
-    title: `Ready-made designs still say Class of ${shown}`,
-    sub: `This school year's class is ${due}: ask Claude to "change the ready-made designs to ${due}"`,
-    href: '/admin/studio-controls?tab=collections' }];
-}
-
-/** The sweep's 'class year' part, from the designer's occasion feed (null
- *  when it could not be read). No feed, or a feed that names no class year
- *  (a designer without class-year.json), throws, so the part counts as
- *  failed and the bell clears nothing: an unknown year is never "up to
- *  date". `quiet`: the feed reader reports its own failures. */
-function classYearPart(feed, today) {
-  if (!feed || !Number.isInteger(feed.class_year)) {
-    const e = new Error(feed ? 'the designer\'s occasion feed names no class year' : 'no occasion feed from the designer');
-    e.quiet = true;
-    throw e;
-  }
-  return classYearAlert({ shown: feed.class_year, today });
-}
-
 /** Rows by group, in dashboard order, with counts. */
 function byGroup(rows) {
   const out = Object.fromEntries(GROUP_KEYS.map((g) => [g, []]));
@@ -303,5 +263,5 @@ function counts(rows) {
 
 module.exports = { heldAlerts,
   GROUPS, GROUP_KEYS, weekApproved, hoursAlerts, trainingAlerts, agreementAlert, taskAlerts, noteAlerts,
-  artAlerts, customerAlerts, byGroup, counts, schoolClassYear, classYearAlert, classYearPart,
+  artAlerts, customerAlerts, byGroup, counts,
 };

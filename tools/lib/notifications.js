@@ -47,7 +47,6 @@ const KINDS = {
   training: { label: 'Training waiting on you',      email: false, who: 'owner' },
   team:     { label: 'Team: agreements, late tasks, notes and follow-ups', email: false, who: 'owner' },
   customer: { label: 'Customers: replies, proofs, notes and changes', email: false, who: 'owner' },
-  designs:  { label: 'Ready-made designs: change the class year', email: false, who: 'owner' },
 };
 
 /* The ding and the browser pop-up (owner, 2026-10-21: "the notifications

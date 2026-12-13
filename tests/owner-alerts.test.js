@@ -186,45 +186,9 @@ test('server: every source is read on its own and the bell clears a kind only wh
   for (const b of ["badge: 'hours'", "badge: 'training'", "badge: 'team'"]) assert.ok(SRC.includes(b), b);
 });
 
-test('the ready-made designs on last year\'s class: a row from July 1 until they show the new one (owner 2026-12-12)', () => {
-  assert.equal(A.schoolClassYear('2026-12-12'), 2027);
-  assert.equal(A.schoolClassYear('2027-06-30'), 2027);
-  assert.equal(A.schoolClassYear('2027-07-01'), 2028);
-  // On the class now: nothing.
-  assert.deepEqual(A.classYearAlert({ shown: 2027, today: '2026-12-12' }), []);
-  assert.deepEqual(A.classYearAlert({ shown: 2027, today: '2027-06-30' }), []);
-  // July 1: the new class; one row, keyed by the class it asks for.
-  const [r, ...more] = A.classYearAlert({ shown: 2027, today: '2027-07-01' });
-  assert.equal(more.length, 0);
-  assert.equal(r.group, 'designs');
-  assert.equal(r.kind, 'designs');
-  assert.equal(r.ref, 'class-year:2028');
-  assert.match(r.title, /Class of 2027/);
-  assert.match(r.sub, /2028/);
-  assert.ok(r.href.startsWith('/admin/'));
-  // Changed early, or ahead: nothing.
-  assert.deepEqual(A.classYearAlert({ shown: 2028, today: '2027-07-01' }), []);
-  // Unknown is never a guess.
-  for (const shown of [null, undefined, '2026', 2026.5]) assert.deepEqual(A.classYearAlert({ shown, today: '2027-07-01' }), [], String(shown));
-  assert.deepEqual(A.classYearAlert({ shown: 2026, today: 'soon' }), []);
-  // Its own group and bell kind, owner only, no email; not a menu badge.
-  assert.ok(A.GROUP_KEYS.includes('designs'));
-  assert.ok(NOTIFY.kindsFor('owner').includes('designs'));
-  assert.equal(NOTIFY.emailOn('designs', {}), false);
-  assert.deepEqual(Object.keys(A.counts([r])), ['hours', 'training', 'team']);
-  // The sweep's part: no feed, or a feed with no class year (a designer
-  // without class-year.json), is a failure, so the bell clears nothing.
-  for (const feed of [null, undefined, { designs: [] }, { class_year: null }, { class_year: '2027' }]) {
-    assert.throws(() => A.classYearPart(feed, '2027-07-01'), (e) => e.quiet === true, JSON.stringify(feed));
-  }
-  assert.deepEqual(A.classYearPart({ class_year: 2027 }, '2026-12-12'), []);
-  assert.equal(A.classYearPart({ class_year: 2027 }, '2027-07-01')[0].ref, 'class-year:2028');
-  assert.match(A.classYearPart({ class_year: 2025 }, '2026-12-12')[0].sub, /This school year's class is 2027/);
-  // Wired: each sweep reads the feed through classYearPart; no studio key is
-  // skipped (like the design library); the dashboard shows the section only when due.
-  assert.match(SRC, /getOccasionFeed\(\)\.then\(\(f\) => OWNER_ALERTS\.classYearPart\(f, TIMECLOCK\.dayOf\(new Date\(\)\)\)\)/);
-  assert.match(SRC, /const skipped = studioOff \? \['design library', 'class year'\] : \[\];/);
-  assert.match(SRC, /part\('class year', classYearP, null\)/);
-  assert.match(SRC, /designs: \['class year'\] \};/);
-  assert.match(SRC, /alertGroups\.designs\.length \|\| alertFailed\.includes\('class year'\) \? alertSection\('designs', alertGroups\.designs\) : ''/);
+test('no yearly class-year reminder: a ready-made design\'s year is the customer\'s [YEAR] (owner 2026-12-13)', () => {
+  assert.ok(!A.GROUP_KEYS.includes('designs'), 'no Designs group to show');
+  assert.ok(!NOTIFY.kindsFor('owner').includes('designs'), 'no bell kind for it');
+  assert.ok(!/class year|class_year|classYear/.test(SRC), 'the sweep reads no class year from the designer');
+  assert.ok(!/class_year|classYear/.test(fs.readFileSync(path.join(__dirname, '..', 'tools', 'lib', 'kit.js'), 'utf8')), 'the kit feed keeps none');
 });
