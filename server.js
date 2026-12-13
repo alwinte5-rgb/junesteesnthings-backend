@@ -284,6 +284,16 @@ app.use('/api/wholesale', (err, _req, res, next) => {
   res.status(big ? 413 : 400).json({ error: { code: big ? 'body_too_large' : 'invalid_body',
     message: big ? 'Request body over 256 KB.' : 'Send a JSON object.' } });
 });
+/* "See it in place" (tools/lib/gooten-preview.js): the designer sends each
+   side's art as a PNG, up to 10 of them. The shop's key is checked BEFORE the
+   body is read, so nobody else can make this server read 24 MB. */
+app.use('/api/gooten/preview', requireInternalKey, express.json({ limit: '24mb' }));
+app.use('/api/gooten/preview', (err, _req, res, next) => {
+  const status = err && err.type ? Number(err.status || err.statusCode) || 0 : 0;
+  if (!(status >= 400 && status < 500)) return next(err);
+  res.set('Cache-Control', 'no-store');
+  res.status(status).json({ ok: false, error: status === 413 ? 'Your design is too large to preview.' : 'Your design could not be read. Please try again.' });
+});
 /* A customer's email, parsed by Brevo: long HTML threads run past 1mb. */
 app.use('/webhooks/brevo/inbound', express.json({ limit: '8mb' }));
 /* The occasion toolkit's prices take a short list of picks (tools/lib/kit.js). */
@@ -24661,6 +24671,17 @@ const GOOTEN = require('./tools/lib/gooten-orders').registerGooten(app, {
      3). Both defined further down the file. */
   studioOrder: (id) => fetchStudioOrder(id),
   studioBase: () => STUDIO_BASE,
+});
+
+/* "See it in place" in the designer (owner, 2026-12-12): Gooten's photo of the
+   customer's design on the product. tools/lib/gooten-preview.js. */
+require('./tools/lib/gooten-preview').registerPreview(app, {
+  requireInternalKey,
+  service: require('./tools/lib/gooten-preview').previewService({
+    cloudinary,
+    cloudReady: !!((process.env.CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_NAME) && process.env.CLOUDINARY_API_KEY
+      && (process.env.CLOUDINARY_API_SECRET || process.env.CLUDINARY_API_SECRET)),
+  }),
 });
 
 app.get('/admin/customers', requireAdmin, async (_req, res) => {
