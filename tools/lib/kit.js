@@ -251,16 +251,22 @@ function cleanPicks(raw, catalog) {
  *  complete, subtotal, saving, note, total } — total is before sales tax.
  *  A line the quote form cannot price makes the kit incomplete: it is named,
  *  never charged as $0, and the toolkit will not take payment for it. */
-function priceKit(picks, env) {
+function priceKit(picks, env, opts = {}) {
   const e = { priceSign: require('./quote-signs').priceSign, ...env };
   const state = { signFreight: false, shared: new Set() };
   const lines = picks.map((p) => ({ ...GRADPKG.priceItem(p.key, p.qty, e, state, p.sizes), label: PRODUCT[p.key].label, sizes: p.sizes }));
   if (picks.some((p) => !PRODUCT[p.key].favor)) {
-    const d = e.design;
+    /* "Design it for me" is original artwork, the quote form's Commission
+       (owner, 2026-12-12: "$60 Commission"); a design picked from the
+       designer's is put on everything for the Setup fee. */
+    const d = opts.custom ? e.commission : e.design;
+    const label = opts.custom ? 'Design it for me' : 'Setup fee';
     lines.push(d && Number(d.rate) > 0
-      ? { key: 'design', qty: 1, label: 'Setup fee', text: 'Setup fee: your design put on everything you picked', ok: true,
+      ? { key: 'design', qty: 1, label, tier: d.code, ok: true,
+          text: opts.custom ? 'Design it for me: your own design, made with you, on everything you picked'
+            : 'Setup fee: your design put on everything you picked',
           each: Number(d.rate), total: round2(Number(d.rate)), fees: round2(Number(d.rate)), note: '' }
-      : { key: 'design', qty: 1, label: 'Setup fee', ok: false, why: 'The quote form has no setup fee to price it with.' });
+      : { key: 'design', qty: 1, label, ok: false, why: 'The quote form has no design fee to price it with.' });
   }
   const complete = lines.every((l) => l.ok);
   if (!complete) return { lines, complete, subtotal: null, saving: 0, note: '', total: null };
@@ -327,12 +333,270 @@ function payload(feed, env) {
       from: from[p.key], sizeList: p.sizes ? sizeList(p.key, env.catalog) : [] })),
     /* The kit's rules, so the page words them from the numbers that price it. */
     rules: { pct: KIT_PCT, min: KIT_MIN_PRODUCTS, maxQty: MAX_QTY,
-      setup: env.design && Number(env.design.rate) > 0 ? round2(Number(env.design.rate)) : null },
+      setup: env.design && Number(env.design.rate) > 0 ? round2(Number(env.design.rate)) : null,
+      custom: env.commission && Number(env.commission.rate) > 0 ? round2(Number(env.commission.rate)) : null },
   };
 }
 function sizeList(key, catalog) {
   const r = GRADPKG.resolve(key, catalog);
   return r.prod && Array.isArray(r.prod.sizes) ? r.prod.sizes.map((s) => ({ size: String(s.size), upcharge: Number(s.upcharge) || 0 })) : [];
+}
+
+/* ── The order: a kit becomes a quote to pay (step 4) ──────────────────────
+ *
+ * Owner, 2026-12-12: "finalize price. allow them to pay": the toolkit makes a
+ * priced quote by itself and opens its page (/q/:code), where the customer
+ * pays in full or the deposit. "Design it for me" carries the $60 Commission
+ * and the quote link is emailed to them (owner's answers, 2026-12-12).
+ *
+ * The quote is made by the QUOTE FORM'S OWN SAVE (server.js
+ * saveQuoteInternally), handed the very fields the form posts, so it is
+ * priced, stored and synced exactly like one typed in the back office and a
+ * later edit saves it at the same price. What the save stored is then held
+ * against the price the customer was shown (priceKit): if they differ the
+ * quote is HELD for the owner, never shown at a price the customer did not
+ * see. The enquiry (a lead, source 'kit') is saved first, so a kit is never
+ * lost to a failure after it.
+ *
+ * No automatic quote, only the lead, when: an item has no online price; the
+ * date they need it by would need a rush (the owner's call, tools/lib/rush.js);
+ * or the human check could not run (then nothing is emailed to the address
+ * typed, as on the quote form). */
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const sha = (s) => require('node:crypto').createHash('sha256').update(s).digest('hex');
+const DEDUPE_MS = 10 * 60 * 1000;
+
+/** Name, phone and email, checked as the quote form's enquiry is (server.js
+ *  /submit). { name, phone, email } or { error }. */
+function cleanContact(b, isValidEmail) {
+  const s = (v) => (typeof v === 'string' ? v.trim() : '');
+  const name = s(b.name), phone = s(b.phone), email = s(b.email).toLowerCase();
+  if (!name || !phone || !email) return { error: 'Please add your name, phone and email.' };
+  if (name.length > 120 || phone.length > 40 || email.length > 200) return { error: 'One of your details is too long.' };
+  const d = phone.replace(/\D/g, '');
+  if (d.length !== 10 && !(d.length === 11 && d.startsWith('1'))) return { error: 'Please enter a valid 10-digit phone number.' };
+  if (!isValidEmail(email)) return { error: 'Please enter a valid email address.' };
+  return { name, phone, email };
+}
+
+/** The occasion's own answers, and nothing else: only its question keys,
+ *  text capped at the question's length, a date a real calendar date.
+ *  { answers } or { error }. */
+function cleanAnswers(raw, occ) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const answers = {};
+  for (const q of occ.questions) {
+    if (!has(src, q.key) || typeof src[q.key] !== 'string') continue;
+    const v = src[q.key].trim();
+    if (!v) continue;
+    if (q.type === 'date') {
+      const t = new Date(v + 'T12:00:00Z');
+      if (!DATE_RE.test(v) || isNaN(t.getTime()) || t.toISOString().slice(0, 10) !== v) return { error: `${q.label}: please pick a date.` };
+      answers[q.key] = v;
+    } else answers[q.key] = v.slice(0, q.max);
+  }
+  return { answers };
+}
+
+/** The design picked: 'custom' ("Design it for me") or one of this
+ *  occasion's designs from the feed. { design } or { error }. */
+function cleanDesign(raw, feed, occKey) {
+  if (raw === 'custom') return { design: 'custom' };
+  const id = Number.isInteger(raw) ? raw : (typeof raw === 'string' && /^\d{1,9}$/.test(raw) ? Number(raw) : NaN);
+  const d = Number.isInteger(id) ? ((feed && feed.designs) || []).find((x) => x.id === id && x.occasion === occKey) : null;
+  return d ? { design: d } : { error: 'Pick a design, or choose Design it for me.' };
+}
+
+/** The kit as the quote form posts it (the names server.js saveQuoteRoute
+ *  reads): each pick one line the way the form's "Add a package" fills it
+ *  (grad-packages pickerFor: a cutout as cut:<method>, an all-in item by its
+ *  product alone, anything else its product with the decoration on the
+ *  front, a sign by its size and options), sizes as the size boxes post
+ *  them, and the design fee on the first line that is not a party favor.
+ *  deps: { signProduct(kind, catalog), isCut(method) }.
+ *  { fields } or { error } when the form could not hold a pick. */
+function formFields(picks, priced, catalog, deps, extra) {
+  const f = { ...extra };
+  const fee = priced.lines.find((l) => l.key === 'design');
+  const tier = fee && fee.ok ? fee.tier : '';
+  let designAt = -1;
+  for (let i = 0; i < picks.length; i++) {
+    const p = picks[i], it = GRADPKG.ITEMS[p.key];
+    f['qty' + i] = String(p.qty);
+    if (it.sign) {
+      const pid = deps.signProduct(it.sign, catalog);
+      if (pid == null) return { error: `The quote form has no ${it.sign.replace(/_/g, ' ')} product.` };
+      const sp = it.spec;
+      f['product' + i] = String(pid);
+      if (sp.size) f['sgsize' + i] = sp.size;
+      if (sp.w != null) f['sgw' + i] = String(sp.w);
+      if (sp.h != null) f['sgh' + i] = String(sp.h);
+      f['sgm' + i] = sp.mat;
+      if (sp.hang) f['sghang' + i] = sp.hang;
+      if (sp.up && sp.up.length) f['sgup' + i] = sp.up.join(',');
+    } else {
+      const r = GRADPKG.resolve(p.key, catalog);
+      if (!r.prod) return { error: r.why };
+      if (deps.isCut(r.method)) { f['product' + i] = 'cut:' + r.method.id; f['method' + i] = String(r.method.id); }
+      else if (r.allIn) f['product' + i] = String(r.prod.id);
+      else {
+        f['product' + i] = String(r.prod.id);
+        f['pr_on_front' + i] = '1'; f['pr_m_front' + i] = String(r.method.id); f['pr_c_front' + i] = '';
+      }
+      if (p.sizes) f['sizemix' + i] = JSON.stringify(p.sizes);
+    }
+    if (tier && designAt === -1 && !PRODUCT[p.key].favor) { designAt = i; f['designtier' + i] = tier; }
+  }
+  if (tier && designAt === -1) return { error: 'No item to carry the design fee.' };
+  return { fields: f };
+}
+
+const sizesText = (sizes) => Object.entries(sizes).map(([s, n]) => `${n} ${s}`).join(', ');
+/** The enquiry's words: what the shop and Ely need, read once on the Leads
+ *  page, the shop email and the quote's lead. */
+function leadText(o) {
+  const out = [`Occasion kit: ${o.occ.name}`,
+    o.design === 'custom' ? 'Design: Design it for me (we make it with them)' : `Design: ${o.design.name} (#${o.design.id}) ${o.design.image}`];
+  for (const q of o.occ.questions) if (has(o.answers, q.key)) out.push(`${q.label}: ${o.answers[q.key]}`);
+  out.push('Kit: ' + o.picks.map((p) => `${p.qty} x ${PRODUCT[p.key].label}${p.sizes ? ` (${sizesText(p.sizes)})` : ''}`).join('; '));
+  out.push(o.priced.complete
+    ? `Kit price shown: $${o.priced.total.toFixed(2)} before tax${o.priced.saving > 0 ? ` (${o.priced.note})` : ''}`
+    : `Not priced online: ${o.priced.lines.filter((l) => !l.ok).map((l) => l.label).join(', ')}`);
+  return out.join('\n').slice(0, 2000);
+}
+
+/** The words on the customer's quote page (quotes.notes). */
+function quoteNote(o) {
+  return (o.design === 'custom'
+    ? `Your ${o.occ.name} kit. We design it with you, put it on everything in your kit, and send you a proof to approve before we print.`
+    : `Your ${o.occ.name} kit with the design "${o.design.name}". We put it on everything in your kit and send you a proof to approve before we print.`)
+    .slice(0, 2000);
+}
+
+/* What the customer reads when the kit became an enquiry, not a quote. */
+const RECEIVED = {
+  date: 'Thanks! The date you need it by is sooner than our usual turnaround, so we will check it and send your quote with any rush price. We will be in touch shortly.',
+  unpriced: 'Thanks! A few items in your kit need a price from us, so we will send your quote shortly.',
+  other: 'Thanks! We have your kit and will send your quote shortly.',
+};
+
+/** One kit order. deps (server.js): { pool, isValidEmail, saveQuote(fields),
+ *  emailQuote(q), quoteSendRefusal(q, how), notifyShop(s, opts),
+ *  confirmCustomer(s), syncToBrevo(s), recordSmsConsent(c, meta),
+ *  parseSmsConsent(body), clientIp(req), parseFirstTouch(cookie),
+ *  reportError(kind, err, ctx), rushCheck(date, garmentPieces),
+ *  signProduct(kind, catalog), isCut(method), leadLabel() }. */
+async function placeOrder(req, res, ctx, feed, O) {
+  const b = req.body || {};
+  const occ = occasions(feed).find((o) => o.key === b.occasion);
+  if (!occ) return res.status(400).json({ error: 'Pick what you are celebrating.' });
+  const des = cleanDesign(b.design, feed, occ.key);
+  if (des.error) return res.status(400).json({ error: des.error });
+  const who = cleanContact(b, O.isValidEmail);
+  if (who.error) return res.status(400).json({ error: who.error });
+  const ans = cleanAnswers(b.answers, occ);
+  if (ans.error) return res.status(400).json({ error: ans.error });
+  const picks = cleanPicks(b.picks, ctx.catalog);
+  if (picks.error) return res.status(400).json({ error: picks.error });
+
+  const custom = des.design === 'custom';
+  const priced = priceKit(picks.picks, ctx.env, { custom });
+  const garments = picks.picks.filter((p) => PRODUCT[p.key].sizes).reduce((s, p) => s + p.qty, 0);
+  const needBy = ans.answers.need_by || null;
+  const rush = needBy ? O.rushCheck(needBy, garments) : { pct: 0, tooSoon: false };
+  const unverified = req.humanCheck === 'missing';
+  const why = !priced.complete ? 'unpriced' : (rush.tooSoon || rush.pct > 0) ? 'date' : unverified ? 'other' : '';
+  const order = { occ, design: des.design, answers: ans.answers, picks: picks.picks, priced };
+  const s = { ...who, description: leadText(order), first_touch: O.parseFirstTouch(req.headers && req.headers.cookie) };
+
+  /* The enquiry, once however often the button is pressed: the quote form's
+     own rule (server.js /submit), the content plus a 10-minute bucket, the
+     previous bucket checked too. */
+  const key = (bucket) => sha([s.email, s.phone, s.description, bucket].join('|'));
+  const now = Math.floor(Date.now() / DEDUPE_MS);
+  const label = O.leadLabel();
+  const { rows: ins } = await O.pool.query(
+    `INSERT INTO submissions (name, phone, email, description, dedupe_key, first_touch, source,
+                              sale_type, sale_type_reason, rep_id, human_check)
+     VALUES ($1,$2,$3,$4,$5,$6,'kit',$7,$8,$9,$10)
+     ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
+     RETURNING id`,
+    [s.name, s.phone, s.email, s.description, key(now), s.first_touch ? JSON.stringify(s.first_touch) : null,
+     label.sale_type, label.reason, label.rep_id, unverified ? 'missing' : null]);
+  let leadId = ins.length ? ins[0].id : null;
+  if (leadId) {
+    const { rows: prev } = await O.pool.query(
+      `SELECT id FROM submissions WHERE dedupe_key = $1 AND created_at > NOW() - INTERVAL '10 minutes' LIMIT 1`, [key(now - 1)]);
+    if (prev.length) {
+      await O.pool.query('DELETE FROM submissions WHERE id = $1', [leadId]).catch(() => {});
+      leadId = null;
+    }
+  }
+  await O.recordSmsConsent(O.parseSmsConsent({ ...b, phone: s.phone }),
+    { source: 'kit', ip: O.clientIp(req), userAgent: req.get ? req.get('user-agent') : '' }).catch(() => {});
+  if (!leadId) {
+    /* Already with us: answer as the first press did. */
+    const { rows: [first] } = await O.pool.query(
+      `SELECT q.code FROM submissions l JOIN quotes q ON q.from_submission_id = l.id
+        WHERE l.dedupe_key IN ($1, $2) AND q.status NOT IN ('held', 'draft') ORDER BY q.id DESC LIMIT 1`, [key(now), key(now - 1)]);
+    return res.json(first ? { ok: true, url: '/q/' + first.code, duplicate: true }
+      : { ok: true, received: true, duplicate: true, message: RECEIVED.other });
+  }
+
+  let quote = null, held = '', failed = '';
+  if (!why) {
+    const ff = formFields(picks.picks, priced, ctx.catalog, O, {
+      name: s.name, phone: s.phone, email: s.email, taxable: '1', valid_days: '14', rush_pct: '',
+      discount_kind: 'amt', discount_value: priced.saving > 0 ? String(priced.saving) : '', discount_note: priced.saving > 0 ? priced.note : '',
+      notes: quoteNote(order), needed_by: needBy || '', from_submission_id: String(leadId),
+    });
+    if (ff.error) failed = ff.error;
+    else {
+      const r = await O.saveQuote(ff.fields);
+      if (!r.ok) failed = `the quote form refused it (${r.status}): ${r.why}`;
+      else {
+        quote = r.quote;
+        /* What the save stored, against what the customer was shown. */
+        const sub = round2(Number(quote.subtotal) || 0), off = round2(Number(quote.discount_value) || 0);
+        if (sub !== priced.subtotal || off !== round2(priced.saving)) {
+          held = `the quote form priced it at $${sub.toFixed(2)} less $${off.toFixed(2)}, the kit showed $${priced.subtotal.toFixed(2)} less $${priced.saving.toFixed(2)}`;
+          await O.pool.query(`UPDATE quotes SET status = 'held', held_at = NOW(), sent_to_customer_at = NULL WHERE code = $1`, [quote.code]);
+          await O.pool.query(
+            `INSERT INTO staff_approvals (kind, subject_id, payload, reasons, requested_by) VALUES ('quote', $1, $2, $3, 0)`,
+            [quote.code, JSON.stringify({ total: Number(quote.total) }), JSON.stringify([`Occasion kit: ${held}. Check the lines, then send it.`])]);
+          O.reportError('kit-price-mismatch', new Error(held), quote.code).catch(() => {});
+        }
+      }
+    }
+    if (failed) O.reportError('kit-quote', new Error(failed), `lead ${leadId}`).catch(() => {});
+  }
+
+  let emailed = null;
+  if (quote && !held) {
+    const refused = O.quoteSendRefusal(quote, 'email');
+    emailed = refused ? { ok: false, error: refused } : await O.emailQuote(quote).catch((err) => ({ ok: false, error: err.message }));
+    if (!emailed.ok) O.reportError('kit-quote-email', new Error(String(emailed.error || 'not sent')), quote.code).catch(() => {});
+  }
+
+  const sent = quote && !held;
+  const outcome = sent
+    ? `Quote ${quote.code} ($${Number(quote.total).toFixed(2)} with tax) went to them automatically${emailed && emailed.ok ? ' and was emailed' : ', but the email did NOT go: text them the link'}.`
+    : held ? `Quote ${quote.code} is HELD for you: ${held}. Check it on Approvals, then send it.`
+      : why === 'date' ? `They need it by ${needBy}, which needs a rush: quote it by hand.`
+        : why === 'unpriced' ? 'Some items have no online price: quote it by hand.'
+          : failed ? `The automatic quote failed (${failed}): quote it by hand.`
+            : 'Quote it by hand.';
+  O.notifyShop({ ...s, description: `${s.description}\n\n${outcome}` }, { unverified })
+    .catch((err) => O.reportError('kit-notify-shop', err, `lead ${leadId}`).catch(() => {}));
+  if (!unverified) {
+    O.syncToBrevo(s)
+      .then(() => O.pool.query('UPDATE submissions SET brevo_synced_at = NOW() WHERE id = $1', [leadId]))
+      .catch(() => { /* brevoCatchUp retries the lead hourly */ });
+    if (!sent) O.confirmCustomer(s).catch((err) => O.reportError('kit-confirm-customer', err, `lead ${leadId}`).catch(() => {}));
+  }
+  if (sent) return res.json({ ok: true, url: '/q/' + quote.code });
+  return res.json({ ok: true, received: true, message: RECEIVED[why] || RECEIVED.other });
 }
 
 /** Routes. Public ones answer 404 until KIT_ON; the owner's preview is
@@ -368,13 +632,33 @@ function register(app, deps) {
       if (!ctx) return;
       const picks = cleanPicks(req.body && req.body.picks, ctx.catalog);
       if (picks.error) return res.status(400).json({ error: picks.error });
-      res.json({ ok: true, ...priceKit(picks.picks, ctx.env) });
+      res.json({ ok: true, ...priceKit(picks.picks, ctx.env, { custom: !!req.body && req.body.design === 'custom' }) });
     } catch (err) {
       console.error('kit price:', err.message);
       if (!res.headersSent) res.status(500).json({ error: 'The price could not be worked out. Please try again.' });
     }
   };
   const on = (fn) => (req, res) => (KIT_ON ? fn(req, res) : res.status(404).json({ error: 'off' }));
+  /* The order (placeOrder). Public: off until KIT_ON, then the quote form's
+     guards in its order (deps.order.guard: rate limit, rejectBots, the human
+     check). Staff try it from the preview. */
+  if (deps.order) {
+    const order = async (req, res) => {
+      res.set('Cache-Control', 'no-store');
+      try {
+        const ctx = await body(req, res);
+        if (!ctx) return;
+        await placeOrder(req, res, ctx, await deps.getFeed(), deps.order);
+      } catch (err) {
+        console.error('kit order:', err.message);
+        deps.order.reportError('kit-order', err).catch(() => {});
+        if (!res.headersSent) res.status(500).json({ error: 'Your kit could not be sent just now. Please try again, or call or text us at (773) 900-4592.' });
+      }
+    };
+    const offGate = (req, res, next) => (KIT_ON ? next() : res.status(404).json({ error: 'off' }));
+    app.post('/api/kit/order', offGate, ...deps.order.guard, order);
+    app.post('/admin/api/kit/order', deps.requireAdmin, order);
+  }
   app.get('/api/kit', deps.rateLimit, on(show));
   app.post('/api/kit/price', deps.rateLimit, on(price));
   app.get('/admin/api/kit', deps.requireAdmin, show);
@@ -392,5 +676,6 @@ function register(app, deps) {
   app.get('/admin/kit', deps.requireAdmin, page(true));
 }
 
-module.exports = { KIT_ON, KIT_PCT, KIT_MIN_PRODUCTS, MAX_PICKS, QUESTIONS, GENERAL, PRODUCTS, FEED_URL,
-  questionsFor, cleanFeed, feedCache, occasions, cleanPicks, priceKit, fromPrices, payload, register };
+module.exports = { KIT_ON, KIT_PCT, KIT_MIN_PRODUCTS, MAX_PICKS, QUESTIONS, GENERAL, PRODUCTS, FEED_URL, RECEIVED,
+  questionsFor, cleanFeed, feedCache, occasions, cleanPicks, priceKit, fromPrices, payload, register,
+  cleanContact, cleanAnswers, cleanDesign, formFields, leadText, quoteNote, placeOrder };
