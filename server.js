@@ -27620,27 +27620,47 @@ const cutDeps = (extra = {}) => ({
   },
 });
 
+/* A line whose build is being recorded right now: a second press waits its turn. */
+const cutMaking = new Set();
+
 /** Make the cut files for a job whose final art is approved: each cut item
- *  with files marked for it (or only `line`). Every build is recorded first,
- *  then they are made one after another without holding the caller. Returns
- *  how many were started; never throws. */
+ *  with files marked for it (or only `line`, the owner's press, refused while
+ *  that line's last build is still under way). Every build is recorded first,
+ *  then they are made one after another without holding the caller; one that
+ *  cannot be recorded is reported and the rest still go. Returns
+ *  { started, busy }; never throws. */
 async function startCutFiles(code, actorId, { auto = false, line = null } = {}) {
+  const lock = line == null ? null : `${code}:${line}`;
+  if (lock && cutMaking.has(lock)) return { started: 0, busy: true };
+  if (lock) cutMaking.add(lock);
+  const deps = cutDeps({ actorId, auto });
+  const started = [];
   try {
     const { rows: [q] } = await pool.query('SELECT * FROM quotes WHERE code = $1 AND cancelled_at IS NULL', [code]);
-    const { rows: [a] } = await pool.query(`SELECT files FROM art_requests WHERE quote_code = $1 AND status = 'approved'`, [code]);
-    if (!q || !a) return 0;
+    const { rows: [a] } = await pool.query(`SELECT files, events FROM art_requests WHERE quote_code = $1 AND status = 'approved'`, [code]);
+    if (!q || !a) return { started: 0 };
     const items = cutItemsOf(q, await getCatalog());
     const plans = CUTFILES.plan(items, a.files).filter((p) => p.files.length && (line == null || p.item.line === line));
-    const deps = cutDeps({ actorId, auto });
-    const started = [];
-    for (const p of plans) started.push({ p, job: await CUTFILES.begin(deps, code, p) });
-    (async () => { for (const s of started) await CUTFILES.run(deps, code, s.p, s.job); })()
-      .catch((err) => deps.report(err, code));
-    return started.length;
+    if (lock && plans.length) {
+      const last = CUTFILES.latestJobs(a.events)[line];
+      if (last && CUTFILES.busy(CUTFILES.stateOf(last.job, last.at, await CUTFILES.jobStatus(deps, last.job)))) return { started: 0, busy: true };
+    }
+    for (const p of plans) {
+      try { started.push({ p, job: await CUTFILES.begin(deps, code, p) }); }
+      catch (err) { deps.report(err, `${code} line ${p.item.line}`); }
+    }
+    return { started: started.length };
   } catch (err) {
     console.error(`cut files for ${code} failed:`, err.message);
-    reportError('cut-files', err, code).catch(() => {});
-    return 0;
+    deps.report(err, code);
+    return { started: started.length };
+  } finally {
+    if (lock) cutMaking.delete(lock);
+    /* What was recorded is made, whatever happened after. */
+    if (started.length) {
+      (async () => { for (const s of started) await CUTFILES.run(deps, code, s.p, s.job); })()
+        .catch((err) => deps.report(err, code));
+    }
   }
 }
 
@@ -27649,20 +27669,22 @@ async function startCutFiles(code, actorId, { auto = false, line = null } = {}) 
 async function cutFilesHtml(q, a, st, plans, owner) {
   const jobs = st === 'approved' ? CUTFILES.latestJobs(a.events) : {};
   const deps = cutDeps();
-  const status = await Promise.all(plans.map((p) => (jobs[p.item.line] ? CUTFILES.jobStatus(deps, jobs[p.item.line]) : null)));
+  const status = await Promise.all(plans.map((p) => (jobs[p.item.line] ? CUTFILES.jobStatus(deps, jobs[p.item.line].job) : null)));
   const make = (line, word) => (owner && st === 'approved'
     ? ` <form method="post" action="/admin/quote/${escEmail(q.code)}/art/cut-make" style="display:inline;margin:0">
         <input type="hidden" name="line" value="${Number(line)}"><button type="submit" class="btn btn-ghost" style="padding:4px 10px;font-size:12.5px">${word}</button></form>` : '');
   const rows = plans.map((p, i) => {
-    const s = status[i];
+    const s = status[i], last = jobs[p.item.line];
+    const at = last ? CUTFILES.stateOf(last.job, last.at, s) : null;
     const files = p.files.map((f) => `${escEmail(f.name)} &times; ${f.qty}`).join(', ');
     const count = !p.files.length ? '' : p.short > 0 ? ` <span style="color:#b45309">(these make ${p.item.pieces - p.short} of the ${p.item.pieces} ordered)</span>`
       : p.short < 0 ? ` <span style="color:#b45309">(${-p.short} more than the ${p.item.pieces} ordered)</span>` : '';
     let state;
     if (!p.files.length) state = `<span style="color:#b45309">No file marked for it yet.</span> Mark its PNG in the final files above${st === 'approved' ? ', then make them.' : '.'}`;
+    else if (p.tooMany) state = `<span style="color:#b91c1c">${p.files.length} files are marked for it; the cut sheet maker takes ${CUTFILES.MAX_FILES} at a time.</span> Mark fewer, or join some into one PNG.`;
     else if (st !== 'approved') state = 'Made when the final art is approved.';
-    else if (!s) state = `Not made yet.${make(p.item.line, 'Make cut files')}`;
-    else if (s.status === 'done' && s.sheets.length) {
+    else if (!last) state = `Not made yet.${make(p.item.line, 'Make cut files')}`;
+    else if (at === 'done' && s.sheets.length) {
       const word = s.vinyl ? 'Print' : 'Sheet';
       state = s.sheets.map((sh, n) => `<div>${word} ${n + 1} (${sh.count} piece${sh.count === 1 ? '' : 's'}${s.vinyl ? `, ${sh.w} &times; ${sh.h} in, billed ${sh.sqft} sq ft` : ''}):
           <a href="${escEmail(sh.print)}" target="_blank" rel="noopener">Print PDF</a> &middot;
@@ -27671,11 +27693,12 @@ async function cutFilesHtml(q, a, st, plans, owner) {
         + (s.skipped && s.skipped.length ? `<div style="color:#b45309">Left out: ${escEmail(s.skipped.join('; '))}</div>` : '')
         + `<div class="muted">${s.vinyl ? 'At Signs365: adhesive vinyl with contour cut at the size shown; upload the Print PDF as the image and the Cut PDF with "Choose Cut File".'
           : 'Open the combined PDF first to check every cut line.'}${make(p.item.line, 'Make again')}</div>`;
-    } else if (s.status === 'done' || s.status === 'failed') {
+    } else if (at === 'done' || at === 'failed') {
       state = `<span style="color:#b91c1c">Not made:</span> ${escEmail((s.errors && s.errors.length ? s.errors : ['the cut sheet maker sent nothing back']).join('; '))}${make(p.item.line, 'Try again')}`;
-    } else if (s.status === 'working') state = 'Being made. Reload in a minute.';
-    else if (s.status === 'none') state = `<span style="color:#b91c1c">The cut sheet maker never got them.</span>${make(p.item.line, 'Try again')}`;
-    else state = `Could not ask the cut sheet maker just now. Reload in a minute.${make(p.item.line, 'Make again')}`;
+    } else if (at === 'queued') state = 'Waiting its turn at the cut sheet maker. Reload in a minute.';
+    else if (at === 'sending' || at === 'working') state = 'Being made. Reload in a minute.';
+    else if (at === 'lost') state = `<span style="color:#b91c1c">The cut sheet maker never got them.</span>${make(p.item.line, 'Try again')}`;
+    else state = 'Could not ask the cut sheet maker just now. Reload in a minute.';
     return `<div class="row-i"><span class="row-main" style="white-space:normal"><b>${escEmail(p.item.label)}</b>
       ${files ? `<div class="row-sub">${files}${count}</div>` : ''}<div class="row-sub" style="white-space:normal">${state}</div></span></div>`;
   }).join('');
@@ -27793,6 +27816,10 @@ async function jobArtCard(q, query) {
       actions += `<p class="warn" style="margin:10px 0 0">No PNG is marked for ${escEmail(unmarked.join(', '))}, so no cut files will be made for ${
         unmarked.length === 1 ? 'it' : 'them'}. Mark the file under Final files first, or send it back.</p>`;
     }
+    const crowded = cutPlans.filter((p) => p.tooMany).map((p) => p.item.label);
+    if (crowded.length) {
+      actions += `<p class="warn" style="margin:10px 0 0">More than ${CUTFILES.MAX_FILES} files are marked for ${escEmail(crowded.join(', '))}: the cut sheet maker takes ${CUTFILES.MAX_FILES} at a time. Mark fewer first.</p>`;
+    }
     actions += form('decide', `${noteBox('Note to the designer (needed when sending back)')}
       <button type="submit" name="move" value="approve">Approve final art</button>
       <button type="submit" name="move" value="changes" class="btn-ghost">Send back for changes</button>`);
@@ -27815,7 +27842,7 @@ async function jobArtCard(q, query) {
     if (!cutItems.length || !CUTFILES.cuttable(f)) return '';
     if (!canTag) return cutLabel(f) ? `<div class="row-sub">Cut for: ${escEmail(cutLabel(f))}</div>` : '';
     return `<form method="post" action="/admin/quote/${escEmail(q.code)}/art/cut-tag" class="row" style="gap:6px;flex-wrap:wrap;margin:6px 0 0;align-items:center">
-      <input type="hidden" name="file" value="${a.files.indexOf(f)}">
+      <input type="hidden" name="file" value="${a.files.indexOf(f)}"><input type="hidden" name="url" value="${escEmail(f.url)}">
       <label style="margin:0;font-size:13px">Cut for <select name="line"><option value="">Not cut</option>${cutItems.map((c) =>
         `<option value="${c.line}"${f.cut && f.cut.line === c.line ? ' selected' : ''}>${escEmail(c.label)}</option>`).join('')}</select></label>
       <label style="margin:0;font-size:13px">How many <input type="number" name="qty" min="1" max="${CUTFILES.MAX_QTY}" inputmode="numeric"
@@ -27933,9 +27960,10 @@ app.post('/admin/quote/:code/art/cut-tag', requireAdmin, async (req, res) => {
       `UPDATE art_requests SET files = jsonb_set(files, $6::text[], $3::jsonb), updated_at = NOW()
         WHERE quote_code = $1 AND status = ANY($4::text[]) AND ($5::int IS NULL OR assigned_to IS NULL OR assigned_to = $5)
           AND jsonb_array_length(files) > $2::int AND (files -> $2::int ->> 'url') ~* '[.](png|webp)$'
+          AND (files -> $2::int ->> 'url') = $7::text
           AND ($5::int IS NULL OR NOT ${ART_HELD_SQL('art_requests')})`,
-      [code, n, JSON.stringify(t.tag), states, me, [String(n), 'cut']]);
-    return artBack(res, code, !!rowCount, rowCount ? (t.tag ? 'Marked for cutting.' : 'Marked as not cut.') : 'That file cannot be marked now.');
+      [code, n, JSON.stringify(t.tag), states, me, [String(n), 'cut'], String(b.url || '').slice(0, 400)]);
+    return artBack(res, code, !!rowCount, rowCount ? (t.tag ? 'Marked for cutting.' : 'Marked as not cut.') : 'That file cannot be marked now. Reload the page and try again.');
   } catch (err) {
     console.error(`art cut tag on ${code} failed:`, err.message);
     return artBack(res, code, false, 'That did not save. Try again.');
@@ -27950,9 +27978,10 @@ app.post('/admin/quote/:code/art/cut-make', requireAdmin, async (req, res) => {
   const raw = String((req.body || {}).line || '');
   const line = /^\d{1,3}$/.test(raw) ? Number(raw) : -1;
   if (line < 0) return artBack(res, code, false, 'Unknown item.');
-  const started = await startCutFiles(code, null, { line });
-  return artBack(res, code, started > 0, started > 0 ? 'Making the cut files. Reload in a minute.'
-    : 'Nothing to make: the art must be approved and a PNG marked for that item.');
+  const r = await startCutFiles(code, null, { line });
+  return artBack(res, code, r.started > 0, r.started > 0 ? 'Making the cut files. Reload in a minute.'
+    : r.busy ? 'Those cut files are already being made. Reload in a minute.'
+      : 'Nothing to make: the art must be approved and a PNG marked for that item.');
 });
 
 /* A signature for one upload into the final-art folder: sign-in and art.work

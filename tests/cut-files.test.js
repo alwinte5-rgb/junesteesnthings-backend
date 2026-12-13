@@ -70,43 +70,49 @@ test('the cut items: big heads by their size and pack, die-cut stickers by their
   const titles = (it) => (/heads/i.test(it.description) ? ['Big Head Cutout — 18in, 8-pack (full sheet)'] : /Stickers/.test(it.description) ? [STICKERS] : ['DTF']);
   assert.deepStrictEqual(C.cutItems(items, titles).map((c) => [c.line, c.kind, c.label]),
     [[1, 'bighead', '18 in big heads (8)'], [4, 'sticker', 'Die-Cut Stickers (12)']], 'no quantity or an optional line not taken: not cut');
+  assert.deepStrictEqual(C.cutItems(items, titles).map((c) => c.key), ['bighead:18', 'sticker:3x3']);
   const twice = C.cutItems([{ description: 'heads', qty: 1 }, { description: 'heads', qty: 1 }, { description: 'Stickers', qty: 2 }], titles);
   assert.deepStrictEqual(twice.map((c) => c.label), ['18 in big heads (8), item 1', '18 in big heads (8), item 2', 'Die-Cut Stickers (24)'], 'the same twice: told apart');
   assert.deepStrictEqual(C.cutItems(null, titles), []);
 });
 
 test('a tag: one of the job\'s cut items and a count the maker takes, or Not cut', () => {
-  const items = [{ line: 1 }, { line: 4 }];
+  const items = [{ line: 1, key: 'bighead:18' }, { line: 4, key: 'sticker:3x3' }];
   assert.deepStrictEqual(C.cleanTag({ line: '' }, items), { tag: null });
-  assert.deepStrictEqual(C.cleanTag({ line: '4' }, items), { tag: { line: 4, qty: null } });
-  assert.deepStrictEqual(C.cleanTag({ line: '1', qty: ' 7 ' }, items), { tag: { line: 1, qty: 7 } });
+  assert.deepStrictEqual(C.cleanTag({ line: '4' }, items), { tag: { line: 4, key: 'sticker:3x3', qty: null } });
+  assert.deepStrictEqual(C.cleanTag({ line: '1', qty: ' 7 ' }, items), { tag: { line: 1, key: 'bighead:18', qty: 7 } });
   for (const b of [{ line: '2' }, { line: 'x' }, { line: '1.0' }, { line: '-1' }]) assert.match(C.cleanTag(b, items).error, /Pick one of the items/);
   for (const q of ['0', '201', '2.5', 'abc', '1e2']) assert.match(C.cleanTag({ line: '1', qty: q }, items).error, /1 to 200/);
 });
 
 test('the counts share out the pieces: an even split with the remainder first, typed counts kept, too few or too many said', () => {
-  const item = { line: 1, kind: 'sticker', box: [3, 3], pieces: 12, label: 'Stickers (12)' };
+  const item = { line: 1, kind: 'sticker', box: [3, 3], pieces: 12, key: 'sticker:3x3', label: 'Stickers (12)' };
+  const K = 'sticker:3x3';
   const files = [
-    { url: ART('a'), name: 'a.png', cut: { line: 1, qty: null } },
-    { url: ART('b', 'pdf'), name: 'b.pdf', cut: { line: 1, qty: null } },   // not a picture: never cut
-    { url: ART('c', 'webp'), name: 'c.webp', cut: { line: 1, qty: null } },
-    { url: ART('d'), name: 'd.png', cut: { line: 2, qty: null } },          // another item's
-    { url: ART('e'), name: 'e.png', cut: null },                            // not cut
-    { url: ART('f'), name: '', cut: { line: 1, qty: null } },
-    { url: ART('g'), name: 'g.png', cut: { line: 1, qty: 3 } },
+    { url: ART('a'), name: 'a.png', cut: { line: 1, key: K, qty: null } },
+    { url: ART('b', 'pdf'), name: 'b.pdf', cut: { line: 1, key: K, qty: null } },   // not a picture: never cut
+    { url: ART('c', 'webp'), name: 'c.webp', cut: { line: 1, key: K, qty: null } },
+    { url: ART('d'), name: 'd.png', cut: { line: 2, key: K, qty: null } },          // another item's
+    { url: ART('e'), name: 'e.png', cut: null },                                    // not cut
+    { url: ART('f'), name: '', cut: { line: 1, key: K, qty: null } },
+    { url: ART('g'), name: 'g.png', cut: { line: 1, key: K, qty: 3 } },
+    { url: ART('h'), name: 'h.png', cut: { line: 1, key: 'bighead:18', qty: null } }, // marked when line 1 was something else
   ];
   const [p] = C.plan([item], files);
   assert.deepStrictEqual(p.files.map((f) => [f.n, f.name, f.qty]), [[0, 'a.png', 3], [2, 'c.webp', 3], [5, 'file 6', 3], [6, 'g.png', 3]]);
   assert.strictEqual(p.short, 0);
   const [q] = C.plan([{ ...item, pieces: 10 }], files.slice(0, 3));
   assert.deepStrictEqual(q.files.map((f) => f.qty), [5, 5]);
-  const [r] = C.plan([{ ...item, pieces: 2 }], [{ url: ART('a'), cut: { line: 1, qty: 5 } }, { url: ART('b'), cut: { line: 1, qty: null } }]);
+  const [r] = C.plan([{ ...item, pieces: 2 }], [{ url: ART('a'), cut: { line: 1, key: K, qty: 5 } }, { url: ART('b'), cut: { line: 1, key: K, qty: null } }]);
   assert.deepStrictEqual(r.files.map((f) => f.qty), [5, 1], 'never fewer than one');
   assert.strictEqual(r.short, -4, 'more than ordered');
-  const [s] = C.plan([{ ...item, pieces: 9 }], [{ url: ART('a'), cut: { line: 1, qty: 4 } }]);
+  const [s] = C.plan([{ ...item, pieces: 9 }], [{ url: ART('a'), cut: { line: 1, key: K, qty: 4 } }]);
   assert.strictEqual(s.short, 5, 'fewer than ordered');
   const [t] = C.plan([item], []);
   assert.deepStrictEqual(t.files, []);
+  assert.strictEqual(t.tooMany, false);
+  const [u] = C.plan([{ ...item, pieces: 400 }], Array.from({ length: 31 }, (_, i) => ({ url: ART('m' + i), cut: { line: 1, key: K, qty: null } })));
+  assert.strictEqual(u.tooMany, true, 'more files than the maker takes at a time');
 });
 
 test('a picture\'s size from its first bytes, and the size the maker is asked for', () => {
@@ -152,7 +158,7 @@ test('the newest build of each item since the last approval is the one shown', (
     { action: 'cut', line: 2, job: '../etc' },
     { action: 'cut', line: '3', job: J('e') },
   ];
-  assert.deepStrictEqual(C.latestJobs(ev), { 1: J('d'), 4: J('c') });
+  assert.deepStrictEqual(C.latestJobs(ev), { 1: { job: J('d'), at: undefined }, 4: { job: J('c'), at: undefined } });
   assert.deepStrictEqual(C.latestJobs([...ev, { action: 'approve' }]), {}, 'a new approval starts again');
   assert.deepStrictEqual(C.latestJobs(null), {});
 });
@@ -197,7 +203,8 @@ test('a build: recorded first, then made; a refusal or failure reported, a gatew
   assert.match(queries[0].sql, /UPDATE art_requests SET events = events \|\| \$2::jsonb/);
   const ev = JSON.parse(queries[0].params[1])[0];
   assert.deepStrictEqual([ev.action, ev.line, ev.job, ev.by, ev.system, ev.note], ['cut', 2, job, null, true, 'Big heads (8): 1 file']);
-  assert.strictEqual(C.latestJobs([{ action: 'approve' }, ev])[2], job, 'the page finds it');
+  assert.deepStrictEqual(C.latestJobs([{ action: 'approve' }, ev])[2], { job, at: ev.at }, 'the page finds it');
+  assert.strictEqual(C.stateOf(job, ev.at, { status: 'none' }), 'queued', 'recorded, waiting its turn: never "lost"');
 
   const at = `${BASE}/data/orders/cutsheets/${job}/`;
   const sheets = [{ print: at + 'sheet1-print.pdf', cut: at + 'sheet1-cut.pdf', combined: at + 'sheet1-combined.pdf', count: 8, w: 48, h: 96, sqft: 32 }];
@@ -219,13 +226,16 @@ test('a build: recorded first, then made; a refusal or failure reported, a gatew
   assert.deepStrictEqual([r.status, r.errors], ['failed', ['a.png: too large']]);
   r = await C.run(deps(reply(403, { error: 'forbidden' })), 'ABC123', p, 'd0'.repeat(12));
   assert.deepStrictEqual(r.errors, ['The cut sheet maker refused it (403).']);
+  r = await C.run(deps(reply(500, null)), 'ABC123', p, 'd3'.repeat(12));
+  assert.deepStrictEqual([r.status, r.errors], ['failed', ['The cut sheet maker failed (500). Try again; if it fails again, the files may need checking.']], 'a crash is a failure, not a wait');
   r = await C.run(deps(null, new Error('a final art file answered 404')), 'ABC123', p, 'd1'.repeat(12));
   assert.deepStrictEqual(r.errors, ['The files could not be sent to the cut sheet maker. Try again.']);
   r = await C.run(deps(null, Buffer.from('%PDF'.repeat(10))), 'ABC123', p, 'd2'.repeat(12));
   assert.deepStrictEqual(r.errors, ['a.png is not a PNG or WebP picture.']);
-  assert.strictEqual(reports.length, 4, 'every failure reported');
+  assert.strictEqual(reports.length, 5, 'every failure reported');
   assert.ok(reports.every(([m, where]) => /^cut files for ABC123 line 2 failed/.test(m) && where === 'ABC123'));
 
+  assert.strictEqual(C.stateOf(job, ev.at, { status: 'done' }), 'done', 'finished: no longer pending');
   const asked = [];
   const s2 = await C.jobStatus({ base: BASE, studioFetch: async (url, init) => { asked.push([url, init.timeoutMs]); return reply(200, { ok: true, status: 'working' }); } }, 'e0'.repeat(12));
   assert.deepStrictEqual([s2.status, asked], ['working', [[`${BASE}/jt-cutsheet.php?job=${'e0'.repeat(12)}`, 4000]]]);
@@ -248,5 +258,25 @@ test('the server: made on approval, files fetched from our folder only, the rout
   assert.match(tag, /const states = isOwner\(\) \? \[\.\.\.ART\.FILE_STATES, 'submitted', 'approved'\] : ART\.FILE_STATES;/, 'a designer marks only while the art is with them');
   assert.match(tag, /assigned_to IS NULL OR assigned_to = \$5/, 'and only their own job');
   assert.match(tag, /~\* '\[\.\]\(png\|webp\)\$'/, 'only a picture');
-  assert.match(tag, /\[code, n, JSON\.stringify\(t\.tag\), states, me, \[String\(n\), 'cut'\]\]/);
+  assert.match(tag, /\[code, n, JSON\.stringify\(t\.tag\), states, me, \[String\(n\), 'cut'\], String\(b\.url \|\| ''\)\.slice\(0, 400\)\]/);
+  assert.match(tag, /AND \(files -> \$2::int ->> 'url'\) = \$7::text/, 'the file the page showed, not whatever is at that place now');
+  const start = SERVER.slice(SERVER.indexOf('async function startCutFiles'), SERVER.indexOf('async function cutFilesHtml'));
+  assert.match(start, /if \(lock && cutMaking\.has\(lock\)\) return \{ started: 0, busy: true \};/, 'a double press waits');
+  assert.match(start, /CUTFILES\.busy\(CUTFILES\.stateOf\(last\.job, last\.at, await CUTFILES\.jobStatus\(deps, last\.job\)\)\)\) return \{ started: 0, busy: true \}/);
+  assert.match(start, /try \{ started\.push\(\{ p, job: await CUTFILES\.begin\(deps, code, p\) \}\); \}\n\s+catch \(err\) \{ deps\.report/, 'one that cannot be recorded does not stop the rest');
+  assert.match(start, /finally \{[^]*if \(started\.length\) \{[^]*CUTFILES\.run\(deps, code, s\.p, s\.job\)/, 'what was recorded is always made');
+});
+
+test('where a build stands: waiting its turn, being made, finished, or lost once its time is up', () => {
+  const now = Date.parse('2026-12-12T12:00:00Z');
+  const ago = (ms) => new Date(now - ms).toISOString();
+  const J = 'f0'.repeat(12);
+  assert.strictEqual(C.stateOf(J, ago(1000), { status: 'none' }, now), 'working', 'the maker has not got it yet, but there is time');
+  assert.strictEqual(C.stateOf(J, ago(C.GRACE_MS + 1000), { status: 'none' }, now), 'lost', 'its time is up');
+  assert.strictEqual(C.stateOf(J, 'not a date', { status: 'none' }, now), 'lost');
+  assert.strictEqual(C.stateOf(J, ago(C.GRACE_MS * 3), { status: 'working' }, now), 'working', 'the maker says it is on it');
+  assert.strictEqual(C.stateOf(J, ago(1000), { status: 'unknown' }, now), 'unknown');
+  assert.strictEqual(C.stateOf(J, ago(1000), null, now), 'unknown');
+  assert.strictEqual(C.stateOf(J, ago(1000), { status: 'failed', errors: [] }, now), 'failed');
+  assert.deepStrictEqual(['queued', 'sending', 'working', 'done', 'failed', 'lost', 'unknown'].map(C.busy), [true, true, true, false, false, false, false]);
 });

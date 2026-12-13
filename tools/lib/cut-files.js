@@ -36,6 +36,12 @@ const MAX_QTY = 200;          // the maker's own limit for one picture
 const MAX_FILES = 30;         // the maker's JT_CUTSHEET_MAX_FILES
 const JOB_RE = /^[0-9a-f]{24}$/;
 const BUILD_MS = 300 * 1000;  // the maker's own budget is under this
+/* How long a build the maker has not heard of may still be on its way: one
+   build's time, and a minute (a gateway gives up long before the maker). */
+const GRACE_MS = BUILD_MS + 60 * 1000;
+/* The answers that mean "the gateway gave up waiting", not "the maker said
+   no": Cloudflare's 52x and a proxy's 502-504. The maker carries on. */
+const GATEWAY = new Set([502, 503, 504, 520, 521, 522, 523, 524]);
 
 /* Favors cut to shape from a cut file: their price-list name -> the favor. */
 const FAVOR_CUTS = new Map(Object.values(PF.FAVORS)
@@ -63,7 +69,9 @@ function cutItems(items, titlesOf) {
     const qty = it ? parseInt(it.qty, 10) || 0 : 0;
     if (!it || it.optional || qty < 1) return;
     const c = cutOf(titlesOf(it), qty);
-    if (c) out.push({ line, ...c, label: `${c.what} (${c.pieces})` });
+    /* key: what the line is, so a mark made for it never moves to another
+       line if the quote's lines change places. */
+    if (c) out.push({ line, ...c, key: c.kind === 'bighead' ? `bighead:${c.size}` : `sticker:${c.box.join('x')}`, label: `${c.what} (${c.pieces})` });
   });
   /* Two lines of the same thing and count are told apart by their place. */
   const twice = new Set(out.filter((c) => out.filter((x) => x.label === c.label).length > 1));
@@ -74,18 +82,19 @@ function cutItems(items, titlesOf) {
 /** May this final file be cut? A PNG or WebP. */
 const cuttable = (f) => !!f && typeof f.url === 'string' && CUT_EXT.test(f.url);
 
-/** A tag from the form: { line, qty } for one of the job's cut items, null
- *  for Not cut, or { error }. */
+/** A tag from the form: { line, key, qty } for one of the job's cut items,
+ *  null for Not cut, or { error }. */
 function cleanTag(body, items) {
   const raw = String((body && body.line) || '');
   if (raw === '') return { tag: null };
   const line = /^\d{1,3}$/.test(raw) ? Number(raw) : -1;
-  if (!items.some((c) => c.line === line)) return { error: 'Pick one of the items to cut.' };
+  const item = items.find((c) => c.line === line);
+  if (!item) return { error: 'Pick one of the items to cut.' };
   const q = String((body && body.qty) || '').trim();
-  if (q === '') return { tag: { line, qty: null } };
+  if (q === '') return { tag: { line, key: item.key, qty: null } };
   const qty = /^\d{1,3}$/.test(q) ? Number(q) : 0;
   if (qty < 1 || qty > MAX_QTY) return { error: `How many: 1 to ${MAX_QTY}, or leave it blank to share them out evenly.` };
-  return { tag: { line, qty } };
+  return { tag: { line, key: item.key, qty } };
 }
 
 /** Each cut item's files and how many of each: [{ item, files: [{ n, url,
@@ -95,7 +104,7 @@ function cleanTag(body, items) {
 function plan(items, files) {
   return items.map((item) => {
     const mine = (Array.isArray(files) ? files : []).map((f, n) => ({ f, n }))
-      .filter(({ f }) => cuttable(f) && f.cut && f.cut.line === item.line);
+      .filter(({ f }) => cuttable(f) && f.cut && f.cut.line === item.line && f.cut.key === item.key);
     const fixed = mine.filter(({ f }) => Number.isInteger(f.cut.qty)).reduce((s, { f }) => s + f.cut.qty, 0);
     const open = mine.filter(({ f }) => !Number.isInteger(f.cut.qty));
     const left = Math.max(0, item.pieces - fixed);
@@ -105,7 +114,7 @@ function plan(items, files) {
       const qty = Number.isInteger(f.cut.qty) ? f.cut.qty : Math.min(MAX_QTY, Math.max(1, each + (k++ < extra ? 1 : 0)));
       return { n, url: f.url, name: f.name || `file ${n + 1}`, qty };
     });
-    return { item, files: list, short: item.pieces - list.reduce((s, x) => s + x.qty, 0) };
+    return { item, files: list, short: item.pieces - list.reduce((s, x) => s + x.qty, 0), tooMany: list.length > MAX_FILES };
   });
 }
 
@@ -156,17 +165,39 @@ function makerForm(p, got) {
   return { form: fd };
 }
 
-/** The newest build for each line since the last approval: { [line]: job }. */
+/** The newest build for each line since the last approval: { [line]: { job, at } }. */
 function latestJobs(events) {
   const list = Array.isArray(events) ? events : [];
   let from = 0;
   for (let i = list.length - 1; i >= 0; i--) if (list[i] && list[i].action === 'approve') { from = i; break; }
   const out = {};
   for (const e of list.slice(from)) {
-    if (e && e.action === 'cut' && Number.isInteger(e.line) && JOB_RE.test(String(e.job || ''))) out[e.line] = e.job;
+    if (e && e.action === 'cut' && Number.isInteger(e.line) && JOB_RE.test(String(e.job || ''))) out[e.line] = { job: e.job, at: e.at };
   }
   return out;
 }
+
+/* Builds this server has recorded and not finished: 'queued' (waiting for
+   the one before it) or 'sending'. Gone on a restart, so a build lost that
+   way reads as lost once its time is up (stateOf). */
+const pending = new Map();
+
+/** Where a build stands, from what the maker says (jobStatus) and what this
+ *  server knows: 'queued' | 'sending' | 'working' | 'done' | 'failed' |
+ *  'lost' (the maker never got it, and its time is up) | 'unknown' (the
+ *  maker could not be asked). */
+function stateOf(job, at, s, now = Date.now()) {
+  if (s && (s.status === 'done' || s.status === 'failed')) return s.status;
+  if (pending.has(job)) return pending.get(job);
+  if (s && s.status === 'working') return 'working';
+  if (s && s.status === 'none') {
+    const age = now - Date.parse(at || '');
+    return age >= 0 && age < GRACE_MS ? 'working' : 'lost';
+  }
+  return 'unknown';
+}
+/** Is a build for this line under way, so another must not start? */
+const busy = (state) => ['queued', 'sending', 'working'].includes(state);
 
 /** A sheet's links, only when each is a PDF in that job's own folder on the
  *  designer (base: its address, scheme and host and port alike). Anything
@@ -195,17 +226,27 @@ function remember(job, out) {
   if (seen.size >= 500) seen.delete(seen.keys().next().value);
   seen.set(job, out);
 }
+/* An answer that will change ('working', 'none', 'unknown') is kept briefly,
+   so a slow or down maker holds up a job page once every 15 s, not on
+   every view. */
+const brief = new Map();
+const BRIEF_MS = 15 * 1000;
 async function jobStatus(deps, job) {
   if (!JOB_RE.test(job)) return { status: 'none' };
   if (seen.has(job)) return seen.get(job);
+  const b = brief.get(job);
+  if (b && Date.now() - b.at < BRIEF_MS) return b.out;
+  let out;
   try {
     const r = await deps.studioFetch(`${deps.base}/jt-cutsheet.php?job=${job}`, { timeoutMs: 4000 });
-    if (!r.ok) return { status: 'unknown' };
-    const d = await r.json();
-    const out = readResult(d, deps.base, job);
-    if (out.status === 'done' || out.status === 'failed') remember(job, out);
-    return out;
-  } catch { return { status: 'unknown' }; }
+    out = r.ok ? readResult(await r.json(), deps.base, job) : { status: 'unknown' };
+  } catch { out = { status: 'unknown' }; }
+  if (out.status === 'done' || out.status === 'failed') { remember(job, out); brief.delete(job); }
+  else {
+    if (brief.size >= 500) brief.delete(brief.keys().next().value);
+    brief.set(job, { at: Date.now(), out });
+  }
+  return out;
 }
 
 function readResult(d, base, job) {
@@ -225,6 +266,8 @@ async function begin(deps, code, p) {
   const ev = JSON.stringify([{ at: new Date().toISOString(), by: deps.actorId == null ? null : deps.actorId, action: 'cut',
     line: p.item.line, job, note: `${p.item.label}: ${p.files.length} file${p.files.length === 1 ? '' : 's'}`, system: !!deps.auto }]);
   await deps.pool.query(`UPDATE art_requests SET events = events || $2::jsonb, updated_at = NOW() WHERE quote_code = $1`, [code, ev]);
+  pending.set(job, 'queued');
+  brief.delete(job);
   return job;
 }
 
@@ -233,6 +276,7 @@ async function begin(deps, code, p) {
  *  deps: { studioFetch, base, fetchFile(url) -> Buffer, report(err, where) } */
 async function run(deps, code, p, job) {
   let out;
+  pending.set(job, 'sending');
   try {
     const got = [];
     for (const f of p.files) got.push(await deps.fetchFile(f.url));
@@ -241,10 +285,11 @@ async function run(deps, code, p, job) {
     else {
       const r = await deps.studioFetch(`${deps.base}/jt-cutsheet.php?job=${job}`, { method: 'POST', body: mf.form, timeoutMs: BUILD_MS });
       out = r.ok ? readResult(await r.json().catch(() => null), deps.base, job)
-        /* A gateway timeout: the maker carries on without us (it ignores
-           the caller leaving); the page asks it how it went. */
-        : r.status >= 500 ? { status: 'unknown' }
-          : { status: 'failed', errors: [`The cut sheet maker refused it (${r.status}).`] };
+        /* A gateway gave up waiting: the maker carries on without us (it
+           ignores the caller leaving); the page asks it how it went. */
+        : GATEWAY.has(r.status) ? { status: 'unknown' }
+          : { status: 'failed', errors: [r.status >= 500 ? `The cut sheet maker failed (${r.status}). Try again; if it fails again, the files may need checking.`
+            : `The cut sheet maker refused it (${r.status}).`] };
     }
   } catch (err) {
     out = err && err.name === 'TimeoutError' ? { status: 'unknown' }
@@ -253,9 +298,10 @@ async function run(deps, code, p, job) {
   if (out.status === 'failed') {
     deps.report(new Error(`cut files for ${code} line ${p.item.line} failed: ${(out.errors || []).join('; ')}`.slice(0, 500)), code);
   }
+  pending.delete(job);
   if (out.status === 'done' || out.status === 'failed') remember(job, out);
   return { job, ...out };
 }
 
 module.exports = { MAX_QTY, MAX_FILES, JOB_RE, BIG_HEAD, FAVOR_CUTS, cutOf, cutItems, cuttable, cleanTag, plan, imageSize, sizeFor,
-  makerForm, latestJobs, cleanSheets, readResult, jobStatus, begin, run };
+  makerForm, latestJobs, stateOf, busy, GRACE_MS, cleanSheets, readResult, jobStatus, begin, run };
