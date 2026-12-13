@@ -248,6 +248,44 @@ test('the page script reprices every listed card and hides a switched-off produc
   assert.strictEqual(c[0].pr.textContent, 'From $20.18 + printing');
 });
 
+test('a homepage category tile goes when the designer stops listing its category, but only from a whole list (code review, PR #645)', () => {
+  /* Card 3 is the T-Shirts tile (products.php?category_id=52). */
+  const hats = { name: 'Hats', image: 'https://x/y.jpg', link: D + 'products.php?category_id=57' };
+  const shirts = { name: 'T-Shirts', image: 'https://x/y.jpg', link: D + 'products.php?category_id=52', from_price: 5 };
+  let c = runPageScript({ categories: [hats], categories_complete: true, best: [], products: [] });
+  assert.strictEqual(c[3].hidden, true, 'switched off: the tile goes, so it never opens an empty page');
+  c = runPageScript({ categories: [hats, shirts], categories_complete: true, best: [], products: [] });
+  assert.strictEqual(c[3].hidden, false, 'still listed: the tile stays');
+  c = runPageScript({ categories: [hats], best: [], products: [] });
+  assert.strictEqual(c[3].hidden, false, 'an older or partial feed hides no tile');
+  c = runPageScript({ categories: [], categories_complete: false, best: [], products: [], products_complete: true });
+  assert.strictEqual(c[3].hidden, false, 'a whole product list says nothing about categories');
+});
+
+test('the "More to customize" row and its heading go once every tile in it is hidden', () => {
+  const heading = { className: 'pb-cats-h', hidden: false };
+  const row = (cards) => ({ hidden: false, previousElementSibling: heading, querySelectorAll: (q) => { assert.strictEqual(q, 'a.pb-card'); return cards; } });
+  let more;
+  runPageScript({ categories: [], categories_complete: true, best: [], products: [] }, {},
+    { query: { get '.pb-cats-more'() { return more; } }, onCards: (cards) => { more = row([cards[3]]); } });
+  assert.deepStrictEqual([more.hidden, heading.hidden], [true, true], 'its only tile off: row and heading go');
+  heading.hidden = false;
+  runPageScript({ categories: [], categories_complete: true, best: [], products: [] }, {},
+    { query: { get '.pb-cats-more'() { return more; } }, onCards: (cards) => { more = row([cards[2], cards[3]]); } });
+  assert.deepStrictEqual([more.hidden, heading.hidden], [false, false], 'one tile left: both stay');
+});
+
+test('the category list counts as whole only when nothing was dropped or cut', () => {
+  assert.strictEqual(cleanShopFeed(good).categories_complete, true);
+  assert.strictEqual(cleanShopFeed({ ...good, categories: [] }).categories_complete, false, 'an empty list is not a whole one');
+  assert.strictEqual(cleanShopFeed({ ...good, categories: [...good.categories, { name: 'Bad', image: 'javascript:alert(1)', link: D + 'products.php?category_id=9' }] }).categories_complete, false,
+    'a card refused here might be a live category');
+  const many = Array.from({ length: 17 }, (_, i) => ({ name: 'C' + i, image: 'https://www.ssactivewear.com/a.jpg', link: D + 'products.php?category_id=' + (100 + i) }));
+  const d = cleanShopFeed({ ...good, categories: many });
+  assert.strictEqual(d.categories.length, 16);
+  assert.strictEqual(d.categories_complete, false, 'cut at the cap');
+});
+
 test('a hidden card is really hidden: the card style cannot override it', () => {
   const css = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'public', 'assets', 'css', 'page-blocks.css'), 'utf8');
   assert.match(css, /\.pb-card\[hidden\]\{display:none!important\}/);
@@ -377,7 +415,7 @@ test('the ready-made door, tools card and category tile go when no design is liv
   const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'public', 'index.html'), 'utf8');
   assert.match(html, /<div class="hero-door" id="hero-door-rm">/, 'the door is not hidden in the page');
   assert.match(html, /<a class="jt-tool" id="tool-rm" href="\/shop-designs"/, 'nor the tools card');
-  assert.match(html, /<a class="pb-card pb-cat" href="\/shop-designs" data-from="home_cats" data-card="category" id="cat-rm">/, 'nor the category tile');
+  assert.match(html, /<a class="pb-card pb-cat" href="\/shop-designs" data-from="home_cats" data-card="page" id="cat-rm">/, 'nor the category tile');
 });
 
 test('a shelf whose every card is switched off goes with them; a shelf with one left stays', () => {

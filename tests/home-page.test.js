@@ -220,7 +220,11 @@ test('shop by category: apparel first and large, then the rest, every tile a rea
     assert.match(src, /\.jpe?g$/, 'a real photo, never a drawing: ' + src);
     assert.ok(fs.existsSync(path.join(__dirname, '..', 'public', src)), src);
   }
-  assert.strictEqual((box.match(/data-from="home_cats" data-card="category"/g) || []).length, 12);
+  /* GA4's kind: catalog categories are "category", the one product tile
+     "product", the ready-made page "page" (code review, PR #645). */
+  assert.strictEqual((box.match(/data-from="home_cats" data-card="category"/g) || []).length, 10);
+  assert.match(box, /href="https:\/\/design\.jtees\.net\/product\.php\?product_id=188" data-from="home_cats" data-card="product"/);
+  assert.match(box, /href="\/shop-designs" data-from="home_cats" data-card="page" id="cat-rm"/);
   assert.deepStrictEqual(PB.validate(data), []);
 });
 

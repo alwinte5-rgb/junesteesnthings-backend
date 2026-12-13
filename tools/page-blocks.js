@@ -293,10 +293,13 @@ function homeTile(data, id) {
 function categoryTiles(data) {
   const cats = (data.home || {}).categories;
   if (!cats) return '';
+  /* data-card is the GA4 click's `kind`: a catalog category, a single
+     product (Big Head Cutouts), or a page of this site (ready-made). */
+  const kindOf = (id) => (/^c\d+$/.test(id) ? 'category' : /^p\d+$/.test(id) ? 'product' : 'page');
   const tile = (id) => {
     const it = homeTile(data, id);
     const el = it.el ? ` id="${esc(it.el)}"` : '';
-    return `<a class="pb-card pb-cat" href="${esc(it.link)}" data-from="home_cats" data-card="category"${el}${it.own ? ' data-own="1"' : ''}${it.allIn ? ' data-all-in="1"' : ''}>
+    return `<a class="pb-card pb-cat" href="${esc(it.link)}" data-from="home_cats" data-card="${kindOf(id)}"${el}${it.own ? ' data-own="1"' : ''}${it.allIn ? ' data-all-in="1"' : ''}>
         <div class="pb-im"><img src="${esc(it.image)}" alt="Custom ${esc(it.name)} by June's Tees" loading="lazy" width="300" height="300" /></div>
         <div class="pb-bd"><div class="pb-nm">${esc(it.name)}</div><div class="pb-pr">${esc(it.price)}</div><span class="pb-go">Shop &rarr;</span></div>
       </a>`;

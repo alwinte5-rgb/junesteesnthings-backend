@@ -72,12 +72,20 @@ function colors(v) {
 function cleanShopFeed(d) {
   if (!d || d.ok !== true || !Array.isArray(d.categories) || !Array.isArray(d.best)) return null;
 
-  const categories = d.categories.slice(0, MAX_CATEGORIES * 2).map((c) => ({
+  const cleanCats = d.categories.slice(0, MAX_CATEGORIES * 2).map((c) => ({
     name: text(c && c.name, 60),
     image: imageUrl(c && c.image),
     link: designerLink(c && c.link),
     from_price: price(c && c.from_price),
-  })).filter((c) => c.name && c.image && c.link).slice(0, MAX_CATEGORIES);
+  })).filter((c) => c.name && c.image && c.link);
+  const categories = cleanCats.slice(0, MAX_CATEGORIES);
+
+  /* The designer lists every top-level category with a live product. The
+     homepage hides a category tile missing from the list (switched off in
+     the Design Studio) only when nothing was dropped or cut here, so a
+     card this cleaner refused never takes a live category's tile with it. */
+  const categories_complete = d.categories.length > 0 && cleanCats.length === d.categories.length
+    && d.categories.length <= MAX_CATEGORIES;
 
   const best = d.best.slice(0, MAX_BEST * 2).map((p) => ({
     name: text(p && p.name, 120),
@@ -114,7 +122,7 @@ function cleanShopFeed(d) {
     from_price: price(r && r.from_price),
   })).filter((r) => r.name && r.image && /^https:\/\/design\.jtees\.net\/ready-made\.php\?id=\d+$/.test(r.link)).slice(0, MAX_READYMADE);
 
-  return { categories, best, products, products_complete, readymades };
+  return { categories, categories_complete, best, products, products_complete, readymades };
 }
 
 module.exports = { PHOTO, cleanShopFeed, HEX };
