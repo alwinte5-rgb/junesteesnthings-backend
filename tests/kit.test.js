@@ -75,9 +75,16 @@ test('the public toolkit is off, and the owner preview is owner-only', () => {
     r[2][1]({}, { status(c) { code = c; return this; }, json() {} });
     assert.strictEqual(code, 404, `${m} ${p} is a 404 while the toolkit is off`);
   }
-  for (const [m, p] of [['GET', '/admin/api/kit'], ['POST', '/admin/api/kit/price']]) {
+  for (const [m, p] of [['GET', '/admin/api/kit'], ['POST', '/admin/api/kit/price'], ['GET', '/admin/kit']]) {
     assert.ok(find(m, p) && find(m, p)[2][0] === requireAdmin, `${m} ${p} needs an admin`);
   }
+  /* The page: while off, /kit passes on to the site's 404 (no file in public/ to reach). */
+  const kitPage = find('GET', '/kit');
+  let passed = false, sent = false;
+  kitPage[2][0]({}, { set() { sent = true; return this; }, type() { return this; }, send() { sent = true; } }, () => { passed = true; });
+  assert.ok(passed && !sent, '/kit is not served while the toolkit is off');
+  assert.ok(!fs.existsSync(path.join(ROOT, 'public', 'kit.html')) && !fs.existsSync(path.join(ROOT, 'public', 'kit')),
+    'no static copy of the page that express.static would serve');
   /* Short anchors (AGENTS.md): what is checked is the wiring, not its spelling. */
   const reg = SERVER.slice(SERVER.indexOf('KIT.register(app'), SERVER.indexOf('KIT.register(app') + 300);
   assert.match(reg, /requireAdmin/);
@@ -325,6 +332,34 @@ test('"from" prices are the lowest each-price, before once-an-order charges', ()
 test('every toolkit product is a package item the quote form knows', () => {
   for (const p of KIT.PRODUCTS) assert.ok(GP.ITEMS[p.key], p.key);
   const pay = KIT.payload(null, env());
+  assert.deepStrictEqual(pay.rules, { pct: KIT.KIT_PCT, min: KIT.KIT_MIN_PRODUCTS, maxQty: GP.MAX_QTY, setup: 30 },
+    'the page words the kit rules from the numbers that price it');
   assert.ok(pay.products.find((p) => p.key === 'tee').sizeList.some((s) => s.size === '2XL' && s.upcharge === 2));
   assert.deepStrictEqual(pay.designs, []);
+});
+
+test('the page: the site\'s own menu and footer, the right data for each, no popup, no raw HTML from data', () => {
+  const PAGE = require('../tools/lib/kit-page');
+  const staff = PAGE.pageHtml(true), pub = PAGE.pageHtml(false);
+  for (const h of [staff, pub]) {
+    assert.match(h, /<!-- site-header:start/);
+    assert.match(h, /<footer class="jtf"/);
+    assert.match(h, /\/assets\/js\/kit\.js\?v=[0-9a-f]{8}" defer/);
+    assert.doesNotMatch(h, /texts-popup/, 'no "join our texts" popup over a kit half built');
+  }
+  assert.match(staff, /data-api="\/admin\/api\/kit"/);
+  assert.match(staff, /name="robots" content="noindex, nofollow"/);
+  assert.match(staff, /Staff preview: customers cannot open the kit builder yet\./, 'the banner follows KIT_ON');
+  assert.match(pub, /data-api="\/api\/kit"/);
+  assert.doesNotMatch(pub, /noindex|Staff preview/);
+  for (const h of [staff, pub]) {
+    assert.match(h, /<link rel="stylesheet" href="\/assets\/css\/site-nav\.css\?v=[0-9a-f]+" \/>/, 'the menu is styled');
+    assert.match(h, /<script src="\/assets\/js\/site-nav\.js" defer><\/script>/, 'the phone menu opens');
+    assert.doesNotMatch(h, /\$30|10% off|3 or more/, 'the kit rules are worded from the server\'s numbers, never typed into the page');
+  }
+  /* The browser script writes what the server sends as text only. */
+  const js = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'js', 'kit.js'), 'utf8');
+  assert.doesNotMatch(js, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/);
+  assert.match(js, /IMG = \/\^https:\\\/\\\/\(design\\\.jtees\\\.net\|res\\\.cloudinary\\\.com\)/, 'pictures only from the two hosts the server allows');
+  assert.doesNotMatch(js, /\.total\s*[+\-*]=|reduce\(/, 'the page never adds up money itself: the server prices the kit');
 });

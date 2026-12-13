@@ -42,7 +42,8 @@
 
 const GRADPKG = require('./grad-packages');
 
-/* The public toolkit is off until the owner switches it on. */
+/* The public toolkit is off until the owner switches it on. Not before step 4
+   (the kit becomes a quote to pay): until then the page only prices. */
 const KIT_ON = false;
 
 const KIT_PCT = 10;          // 10% off the items...
@@ -324,6 +325,9 @@ function payload(feed, env) {
     designs: (feed && feed.designs) || [],
     products: PRODUCTS.map((p) => ({ key: p.key, label: p.label, kind: p.kind, sizes: !!p.sizes, favor: !!p.favor,
       from: from[p.key], sizeList: p.sizes ? sizeList(p.key, env.catalog) : [] })),
+    /* The kit's rules, so the page words them from the numbers that price it. */
+    rules: { pct: KIT_PCT, min: KIT_MIN_PRODUCTS, maxQty: MAX_QTY,
+      setup: env.design && Number(env.design.rate) > 0 ? round2(Number(env.design.rate)) : null },
   };
 }
 function sizeList(key, catalog) {
@@ -375,6 +379,17 @@ function register(app, deps) {
   app.post('/api/kit/price', deps.rateLimit, on(price));
   app.get('/admin/api/kit', deps.requireAdmin, show);
   app.post('/admin/api/kit/price', deps.requireAdmin, price);
+  /* The page (tools/lib/kit-page.js). While the toolkit is off /kit falls
+     through to the site's 404: there is no file in public/ to reach. Staff
+     preview it at /admin/kit, which reads the owner-only routes above. */
+  const page = (preview) => (req, res, next) => {
+    try {
+      const html = require('./kit-page').pageHtml(preview);
+      res.set('Cache-Control', preview ? 'no-store' : 'no-cache').type('html').send(html);
+    } catch (err) { next(err); }
+  };
+  app.get('/kit', (req, res, next) => (KIT_ON ? page(false)(req, res, next) : next()));
+  app.get('/admin/kit', deps.requireAdmin, page(true));
 }
 
 module.exports = { KIT_ON, KIT_PCT, KIT_MIN_PRODUCTS, MAX_PICKS, QUESTIONS, GENERAL, PRODUCTS, FEED_URL,
