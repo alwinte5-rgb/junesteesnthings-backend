@@ -171,6 +171,7 @@ const HIRE_POSTING = require('./tools/lib/hiring-posting');
 const PROOFS = require('./tools/lib/job-proofs');
 const ART = require('./tools/lib/art-pipeline');
 const ART_FIX = require('./tools/lib/art-fix');
+const CUTFILES = require('./tools/lib/cut-files');
 const WELCOME = require('./tools/lib/staff-welcome');
 const AGREEMENT = require('./tools/lib/staff-agreement');
 const MSGFILES = require('./tools/lib/message-files');
@@ -27552,7 +27553,7 @@ async function fetchAttachments(files) {
 const ART_ACTIONS = {
   request: 'Sent to the designer', question: 'Asked a question', answer: 'Answered',
   submit: 'Submitted final art', approve: 'Approved the final art', changes: 'Asked for changes',
-  review: 'Reviewed it', reassign: 'Moved to another designer', fix: 'Fixed the words',
+  review: 'Reviewed it', reassign: 'Moved to another designer', fix: 'Fixed the words', cut: 'Made cut files',
 };
 /* Is the request open on this row an automatic review (autoArtSweep)? The
    LAST request event decides, as ART.isAutoRequest does: the owner sending a
@@ -27621,6 +27622,10 @@ async function artMove(code, move, actor, { note = '', assignTo = null } = {}) {
   }
   if (move === 'approve') {
     await pool.query('UPDATE quotes SET artwork_at = COALESCE(artwork_at, NOW()) WHERE code = $1', [code]);
+    /* Cut files start on approval (owner, 2026-12-12): each cut item's marked
+       files go to the cut sheet maker. Recorded before this returns, made
+       after; never throws. */
+    await startCutFiles(code, null, { auto: true });
   }
   if (JOBNOTES.artAckEffect(move) === 'reset') {
     notifyDesignersOfArt(code, move, rows[0].assigned_to).catch((e) => console.error(`art alert ${code} failed:`, e.message));
@@ -27628,6 +27633,117 @@ async function artMove(code, move, actor, { note = '', assignTo = null } = {}) {
   logActivity(actor || OWNER_ACTOR, `art: ${move}`, { type: 'quote', id: code }, {});
   return { ok: true, msg: { question: 'Question sent to sales.', answer: 'Answer sent to the designer.',
     submit: 'Final art sent to the owner.', approve: 'Final art approved.', changes: 'Sent back to the designer.' }[move] };
+}
+
+/* ── Cut files from orders (tools/lib/cut-files.js) ─────────────────────── */
+
+/** The job's lines that need cut files, read from their decoration names. */
+function cutItemsOf(q, catalog) {
+  const methods = (catalog && catalog.methods) || [];
+  const mt = (id) => (methods.find((m) => String(m.id) === String(id)) || {}).title || '';
+  return CUTFILES.cutItems(q.items, (it) =>
+    [...new Set([...(it.prints || []).map((pp) => pp.method_id), it.method_id, it.method2_id].filter(Boolean))].map(mt));
+}
+/* What the builds need. A final file is fetched from OUR Cloudinary folder
+   only (artUrlOk), never through studioFetch: that would hand the studio's
+   key to Cloudinary. */
+const cutDeps = (extra = {}) => ({
+  pool, studioFetch, base: STUDIO_BASE, actorId: null, ...extra,
+  report: (err, where) => reportError('cut-files', err, where).catch(() => {}),
+  fetchFile: async (url) => {
+    if (!ART.artUrlOk(url, QPHOTOS.cloudName())) throw new Error('not one of the final art files');
+    const r = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(60 * 1000) });
+    if (!r.ok) throw new Error(`a final art file answered ${r.status}`);
+    if (Number(r.headers.get('content-length') || 0) > ART.MAX_FILE_BYTES) throw new Error('a final art file is too large');
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.length > ART.MAX_FILE_BYTES) throw new Error('a final art file is too large');
+    return buf;
+  },
+});
+
+/* A line whose build is being recorded right now: a second press waits its turn. */
+const cutMaking = new Set();
+
+/** Make the cut files for a job whose final art is approved: each cut item
+ *  with files marked for it (or only `line`, the owner's press, refused while
+ *  that line's last build is still under way). Every build is recorded first,
+ *  then they are made one after another without holding the caller; one that
+ *  cannot be recorded is reported and the rest still go. Returns
+ *  { started, busy }; never throws. */
+async function startCutFiles(code, actorId, { auto = false, line = null } = {}) {
+  const lock = line == null ? null : `${code}:${line}`;
+  if (lock && cutMaking.has(lock)) return { started: 0, busy: true };
+  if (lock) cutMaking.add(lock);
+  const deps = cutDeps({ actorId, auto });
+  const started = [];
+  try {
+    const { rows: [q] } = await pool.query('SELECT * FROM quotes WHERE code = $1 AND cancelled_at IS NULL', [code]);
+    const { rows: [a] } = await pool.query(`SELECT files, events FROM art_requests WHERE quote_code = $1 AND status = 'approved'`, [code]);
+    if (!q || !a) return { started: 0 };
+    const items = cutItemsOf(q, await getCatalog());
+    const plans = CUTFILES.plan(items, a.files).filter((p) => p.files.length && (line == null || p.item.line === line));
+    if (lock && plans.length) {
+      const last = CUTFILES.latestJobs(a.events)[line];
+      if (last && CUTFILES.busy(CUTFILES.stateOf(last.job, last.at, await CUTFILES.jobStatus(deps, last.job)))) return { started: 0, busy: true };
+    }
+    for (const p of plans) {
+      try { started.push({ p, job: await CUTFILES.begin(deps, code, p) }); }
+      catch (err) { deps.report(err, `${code} line ${p.item.line}`); }
+    }
+    return { started: started.length };
+  } catch (err) {
+    console.error(`cut files for ${code} failed:`, err.message);
+    deps.report(err, code);
+    return { started: started.length };
+  } finally {
+    if (lock) cutMaking.delete(lock);
+    /* What was recorded is made, whatever happened after. */
+    if (started.length) {
+      (async () => { for (const s of started) await CUTFILES.run(deps, code, s.p, s.job); })()
+        .catch((err) => deps.report(err, code));
+    }
+  }
+}
+
+/** The Artwork card's cut files: each cut item, the files marked for it and
+ *  how many, and once approved its PDFs (or why there are none). */
+async function cutFilesHtml(q, a, st, plans, owner) {
+  const jobs = st === 'approved' ? CUTFILES.latestJobs(a.events) : {};
+  const deps = cutDeps();
+  const status = await Promise.all(plans.map((p) => (jobs[p.item.line] ? CUTFILES.jobStatus(deps, jobs[p.item.line].job) : null)));
+  const make = (line, word) => (owner && st === 'approved'
+    ? ` <form method="post" action="/admin/quote/${escEmail(q.code)}/art/cut-make" style="display:inline;margin:0">
+        <input type="hidden" name="line" value="${Number(line)}"><button type="submit" class="btn btn-ghost" style="padding:4px 10px;font-size:12.5px">${word}</button></form>` : '');
+  const rows = plans.map((p, i) => {
+    const s = status[i], last = jobs[p.item.line];
+    const at = last ? CUTFILES.stateOf(last.job, last.at, s) : null;
+    const files = p.files.map((f) => `${escEmail(f.name)} &times; ${f.qty}`).join(', ');
+    const count = !p.files.length ? '' : p.short > 0 ? ` <span style="color:#b45309">(these make ${p.item.pieces - p.short} of the ${p.item.pieces} ordered)</span>`
+      : p.short < 0 ? ` <span style="color:#b45309">(${-p.short} more than the ${p.item.pieces} ordered)</span>` : '';
+    let state;
+    if (!p.files.length) state = `<span style="color:#b45309">No file marked for it yet.</span> Mark its PNG in the final files above${st === 'approved' ? ', then make them.' : '.'}`;
+    else if (p.tooMany) state = `<span style="color:#b91c1c">${p.files.length} files are marked for it; the cut sheet maker takes ${CUTFILES.MAX_FILES} at a time.</span> Mark fewer, or join some into one PNG.`;
+    else if (st !== 'approved') state = 'Made when the final art is approved.';
+    else if (!last) state = `Not made yet.${make(p.item.line, 'Make cut files')}`;
+    else if (at === 'done' && s.sheets.length) {
+      const word = s.vinyl ? 'Print' : 'Sheet';
+      state = s.sheets.map((sh, n) => `<div>${word} ${n + 1} (${sh.count} piece${sh.count === 1 ? '' : 's'}${s.vinyl ? `, ${sh.w} &times; ${sh.h} in, billed ${sh.sqft} sq ft` : ''}):
+          <a href="${escEmail(sh.print)}" target="_blank" rel="noopener">Print PDF</a> &middot;
+          <a href="${escEmail(sh.cut)}" target="_blank" rel="noopener">Cut PDF</a> &middot;
+          <a href="${escEmail(sh.combined)}" target="_blank" rel="noopener">Combined PDF</a></div>`).join('')
+        + (s.skipped && s.skipped.length ? `<div style="color:#b45309">Left out: ${escEmail(s.skipped.join('; '))}</div>` : '')
+        + `<div class="muted">${s.vinyl ? 'At Signs365: adhesive vinyl with contour cut at the size shown; upload the Print PDF as the image and the Cut PDF with "Choose Cut File".'
+          : 'Open the combined PDF first to check every cut line.'}${make(p.item.line, 'Make again')}</div>`;
+    } else if (at === 'done' || at === 'failed') {
+      state = `<span style="color:#b91c1c">Not made:</span> ${escEmail((s.errors && s.errors.length ? s.errors : ['the cut sheet maker sent nothing back']).join('; '))}${make(p.item.line, 'Try again')}`;
+    } else if (at === 'queued') state = 'Waiting its turn at the cut sheet maker. Reload in a minute.';
+    else if (at === 'sending' || at === 'working') state = 'Being made. Reload in a minute.';
+    else if (at === 'lost') state = `<span style="color:#b91c1c">The cut sheet maker never got them.</span>${make(p.item.line, 'Try again')}`;
+    else state = 'Could not ask the cut sheet maker just now. Reload in a minute.';
+    return `<div class="row-i"><span class="row-main" style="white-space:normal"><b>${escEmail(p.item.label)}</b>
+      ${files ? `<div class="row-sub">${files}${count}</div>` : ''}<div class="row-sub" style="white-space:normal">${state}</div></span></div>`;
+  }).join('');
+  return `<div style="margin-top:10px"><b>Cut files</b> <span class="muted" style="font-size:12.5px">for Signs365, made from the files marked for each item</span><div class="rows">${rows}</div></div>`;
 }
 
 async function jobArtCard(q, query) {
@@ -27648,6 +27764,11 @@ async function jobArtCard(q, query) {
   const flashMsg = query.art_ok ? `<div class="ok">${escEmail(String(query.art_ok).slice(0, 120))}</div>`
     : query.art_err ? `<div class="warn">${escEmail(String(query.art_err).slice(0, 160))}</div>` : '';
   const files = (a ? a.files : []).filter((f) => f && ART.artUrlOk(f.url, cloud));
+  /* Cut files (owner, 2026-12-12): the designer marks each PNG with the item
+     it is for; the owner may still change a mark before and after approving. */
+  const cutItems = a ? cutItemsOf(q, await getCatalog().catch(() => null)) : [];
+  const cutPlans = cutItems.length ? CUTFILES.plan(cutItems, a.files) : [];
+  const canTag = !!a && !held && ((mine && ART.canAddFile(st)) || (owner && ['submitted', 'approved'].includes(st)));
   const noteBox = (ph) => `<textarea name="note" rows="2" maxlength="${ART.NOTE_MAX}" placeholder="${escEmail(ph)}" style="width:100%;margin:6px 0"></textarea>`;
   const form = (path, inner) => `<form method="post" action="/admin/quote/${escEmail(q.code)}/art/${path}" style="margin:8px 0 0">${inner}</form>`;
   let actions = '';
@@ -27718,6 +27839,7 @@ async function jobArtCard(q, query) {
     actions += `<p class="muted" style="margin:10px 0 0">Check the customer's artwork: a clean, high-resolution PNG that prints sharp at the size ordered.
       Fix it if it needs it, upload the print-ready file and press <b>Submit final art to the owner</b>.
       Upload the Affinity SVG too (File &rsaquo; Export &rsaquo; SVG, with <b>Text as curves</b> off), so June can fix a word herself instead of sending it back.
+      ${cutItems.length ? `This job has items cut to shape (${escEmail(cutItems.map((c) => c.label).join(', '))}): upload each one's transparent PNG and mark it with its item under Final files, so its cut files are made when the art is approved.` : ''}
       ${actorLevel('customers.message') === 'off'
         ? 'Need something from the customer? Ask June in Team chat with exactly what is missing.'
         : 'Need something from the customer? Message them on the <a href="#messages">Messages</a> card on this page.'}</p>`;
@@ -27730,6 +27852,15 @@ async function jobArtCard(q, query) {
       Only if a word is wrong: send it back and ask for the SVG.</p>`;
   }
   if (owner && ART.canMove('approve', st)) {
+    const unmarked = cutPlans.filter((p) => !p.files.length).map((p) => p.item.label);
+    if (unmarked.length) {
+      actions += `<p class="warn" style="margin:10px 0 0">No PNG is marked for ${escEmail(unmarked.join(', '))}, so no cut files will be made for ${
+        unmarked.length === 1 ? 'it' : 'them'}. Mark the file under Final files first, or send it back.</p>`;
+    }
+    const crowded = cutPlans.filter((p) => p.tooMany).map((p) => p.item.label);
+    if (crowded.length) {
+      actions += `<p class="warn" style="margin:10px 0 0">More than ${CUTFILES.MAX_FILES} files are marked for ${escEmail(crowded.join(', '))}: the cut sheet maker takes ${CUTFILES.MAX_FILES} at a time. Mark fewer first.</p>`;
+    }
     actions += form('decide', `${noteBox('Note to the designer (needed when sending back)')}
       <button type="submit" name="move" value="approve">Approve final art</button>
       <button type="submit" name="move" value="changes" class="btn-ghost">Send back for changes</button>`);
@@ -27744,8 +27875,23 @@ async function jobArtCard(q, query) {
       <b>${escEmail(ART_ACTIONS[e.action] || e.action)}</b> &middot; ${escEmail(e.by == null && (e.auto || e.system) ? 'Automatic' : who(e.by))}
       ${e.note ? `<div class="row-sub" style="white-space:pre-wrap">${escEmail(e.note)}</div>` : ''}${replacedBy(e)}</span>
       <span class="row-end muted">${escEmail(whenShort(e.at))}</span></div>`).join('');
-  const fileRows = files.map((f) => `<div class="row-i"><span class="row-main"><a href="${escEmail(f.url)}" target="_blank" rel="noopener"><b>${
-      escEmail(f.name || 'File')}</b></a><div class="row-sub">${escEmail(who(f.by))} &middot; ${escEmail(whenShort(f.at))}</div></span>
+  const cutLabel = (f) => {
+    const c = f.cut && cutItems.find((x) => x.line === f.cut.line);
+    return c ? `${c.label}${Number.isInteger(f.cut.qty) ? `, ${f.cut.qty} of it` : ''}` : '';
+  };
+  const tagRow = (f) => {
+    if (!cutItems.length || !CUTFILES.cuttable(f)) return '';
+    if (!canTag) return cutLabel(f) ? `<div class="row-sub">Cut for: ${escEmail(cutLabel(f))}</div>` : '';
+    return `<form method="post" action="/admin/quote/${escEmail(q.code)}/art/cut-tag" class="row" style="gap:6px;flex-wrap:wrap;margin:6px 0 0;align-items:center">
+      <input type="hidden" name="file" value="${a.files.indexOf(f)}"><input type="hidden" name="url" value="${escEmail(f.url)}">
+      <label style="margin:0;font-size:13px">Cut for <select name="line"><option value="">Not cut</option>${cutItems.map((c) =>
+        `<option value="${c.line}"${f.cut && f.cut.line === c.line ? ' selected' : ''}>${escEmail(c.label)}</option>`).join('')}</select></label>
+      <label style="margin:0;font-size:13px">How many <input type="number" name="qty" min="1" max="${CUTFILES.MAX_QTY}" inputmode="numeric"
+        value="${f.cut && Number.isInteger(f.cut.qty) ? f.cut.qty : ''}" placeholder="even" title="Leave it blank to share them out evenly" style="width:80px"></label>
+      <button type="submit" class="btn btn-ghost" style="padding:5px 12px">Save</button></form>`;
+  };
+  const fileRows = files.map((f) => `<div class="row-i"><span class="row-main" style="white-space:normal"><a href="${escEmail(f.url)}" target="_blank" rel="noopener"><b>${
+      escEmail(f.name || 'File')}</b></a><div class="row-sub">${escEmail(who(f.by))} &middot; ${escEmail(whenShort(f.at))}</div>${tagRow(f)}</span>
       <span class="row-end">${mine && ART.canAddFile(st) ? `<form method="post" action="/admin/quote/${escEmail(q.code)}/art/file" style="margin:0">
         <input type="hidden" name="remove" value="${a.files.indexOf(f)}"><button type="submit" class="btn btn-ghost">Remove</button></form>` : ''}${
         /* The row's place in the stored list, not in this filtered one: Remove and the fix routes read the stored list. */
@@ -27757,6 +27903,7 @@ async function jobArtCard(q, query) {
     ${a ? `<p class="muted" style="margin:4px 0 8px">Designer: ${escEmail(a.assigned_to == null ? 'any designer' : who(a.assigned_to))} &middot; sent by ${escEmail(who(a.requested_by))}</p>`
       : '<p class="muted">Not with the designer yet. Send it once you know what the customer wants.</p>'}
     ${files.length ? `<b>Final files</b><div class="rows">${fileRows}</div>` : ''}
+    ${cutPlans.length ? await cutFilesHtml(q, a, st, cutPlans, owner).catch((e) => { console.error('cut files card failed:', e.message); return ''; }) : ''}
     ${actions}
     ${events ? `<details style="margin-top:10px"${['needs_info', 'changes'].includes(st) ? ' open' : ''}><summary>History</summary><div class="rows">${events}</div></details>` : ''}
   </div>`;
@@ -27831,6 +27978,51 @@ app.post('/admin/quote/:code/art/file', requireAdmin, async (req, res) => {
     console.error(`art file on ${code} failed:`, err.message);
     return artBack(res, code, false, 'That did not save. Try again.');
   }
+});
+
+/* Mark a final file with the cut item it is for (tools/lib/cut-files.js):
+   the designer while the art is with them, the owner also once it is
+   submitted or approved. Only a PNG or WebP. */
+app.post('/admin/quote/:code/art/cut-tag', requireAdmin, async (req, res) => {
+  const code = String(req.params.code || '').toUpperCase();
+  if (!QUOTE_CODE_RE.test(code)) return res.redirect('/admin/production');
+  const b = req.body || {};
+  const n = /^\d{1,2}$/.test(String(b.file || '')) ? Number(b.file) : -1;
+  if (n < 0) return artBack(res, code, false, 'Unknown file.');
+  const actor = currentActor();
+  const me = actor && actor.kind === 'staff' ? actor.id : null;
+  try {
+    const { rows: [q] } = await pool.query('SELECT * FROM quotes WHERE code = $1 AND cancelled_at IS NULL', [code]);
+    if (!q) return artBack(res, code, false, 'That job is not open.');
+    const t = CUTFILES.cleanTag(b, cutItemsOf(q, await getCatalog()));
+    if (t.error) return artBack(res, code, false, t.error);
+    const states = isOwner() ? [...ART.FILE_STATES, 'submitted', 'approved'] : ART.FILE_STATES;
+    const { rowCount } = await pool.query(
+      `UPDATE art_requests SET files = jsonb_set(files, $6::text[], $3::jsonb), updated_at = NOW()
+        WHERE quote_code = $1 AND status = ANY($4::text[]) AND ($5::int IS NULL OR assigned_to IS NULL OR assigned_to = $5)
+          AND jsonb_array_length(files) > $2::int AND (files -> $2::int ->> 'url') ~* '[.](png|webp)$'
+          AND (files -> $2::int ->> 'url') = $7::text
+          AND ($5::int IS NULL OR NOT ${ART_HELD_SQL('art_requests')})`,
+      [code, n, JSON.stringify(t.tag), states, me, [String(n), 'cut'], String(b.url || '').slice(0, 400)]);
+    return artBack(res, code, !!rowCount, rowCount ? (t.tag ? 'Marked for cutting.' : 'Marked as not cut.') : 'That file cannot be marked now. Reload the page and try again.');
+  } catch (err) {
+    console.error(`art cut tag on ${code} failed:`, err.message);
+    return artBack(res, code, false, 'That did not save. Try again.');
+  }
+});
+
+/* The owner makes (or makes again) one item's cut files once the art is approved. */
+app.post('/admin/quote/:code/art/cut-make', requireAdmin, async (req, res) => {
+  const code = String(req.params.code || '').toUpperCase();
+  if (!QUOTE_CODE_RE.test(code)) return res.redirect('/admin/production');
+  if (!isOwner()) return artBack(res, code, false, 'Only the owner makes cut files.');
+  const raw = String((req.body || {}).line || '');
+  const line = /^\d{1,3}$/.test(raw) ? Number(raw) : -1;
+  if (line < 0) return artBack(res, code, false, 'Unknown item.');
+  const r = await startCutFiles(code, null, { line });
+  return artBack(res, code, r.started > 0, r.started > 0 ? 'Making the cut files. Reload in a minute.'
+    : r.busy ? 'Those cut files are already being made. Reload in a minute.'
+      : 'Nothing to make: the art must be approved and a PNG marked for that item.');
 });
 
 /* A signature for one upload into the final-art folder: sign-in and art.work
