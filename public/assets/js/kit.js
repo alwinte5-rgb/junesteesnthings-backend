@@ -8,8 +8,13 @@
  *      never adds up money itself, so what it shows is what the quote charges.
  *
  * Everything the feed or the server sends goes in as text (textContent),
- * never as HTML. ?o=<occasion> opens that occasion's card. Paying for a kit
- * is the next step (plan step 4); until then this page only prices.
+ * never as HTML. ?o=<occasion> opens that occasion's card.
+ *
+ *   5. their details and "Get my quote": POST <api>/order makes the quote
+ *      (tools/lib/kit.js placeOrder) and the page opens it at /q/<code>,
+ *      where they pay the deposit or in full; or, when the shop must price it
+ *      by hand, says so. The human check is the quote form's: a fresh token
+ *      for every attempt.
  */
 (function () {
   'use strict';
@@ -66,7 +71,8 @@
     var r = S.rules;
     if (!r || !(r.pct > 0) || !(r.min > 1)) return;
     $('kit-build-lead').textContent = 'Add what you need. Pick ' + r.min + ' or more different products and the items are ' + r.pct + '% off. ' +
-      (r.setup > 0 ? 'One ' + money(r.setup) + ' setup fee' : 'One setup fee') + ' puts your design on everything (party favor sets include their design).';
+      (r.setup > 0 ? 'One ' + money(r.setup) + ' setup fee' : 'One setup fee') + ' puts your design on everything' +
+      (r.custom > 0 ? ' (Design it for me is ' + money(r.custom) + ')' : '') + '. Party favor sets include their design.';
   }
 
   function drawOccasions() {
@@ -95,7 +101,7 @@
       u.searchParams.set('o', o.key);
       history.replaceState(null, '', u.pathname + u.search + u.hash);
     } catch (e) { /* the address only helps a refresh; the page works without it */ }
-    ['kit-des', 'kit-info', 'kit-build'].forEach(function (id) { $(id).hidden = false; });
+    ['kit-des', 'kit-info', 'kit-build', 'kit-send-step'].forEach(function (id) { $(id).hidden = false; });
     drawKinds(); drawDesigns(); drawQuestions(); drawProducts(); price();
     if (scroll) $('kit-des').scrollIntoView();
   }
@@ -136,7 +142,7 @@
     im.setAttribute('aria-hidden', 'true');
     own.appendChild(im);
     var dn = el('span', 'kt-dn', 'Design it for me');
-    dn.appendChild(el('span', 'kt-dk', 'We make yours with you'));
+    dn.appendChild(el('span', 'kt-dk', 'We make yours with you' + (S.rules && S.rules.custom > 0 ? ' · ' + money(S.rules.custom) : '')));
     own.appendChild(dn);
     own.addEventListener('click', function () { pickDesign('custom'); });
     box.appendChild(own);
@@ -170,6 +176,7 @@
     var on = document.querySelector('.kt-des[aria-pressed="true"]');
     if (on) on.focus({ preventScroll: true });
     if (first) $('kit-info').scrollIntoView();
+    price();   // "Design it for me" carries its own fee
   }
 
   /* ── Step 3: details ── */
@@ -289,7 +296,7 @@
   }
   function sendPrice() {
     var built = picksForServer();
-    var body = JSON.stringify({ picks: built.picks });
+    var body = JSON.stringify({ picks: built.picks, design: S.design === 'custom' ? 'custom' : undefined });
     /* The same picks as the price on screen (a box typed back to what it
        was): nothing to ask. */
     if (body === S.sent && built.picks.length) { drawWaiting(built.waiting); return; }
@@ -341,7 +348,8 @@
     var ul = el('ul');
     (r.lines || []).forEach(function (l) {
       var li = el('li', l.ok ? null : 'kt-tbd');
-      var what = l.key === 'design' ? 'Setup fee: your design on everything' : (l.label || '') + ' × ' + l.qty;
+      var what = l.key === 'design' ? (l.label === 'Design it for me' ? 'Design it for me: your own design, on everything' : 'Setup fee: your design on everything')
+        : (l.label || '') + ' × ' + l.qty;
       li.appendChild(el('span', null, what));
       li.appendChild(el('span', null, l.ok ? money(l.total) : 'priced on your quote'));
       ul.appendChild(li);
@@ -358,7 +366,7 @@
       t.appendChild(el('span', null, 'Total'));
       t.appendChild(el('span', null, money(r.total)));
       body.appendChild(t);
-      body.appendChild(el('p', 'kt-note', 'Plus sales tax. Pay in full or a deposit once your quote is ready.'));
+      body.appendChild(el('p', 'kt-note', 'Plus sales tax. Get your quote below and pay the deposit or in full.'));
       barText.textContent = count + (count === 1 ? ' product · ' : ' products · ') + money(r.total);
     } else {
       body.appendChild(el('p', 'kt-note', 'Some items are priced on your quote, so the total is shown there.'));
@@ -371,6 +379,94 @@
     }
     if (waiting.length) body.appendChild(el('p', 'kt-note kt-wait', waitingText(waiting)));
   }
+
+  /* ── Step 5: send the kit ── */
+  var ts = (function () {
+    var widget = null, failed = false;
+    var token = function () { try { return widget === null ? '' : (window.turnstile.getResponse(widget) || ''); } catch (e) { return ''; } };
+    var renew = function () { try { if (widget !== null) window.turnstile.reset(widget); } catch (e) { /* widget gone */ } };
+    var ready = function (ms) {
+      if (widget === null) return Promise.resolve(true);
+      try { if (window.turnstile.isExpired(widget)) renew(); } catch (e) { /* older api */ }
+      var end = Date.now() + ms;
+      return new Promise(function (resolve) {
+        (function poll() {
+          if (token()) return resolve(true);
+          if (failed || Date.now() >= end) return resolve(!!token());
+          setTimeout(poll, 250);
+        })();
+      });
+    };
+    var mount = $('kit-ts');
+    window.jtKitTurnstile = function () {
+      if (!mount || !window.turnstile || !window.jtKitTsKey) return;
+      widget = window.turnstile.render(mount, { sitekey: window.jtKitTsKey, appearance: 'interaction-only',
+        'error-callback': function () { failed = true; }, callback: function () { failed = false; } });
+      if (widget === undefined) widget = null;
+    };
+    fetch('/api/config', { headers: { Accept: 'application/json' } }).then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (cfg) {
+        if (!cfg || !cfg.turnstileSiteKey || !mount) return;
+        window.jtKitTsKey = cfg.turnstileSiteKey;
+        if (window.turnstile && window.turnstile.render) return window.jtKitTurnstile();
+        var sc = document.createElement('script');
+        sc.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=jtKitTurnstile';
+        sc.async = true; sc.defer = true;
+        document.head.appendChild(sc);
+      }).catch(function () { /* no check: the server decides what to do without one */ });
+    return { token: token, renew: renew, ready: ready };
+  })();
+
+  var form = $('kit-send-form');
+  if (form) form.addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var btn = $('kit-send'), msg = $('kit-send-msg');
+    var say = function (t, bad) { msg.textContent = t; msg.className = bad ? 'kt-err' : 'kt-note'; };
+    if (btn.disabled) return;
+    if (!S.design) { say('Pick a design in step 2, or choose Design it for me.', true); $('kit-des').scrollIntoView(); return; }
+    var built = picksForServer();
+    if (!built.picks.length) { say('Add at least one product to your kit in step 4.', true); return; }
+    if (built.waiting.length) { say(waitingText(built.waiting), true); return; }
+    var val = function (n) { var i = form.elements[n]; return i ? String(i.value || '').trim() : ''; };
+    if (!val('name') || !val('phone') || !val('email')) { say('Please add your name, phone and email.', true); return; }
+    btn.disabled = true;
+    say('Sending your kit…', false);
+    var tick = function (n) { var i = form.elements[n]; return i && i.checked ? '1' : ''; };
+    ts.ready(8000).then(function () {
+      var body = {
+        occasion: S.occ.key, design: S.design === 'custom' ? 'custom' : S.design.id,
+        answers: S.answers, picks: built.picks,
+        name: val('name'), phone: val('phone'), email: val('email'),
+        sms_transactional: tick('sms_transactional'), sms_marketing: tick('sms_marketing'),
+        website: val('website'), 'cf-turnstile-response': ts.token(),
+      };
+      return fetch(API + '/order', { method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body) })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { status: r.status, d: d }; }); });
+    }).then(function (x) {
+      ts.renew();   // spent either way: a fresh one for any next attempt
+      var d = x.d || {};
+      if (x.status === 200 && d.ok && typeof d.url === 'string' && /^\/q\/[A-Za-z0-9]{4,20}$/.test(d.url)) {
+        say('Your quote is ready. Opening it…', false);
+        location.href = d.url;
+        return;
+      }
+      if (x.status === 200 && d.ok && d.received) {
+        var done = el('div', 'kt-done', typeof d.message === 'string' ? d.message : 'Thanks! We have your kit and will send your quote shortly.');
+        form.parentNode.replaceChild(done, form);
+        $('kit-bar').hidden = true;
+        return;
+      }
+      btn.disabled = false;
+      say(x.status === 400 && typeof d.error === 'string' ? d.error
+        : x.status === 429 ? 'You have sent this a few times in the last hour. Please call or text us at (773) 900-4592 and we will finish your quote.'
+          : 'Your kit could not be sent just now. Please try again, or call or text us at (773) 900-4592.', true);
+    }).catch(function () {
+      ts.renew();
+      btn.disabled = false;
+      say('Your kit could not be sent just now. Please try again, or call or text us at (773) 900-4592.', true);
+    });
+  });
 
   load();
 })();

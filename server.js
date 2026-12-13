@@ -4525,6 +4525,9 @@ const gradPriceRateLimit = makeRateLimit(120, 60 * 60 * 1000);
 /* The occasion toolkit re-prices as a customer builds a kit, so more than a
    page of package cards does. */
 const kitRateLimit = makeRateLimit(300, 60 * 60 * 1000);
+/* A kit ORDER makes a lead and a quote and emails the customer: the quote
+   form's own pace, a few an hour. */
+const kitOrderRateLimit = makeRateLimit(6, 60 * 60 * 1000);
 
 /* One day's distinct rows per kind are capped, so a flood of made-up paths
    cannot grow the table without limit; the count on an existing row still
@@ -15983,7 +15986,11 @@ app.get('/admin/api/quotes/prior', requireAdmin, async (req, res) => {
 });
 
 /* Create a quote, then show the ready-to-send message. */
-app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (req, res) => {
+app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, saveQuoteRoute);
+/* The quote form's save, named so a quote the server writes itself goes
+   through it too (saveQuoteInternally, after it): one path prices and stores
+   every quote. */
+async function saveQuoteRoute(req, res) {
   try {
     const b = req.body || {};
     /* ONE FORM, ONE QUOTE (tools/lib/quote-form-key.js): a new-quote form
@@ -17138,6 +17145,8 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
 
     const q = rows[0];
     const code = q.code;
+    /* The quote a server-written save made (saveQuoteInternally). */
+    if (typeof req.onQuoteSaved === 'function') req.onQuoteSaved(q);
     /* A recovery copy survives failed submissions; only a confirmed write
        acknowledges it. The random token cannot name somebody else's draft. */
     const recoveryToken = QFORM.formKeyOf(one(b.recovery_token));
@@ -17394,7 +17403,51 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
       `<div class="card"><div class="warn">The quote could not be saved. Please try again.</div>
        <a class="btn btn-ghost" href="/admin/quote/new">Back</a></div>`));
   }
-});
+}
+
+/* The quote form's own save, for a quote the server writes itself: the
+   occasion toolkit's kit (tools/lib/kit.js placeOrder). It is handed the very
+   fields the form posts, so the quote is priced, stored, labelled and synced
+   exactly as one typed in the back office, and a later edit saves it at the
+   same price. Nothing priced is posted (no typed prices, only catalogue
+   picks), so it runs with the owner's limits under `actor`, whose name the
+   activity log reads. Resolves { ok: true, quote } once the quote is saved,
+   or { ok: false, status, why } with the refusal the form would have shown. */
+function saveQuoteInternally(body, actor) {
+  return new Promise((resolve) => {
+    let saved = null, done = false;
+    const finish = (status, page) => {
+      if (done) return;
+      done = true;
+      const why = String(page || '').replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/g, ' ')
+        .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 400);
+      /* Once the quote row is written it stands, even if a step after it
+         failed (the form would show an error page for a quote it saved):
+         the caller gets it, with the failure as a warning. */
+      if (saved) resolve(status < 400 ? { ok: true, quote: saved } : { ok: true, quote: saved, warning: `${status}: ${why || 'error'}` });
+      else resolve({ ok: false, status, why: why || 'not saved' });
+    };
+    /* A server-made request: no browser, no cookies, no headers of its own. */
+    const req = { body, params: {}, query: {}, headers: {}, cookies: {}, secure: true, ip: '', socket: { remoteAddress: '' }, method: 'POST', path: '/admin/api/quotes',
+      get() { return ''; }, header() { return ''; }, onQuoteSaved: (q) => { saved = q; } };
+    const res = {
+      statusCode: 200, headersSent: false, locals: {},
+      status(c) { this.statusCode = c; return this; },
+      set() { return this; }, setHeader() { return this; }, header() { return this; }, append() { return this; },
+      get() { return undefined; }, getHeader() { return undefined; },
+      type() { return this; }, cookie() { return this; }, clearCookie() { return this; }, vary() { return this; },
+      once() { return this; }, on() { return this; },
+      send(page) { this.headersSent = true; finish(this.statusCode, page); return this; },
+      json(o) { this.headersSent = true; finish(this.statusCode, JSON.stringify(o)); return this; },
+      sendStatus(c) { this.statusCode = c; this.headersSent = true; finish(c, ''); return this; },
+      redirect(a, b) { this.headersSent = true; finish(typeof a === 'number' ? a : 302, String(b || a)); return this; },
+      end() { this.headersSent = true; finish(this.statusCode, ''); return this; },
+    };
+    actorStore.run(actor || OWNER_ACTOR, () => saveQuoteRoute(req, res))
+      .then(() => finish(res.statusCode, ''))
+      .catch((err) => finish(500, err && err.message));
+  });
+}
 
 /** What has gone back to the customer on a quote, for its printable copy: its
  *  card refunds (refund rows, less any refund that failed and came back), what
@@ -23861,10 +23914,32 @@ const getOccasionFeed = KIT.feedCache({
   report: (err) => { reportError('occasion-feed', err).catch(() => {}); },
   hasKey: () => !!process.env.JT_INTERNAL_KEY,
 });
+/* A kit's quote is written by the toolkit, not a person: its own name in the
+   activity log, the owner's limits (nothing typed is priced). */
+const KIT_ACTOR = Object.freeze({ ...OWNER_ACTOR, name: 'Occasion kit (online)' });
 KIT.register(app, { requireAdmin, rateLimit: kitRateLimit, getCatalog, getFeed: getOccasionFeed,
   env: (catalog) => ({ catalog, priceLine, addonsFor, blankTiers: BLANK_TIERS,
-    design: ADDONS.find((a) => a.code === 'design_setup'), deals: packageDeals(catalog),
-    isCut: (m) => SUPPLIER_PRODUCT_RE.test(String(m.title || '')) }) });
+    design: ADDONS.find((a) => a.code === 'design_setup'), commission: ADDONS.find((a) => a.code === 'design_commission'),
+    deals: packageDeals(catalog), isCut: (m) => SUPPLIER_PRODUCT_RE.test(String(m.title || '')) }),
+  /* The order (tools/lib/kit.js placeOrder): the quote form's own enquiry
+     guards and save, and the quote email staff send with "Email it". */
+  order: {
+    guard: [countFormFailures('kit'), kitOrderRateLimit, rejectBots, allowMissingTurnstile, verifyTurnstile],
+    pool, isValidEmail, reportError, clientIp, parseFirstTouch, parseSmsConsent, recordSmsConsent,
+    saveQuote: (fields) => saveQuoteInternally(fields, KIT_ACTOR),
+    emailQuote, quoteSendRefusal, syncToBrevo,
+    notifyShop: sendNotificationEmail, confirmCustomer: sendCustomerConfirmationEmail,
+    leadLabel: () => CREDIT.classifyLead({ by: 'public' }),
+    /* The date they need it by on the quote form's own ladder, picked as the
+       save picks it (rushKind): 50 or more pieces or any embroidery take
+       their own. */
+    rushCheck: (date, lines) => RUSH.rushFor(businessDaysUntil(date), RUSH_TIERS, RUSH.rushKind(lines), RUSH_RULE),
+    signProduct: (kind, catalog) => {
+      const p = ((catalog && catalog.products) || []).find((x) => sizedKindOf(x) === kind);
+      return p ? p.id : null;
+    },
+    isCut: (m) => SUPPLIER_PRODUCT_RE.test(String(m.title || '')),
+  } });
 
 /* PACKAGES ON THE QUOTE FORM (tools/lib/grad-packages.js). Both only while
    the graduation page's packages are switched on, and worked out once a
@@ -30139,6 +30214,7 @@ const LEAD_SOURCES = {
   phone:      ['Phone call', 'amber'],
   text:       ['Text message', 'green'],
   manual:     ['Added by hand', 'neutral'],
+  kit:        ['Occasion kit', 'blue'],
 };
 
 /** How long ago, in the words a person uses. */

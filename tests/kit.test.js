@@ -37,6 +37,7 @@ const SHIP = { code: 'cutout_ship', label: 'Supplier delivery to our shop', appl
   kind: 'once', rate: 10, orderShared: true, auto: 'method' };
 const addonsFor = (title) => [SHIP].filter((a) => a.appliesTo.test(String(title || '')));
 const DESIGN = { code: 'design_setup', label: 'Setup fee', kind: 'once', rate: 30 };
+const COMMISSION = { code: 'design_commission', label: 'Design — commission', kind: 'once', rate: 60 };
 const ladder = (o) => ({ front: Object.entries(o).map(([q, p]) => ({ min_qty: Number(q), price: p })) });
 const method = (id, title, bands) => ({ id, title, active: 1, use_for_quoting: 1, positions: ladder(bands) });
 const CATALOG = {
@@ -57,7 +58,8 @@ const CATALOG = {
     method(8, '3in Button — Personalised (every button different)', { 1: '6.00', 100: '5.50', 1000: '2.75' }),
   ],
 };
-const env = (extra = {}) => ({ catalog: CATALOG, priceLine: W.priceLine, addonsFor, blankTiers: [], design: DESIGN, deals: [], ...extra });
+const env = (extra = {}) => ({ catalog: CATALOG, priceLine: W.priceLine, addonsFor, blankTiers: [], design: DESIGN, commission: COMMISSION,
+  deals: [], isCut: (m) => /^big head cutout/i.test(String(m.title || '')), ...extra });
 const picks = (raw) => { const r = KIT.cleanPicks(raw, CATALOG); assert.ok(!r.error, r.error); return r.picks; };
 const line = (r, key) => r.lines.find((l) => l.key === key);
 
@@ -332,7 +334,7 @@ test('"from" prices are the lowest each-price, before once-an-order charges', ()
 test('every toolkit product is a package item the quote form knows', () => {
   for (const p of KIT.PRODUCTS) assert.ok(GP.ITEMS[p.key], p.key);
   const pay = KIT.payload(null, env());
-  assert.deepStrictEqual(pay.rules, { pct: KIT.KIT_PCT, min: KIT.KIT_MIN_PRODUCTS, maxQty: GP.MAX_QTY, setup: 30 },
+  assert.deepStrictEqual(pay.rules, { pct: KIT.KIT_PCT, min: KIT.KIT_MIN_PRODUCTS, maxQty: GP.MAX_QTY, setup: 30, custom: 60 },
     'the page words the kit rules from the numbers that price it');
   assert.ok(pay.products.find((p) => p.key === 'tee').sizeList.some((s) => s.size === '2XL' && s.upcharge === 2));
   assert.deepStrictEqual(pay.designs, []);
@@ -362,4 +364,273 @@ test('the page: the site\'s own menu and footer, the right data for each, no pop
   assert.doesNotMatch(js, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/);
   assert.match(js, /IMG = \/\^https:\\\/\\\/\(design\\\.jtees\\\.net\|res\\\.cloudinary\\\.com\)/, 'pictures only from the two hosts the server allows');
   assert.doesNotMatch(js, /\.total\s*[+\-*]=|reduce\(/, 'the page never adds up money itself: the server prices the kit');
+});
+
+/* ── Step 4: the order ── */
+
+test('"Design it for me" carries the $60 Commission; a picked design the $30 Setup fee', () => {
+  const p = picks([{ key: 'stole', qty: 1 }]);
+  const mine = KIT.priceKit(p, env(), { custom: true });
+  const fee = line(mine, 'design');
+  assert.deepStrictEqual([fee.total, fee.tier, fee.label], [60, 'design_commission', 'Design it for me']);
+  assert.deepStrictEqual([line(KIT.priceKit(p, env()), 'design').total, line(KIT.priceKit(p, env()), 'design').tier], [30, 'design_setup']);
+  assert.ok(!KIT.priceKit(picks([{ key: 'photo_magnets', qty: 1 }]), env(), { custom: true }).lines.some((l) => l.key === 'design'),
+    'favors only: their design is in the set, whatever was picked');
+});
+
+test('order details are checked: contact, the occasion\'s own answers only, a design of that occasion', () => {
+  const ok = (e) => /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(e);
+  assert.match(KIT.cleanContact({ name: 'Dana' }, ok).error, /name, phone and email/);
+  assert.match(KIT.cleanContact({ name: 'Dana', phone: '123', email: 'd@x.com' }, ok).error, /10-digit/);
+  assert.match(KIT.cleanContact({ name: 'Dana', phone: '3125550142', email: 'nope' }, ok).error, /valid email/);
+  assert.match(KIT.cleanContact({ name: 'x'.repeat(121), phone: '3125550142', email: 'd@x.com' }, ok).error, /too long/);
+  assert.deepStrictEqual(KIT.cleanContact({ name: ' Dana ', phone: '312-555-0142', email: 'D@X.com' }, ok),
+    { name: 'Dana', phone: '312-555-0142', email: 'd@x.com' });
+
+  const grad = KIT.occasions(null).find((o) => o.key === 'graduation');
+  const a = KIT.cleanAnswers({ name: ' Jordan ', school: 's'.repeat(300), toString: 'x', __proto__: { polluted: 1 }, made_up: 'y', need_by: '2027-05-20' }, grad);
+  assert.deepStrictEqual(a.answers, { name: 'Jordan', school: 's'.repeat(100), need_by: '2027-05-20' }, 'only the occasion\'s keys, capped');
+  assert.match(KIT.cleanAnswers({ need_by: '2027-02-30' }, grad).error, /Need it by: please pick a date/);
+  assert.match(KIT.cleanAnswers({ event_date: 'tomorrow' }, grad).error, /Event date/);
+  assert.deepStrictEqual(KIT.cleanAnswers({ name: 5 }, grad).answers, {}, 'a non-text answer is left out');
+
+  const feed = { designs: [{ id: 16, occasion: 'graduation', name: 'Sign' }, { id: 17, occasion: 'team', name: 'Team' }] };
+  assert.strictEqual(KIT.cleanDesign('custom', feed, 'graduation').design, 'custom');
+  assert.strictEqual(KIT.cleanDesign(16, feed, 'graduation').design.id, 16);
+  assert.strictEqual(KIT.cleanDesign('16', feed, 'graduation').design.id, 16);
+  assert.match(KIT.cleanDesign(17, feed, 'graduation').error, /Pick a design/, 'a design of another occasion is refused');
+  assert.match(KIT.cleanDesign('16; drop', feed, 'graduation').error, /Pick a design/);
+  assert.match(KIT.cleanDesign(null, feed, 'graduation').error, /Pick a design/);
+});
+
+test('the kit as the quote form posts it: each kind of item, sizes, the design fee on the first item that is not a favor', () => {
+  const ps = picks([{ key: 'photo_magnets', qty: 1 }, { key: 'yard_sign', qty: 2 }, { key: 'big_head', qty: 1 },
+    { key: 'stole', qty: 2 }, { key: 'tee', sizes: { S: 4, '2XL': 1 } }]);
+  const CAT = { ...CATALOG, products: [...CATALOG.products, { id: 950, name: 'Yard Signs', price: 0 },
+    { id: 701, name: require('../tools/lib/party-favors').FAVORS.photo_magnets.product, price: 0, supplier: 'shop', printing_ids: [801] }],
+  methods: [...CATALOG.methods, method(801, require('../tools/lib/party-favors').FAVORS.photo_magnets.method, { 1000: '39.00' })] };
+  const priced = KIT.priceKit(ps, env({ catalog: CAT }));
+  const deps = { signProduct: (kind) => (kind === 'yard_sign' ? 950 : null), isCut: (m) => /^big head cutout/i.test(m.title) };
+  const r = KIT.formFields(ps, priced, CAT, deps, { name: 'Dana' });
+  assert.ok(!r.error, r.error);
+  const f = r.fields;
+  assert.strictEqual(f.name, 'Dana');
+  assert.deepStrictEqual([f.product0, f.qty0, f.designtier0], ['701', '1', undefined], 'a favor set by its product alone, no design fee');
+  assert.deepStrictEqual([f.product1, f.sgsize1, f.sgm1, f.sgup1, f.qty1, f.designtier1], ['950', '18x12', '4s', 'stake', '2', 'design_setup'],
+    'a sign by its size and options, carrying the one design fee');
+  assert.deepStrictEqual([f.product2, f.method2, f.designtier2], ['cut:7', '7', undefined], 'a cutout as the form picks it');
+  assert.deepStrictEqual([f.product3, f.pr_on_front3], ['539', undefined], 'an all-in stole by its product');
+  assert.deepStrictEqual([f.product4, f.pr_on_front4, f.pr_m_front4, f.sizemix4, f.qty4], ['12', '1', '5', '{"S":4,"2XL":1}', '5']);
+  assert.strictEqual(Object.keys(f).filter((k) => /^designtier/.test(k)).length, 1, 'one design fee a kit');
+  const custom = KIT.formFields(ps, KIT.priceKit(ps, env({ catalog: CAT }), { custom: true }), CAT, deps, {}).fields;
+  assert.strictEqual(custom.designtier1, 'design_commission');
+  assert.match(KIT.formFields(ps, priced, CAT, { ...deps, signProduct: () => null }, {}).error, /no yard sign product/);
+});
+
+/* A fake of everything placeOrder reaches in server.js, recording what it did. */
+function orderRig(opts = {}) {
+  const did = { sql: [], saved: [], emailed: [], shop: [], confirmed: [], reported: [], rushLines: null };
+  const leads = [];
+  const pool = { query: async (sql, args = []) => {
+    did.sql.push(sql);
+    if (/^\s*INSERT INTO submissions/.test(sql)) {
+      if (leads.some((l) => l.key === args[4])) return { rows: [] };
+      const id = 100 + leads.length; leads.push({ id, key: args[4] }); return { rows: [{ id }] };
+    }
+    if (/FROM submissions WHERE dedupe_key = \$1/.test(sql)) return { rows: [] };
+    if (/JOIN quotes q ON q.from_submission_id/.test(sql)) return { rows: opts.existing ? [{ code: opts.existing }] : [] };
+    if (opts.failSql && opts.failSql.test(sql)) throw new Error('db down');
+    return { rows: [] };
+  } };
+  /* A transaction's client: the same log, so the order of statements shows. */
+  pool.connect = async () => ({ query: pool.query, release: () => { did.sql.push('RELEASE'); } });
+  const O = {
+    pool, isValidEmail: (e) => /@/.test(e), reportError: async (k, e) => { did.reported.push([k, e.message]); },
+    clientIp: () => '1.2.3.4', parseFirstTouch: () => null, parseSmsConsent: () => null, recordSmsConsent: async () => {},
+    saveQuote: async (fields) => { did.saved.push(fields); return opts.save ? opts.save(fields)
+      : { ok: true, quote: { code: 'KIT123', status: 'sent', subtotal: opts.subtotal, discount_value: opts.discount, total: 300, ...opts.quote } }; },
+    emailQuote: async (q) => { did.emailed.push(q.code); return { ok: true, to: 'd@x.com' }; },
+    quoteSendRefusal: () => '', syncToBrevo: async () => {},
+    notifyShop: async (s, o) => { did.shop.push([s.description, o]); }, confirmCustomer: async (s) => { did.confirmed.push(s.email); },
+    leadLabel: () => ({ sale_type: 'shop', reason: null, rep_id: null }),
+    rushCheck: (d, lines) => { did.rushLines = lines; return opts.rush || { pct: 0, tooSoon: false }; }, signProduct: () => 950, isCut: (m) => /^big head cutout/i.test(m.title),
+  };
+  const feed = { designs: [{ id: 16, occasion: 'graduation', name: 'Grad Sign', image: 'https://design.jtees.net/data/a.png', kind: 'yard_sign' }], names: {} };
+  const run = async (body, req = {}) => {
+    let out = null;
+    const res = { status(c) { this.code = c; return this; }, json(b) { out = { code: this.code || 200, body: b }; return this; } };
+    await KIT.placeOrder({ body, headers: {}, get: () => '', ...req }, res, { catalog: CATALOG, env: env() }, feed, O);
+    return out;
+  };
+  return { did, run, O };
+}
+const ORDER = { occasion: 'graduation', design: 16, name: 'Dana Reyes', phone: '3125550142', email: 'd@x.com',
+  answers: { name: 'Jordan', need_by: '2027-05-20' }, picks: [{ key: 'stole', qty: 2 }, { key: 'buttons', qty: 10 }, { key: 'big_head', qty: 1 }] };
+
+test('an order: the lead first, then the quote through the quote form\'s save, emailed, the page opens it', async () => {
+  const shown = KIT.priceKit(picks(ORDER.picks), env());
+  const rig = orderRig({ subtotal: shown.subtotal, discount: shown.saving });
+  const out = await rig.run(ORDER);
+  assert.deepStrictEqual(out, { code: 200, body: { ok: true, url: '/q/KIT123' } });
+  assert.ok(rig.did.sql.findIndex((q) => /INSERT INTO submissions/.test(q)) < rig.did.sql.length, 'the lead is saved');
+  assert.match(rig.did.sql.find((q) => /INSERT INTO submissions/.test(q)), /ON CONFLICT \(dedupe_key\) WHERE dedupe_key IS NOT NULL DO NOTHING/,
+    'the partial index\'s WHERE is repeated (AGENTS.md)');
+  const f = rig.did.saved[0];
+  assert.strictEqual(f.from_submission_id, '100', 'the quote answers the lead');
+  assert.deepStrictEqual([f.discount_kind, f.discount_value, f.discount_note], ['amt', String(shown.saving), shown.note]);
+  assert.deepStrictEqual([f.taxable, f.valid_days, f.rush_pct, f.needed_by], ['1', '14', '', '2027-05-20']);
+  assert.match(f.notes, /Your Graduation kit with the design "Grad Sign"/);
+  assert.ok(!Object.keys(f).some((k) => /^unit_price|^blank_price|^addon_/.test(k)), 'nothing priced is posted: the form prices every line');
+  assert.deepStrictEqual(rig.did.emailed, ['KIT123']);
+  assert.match(rig.did.shop[0][0], /Occasion kit: Graduation[\s\S]*Grad's name: Jordan[\s\S]*Quote KIT123 \(\$300\.00 with tax\) went to them automatically and was emailed/);
+  assert.deepStrictEqual(rig.did.confirmed, [], 'their quote email is their confirmation');
+});
+
+test('a quote the form priced differently from the page is HELD for the owner, never shown', async () => {
+  const shown = KIT.priceKit(picks(ORDER.picks), env());
+  const rig = orderRig({ subtotal: shown.subtotal + 5, discount: shown.saving });
+  const out = await rig.run(ORDER);
+  assert.strictEqual(out.body.received, true);
+  assert.ok(rig.did.sql.some((q) => /UPDATE quotes SET status = 'held'/.test(q)));
+  assert.ok(rig.did.sql.some((q) => /INSERT INTO staff_approvals/.test(q)), 'on the owner\'s Approvals');
+  const at = (re) => rig.did.sql.findIndex((q) => re.test(q));
+  assert.ok(at(/^BEGIN$/) < at(/UPDATE quotes SET status = 'held'/) && at(/INSERT INTO staff_approvals/) < at(/^COMMIT$/) &&
+    at(/^COMMIT$/) < at(/^RELEASE$/), 'held and on Approvals in one transaction (code review)');
+  assert.deepStrictEqual(rig.did.emailed, [], 'nothing emailed');
+  assert.ok(rig.did.reported.some(([k]) => k === 'kit-price-mismatch'));
+  assert.match(rig.did.shop[0][0], /is HELD for you/);
+  assert.deepStrictEqual(rig.did.confirmed, ['d@x.com'], 'they are told we have it');
+});
+
+test('a quote with anything added before tax the kit never showed (rush, delivery, postage) is held too (code review)', async () => {
+  const shown = KIT.priceKit(picks(ORDER.picks), env());
+  for (const extra of [{ rush_pct: 10 }, { delivery_fee: 15 }, { shipping_fee: 9.5 }]) {
+    const rig = orderRig({ subtotal: shown.subtotal, discount: shown.saving, quote: extra });
+    const out = await rig.run(ORDER);
+    assert.strictEqual(out.body.received, true, JSON.stringify(extra));
+    assert.deepStrictEqual(rig.did.emailed, [], JSON.stringify(extra));
+    assert.match(rig.did.shop[0][0], /HELD for you: .*rush or delivery/, JSON.stringify(extra));
+  }
+});
+
+test('a quote the save itself kept from the customer (held, draft, cancelled) is never opened or emailed (code review)', async () => {
+  const shown = KIT.priceKit(picks(ORDER.picks), env());
+  for (const extra of [{ status: 'held' }, { status: 'draft' }, { cancelled_at: new Date() }]) {
+    const rig = orderRig({ subtotal: shown.subtotal, discount: shown.saving, quote: extra });
+    const out = await rig.run(ORDER);
+    assert.ok(out.body.received && !out.body.url, JSON.stringify(extra));
+    assert.deepStrictEqual(rig.did.emailed, [], JSON.stringify(extra));
+    assert.ok(!rig.did.sql.some((q) => /INSERT INTO staff_approvals/.test(q)), 'the save already put it on Approvals');
+    assert.match(rig.did.shop[0][0], /HELD for you: the quote form saved it as/, JSON.stringify(extra));
+  }
+});
+
+test('Approvals could not be written: the quote is still kept from the customer, and it is reported (code review)', async () => {
+  const shown = KIT.priceKit(picks(ORDER.picks), env());
+  const rig = orderRig({ subtotal: shown.subtotal + 5, discount: shown.saving, failSql: /INSERT INTO staff_approvals/ });
+  const out = await rig.run(ORDER);
+  assert.ok(out.body.received && !out.body.url);
+  assert.ok(rig.did.sql.includes('ROLLBACK'), 'the half-done hold is undone');
+  assert.ok(rig.did.sql.lastIndexOf('ROLLBACK') < rig.did.sql.map((q) => /UPDATE quotes SET status = 'held'/.test(q)).lastIndexOf(true),
+    'then held again on its own');
+  assert.ok(rig.did.reported.some(([k]) => k === 'kit-hold'));
+  assert.match(rig.did.shop[0][0], /could not be put on Approvals/);
+  assert.deepStrictEqual(rig.did.emailed, []);
+});
+
+test('saved, then a later step of the save failed: the quote stands and goes out, the failure is reported (code review)', async () => {
+  const shown = KIT.priceKit(picks(ORDER.picks), env());
+  const rig = orderRig({ save: () => ({ ok: true, warning: '500: Something went wrong',
+    quote: { code: 'KIT123', status: 'sent', subtotal: shown.subtotal, discount_value: shown.saving, total: 300 } }) });
+  const out = await rig.run(ORDER);
+  assert.deepStrictEqual(out.body, { ok: true, url: '/q/KIT123' });
+  assert.ok(rig.did.reported.some(([k, m]) => k === 'kit-quote' && /saved, then: 500/.test(m)));
+  assert.match(SERVER, /if \(saved\) resolve\(status < 400 \? \{ ok: true, quote: saved \} : \{ ok: true, quote: saved, warning:/);
+});
+
+test('the rush check reads the kit the way the save does: decoration names, signs apart (code review)', async () => {
+  const rig = orderRig();
+  await rig.run(ORDER);
+  const L = rig.did.rushLines;
+  assert.strictEqual(L.length, 3);
+  assert.ok(L.every((l) => l.product === true));
+  assert.deepStrictEqual(L.map((l) => l.qty), [2, 10, 1]);
+  assert.ok(L[2].titles.length === 1 && /cutout/i.test(L[2].titles[0]), 'the cutout keeps its method name, so it is not counted toward 50');
+  const lines = KIT.rushLines([{ key: 'yard_sign', qty: 10 }], CATALOG, { isCut: () => false });
+  assert.deepStrictEqual(lines, [{ product: true, qty: 10, titles: [], sign: 'yard_sign' }]);
+  const R = require('../tools/lib/rush');
+  assert.strictEqual(R.rushKind([{ product: true, qty: 2, titles: ['Embroidery'] }]), 'embroidery', 'a title the save reads as embroidery');
+  assert.match(SERVER, /rushCheck: \(date, lines\) => RUSH\.rushFor\(businessDaysUntil\(date\), RUSH_TIERS, RUSH\.rushKind\(lines\), RUSH_RULE\)/);
+});
+
+test('a date that needs a rush, an unpriced item, a failed save: the lead only, no automatic quote', async () => {
+  let rig = orderRig({ rush: { pct: 20, tooSoon: false } });
+  let out = await rig.run(ORDER);
+  assert.deepStrictEqual([out.body.received, out.body.message], [true, KIT.RECEIVED.date]);
+  assert.deepStrictEqual(rig.did.saved, [], 'a rush is the owner\'s call');
+  assert.match(rig.did.shop[0][0], /needs a rush: quote it by hand/);
+
+  rig = orderRig();
+  out = await rig.run({ ...ORDER, picks: [{ key: 'tumbler', qty: 2 }] });
+  assert.deepStrictEqual([out.body.received, out.body.message], [true, KIT.RECEIVED.unpriced]);
+  assert.deepStrictEqual(rig.did.saved, []);
+
+  rig = orderRig({ save: () => ({ ok: false, status: 400, why: 'A sign size cannot be made' }) });
+  out = await rig.run(ORDER);
+  assert.strictEqual(out.body.received, true);
+  assert.ok(rig.did.reported.some(([k, m]) => k === 'kit-quote' && /sign size/.test(m)));
+  assert.match(rig.did.shop[0][0], /automatic quote failed/);
+});
+
+test('no human check: the lead is kept and flagged, nothing goes to the address typed', async () => {
+  const rig = orderRig();
+  const out = await rig.run(ORDER, { humanCheck: 'missing' });
+  assert.strictEqual(out.body.received, true);
+  assert.deepStrictEqual([rig.did.saved, rig.did.emailed, rig.did.confirmed], [[], [], []]);
+  assert.deepStrictEqual(rig.did.shop[0][1], { unverified: true });
+});
+
+test('pressed twice: one lead, and the second press opens the first quote', async () => {
+  const shown = KIT.priceKit(picks(ORDER.picks), env());
+  const rig = orderRig({ subtotal: shown.subtotal, discount: shown.saving, existing: 'KIT123' });
+  await rig.run(ORDER);
+  const again = await rig.run(ORDER);
+  assert.deepStrictEqual(again.body, { ok: true, url: '/q/KIT123', duplicate: true });
+  assert.strictEqual(rig.did.saved.length, 1, 'one quote');
+  assert.strictEqual(rig.did.emailed.length, 1, 'one email');
+});
+
+test('bad orders are refused before anything is saved', async () => {
+  for (const [body, re] of [
+    [{ ...ORDER, occasion: 'toString' }, /what you are celebrating/],
+    [{ ...ORDER, design: 99 }, /Pick a design/],
+    [{ ...ORDER, email: '' }, /name, phone and email/],
+    [{ ...ORDER, answers: { need_by: '2027-13-01' } }, /pick a date/],
+    [{ ...ORDER, picks: [{ key: 'tee', qty: '5' }] }, /1 to 500/],
+  ]) {
+    const rig = orderRig();
+    const out = await rig.run(body);
+    assert.strictEqual(out.code, 400, JSON.stringify(body));
+    assert.match(out.body.error, re);
+    assert.deepStrictEqual(rig.did.sql, [], 'nothing saved');
+  }
+});
+
+test('the order routes: public behind the off switch and the quote form\'s guards, the preview behind sign-in', () => {
+  const routes = [];
+  const app = { get: (p, ...h) => routes.push(['GET', p, h]), post: (p, ...h) => routes.push(['POST', p, h]) };
+  const requireAdmin = () => {}, guard = [() => 'rate', () => 'bots', () => 'missing-ok', () => 'turnstile'];
+  KIT.register(app, { requireAdmin, rateLimit: () => {}, getCatalog: async () => CATALOG, getFeed: async () => null, env: () => env(),
+    order: { ...orderRig().O, guard } });
+  const pub = routes.find((r) => r[1] === '/api/kit/order');
+  assert.strictEqual(pub[2].length, 6, 'off switch, four guards, the order');
+  let code = 0, passed = false;
+  pub[2][0]({}, { status(c) { code = c; return this; }, json() {} }, () => { passed = true; });
+  assert.ok(code === 404 && !passed, 'off: a 404 before any guard runs');
+  assert.deepStrictEqual(pub[2].slice(1, 5), guard, 'the guards, in order');
+  assert.strictEqual(routes.find((r) => r[1] === '/admin/api/kit/order')[2][0], requireAdmin);
+  assert.match(SERVER, /guard: \[countFormFailures\('kit'\), kitOrderRateLimit, rejectBots, allowMissingTurnstile, verifyTurnstile\]/);
+  assert.match(SERVER, /saveQuote: \(fields\) => saveQuoteInternally\(fields, KIT_ACTOR\)/);
+  assert.match(SERVER, /requireAdmin, saveQuoteRoute\);/, 'the quote form still saves through the same named function');
+  assert.match(SERVER, /if \(typeof req\.onQuoteSaved === 'function'\) req\.onQuoteSaved\(q\);/);
 });

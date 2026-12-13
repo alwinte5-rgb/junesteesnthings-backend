@@ -21,6 +21,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const SITENAV = require('../site-nav');
 const { scriptTag } = require('./css-tag');
+const { consentCheckboxesHtml } = require('./sms-consent');
 
 const NAV = path.join(__dirname, '..', '..', 'public', 'assets', 'data', 'site-nav.json');
 const TITLE = 'Build Your Party &amp; Event Kit | June&#39;s Tees';
@@ -97,13 +98,19 @@ const STYLE = `<style>
     .kt-bar .kt-wrap{display:flex;align-items:center;justify-content:space-between;gap:1rem;}
     .kt-bar a{color:#fff;font-weight:700;text-decoration:underline;white-space:nowrap;}
     .kt-load{color:var(--muted);}
+    .kt-consent,.kt-go{grid-column:1/-1;}
+    .kt-go .kt-btn{padding:.85rem 2rem;font-size:1rem;}
+    .kt-go .kt-btn[disabled]{opacity:.6;cursor:wait;}
+    .kt-hp{position:absolute!important;left:-10000px!important;width:1px;height:1px;opacity:0;}
+    .kt-done{background:#ECFDF5;border:1px solid #A7F3D0;color:#065F46;border-radius:var(--radius);padding:1rem 1.2rem;font-weight:600;}
     @media(max-width:640px){.kt-wrap{padding:0 1rem;}.kt-step{padding:2rem 0;}.kt-grid{grid-template-columns:1fr 1fr;}.kt-designs{grid-template-columns:repeat(2,minmax(0,1fr));}.kt-occ{padding:.9rem;}}
   </style>`;
 
 function skeleton(preview) {
   const api = preview ? '/admin/api/kit' : '/api/kit';
-  const banner = require('./kit').KIT_ON ? 'Staff preview: this is the kit builder customers see at /kit.'
-    : 'Staff preview: customers cannot open the kit builder yet.';
+  const banner = (require('./kit').KIT_ON ? 'Staff preview: this is the kit builder customers see at /kit.'
+    : 'Staff preview: customers cannot open the kit builder yet.') +
+    ' "Get my quote" here makes a real lead and quote and emails it to the address you type: use your own.';
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -172,6 +179,25 @@ ${preview ? `<div class="kt-preview"><div class="kt-wrap">${banner}</div></div>`
         <h3>Your kit</h3>
         <div id="kit-sum-body"><p class="kt-note">Add products to see your price.</p></div>
       </div>
+    </div>
+  </section>
+  <section class="kt-step" id="kit-send-step" hidden>
+    <div class="kt-wrap">
+      <div class="kt-num">Step 5</div>
+      <h2>Get your quote</h2>
+      <p class="kt-lead">Your quote opens next, where you can pay the deposit or the full amount. We lay out your design on each item and send you a proof to approve before it prints.</p>
+      <form class="kt-form" id="kit-send-form" novalidate>
+        <label>Your name<input name="name" autocomplete="name" maxlength="120" required /></label>
+        <label>Phone<input name="phone" type="tel" autocomplete="tel" inputmode="tel" maxlength="40" required /></label>
+        <label>Email<input name="email" type="email" autocomplete="email" maxlength="200" required /></label>
+        <div class="kt-consent">${consentCheckboxesHtml()}</div>
+        <input class="kt-hp" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" />
+        <div id="kit-ts"></div>
+        <div class="kt-go">
+          <button type="submit" class="kt-btn" id="kit-send">Get my quote</button>
+          <p class="kt-note" id="kit-send-msg" role="status" aria-live="polite"></p>
+        </div>
+      </form>
     </div>
   </section>
 </main>
