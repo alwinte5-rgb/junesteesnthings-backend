@@ -74,6 +74,7 @@ const SHOPDIGEST = require('./tools/lib/shop-digest');
 const QPICKS = require('./tools/lib/quote-picks');
 const GRADPKG = require('./tools/lib/grad-packages');
 const KIT = require('./tools/lib/kit');
+const KITENH = require('./tools/lib/kit-enhance');
 const PARTYFAVORS = require('./tools/lib/party-favors');
 const ZIPSTREAM = require('./tools/lib/zip-stream');
 const { Readable, pipeline } = require('node:stream');
@@ -27314,6 +27315,70 @@ async function kitJobCard(q) {
   return l ? KIT.briefHtml(KIT.kitBrief(l.description), escEmail) : '';
 }
 
+/* ── Kit photos enhanced after payment (tools/lib/kit-enhance.js) ─────── */
+let kitEnhanceRunning = null;
+/** One enhancement pass, unless one is running; never throws. A kit photo is
+ *  fetched from OUR Cloudinary quote-photos folder only (photoUrlOk), with a
+ *  plain fetch: never through studioFetch, which carries the studio's key. */
+function kitEnhanceKick() {
+  if (kitEnhanceRunning) return kitEnhanceRunning;
+  const cloud = QPHOTOS.cloudName();
+  kitEnhanceRunning = KITENH.sweep({
+    pool, studioFetch, base: STUDIO_BASE, cloud, photoUrlOk: QPHOTOS.photoUrlOk,
+    leadPhotos: KIT.leadPhotos, leadNeed: KIT.leadNeed, until: Date.now() + 10 * 60 * 1000,
+    report: (err, where) => reportError('kit-enhance', err, where).catch(() => {}),
+    fetchFile: async (url) => {
+      if (!QPHOTOS.photoUrlOk(url, cloud)) throw new Error('not one of our photo files');
+      const r = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(60 * 1000) });
+      if (!r.ok) throw new Error(`a kit photo answered ${r.status}`);
+      if (Number(r.headers.get('content-length') || 0) > 30 * 1024 * 1024) throw new Error('a kit photo is too large');
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (buf.length > 30 * 1024 * 1024) throw new Error('a kit photo is too large');
+      return buf;
+    },
+  }).catch((err) => {
+    console.error('kit photo enhancing failed:', err.message);
+    reportError('kit-enhance', err).catch(() => {});
+    return 0;
+  }).finally(() => { kitEnhanceRunning = null; });
+  return kitEnhanceRunning;
+}
+
+/** The kit photos' enhancing on the job page: each photo the enhancer saw,
+ *  how it went, its enhanced copy, and for the owner "Enhance again" on one
+ *  that failed. '' when none. */
+function kitEnhanceList(q, photos, base) {
+  const rows = photos.map((p) => ({ p, d: KITENH.describe(p.enhance) })).filter((x) => x.d);
+  if (!rows.length) return '';
+  const owner = isOwner() && base.startsWith('/admin/production/');
+  return `<div style="margin-top:10px"><b style="font-size:13px">Kit photos, enhanced for the biggest item</b>
+    <div class="rows">${rows.map(({ p, d }) => {
+      const copy = d.url && p.enhance && KITENH.JOB_RE.test(String(p.enhance.job || '')) ? KITENH.cleanCopy(d.url, STUDIO_BASE, p.enhance.job) : '';
+      return `<div class="row-i"><span class="row-main" style="white-space:normal"><b>${escEmail(p.name || 'photo')}</b>
+        <div class="row-sub" style="white-space:normal${d.failed ? ';color:#b91c1c' : ''}">${escEmail(d.text)}${
+          copy ? ` <a href="${escEmail(copy)}" target="_blank" rel="noopener">Open the enhanced copy</a>` : ''}${
+          d.failed && owner ? ` <form method="post" action="/admin/quote/${escEmail(q.code)}/photo-enhance" style="display:inline;margin:0">
+            <input type="hidden" name="url" value="${escEmail(p.url)}"><button type="submit" class="btn btn-ghost" style="padding:3px 10px;font-size:12px">Enhance again</button></form>` : ''}</div></span></div>`;
+    }).join('')}</div></div>`;
+}
+
+app.post('/admin/quote/:code/photo-enhance', requireAdmin, async (req, res) => {
+  const code = String(req.params.code || '').toUpperCase();
+  if (!QUOTE_CODE_RE.test(code)) return res.redirect('/admin/production');
+  const back = (ok, msg) => res.redirect(`/admin/production/${code}?${ok ? 'ok' : 'err'}=${encodeURIComponent(msg)}#photos`);
+  if (!isOwner()) return back(false, 'Only the owner sends a photo to the enhancer again.');
+  const url = String((req.body || {}).url || '').slice(0, 400);
+  if (!QPHOTOS.photoUrlOk(url, QPHOTOS.cloudName())) return back(false, 'Unknown photo.');
+  try {
+    if (!(await KITENH.again(pool, code, url))) return back(false, 'Only a photo that could not be enhanced is sent again.');
+    kitEnhanceKick();
+    return back(true, 'Sent to the enhancer again. Reload in a minute.');
+  } catch (err) {
+    console.error(`photo enhance again on ${code} failed:`, err.message);
+    return back(false, 'That did not save. Try again.');
+  }
+});
+
 function jobPhotosCard(q, base = `/admin/production/${q.code}`) {
   const photos = QPHOTOS.photosOf(q, QPHOTOS.cloudName());
   if (!photos.length) return '';
@@ -27334,6 +27399,7 @@ function jobPhotosCard(q, base = `/admin/production/${q.code}`) {
           <a href="${escEmail(base)}/artwork/${n}" style="font-size:11.5px">download</a>
         </div>`).join('')}
       </div>
+      ${kitEnhanceList(q, photos, base)}
     </div>`;
 }
 
@@ -28098,6 +28164,8 @@ async function autoArtSweep({ force = false } = {}) {
                               WHERE ${AUTO_ART_RELEASE_SQL} AND ${ART_HELD_SQL('a2')} ORDER BY q.accepted_at LIMIT 200)
      RETURNING a.quote_code`, [staffId, ev]);
   const rows = [...added, ...released];
+  /* A paid kit's photos are enhanced now, as the job reaches the designer. */
+  if (rows.length) kitEnhanceKick();
   if (rows.length) {
     logActivity(OWNER_ACTOR, 'art: auto-request', { type: 'quote', id: rows.map((r) => r.quote_code).join(',').slice(0, 200) }, { count: rows.length });
     /* One email per sweep, not one per quote: the first run sends every open
@@ -45370,6 +45438,9 @@ async function notifySweep() {
   try {
     const roster = await staffRoster({ activeOnly: true });
     await notifyPart('auto art', autoArtSweep());
+    /* Paid kits' photos to the enhancer, and answers to collect: on its own,
+       never holding the bell up (an enhancement can take a minute). */
+    kitEnhanceKick();
     const leads = await notifyPart('leads', unansweredLeads());
     const parts = await Promise.all([
       notifyPart('owner', ownerNotices(roster, leads)),

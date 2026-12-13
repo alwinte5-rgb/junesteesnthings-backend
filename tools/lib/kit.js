@@ -143,6 +143,51 @@ for (const p of PRODUCTS) {
 }
 const PRODUCT = Object.fromEntries(PRODUCTS.map((p) => [p.key, p]));
 
+/** Where a photo prints on a product, in inches: the picked design's own
+ *  photo spot when it was made for this product (scaled to its size when the
+ *  product comes in another), else the product's usual spot. The twin of the
+ *  page's spotFor (public/assets/js/kit.js). */
+function spotFor(p, design) {
+  const d = design;
+  if (d && d !== 'custom' && !p.ownSpot && d.kind === p.kind && Array.isArray(d.photo_in) && d.photo_in.length) {
+    let big = d.photo_in[0];
+    for (const b of d.photo_in) if (b[0] * b[1] > big[0] * big[1]) big = b;
+    let k = 1;
+    if (Array.isArray(p.print) && Array.isArray(d.canvas_in) && d.canvas_in[0] > 0 && d.canvas_in[1] > 0) {
+      k = Math.min(p.print[0] / d.canvas_in[0], p.print[1] / d.canvas_in[1]);
+    }
+    if (big[0] > 0 && big[1] > 0) return [big[0] * k, big[1] * k];
+  }
+  return Array.isArray(p.photo) && p.photo[0] > 0 && p.photo[1] > 0 ? p.photo : null;
+}
+
+/** The photo the kit asks for (owner, 2026-12-13: "the sizes vary. Just ask
+ *  for the biggest version and it should fit on the smaller items"): the
+ *  picked item whose photo needs the most pixels, at its sharpness target.
+ *  { key, label, in: [w, h], dpi, px: [w, h] }, or null when nothing picked
+ *  prints a photo. A photo with these pixels is sharp on everything smaller,
+ *  and the enhancer (after payment) brings a smaller one up to them. */
+function photoNeed(picks, design) {
+  let best = null;
+  for (const pk of picks || []) {
+    const p = PRODUCT[pk && pk.key];
+    const s = p ? spotFor(p, design) : null;
+    if (!s) continue;
+    const dpi = p.dpi || DPI_TARGET;
+    const px = [Math.ceil(s[0] * dpi - 1e-6), Math.ceil(s[1] * dpi - 1e-6)];
+    if (!best || px[0] * px[1] > best.px[0] * best.px[1]) best = { key: p.key, label: p.label, in: [round2(s[0]), round2(s[1])], dpi, px };
+  }
+  return best;
+}
+const needLine = (n) => `Photos need: ${n.px[0]} x ${n.px[1]} px (${n.label}, ${n.in[0]} x ${n.in[1]} in at ${n.dpi} DPI)`;
+const NEED_RE = /^Photos need: (\d{1,5}) x (\d{1,5}) px \((.{1,120}), [\d.]+ x [\d.]+ in at \d{2,3} DPI\)$/m;
+/** The size a kit lead's photos need, read back from its words (leadText):
+ *  { px: [w, h], label } or null. */
+function leadNeed(description) {
+  const m = NEED_RE.exec(String(description || ''));
+  return m ? { px: [Number(m[1]), Number(m[2])], label: m[3] } : null;
+}
+
 /* ── The designer's occasion feed ──────────────────────────────────────── */
 
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
@@ -533,6 +578,9 @@ function leadText(o) {
      automatically carries them as its artwork too). Last, so a long list is
      what the length cap trims, never the kit itself. */
   const photos = o.photos || [];
+  /* The size the photos are checked and enhanced at, before the list. */
+  const need = photos.length ? photoNeed(o.picks, o.design) : null;
+  if (need) out.push(needLine(need));
   if (photos.length) out.push(`Photos (${photos.length}):\n` + photos.map((p) => `${p.name || 'photo'}: ${p.url}`).join('\n'));
   return out.join('\n').slice(0, 6000);
 }
@@ -641,7 +689,7 @@ function kitBrief(description) {
     const i = known ? known.length : ln.indexOf(': ');
     if (i > 0 && answers.length < 12) answers.push({ label: ln.slice(0, i), value: ln.slice(i + 2) });
   }
-  return { occasion: occ[1].trim().slice(0, 60), design, answers };
+  return { occasion: occ[1].trim().slice(0, 60), design, answers, need: leadNeed(description) };
 }
 
 /** The design job's card for a kit (server.js kitJobCard): the design they
@@ -665,6 +713,8 @@ function briefHtml(b, esc) {
     <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start">${pic}
       <div style="flex:1 1 260px"><p style="margin:0 0 8px">${what}</p>
         ${rows ? `<div class="rows">${rows}</div>` : ''}
+        ${b.need ? `<p style="margin:8px 0 0;font-size:13px">Photos: about ${Number(b.need.px[0])} &times; ${Number(b.need.px[1])} px for the biggest item (${esc(b.need.label)}).
+          Any smaller one is enhanced automatically once they pay: use the enhanced copies listed under Customer artwork, not the originals.</p>` : ''}
         <p class="muted" style="margin:8px 0 0;font-size:12.5px">Lay it out, then send them the proof to approve.</p></div></div></div>`;
 }
 
@@ -912,4 +962,4 @@ function register(app, deps) {
 
 module.exports = { KIT_ON, KIT_PCT, KIT_MIN_PRODUCTS, MAX_PICKS, QUESTIONS, GENERAL, PRODUCTS, FEED_URL, RECEIVED,
   questionsFor, cleanFeed, feedCache, occasions, cleanPicks, priceKit, fromPrices, payload, register,
-  cleanContact, cleanAnswers, cleanDesign, cleanPhotos, formFields, leadText, leadPhotos, kitBrief, briefHtml, quoteNote, rushLines, placeOrder, addPhotos, MAX_PHOTOS };
+  cleanContact, cleanAnswers, cleanDesign, cleanPhotos, formFields, leadText, leadPhotos, kitBrief, briefHtml, spotFor, photoNeed, leadNeed, quoteNote, rushLines, placeOrder, addPhotos, MAX_PHOTOS };
