@@ -100,6 +100,48 @@ test('the quote form sends Meta one Lead, under the server\'s id', () => {
   assert.match(server, /lead_event_id: unverified \? undefined : leadEventId/);
 });
 
+/* The kit (public/assets/js/kit.js) counts a lead as the quote form does,
+   only with the id the server sent Meta's Lead under (tools/lib/kit.js). */
+test('the kit page sends Google one generate_lead and Meta one Lead, under the server\'s id', () => {
+  const js = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'js', 'kit.js'), 'utf8');
+  assert.strictEqual(js.includes("fbq('track', 'Lead')"), false, 'a direct fbq Lead doubles the jtTrack one');
+  const a = js.indexOf('function countLead(d) {');
+  const countLead = new Function('window', `${js.slice(a, js.indexOf('\n  }\n', a) + 4)}; return countLead;`);
+  const run = (d) => {
+    const sent = [];
+    const window = { gtag: (...x) => sent.push(['gtag', ...x]), jtTrack: (...x) => sent.push(['jtTrack', ...x]) };
+    return [countLead(window)(d), JSON.stringify(sent)];
+  };
+  assert.deepStrictEqual(run({ ok: true, url: '/q/KIT123', lead_event_id: 'quote-100' }),
+    [true, JSON.stringify([['gtag', 'event', 'generate_lead'], ['jtTrack', 'quote_submitted', { meta_event_id: 'quote-100' }]])]);
+  for (const d of [{ ok: true, url: '/q/KIT123' }, { ok: true, received: true, duplicate: true }, { lead_event_id: 'quote-1x' }, { lead_event_id: 7 }]) {
+    assert.deepStrictEqual(run(d), [false, '[]'], JSON.stringify(d));
+  }
+  /* Both answers count it; the quote opens a moment later so the count is not cut off. */
+  assert.match(js, /setTimeout\(function \(\) \{ location\.href = url; \}, countLead\(d\) \? 400 : 0\);/);
+  assert.match(js, /if \(x\.status === 200 && d\.ok && d\.received\) \{\n\s+countLead\(d\);/);
+  const server = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
+  assert.match(server, /if \(!unverified\) sendMetaLead\(leadEventId, s, req, 'submit'\);/, 'the quote form still sends its own');
+});
+
+/* The enquiry is saved before the Lead is sent, so the sender must never
+   throw into the route that answers the customer (code review). */
+test('sendMetaLead never throws: a failure is logged and reported once an hour', async () => {
+  const server = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
+  const a = server.indexOf('function sendMetaLead(');
+  const src = server.slice(a, server.indexOf('\n}\n', a) + 2);
+  const reported = [];
+  const make = (CAPI) => new Function('METACAPI', 'clientIp', 'axios', 'reportError', 'console',
+    `let metaCapiReportedAt = 0; ${src}; return sendMetaLead;`)(CAPI, () => '1.2.3.4', { post() {} },
+    async (k, e) => { reported.push([k, e.message]); }, { error() {} });
+  const req = { get: () => '', headers: {} };
+  const s = { email: 'd@x.com', phone: '3125550142' };
+  make({ buildLeadEvent: () => { throw new Error('built badly'); }, sendEvents: async () => {} })('quote-1', s, req, 'kit');
+  make({ buildLeadEvent: () => ({}), sendEvents: async () => { throw new Error('Meta CAPI 400'); } })('quote-2', s, req, 'submit');
+  await new Promise((r) => setImmediate(r));
+  assert.deepStrictEqual(reported, [['kit:meta-capi', 'built badly'], ['submit:meta-capi', 'Meta CAPI 400']]);
+});
+
 test('jtTrack passes meta_event_id to the pixel as eventID and not to GA', () => {
   const src = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'js', 'analytics.js'), 'utf8');
   const fbq = [];

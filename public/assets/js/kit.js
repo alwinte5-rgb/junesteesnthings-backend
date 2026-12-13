@@ -657,6 +657,20 @@
     return { token: token, renew: renew, ready: ready };
   })();
 
+  /* A new kit is a lead: Google's generate_lead, and Meta's Lead under the id
+     the server sent its own with, so Meta keeps one (as quote-form.js does).
+     Stricter than the quote form, which sends generate_lead on every save:
+     here no id (a resend, no human check, a staff order from the preview)
+     means the server counted nothing, and nor does the page. */
+  function countLead(d) {
+    if (typeof d.lead_event_id !== 'string' || !/^quote-\d{1,12}$/.test(d.lead_event_id)) return false;
+    try {
+      if (window.gtag) window.gtag('event', 'generate_lead');
+      if (window.jtTrack) window.jtTrack('quote_submitted', { meta_event_id: d.lead_event_id });
+    } catch (e) { /* counting never stops the kit */ }
+    return true;
+  }
+
   var form = $('kit-send-form');
   if (form) form.addEventListener('submit', function (ev) {
     ev.preventDefault();
@@ -696,10 +710,14 @@
       var d = x.d || {};
       if (x.status === 200 && d.ok && typeof d.url === 'string' && /^\/q\/[A-Za-z0-9]{4,20}$/.test(d.url)) {
         say('Your quote is ready. Opening it…', false);
-        location.href = d.url;
+        /* A moment for the browser's counts to leave before the page changes.
+           Best effort: the server's Meta Lead does not depend on it. */
+        var url = d.url;
+        setTimeout(function () { location.href = url; }, countLead(d) ? 400 : 0);
         return;
       }
       if (x.status === 200 && d.ok && d.received) {
+        countLead(d);
         var done = el('div', 'kt-done', typeof d.message === 'string' ? d.message : 'Thanks! We have your kit and will send your quote shortly.');
         form.parentNode.replaceChild(done, form);
         $('kit-bar').hidden = true;

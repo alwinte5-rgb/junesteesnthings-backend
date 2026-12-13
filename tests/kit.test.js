@@ -425,7 +425,7 @@ test('the kit as the quote form posts it: each kind of item, sizes, the design f
 
 /* A fake of everything placeOrder reaches in server.js, recording what it did. */
 function orderRig(opts = {}) {
-  const did = { sql: [], saved: [], emailed: [], shop: [], confirmed: [], reported: [], rushLines: null, photos: [], leads: null };
+  const did = { sql: [], saved: [], emailed: [], shop: [], confirmed: [], reported: [], rushLines: null, photos: [], leads: null, meta: [] };
   const leads = [];
   const pool = { query: async (sql, args = []) => {
     did.sql.push(sql);
@@ -444,6 +444,7 @@ function orderRig(opts = {}) {
   const O = {
     pool, isValidEmail: (e) => /@/.test(e), reportError: async (k, e) => { did.reported.push([k, e.message]); },
     clientIp: () => '1.2.3.4', parseFirstTouch: () => null, parseSmsConsent: () => null, recordSmsConsent: async () => {},
+    metaLead: (id, s) => { did.meta.push([id, s.email]); },
     saveQuote: async (fields) => { did.saved.push(fields); return opts.save ? opts.save(fields)
       : { ok: true, quote: { code: 'KIT123', status: 'sent', subtotal: opts.subtotal, discount_value: opts.discount, total: 300, ...opts.quote } }; },
     emailQuote: async (q) => { did.emailed.push(q.code); return { ok: true, to: 'd@x.com' }; },
@@ -455,10 +456,10 @@ function orderRig(opts = {}) {
   };
   did.leads = leads;
   const feed = { designs: [{ id: 16, occasion: 'graduation', name: 'Grad Sign', image: 'https://design.jtees.net/data/a.png', kind: 'yard_sign' }], names: {} };
-  const run = async (body, req = {}) => {
+  const run = async (body, req = {}, opts) => {
     let out = null;
     const res = { status(c) { this.code = c; return this; }, json(b) { out = { code: this.code || 200, body: b }; return this; } };
-    await KIT.placeOrder({ body, headers: {}, get: () => '', ...req }, res, { catalog: CATALOG, env: env() }, feed, O);
+    await KIT.placeOrder({ body, headers: {}, get: () => '', ...req }, res, { catalog: CATALOG, env: env() }, feed, O, opts);
     return out;
   };
   return { did, run, O };
@@ -470,7 +471,7 @@ test('an order: the lead first, then the quote through the quote form\'s save, e
   const shown = KIT.priceKit(picks(ORDER.picks), env());
   const rig = orderRig({ subtotal: shown.subtotal, discount: shown.saving });
   const out = await rig.run(ORDER);
-  assert.deepStrictEqual(out, { code: 200, body: { ok: true, url: '/q/KIT123' } });
+  assert.deepStrictEqual(out, { code: 200, body: { ok: true, url: '/q/KIT123', lead_event_id: 'quote-100' } });
   assert.ok(rig.did.sql.findIndex((q) => /INSERT INTO submissions/.test(q)) < rig.did.sql.length, 'the lead is saved');
   assert.match(rig.did.sql.find((q) => /INSERT INTO submissions/.test(q)), /ON CONFLICT \(dedupe_key\) WHERE dedupe_key IS NOT NULL DO NOTHING/,
     'the partial index\'s WHERE is repeated (AGENTS.md)');
@@ -542,7 +543,7 @@ test('saved, then a later step of the save failed: the quote stands and goes out
   const rig = orderRig({ save: () => ({ ok: true, warning: '500: Something went wrong',
     quote: { code: 'KIT123', status: 'sent', subtotal: shown.subtotal, discount_value: shown.saving, total: 300 } }) });
   const out = await rig.run(ORDER);
-  assert.deepStrictEqual(out.body, { ok: true, url: '/q/KIT123' });
+  assert.deepStrictEqual(out.body, { ok: true, url: '/q/KIT123', lead_event_id: 'quote-100' });
   assert.ok(rig.did.reported.some(([k, m]) => k === 'kit-quote' && /saved, then: 500/.test(m)));
   assert.match(SERVER, /if \(saved\) resolve\(status < 400 \? \{ ok: true, quote: saved \} : \{ ok: true, quote: saved, warning:/);
 });
@@ -634,6 +635,67 @@ test('the order routes: public behind the off switch and the quote form\'s guard
   assert.match(SERVER, /if \(typeof req\.onQuoteSaved === 'function'\) req\.onQuoteSaved\(q\);/);
 });
 
+/* A kit is a lead for the ads, counted once (quote form's rule, server.js
+   /submit): the server sends Meta's Lead under 'quote-<lead id>' and the page
+   sends the pixel's with the same id. Never for a resend, an enquiry without
+   the human check, or a staff order from the preview. */
+test('a new kit is one Meta lead under the id the page is given; resends, unchecked and staff orders are none', async () => {
+  const shown = KIT.priceKit(picks(ORDER.picks), env());
+  const rig = orderRig({ subtotal: shown.subtotal, discount: shown.saving });
+  const first = await rig.run(ORDER);
+  assert.strictEqual(first.body.lead_event_id, 'quote-100');
+  assert.deepStrictEqual(rig.did.meta, [['quote-100', 'd@x.com']]);
+  const again = await rig.run(ORDER);
+  assert.strictEqual(again.body.lead_event_id, undefined, 'a resend is not a second lead');
+  assert.strictEqual(rig.did.meta.length, 1);
+
+  const handQuoted = orderRig({ rush: { pct: 25, tooSoon: false } });
+  const out = await handQuoted.run(ORDER);
+  assert.deepStrictEqual([out.body.received, out.body.lead_event_id], [true, 'quote-100'], 'quoted by hand is still a lead');
+
+  const unchecked = orderRig({ subtotal: shown.subtotal, discount: shown.saving });
+  const u = await unchecked.run(ORDER, { humanCheck: 'missing' });
+  assert.ok(u.body.ok && u.body.lead_event_id === undefined && !unchecked.did.meta.length, 'no human check: no lead');
+
+  const staff = orderRig({ subtotal: shown.subtotal, discount: shown.saving });
+  const st = await staff.run(ORDER, {}, { staff: true });
+  assert.ok(st.body.url && st.body.lead_event_id === undefined && !staff.did.meta.length, 'a staff order is no lead');
+});
+
+test('counting the lead failed: the customer still gets their quote, and it is reported (code review)', async () => {
+  const shown = KIT.priceKit(picks(ORDER.picks), env());
+  const rig = orderRig({ subtotal: shown.subtotal, discount: shown.saving });
+  rig.O.metaLead = () => { throw new Error('bad request object'); };
+  const out = await rig.run(ORDER);
+  assert.deepStrictEqual(out, { code: 200, body: { ok: true, url: '/q/KIT123', lead_event_id: 'quote-100' } });
+  assert.deepStrictEqual(rig.did.emailed, ['KIT123']);
+  assert.ok(rig.did.reported.some(([k, m]) => k === 'kit-meta-lead' && m === 'bad request object'));
+});
+
+test('the preview\'s orders are staff orders; the public route\'s are not', async () => {
+  const routes = [];
+  const app = { get: (p, ...h) => routes.push(['GET', p, h]), post: (p, ...h) => routes.push(['POST', p, h]) };
+  const shown = KIT.priceKit(picks(ORDER.picks), env());
+  const rig = orderRig({ subtotal: shown.subtotal, discount: shown.saving });
+  KIT.register(app, { requireAdmin: () => {}, rateLimit: () => {}, getCatalog: async () => CATALOG,
+    getFeed: async () => ({ designs: [{ id: 16, occasion: 'graduation', name: 'Grad Sign', image: 'https://design.jtees.net/data/a.png', kind: 'yard_sign' }], names: {} }),
+    env: () => env(), order: { ...rig.O, guard: [] } });
+  const handler = (p) => { const h = routes.find((r) => r[1] === p)[2]; return h[h.length - 1]; };
+  const call = async (p, body) => {
+    let out = null;
+    const res = { set() {}, status(c) { this.code = c; return this; }, json(b) { out = { code: this.code || 200, body: b }; return this; } };
+    await handler(p)({ body, headers: {}, get: () => '' }, res);
+    return out;
+  };
+  const staff = await call('/admin/api/kit/order', ORDER);
+  assert.ok(staff.body.ok && staff.body.lead_event_id === undefined && !rig.did.meta.length, JSON.stringify(staff));
+  /* The public handler itself (its off switch and guards run before it). */
+  const pub = await call('/api/kit/order', { ...ORDER, email: 'e@x.com' });
+  assert.strictEqual(pub.body.lead_event_id, 'quote-101');
+  assert.deepStrictEqual(rig.did.meta, [['quote-101', 'e@x.com']]);
+  assert.match(SERVER, /metaLead: \(eventId, s, req\) => sendMetaLead\(eventId, s, req, 'kit'\)/);
+});
+
 /* ── Step 5: photos (owner, 2026-12-12: "Photo check: against EACH PRODUCT
    they pick ... same wording as designer") ── */
 
@@ -689,7 +751,7 @@ test('an order with photos: the first on the lead, all listed, all on the quote 
   const rig = orderRig({ subtotal: shown.subtotal, discount: shown.saving });
   const photos = [{ url: PH('g1'), name: 'jordan.jpg' }, { url: PH('g2', 'heic'), name: 'family.heic' }];
   const out = await rig.run({ ...ORDER, photos });
-  assert.deepStrictEqual(out.body, { ok: true, url: '/q/KIT123' });
+  assert.deepStrictEqual(out.body, { ok: true, url: '/q/KIT123', lead_event_id: 'quote-100' });
   assert.strictEqual(rig.did.leads[0].photo, PH('g1'), 'the lead\'s own photo: the Leads page and the shop email show it');
   assert.match(rig.did.leads[0].description, /Photos \(2\):\njordan\.jpg: https:\/\/res\.cloudinary\.com\/jtees\/image\/upload\/v1765\/quote_photos\/g1\.jpg\nfamily\.heic: /);
   assert.strictEqual(rig.did.photos.length, 1, 'one statement for the lot');
@@ -707,7 +769,7 @@ test('photos could not be added to the quote: reported, the quote still goes out
   const shown = KIT.priceKit(picks(ORDER.picks), env());
   const rig = orderRig({ subtotal: shown.subtotal, discount: shown.saving, failSql: /customer_photos/ });
   const out = await rig.run({ ...ORDER, photos: [{ url: PH('g1'), name: 'jordan.jpg' }] });
-  assert.deepStrictEqual(out.body, { ok: true, url: '/q/KIT123' });
+  assert.deepStrictEqual(out.body, { ok: true, url: '/q/KIT123', lead_event_id: 'quote-100' });
   assert.ok(rig.did.reported.some(([k]) => k === 'kit-photos'));
   assert.deepStrictEqual(rig.did.emailed, ['KIT123']);
 });
