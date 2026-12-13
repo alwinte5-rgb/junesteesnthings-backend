@@ -102,13 +102,13 @@ function fakePage(keys, answer){
   const els={},listeners={doc:{}},posts=[];
   function el(id,extra){const e=Object.assign({id,textContent:'',style:{},dataset:{},disabled:false,checked:false,classList:{contains:c=>(e.className||'').split(' ').includes(c)},
     _l:{},addEventListener(t,f){(this._l[t]=this._l[t]||[]).push(f);},fire(t){(this._l[t]||[]).forEach(f=>f({target:this}));},querySelector:()=>null},extra||{});if(id)els[id]=e;return e;}
-  ['lib-del-all','lib-all','lib-bulk-msg','lib-on','lib-off','lib-match'].forEach(id=>el(id));
+  ['lib-del-all','lib-all','lib-bulk-msg','lib-on','lib-off','lib-match','lib-chg','lib-chg-box','lib-chg-note','lib-chg-send','lib-chg-cancel'].forEach(id=>el(id));els['lib-chg-note'].focus=()=>{};
   el('lib-match-keys',{textContent:JSON.stringify(keys)});
   const picks=keys.slice(0,3).map(k=>el(null,{className:'lib-pick',value:k}));
   const card=el('template-1',{dataset:{status:'draft'}});const parts={'.lib-result':el(null),'.lib-status':el(null,{textContent:'draft'}),'h2':el(null,{textContent:'Grad stole 1'})};card.querySelector=s=>parts[s]||null;
   const document={getElementById:id=>els[id]||null,querySelectorAll:s=>s==='.lib-pick:checked'?picks.filter(p=>p.checked):s==='.lib-pick'?picks:[],
     addEventListener(t,f){(listeners.doc[t]=listeners.doc[t]||[]).push(f);}};
-  const fetch=async(url,o)=>{const b=new URLSearchParams(o.body);posts.push({url,items:JSON.parse(b.get('items')),on:b.get('on')});
+  const fetch=async(url,o)=>{const b=new URLSearchParams(o.body);posts.push({url,items:JSON.parse(b.get('items')),on:b.get('on'),note:b.get('note')});
     const r=answer(posts.length,JSON.parse(b.get('items')));return{ok:r.ok!==false,json:async()=>r.body};};
   const ctx={document,fetch,URLSearchParams,FormData:class{},setTimeout:()=>0,clearTimeout:()=>{},JSON,Array,Math};
   require('vm').runInNewContext('('+require('../tools/lib/design-library').libraryPageScript.toString()+')()',ctx);
@@ -148,4 +148,27 @@ test('page script: while a switch runs, ticks and the other buttons do nothing',
   assert.equal(p.els['lib-off'].disabled,true,'Switch off is off while Switch on runs');assert.equal(p.els['lib-match'].disabled,true);
   for(let i=0;i<10;i++)await p.settle();
   assert.equal(p.els['lib-off'].disabled,false,'and back once it has finished');assert.match(p.els['lib-bulk-msg'].textContent,/^Switched on 120\.$/);
+});
+
+test('page script: Request changes on the ticked designs, one note, one press (owner 2026-12-13)',async()=>{
+  const keys=['template-1','template-2','template-3'];
+  const p=fakePage(keys,(n,items)=>({body:{ok:true,done:items.filter(k=>k!=='template-3'),failed:[{item:'template-3',error:'Design not found'}],message:'Sent 2 designs to Eli: one task on My Day and an email.',warn:true}}));
+  p.els['lib-all'].checked=true;p.els['lib-all'].fire('change');
+  assert.equal(p.els['lib-chg'].textContent,'Request changes (3)');
+  p.els['lib-chg'].fire('click');assert.equal(p.els['lib-chg-box'].hidden,false,'the note box opens');
+  p.els['lib-chg-send'].fire('click');assert.equal(p.posts.length,0,'no note: nothing sent');assert.match(p.els['lib-bulk-msg'].textContent,/Write what the designer should change/);
+  p.els['lib-chg-note'].value='  The fake person goes  ';p.els['lib-chg-send'].fire('click');
+  assert.equal(p.els['lib-on'].disabled,true,'the bar waits while it sends');
+  for(let i=0;i<10;i++)await p.settle();
+  assert.deepEqual(p.posts.map(x=>[x.url,x.items,x.note]),[['/admin/design-library/changes',keys,'The fake person goes']]);
+  assert.match(p.els['lib-bulk-msg'].textContent,/^Sent 2 designs to Eli: one task on My Day and an email\. 1 could not be sent back: template-3: Design not found/);
+  assert.equal(p.parts['.lib-status'].textContent,'changes');assert.equal(p.parts['.lib-result'].textContent,'Sent back for changes.');
+  assert.equal(p.els['lib-chg-box'].hidden,true);assert.equal(p.els['lib-chg-note'].value,'');assert.equal(p.els['lib-on'].disabled,false);
+});
+test('page script: more than 100 at once is refused before anything is sent',async()=>{
+  const keys=Array.from({length:150},(_,i)=>'template-'+(i+1));
+  const p=fakePage(keys,()=>({body:{ok:true,done:[],failed:[]}}));
+  p.els['lib-match'].fire('click');p.els['lib-chg'].fire('click');p.els['lib-chg-note'].value='x';p.els['lib-chg-send'].fire('click');
+  for(let i=0;i<5;i++)await p.settle();
+  assert.equal(p.posts.length,0);assert.match(p.els['lib-bulk-msg'].textContent,/up to 100 designs at a time: 150 are selected/);
 });

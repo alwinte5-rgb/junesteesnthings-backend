@@ -646,6 +646,7 @@ const ROUTES = {
   'POST /admin/design-library/delete': 'owner',
   'POST /admin/design-library/restore': 'owner',
   'POST /admin/design-library/live': 'owner',
+  'POST /admin/design-library/changes': 'owner',
   'GET /admin/approvals': 'owner',
   'POST /admin/approvals/:id': 'owner',
   'POST /admin/approvals/:id/edit': 'any',
