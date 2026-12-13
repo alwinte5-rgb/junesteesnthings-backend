@@ -220,14 +220,16 @@
       var sh = a.hidden && a.closest ? a.closest('.pb-shelf') : null;
       if (sh && !sh.hidden && Array.prototype.every.call(sh.querySelectorAll('a.pb-card'), function (c) { return c.hidden; })) sh.hidden = true;
     });
-    /* The same for each "Shop by category" row (the "More to customize"
-       one takes its heading with it). */
+    /* The same for each "Shop by category" row. The "More to customize"
+       heading sits between the two rows and goes with either: under the
+       shop's own heading, a lone second row needs none. */
     ['.pb-cats-main', '.pb-cats-more'].forEach(function (q) {
       var row = document.querySelector ? document.querySelector(q) : null;
       if (!row || !Array.prototype.every.call(row.querySelectorAll('a.pb-card'), function (c) { return c.hidden; })) return;
       row.hidden = true;
-      var rh = row.previousElementSibling;
-      if (rh && /\bpb-cats-h\b/.test(rh.className)) rh.hidden = true;
+      [row.previousElementSibling, row.nextElementSibling].forEach(function (h) {
+        if (h && /\bpb-cats-h\b/.test(h.className)) h.hidden = true;
+      });
     });
   }
 

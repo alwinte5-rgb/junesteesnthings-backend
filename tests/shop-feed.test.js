@@ -278,9 +278,20 @@ test('the "More to customize" row and its heading go once every tile in it is hi
     { query: { get '.pb-cats-more'() { return more; } }, onCards: (cards) => { more = row([cards[2], cards[3]]); } });
   assert.deepStrictEqual([more.hidden, heading.hidden], [false, false], 'one tile left: both stay');
   let main;
+  heading.hidden = false;
   runPageScript({ categories: [], categories_complete: true, best: [], products: [] }, tile,
-    { query: { get '.pb-cats-main'() { return main; } }, onCards: (cards) => { main = { hidden: false, previousElementSibling: null, querySelectorAll: () => [cards[3]] }; } });
-  assert.strictEqual(main.hidden, true, 'the apparel row goes too once every tile in it is off');
+    { query: { get '.pb-cats-main'() { return main; } }, onCards: (cards) => { main = { hidden: false, previousElementSibling: null, nextElementSibling: heading, querySelectorAll: () => [cards[3]] }; } });
+  assert.deepStrictEqual([main.hidden, heading.hidden], [true, true], 'the apparel row goes too, and the "More to customize" heading with it');
+  /* The script finds the tiles by the mark the page builder writes on them:
+     the two must stay the same word (code review, PR #645). */
+  const fs = require('node:fs'), path = require('node:path');
+  const page = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'public', 'assets', 'js', 'shop-feed.js'), 'utf8');
+  assert.match(src, /getAttribute\('data-from'\) === 'home_cats'/);
+  const catTiles = [...page.matchAll(/<a class="pb-card[^"]*" href="https:\/\/design\.jtees\.net\/products\.php\?category_id=\d+" data-from="([a-z_]+)"/g)];
+  assert.ok(catTiles.length >= 6, 'the homepage has its category tiles');
+  for (const [, from] of catTiles) assert.strictEqual(from, 'home_cats');
+  assert.match(page, /<div class="pb-cats-row pb-cats-main">[\s\S]*?<\/div>\s*<div class="pb-cats-h">More to customize<\/div>\s*<div class="pb-cats-row pb-cats-more">/, 'the heading sits between the two rows');
 });
 
 test('the category list counts as whole only when the designer says so and nothing was dropped or cut', () => {
