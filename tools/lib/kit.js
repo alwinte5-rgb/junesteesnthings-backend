@@ -42,7 +42,8 @@
 
 const GRADPKG = require('./grad-packages');
 
-/* The public toolkit is off until the owner switches it on. */
+/* The public toolkit is off until the owner switches it on. Not before step 4
+   (the kit becomes a quote to pay): until then the page only prices. */
 const KIT_ON = false;
 
 const KIT_PCT = 10;          // 10% off the items...
@@ -324,6 +325,9 @@ function payload(feed, env) {
     designs: (feed && feed.designs) || [],
     products: PRODUCTS.map((p) => ({ key: p.key, label: p.label, kind: p.kind, sizes: !!p.sizes, favor: !!p.favor,
       from: from[p.key], sizeList: p.sizes ? sizeList(p.key, env.catalog) : [] })),
+    /* The kit's rules, so the page words them from the numbers that price it. */
+    rules: { pct: KIT_PCT, min: KIT_MIN_PRODUCTS, maxQty: MAX_QTY,
+      setup: env.design && Number(env.design.rate) > 0 ? round2(Number(env.design.rate)) : null },
   };
 }
 function sizeList(key, catalog) {

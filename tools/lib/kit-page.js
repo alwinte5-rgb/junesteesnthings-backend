@@ -91,6 +91,7 @@ const STYLE = `<style>
     .kt-total{display:flex;justify-content:space-between;font-size:1.2rem;font-weight:800;color:var(--navy);border-top:1px solid var(--border);padding-top:.6rem;}
     .kt-note{font-size:.85rem;color:var(--muted);margin-top:.5rem;}
     .kt-err{color:#B91C1C;font-weight:600;font-size:.92rem;margin-top:.5rem;}
+    #kit-sum-body[aria-busy="true"]{opacity:.55;transition:opacity .15s;}
     .kt-bar{position:sticky;bottom:0;z-index:50;background:var(--navy);color:#fff;padding:.7rem 0;box-shadow:0 -4px 16px rgba(0,0,0,.2);}
     .kt-bar[hidden]{display:none;}
     .kt-bar .kt-wrap{display:flex;align-items:center;justify-content:space-between;gap:1rem;}
@@ -101,6 +102,8 @@ const STYLE = `<style>
 
 function skeleton(preview) {
   const api = preview ? '/admin/api/kit' : '/api/kit';
+  const banner = require('./kit').KIT_ON ? 'Staff preview: this is the kit builder customers see at /kit.'
+    : 'Staff preview: customers cannot open the kit builder yet.';
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -125,7 +128,7 @@ function skeleton(preview) {
 <body>
 ${SITENAV.START}
 ${SITENAV.END}
-${preview ? '<div class="kt-preview"><div class="kt-wrap">Preview for staff: customers cannot open this page yet, and paying for a kit comes in the next step.</div></div>' : ''}
+${preview ? `<div class="kt-preview"><div class="kt-wrap">${banner}</div></div>` : ''}
 <section class="kt-hero">
   <div class="kt-wrap">
     <div class="kt-eyebrow">Party &amp; event kits</div>
@@ -163,7 +166,7 @@ ${preview ? '<div class="kt-preview"><div class="kt-wrap">Preview for staff: cus
     <div class="kt-wrap">
       <div class="kt-num">Step 4</div>
       <h2>Build your kit</h2>
-      <p class="kt-lead">Add what you need. Pick 3 or more different products and the items are 10% off. One $30 setup fee puts your design on everything (party favor sets include their design).</p>
+      <p class="kt-lead" id="kit-build-lead">Add what you need. One setup fee puts your design on everything (party favor sets include their design).</p>
       <div class="kt-prods" id="kit-products"></div>
       <div class="kt-sum" id="kit-sum" aria-live="polite">
         <h3>Your kit</h3>

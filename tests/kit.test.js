@@ -332,6 +332,8 @@ test('"from" prices are the lowest each-price, before once-an-order charges', ()
 test('every toolkit product is a package item the quote form knows', () => {
   for (const p of KIT.PRODUCTS) assert.ok(GP.ITEMS[p.key], p.key);
   const pay = KIT.payload(null, env());
+  assert.deepStrictEqual(pay.rules, { pct: KIT.KIT_PCT, min: KIT.KIT_MIN_PRODUCTS, maxQty: GP.MAX_QTY, setup: 30 },
+    'the page words the kit rules from the numbers that price it');
   assert.ok(pay.products.find((p) => p.key === 'tee').sizeList.some((s) => s.size === '2XL' && s.upcharge === 2));
   assert.deepStrictEqual(pay.designs, []);
 });
@@ -347,9 +349,14 @@ test('the page: the site\'s own menu and footer, the right data for each, no pop
   }
   assert.match(staff, /data-api="\/admin\/api\/kit"/);
   assert.match(staff, /name="robots" content="noindex, nofollow"/);
-  assert.match(staff, /Preview for staff/);
+  assert.match(staff, /Staff preview: customers cannot open the kit builder yet\./, 'the banner follows KIT_ON');
   assert.match(pub, /data-api="\/api\/kit"/);
-  assert.doesNotMatch(pub, /noindex|Preview for staff/);
+  assert.doesNotMatch(pub, /noindex|Staff preview/);
+  for (const h of [staff, pub]) {
+    assert.match(h, /<link rel="stylesheet" href="\/assets\/css\/site-nav\.css\?v=[0-9a-f]+" \/>/, 'the menu is styled');
+    assert.match(h, /<script src="\/assets\/js\/site-nav\.js" defer><\/script>/, 'the phone menu opens');
+    assert.doesNotMatch(h, /\$30|10% off|3 or more/, 'the kit rules are worded from the server\'s numbers, never typed into the page');
+  }
   /* The browser script writes what the server sends as text only. */
   const js = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'js', 'kit.js'), 'utf8');
   assert.doesNotMatch(js, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/);

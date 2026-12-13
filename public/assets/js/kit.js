@@ -17,14 +17,14 @@
   if (!root || !window.fetch) return;
   var API = root.getAttribute('data-api');
   var IMG = /^https:\/\/(design\.jtees\.net|res\.cloudinary\.com)\/[^\s"'<>]*$/;
-  var MAX_QTY = 500;
+  var MAX_QTY = 500;   // the server's own, from its rules once loaded
   var PAGE = 24;
   var KIND_NAMES = { apparel: 'Shirts', yard_sign: 'Yard signs', stole: 'Stoles', banner: 'Banners', big_head: 'Big heads',
     button: 'Buttons', mug: 'Tumblers', favor: 'Party favors', sticker: 'Stickers', paddle_fan: 'Paddle fans' };
   var has = function (o, k) { return Object.prototype.hasOwnProperty.call(o, k); };
   var $ = function (id) { return document.getElementById(id); };
 
-  var S = { data: null, occ: null, kind: 'all', shown: PAGE, design: null, answers: {}, picks: {}, order: [], seq: 0, timer: 0 };
+  var S = { data: null, rules: null, occ: null, kind: 'all', shown: PAGE, design: null, answers: {}, picks: {}, order: [], seq: 0, timer: 0, sent: '' };
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -46,6 +46,9 @@
       .then(function (d) {
         if (!d || !Array.isArray(d.occasions) || !Array.isArray(d.products)) throw new Error('bad answer');
         S.data = { occasions: d.occasions, designs: Array.isArray(d.designs) ? d.designs : [], products: d.products };
+        S.rules = d.rules && typeof d.rules === 'object' ? d.rules : null;
+        if (S.rules && S.rules.maxQty > 0) MAX_QTY = S.rules.maxQty;
+        drawRules();
         drawOccasions();
         var want = new URLSearchParams(location.search).get('o');
         var found = want ? S.data.occasions.filter(function (o) { return o.key === want; })[0] : null;
@@ -56,6 +59,14 @@
         clear(box);
         box.appendChild(el('p', 'kt-err', 'The kit builder is not available right now. Please call or text us at (773) 900-4592 and we will build your kit with you.'));
       });
+  }
+
+  /* The kit's rules in words, from the numbers the server prices with. */
+  function drawRules() {
+    var r = S.rules;
+    if (!r || !(r.pct > 0) || !(r.min > 1)) return;
+    $('kit-build-lead').textContent = 'Add what you need. Pick ' + r.min + ' or more different products and the items are ' + r.pct + '% off. ' +
+      (r.setup > 0 ? 'One ' + money(r.setup) + ' setup fee' : 'One setup fee') + ' puts your design on everything (party favor sets include their design).';
   }
 
   function drawOccasions() {
@@ -133,7 +144,7 @@
     list.slice(0, S.shown).forEach(function (d) {
       var b = el('button', 'kt-des');
       b.type = 'button';
-      b.setAttribute('aria-pressed', S.design && S.design.id === d.id ? 'true' : 'false');
+      b.setAttribute('aria-pressed', S.design === d ? 'true' : 'false');
       var wrap = el('span', 'kt-im');
       var img = document.createElement('img');
       img.src = d.image; img.alt = d.name || 'Design'; img.loading = 'lazy'; img.decoding = 'async';
@@ -150,10 +161,15 @@
     more.onclick = function () { S.shown += PAGE; drawDesigns(); };
   }
   function pickDesign(d) {
+    var first = !S.design;
     S.design = d;
     drawDesigns();
     drawProducts();
-    $('kit-info').scrollIntoView();
+    /* Keep the keyboard on the card just picked; move on to the details only
+       after the first pick, so comparing designs never jumps the page. */
+    var on = document.querySelector('.kt-des[aria-pressed="true"]');
+    if (on) on.focus({ preventScroll: true });
+    if (first) $('kit-info').scrollIntoView();
   }
 
   /* ── Step 3: details ── */
@@ -204,14 +220,16 @@
     t.setAttribute('aria-pressed', on ? 'true' : 'false');
     t.addEventListener('click', function () {
       if (has(S.picks, p.key)) { delete S.picks[p.key]; S.order = S.order.filter(function (k) { return k !== p.key; }); }
-      else { S.picks[p.key] = { qty: p.sizes ? 0 : 1, sizes: {} }; S.order.push(p.key); }
-      c.parentNode.replaceChild(productCard(p, mine), c);
+      else { S.picks[p.key] = { qty: sizeGrid(p) ? 0 : 1, sizes: {} }; S.order.push(p.key); }
+      var next = productCard(p, mine);
+      c.parentNode.replaceChild(next, c);
+      next.querySelector('button').focus({ preventScroll: true });
       price();
     });
     c.appendChild(t);
     if (!on) return c;
     var pick = S.picks[p.key];
-    if (p.sizes && Array.isArray(p.sizeList) && p.sizeList.length) {
+    if (sizeGrid(p)) {
       c.appendChild(el('div', 'kt-hint', 'How many of each size?'));
       var g = el('div', 'kt-sizes');
       p.sizeList.forEach(function (s) {
@@ -221,8 +239,10 @@
         i.value = pick.sizes[s.size] ? String(pick.sizes[s.size]) : '';
         i.setAttribute('aria-label', p.label + ', size ' + s.size);
         i.addEventListener('input', function () {
+          /* Kept as typed, so the box and the kit agree; over the limit it is
+             named in the summary rather than dropped. */
           var n = Math.floor(Number(i.value));
-          if (n > 0 && n <= MAX_QTY) pick.sizes[s.size] = n; else delete pick.sizes[s.size];
+          if (n > 0) pick.sizes[s.size] = n; else delete pick.sizes[s.size];
           price();
         });
         l.appendChild(i);
@@ -242,6 +262,9 @@
     return c;
   }
 
+  /* A product asked by size: the size boxes, not one quantity. */
+  function sizeGrid(p) { return !!(p.sizes && Array.isArray(p.sizeList) && p.sizeList.length); }
+
   /* The picks as the server reads them; a size product with no sizes yet and
      a quantity out of range are left out and named instead. */
   function picksForServer() {
@@ -250,7 +273,7 @@
       var p = S.picks[key];
       var prod = S.data.products.filter(function (x) { return x.key === key; })[0];
       if (!prod) return;
-      if (prod.sizes && prod.sizeList && prod.sizeList.length) {
+      if (sizeGrid(prod)) {
         var sizes = {}, n = 0;
         Object.keys(p.sizes).forEach(function (s) { sizes[s] = p.sizes[s]; n += p.sizes[s]; });
         if (n > 0 && n <= MAX_QTY) out.push({ key: key, sizes: sizes }); else waiting.push(prod.label);
@@ -266,11 +289,17 @@
   }
   function sendPrice() {
     var built = picksForServer();
+    var body = JSON.stringify({ picks: built.picks });
+    /* The same picks as the price on screen (a box typed back to what it
+       was): nothing to ask. */
+    if (body === S.sent && built.picks.length) { drawWaiting(built.waiting); return; }
     var seq = ++S.seq;
+    S.sent = '';
     if (!built.picks.length) { drawSum(null, built.waiting, ''); return; }
-    drawSum('loading', built.waiting, '');
+    /* The last price stays on screen, dimmed, until the new one arrives. */
+    $('kit-sum-body').setAttribute('aria-busy', 'true');
     fetch(API + '/price', { method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ picks: built.picks }) })
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: body })
       .then(function (r) {
         return r.json().catch(function () { return {}; }).then(function (d) { return { status: r.status, d: d }; });
       })
@@ -280,22 +309,32 @@
            cleanPicks); anything else gets the general one. */
         if (x.status === 400 && x.d && typeof x.d.error === 'string') return drawSum(null, built.waiting, x.d.error);
         if (x.status !== 200 || !x.d || x.d.ok !== true) return drawSum(null, built.waiting, 'Prices are not available right now. Please try again shortly.');
+        S.sent = body;
         drawSum(x.d, built.waiting, '');
       })
       .catch(function () { if (seq === S.seq) drawSum(null, built.waiting, 'Prices are not available right now. Please try again shortly.'); });
   }
 
+  function waitingText(waiting) { return 'Enter how many (1 to ' + MAX_QTY + ' in all) for: ' + waiting.join(', ') + '.'; }
+  /* Only the "how many" line changes: the price on screen is still right. */
+  function drawWaiting(waiting) {
+    var body = $('kit-sum-body');
+    var old = body.querySelector('.kt-wait');
+    if (old) old.parentNode.removeChild(old);
+    if (waiting.length) body.appendChild(el('p', 'kt-note kt-wait', waitingText(waiting)));
+  }
+
   function drawSum(r, waiting, error) {
     var body = $('kit-sum-body');
     clear(body);
+    body.removeAttribute('aria-busy');
     var bar = $('kit-bar'), barText = $('kit-bar-text');
     var count = S.order.length;
     bar.hidden = !count;
-    if (r === 'loading') { body.appendChild(el('p', 'kt-note', 'Working out your price…')); barText.textContent = count + (count === 1 ? ' product' : ' products'); return; }
     if (error) body.appendChild(el('p', 'kt-err', error));
     if (!r) {
       if (!count) body.appendChild(el('p', 'kt-note', 'Add products to see your price.'));
-      if (waiting.length) body.appendChild(el('p', 'kt-note', 'Add how many for: ' + waiting.join(', ') + '.'));
+      if (waiting.length) body.appendChild(el('p', 'kt-note kt-wait', waitingText(waiting)));
       barText.textContent = count ? count + (count === 1 ? ' product' : ' products') : '';
       return;
     }
@@ -326,8 +365,11 @@
       barText.textContent = count + (count === 1 ? ' product' : ' products');
     }
     var products = (r.lines || []).filter(function (l) { return l.key !== 'design'; }).length;
-    if (products === 2 && !(r.saving > 0)) body.appendChild(el('p', 'kt-note', 'Add one more different product and the items are 10% off.'));
-    if (waiting.length) body.appendChild(el('p', 'kt-note', 'Add how many for: ' + waiting.join(', ') + '.'));
+    var R = S.rules;
+    if (R && R.min > 1 && R.pct > 0 && products === R.min - 1 && !(r.saving > 0)) {
+      body.appendChild(el('p', 'kt-note', 'Add one more different product and the items are ' + R.pct + '% off.'));
+    }
+    if (waiting.length) body.appendChild(el('p', 'kt-note kt-wait', waitingText(waiting)));
   }
 
   load();
