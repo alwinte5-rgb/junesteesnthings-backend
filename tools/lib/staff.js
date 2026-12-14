@@ -454,6 +454,8 @@ const ROUTES = {
   'POST /admin/quote/:code/costs': 'owner',
 
   // The staff workspace itself.
+  'GET /admin/quest': 'any',
+  'POST /admin/quest': 'any',
   'GET /admin/my-day': 'any',
   'GET /admin/my-day/checklist.json': 'any',
   'POST /admin/my-day/checklist.json': 'any',

@@ -12357,6 +12357,7 @@ ${RUSHFLAG.RUSH_CSS}
    links in mail already in June's inbox for no gain. /admin, the old enquiries
    page, forwards to /admin/leads for the same reason. */
 const ADMIN_NAV = [
+  { key: 'quest',      href: '/admin/quest', label: 'JTees Quest', icon: 'check' },
   { key: 'myday',      href: '/admin/my-day',        label: 'My Day',     icon: 'check',  staffOnly: true, badge: 'pinned' },
   { key: 'design',     href: '/admin/design',        label: 'Design jobs', icon: 'layers', staffOnly: true, badge: 'design' },
   { key: 'schedule',   href: '/admin/schedule',      label: 'Schedule',   icon: 'clock',  staffOnly: true },
@@ -12432,7 +12433,7 @@ const ADMIN_SECTIONS = [
   { key: 'marketing', label: 'Marketing', icon: 'star',   items: ['reviews', 'discounts', 'partners', 'calendar', 'campaign', 'blog'] },
   { key: 'money',     label: 'Money',     icon: 'dollar', items: ['money', 'certificates', 'exports', 'pay'] },
   { key: 'team',      label: 'Team',      icon: 'team',   items: ['team', 'approvals', 'activity', 'timeclock', 'workschedule', 'staff', 'agreement', 'hiring'] },
-  { key: 'learn',     label: 'Knowledge', icon: 'book',   items: ['playbook', 'resources', 'training', 'paths'] },
+  { key: 'learn',     label: 'Knowledge', icon: 'book',   items: ['playbook', 'resources', 'training', 'paths', 'quest'] },
 ];
 /* Ordered the way a shop is actually worked, not the way the routes grew: what
    needs you today, the enquiries that might become work, the work in hand, the
@@ -12836,6 +12837,7 @@ function adminNav(active) {
       <datalist id="adm-pages">${offered.map((n) => `<option value="${escEmail(n.label)}">`).join('')}</datalist>
     </form>
     <nav class="adm-nav">${sections.map(section).join('')}
+      <a class="adm-link" href="https://holiday-takeover-production.up.railway.app/" target="_blank" rel="noopener noreferrer"><span>JTees Games ↗</span></a>
     </nav>
     <div class="adm-foot">
       ${!staff || STAFF.mayUseRoute(staff, 'GET', '/admin/quote/new|/admin/quote/:code/edit')
@@ -45934,6 +45936,7 @@ app.post('/admin/shift-reports', requireAdmin, async (req,res)=>{
   }catch{return back(res,'/admin/shift-reports','err','Report saved. Email could not be confirmed. June can read it here.');}
 });
 
+require('./tools/lib/quest').registerQuest(app, { requireAdmin, currentActor, adminPage, pool });
 app.get('/admin/my-day', requireAdmin, async (req, res) => {
   try {
     const actor = currentActor() || OWNER_ACTOR;
