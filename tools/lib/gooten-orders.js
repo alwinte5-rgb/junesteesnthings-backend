@@ -1534,20 +1534,34 @@ function registerGooten(app, d) {
       const pics = new Map(), blanks = new Map();
       const picture = async (side) => {
         const id = GD.pictureId(pid, side.bg, side.overlays);
-        if (!pics.has(id)) pics.set(id, designer.picture(id, side, blanks));
+        if (!pics.has(id)) pics.set(id, designer.picture(id, side, blanks, t0 + GD.ADD_BUDGET_MS));
         return pics.get(id);
       };
+      /* A colour whose Gooten picture is too big for Cloudinary and cannot be
+         shrunk (GD.PictureTooBig) is left out and named, like a template that
+         cannot be read (owner, 2026-12-14: one too-big picture stopped the
+         whole Add). Any other failure still stops the Add with nothing
+         written: a passing Cloudinary hiccup must not take a size that is on
+         sale off a product being re-added. */
       for (let i = 0; i < ok.length; i += 6) {
         if (i && Date.now() - t0 > GD.ADD_BUDGET_MS) { late += ok.length - i; break; }
-        await Promise.all(ok.slice(i, i + 6).map(async (r) => { r.stages = GD.stagesOf(r.sides, await Promise.all(r.sides.map(picture))); }));
+        await Promise.all(ok.slice(i, i + 6).map(async (r) => {
+          try { r.stages = GD.stagesOf(r.sides, await Promise.all(r.sides.map(picture))); } catch (e) {
+            if (!(e instanceof GD.PictureTooBig)) throw e;
+            r.error = e.message;
+          }
+        }));
       }
+      skipped.push(...ok.filter((r) => r.error).map((r) => `${plan[r.si].g.label}, ${r.c.label} (${r.c.sku}): ${r.error}`));
       const sizes = plan.map((pl, si) => ({ label: pl.g.label, key: pl.g.key,
         colours: pl.colours.map((c) => ({ ...c, stages: (ok.find((r) => r.si === si && r.c.sku === c.sku) || {}).stages })) }));
+      /* The first size's first colour, as the designer opens it. */
+      const first = sizes.flatMap((sz) => sz.colours).find((c) => c.stages);
+      if (!first) return page(`${backLink}<div class="warn">No picture of this product could be copied to our picture storage, so nothing was added.</div><ul>${skipped.slice(0, 20).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`, 422);
       const name = p ? p.name : `Gooten product ${pid}`;
       const cols = GD.productColumns({ name, sizes });
       const keepName = !p;
-      /* The first size's first colour, as the designer opens it. */
-      const thumb = sizes.flatMap((sz) => sz.colours).find((c) => c.stages).stages.front.image;
+      const thumb = first.stages.front.image;
       const description = 'Made to order by our print partner. Pick the size and color, then design it.';
       const id = await designer.save(pid, cols, { thumb, description, keepName });
       const editor = `https://design.jtees.net/editor.php?product_base=${id}`;
