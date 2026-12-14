@@ -75,6 +75,7 @@ test('asks Books at its public address, key in a header, never in the address', 
   assert.strictEqual(fetch.calls[0].init.headers['X-Books-Key'], KEY);
   assert.strictEqual(fetch.calls[0].init.headers['User-Agent'], 'JT-server');
   assert.ok(fetch.calls[0].init.signal, 'has a timeout');
+  assert.strictEqual(fetch.calls[0].init.redirect, 'error', 'the key never follows a redirect');
 });
 
 test('a bad range is refused before anything is sent', async () => {

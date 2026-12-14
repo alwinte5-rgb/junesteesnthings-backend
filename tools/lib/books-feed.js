@@ -60,6 +60,9 @@ function makeBooksFeed({ fetch, key, ua, now = () => Date.now() }) {
     try {
       const r = await fetch(`${BOOKS_API_URL}/api/feed/finances?from=${from}&to=${to}`, {
         headers: { 'User-Agent': ua, 'X-Books-Key': k, Accept: 'application/json' },
+        /* fetch carries custom headers across a redirect to another host, so
+           the key would follow one; Books never redirects this route. */
+        redirect: 'error',
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
       if (!r.ok) {
