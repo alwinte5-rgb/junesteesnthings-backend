@@ -26,6 +26,8 @@ const GROUPS = {
   training:  { label: 'Training', empty: 'No one is waiting on you in training.' },
   team:      { label: 'Team', empty: 'Nothing from the team is waiting on you.' },
   customers: { label: 'Customers', empty: 'No customer is waiting on you.' },
+  /* Statements to upload and rows to sort, from Books (tools/lib/statements-reminder.js). */
+  books:     { label: 'Books', empty: 'Every statement is in and every row is sorted.' },
 };
 const GROUP_KEYS = Object.keys(GROUPS);
 

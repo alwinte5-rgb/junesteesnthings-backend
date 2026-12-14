@@ -160,6 +160,9 @@ const MAILPURGE = require('./tools/lib/mailbox-purge');
 const CLOCKNOTE = require('./tools/lib/clockin-note');
 const NOTIFY = require('./tools/lib/notifications');
 const OWNER_ALERTS = require('./tools/lib/owner-alerts');
+const BOOKSFEED = require('./tools/lib/books-feed');
+const STATEMENTS = require('./tools/lib/statements-reminder');
+const BOOKSCARD = require('./tools/lib/books-card');
 const FLOW = require('./tools/lib/task-flow');
 const SHIFT_GUIDE = require('./tools/lib/shift-guide');
 const { NEXT_PRESET, CHANNEL_TRACKS, TRACKS: JOB_TRACKS } = require('./tools/lib/tracks');
@@ -22039,6 +22042,13 @@ app.get(FINANCES_PATH, requireAdmin, async (req, res) => {
     const { year, month } = view;
     const viewQS = EXP.viewQuery(view);
     const viewName = month ? EXP.monthLabel(month) : String(year);
+    /* The bank's own figures from Books, owner only (they include personal
+       accounts' statement gaps). Started now so it runs beside the queries
+       below; it answers from memory, and never takes longer than 8 seconds. */
+    const bankRange = month ? { from: month, to: month } : { from: `${year}-01`, to: `${year}-12` };
+    const bankP = canEdit
+      ? booksFeed.read(bankRange).catch((e) => ({ data: null, error: e.message, off: false, stale: false, at: null }))
+      : Promise.resolve(null);
 
     /* What counts, and why (the owner, 2026-09-30: "this is wrong" — the page
        said $12,183.66 of sales and $10,170 profit on $3,963.72 collected):
@@ -22175,6 +22185,8 @@ app.get(FINANCES_PATH, requireAdmin, async (req, res) => {
         ${sub ? `<div class="muted" style="font-size:11.5px;margin-top:2px">${sub}</div>` : ''}</div>`;
 
     const monthChoices = EXP.monthOptions([...months.map((m) => m.period), ...Object.keys(expByPeriod)], year, thisYm, month);
+    const bank = await bankP;
+    const bankCard = bank ? BOOKSCARD.financeCard(bank, { ...bankRange, name: viewName, booksUrl: booksFeed.url, esc: escEmail, money }) : '';
     res.send(adminPage('Books', `<h1>Books — ${viewName}${month === thisYm ? ' <span class="pill pill-blue" style="font-size:12px;vertical-align:middle">this month</span>' : ''}</h1>
       <div class="sub" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         <form method="GET" action="${FINANCES_PATH}" style="margin:0;display:inline-flex;gap:6px;align-items:center">
@@ -22227,7 +22239,9 @@ app.get(FINANCES_PATH, requireAdmin, async (req, res) => {
         ${S.taxUnknown > 0 ? `<br><b style="color:#b45309">* ${S.taxUnknown} payment${S.taxUnknown === 1 ? '' : 's'} this month ${S.taxUnknown === 1 ? 'has' : 'have'} no sales tax worked out yet (<a href="#settle-tax" style="color:#b45309">settle</a>).</b>` : ''}
       </div>` : ''}
 
-      ${month ? '' : `<div class="card">
+      ${bankCard}
+
+      ${month ? '' : `<div class="card"${bankCard ? ' style="margin-top:14px"' : ''}>
         <h2 style="margin:0 0 8px;font-size:16px">Month by month</h2>
         <table style="width:100%;border-collapse:collapse;font-size:13px">
           <tr style="color:#6b7280;font-size:11px;letter-spacing:.05em;text-transform:uppercase">
@@ -25424,6 +25438,23 @@ app.post('/admin/quote/:code/stage', requireAdmin, async (req, res) => {
    shows a visible note, never an empty lane — an empty lane reads as "no
    orders", which is a lie the old setup already told for weeks. */
 const STUDIO_BASE = (process.env.JT_DESIGNER_URL || 'https://design.jtees.net').replace(/\/+$/, '');
+
+/* Books (books.jtees.net): the bank statements, sorted. Totals only, for the
+   owner: the "From the bank" card on Finances, the "Books" lines on the
+   dashboard and the monthly statements email (tools/lib/books-feed.js).
+   BOOKS_FEED_KEY is optional on purpose: unset, the feed is simply off and
+   every reader says so; it is never replaced with a default. */
+const booksFeed = BOOKSFEED.makeBooksFeed({
+  fetch: (url, init) => fetch(url, init),
+  key: () => String(process.env.BOOKS_FEED_KEY ?? '').trim(),
+  ua: JT_SERVER_UA,
+});
+/** Today in the shop's time zone: { date: 'YYYY-MM-DD', month: 'YYYY-MM', day, hour }.
+ *  From SHOPDAYS.shopClock, which keeps midnight at hour 0 on every ICU build. */
+function booksClock(at = new Date()) {
+  const c = SHOPDAYS.shopClock(at, SHOP_TZ);
+  return { date: c.ymd, month: c.ymd.slice(0, 7), day: Number(c.ymd.slice(8, 10)), hour: Math.floor(c.min / 60) };
+}
 let _studioCache = { at: 0, orders: [], carts: [], abandoned: [], error: null };
 
 async function fetchStudioOrders() {
@@ -31596,7 +31627,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
   const NEW_CUSTOMER_REFS = /^(proof-ok|proof-chg|cnote|gooten):/;
   const custExtra = alertGroups.customers.filter((r) => NEW_CUSTOMER_REFS.test(r.ref)).map(alertRow);
   const fromTeamExtra = alertGroups.approvals.map(alertRow);
-  const SECTION_SOURCES = { hours: ['hours'], training: ['training'], team: ['agreements', 'tasks', 'job notes', 'team'] };
+  const SECTION_SOURCES = { hours: ['hours'], training: ['training'], team: ['agreements', 'tasks', 'job notes', 'team'], books: ['books'] };
   const alertSection = (g, list) => {
     const why = alertFailed.filter((f) => SECTION_SOURCES[g].includes(f) || f === 'team alerts');
     const shown = list.map(alertRow);
@@ -31611,9 +31642,10 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
     alertSection('hours', alertGroups.hours),
     alertSection('training', alertGroups.training),
     alertSection('team', alertGroups.team.filter((r) => !r.ref.startsWith('note:'))),
+    alertSection('books', alertGroups.books),
   ].join('') : '';
   const ownerExtraCount = owner ? alertGroups.hours.length + alertGroups.training.length
-    + alertGroups.team.filter((r) => !r.ref.startsWith('note:')).length : 0;
+    + alertGroups.team.filter((r) => !r.ref.startsWith('note:')).length + alertGroups.books.length : 0;
   const artFailed = alertFailed.filter((f) => ['art', 'design library', 'held quotes', 'team alerts'].includes(f));
 
   /* Money in and out, this month and last, from the same reading as Finances. */
@@ -36059,6 +36091,7 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT || p
     await step('unanswered leads', nudgeUnansweredLeads);
     await step('hiring round 2', reportUnfinishedRound2);
     await step('tax check', taxMonthlyCheck);
+    await step('bank statements reminder', bankStatementsReminder);
     await step('brevo breach check', brevoBreachCheck);
     await step('brevo catch-up', brevoCatchUp);
     await step('brevo opt-out sync', brevoOptoutSync);
@@ -37046,6 +37079,42 @@ app.post('/admin/followups/:id/done', requireAdmin, async (req, res) => {
  *  sinalite api is not available at the moment but will be in the future. Add
  *  an alert to check back once a month"). An ordinary shop email, so it rides
  *  in the daily summary. JT_SINALITE_API_REMINDER=off stops it. */
+/* "Upload the statements and sort the rows", once a month from the 16th at
+   7am (owner, 2026-12-13: email + dashboard). Nothing outstanding, no email.
+   Claimed in jt_tax_reminders like the sales tax emails, and the claim is
+   given back if the send fails, so the next sweep tries again. */
+async function bankStatementsReminder() {
+  if (/^(0|off|false|no)$/i.test(String(process.env.JT_BOOKS_REMINDER ?? '').trim())) return '';
+  const now = booksClock();
+  if (!STATEMENTS.reminderDue(now)) return '';
+  await pool.query(`CREATE TABLE IF NOT EXISTS jt_tax_reminders (
+    period TEXT NOT NULL, kind TEXT NOT NULL, sent_at TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (period, kind))`);
+  const { rows: [done] } = await pool.query(
+    `SELECT 1 FROM jt_tax_reminders WHERE period = $1 AND kind = 'bank-statements'`, [now.month]);
+  if (done) return '';
+  const feed = await booksFeed.read({ from: now.month, to: now.month });
+  /* Books down for a moment: try again on the next few sweeps before falling
+     back to the plain reminder that says Books could not be checked. */
+  if (!feed.data && !feed.off && now.day === STATEMENTS.SEND_DAY && now.hour < STATEMENTS.SEND_HOUR + 5) {
+    return `Books not read (${feed.error}); trying again next hour`;
+  }
+  const mail = STATEMENTS.reminderEmail(feed, { today: now.date, booksUrl: booksFeed.url, esc: escEmail });
+  if (!mail) return 'nothing outstanding';
+  const claim = await pool.query(
+    `INSERT INTO jt_tax_reminders (period, kind) VALUES ($1, 'bank-statements')
+     ON CONFLICT DO NOTHING RETURNING period`, [now.month]);
+  if (!claim.rowCount) return '';
+  try {
+    await sendEmail({ to: NOTIFY_EMAIL, subject: mail.subject, html: mail.html, promo: false, urgent: true });
+  } catch (e) {
+    await pool.query(`DELETE FROM jt_tax_reminders WHERE period = $1 AND kind = 'bank-statements'`, [now.month])
+      .catch((e2) => console.error('bank statements reminder: claim not given back:', e2.message));
+    throw e;
+  }
+  return 'sent for ' + now.month;
+}
+
 async function sinaliteApiReminder() {
   if (/^(0|off|false|no)$/i.test(String(process.env.JT_SINALITE_API_REMINDER || '').trim())) return '';
   const month = new Date().toLocaleDateString('en-CA', { timeZone: SHOP_TZ }).slice(0, 7);
@@ -45363,6 +45432,15 @@ async function readOwnerAlerts() {
      a studio key is set. */
   const studioOff = await fetchStudioOrders().then((f) => f.error === 'JT_INTERNAL_KEY not set').catch(() => false);
   const skipped = studioOff ? ['design library'] : [];
+  /* Books: statements to upload, rows to sort. No key is "off" (skipped, so
+     the bell clears nothing), and Books not answering is a failed part. */
+  const booksP = (async () => {
+    const today = booksClock();
+    const b = await booksFeed.read({ from: today.month, to: today.month });
+    if (b.off) { skipped.push('books'); return []; }
+    if (!b.data) throw new Error(b.error || 'Books did not answer');
+    return STATEMENTS.alertRows(b.data, { today: today.date, href: `${FINANCES_PATH}#from-the-bank` });
+  })();
   const libraryP = libraryWaiting({ studioOff }).then((library) => OWNER_ALERTS.artAlerts({ library }));
   /* Helpers' held quotes with no request open (owner, 2026-11-25): in the
      approvals group, so the dashboard, the bell and the badge agree. */
@@ -45391,7 +45469,8 @@ async function readOwnerAlerts() {
   const parts = await Promise.all([
     part('hours', hoursP, null), part('training', trainingP, null), part('agreements', agreementsP, null),
     part('tasks', tasksP, null), part('job notes', notesP, null), part('art', artP, null),
-    part('design library', libraryP, null), part('held quotes', heldP, null), part('customers', customersP, null)]);
+    part('design library', libraryP, null), part('held quotes', heldP, null), part('customers', customersP, null),
+    part('books', booksP, null)]);
   for (const p of parts) if (p) rows.push(...p);
   return { rows, failed, skipped, at: Date.now() };
 }
@@ -45452,7 +45531,7 @@ async function ownerNotices(roster, leads) {
      source behind it was read, so a failed read never reads as "dealt with". */
   if (alerts) {
     const ALERT_SOURCES = { approval: ['art'], held: ['held quotes'], art: ['art'], library: ['design library'], hours: ['hours'],
-      training: ['training'], team: ['agreements', 'tasks', 'job notes'], customer: ['customers'] };
+      training: ['training'], team: ['agreements', 'tasks', 'job notes'], customer: ['customers'], books: ['books'] };
     const { rows: hooked } = await pool.query(
       `SELECT DISTINCT regexp_replace(ref, ':.*$', '') AS key FROM notifications
         WHERE recipient = 'owner' AND kind = 'library' AND ref NOT LIKE 'poll:%'`).catch(() => ({ rows: [] }));
