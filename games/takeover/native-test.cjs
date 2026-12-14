@@ -1,4 +1,4 @@
-const {registerGames}=require('./takeover');
+const {registerGames}=require('../../tools/lib/games');
 const routes={};
 const app={get:(path,...f)=>routes.GET=Object.assign(routes.GET||{},{[path]:f}),post:(path,...f)=>routes.POST=Object.assign(routes.POST||{},{[path]:f})};
 let state,actor;
