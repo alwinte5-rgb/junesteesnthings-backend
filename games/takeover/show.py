@@ -1,10 +1,11 @@
 import json,time,os,secrets,tempfile,subprocess
 from playwright.sync_api import sync_playwright
 url='http://127.0.0.1:3281'
+test_token=secrets.token_hex(32)
 key=secrets.token_hex(32)
 tmp=tempfile.TemporaryDirectory()
 def start():
- p=subprocess.Popen(['node','adapter.mjs'],env=dict(os.environ,HOST_KEY=key,DATA_DIR=tmp.name))
+ p=subprocess.Popen(['node','adapter.mjs'],env=dict(os.environ,TEST_TOKEN=test_token,HOST_KEY=key,DATA_DIR=tmp.name))
  time.sleep(1.3)
  return p
 server=start()
@@ -13,7 +14,7 @@ def click(p,t):p.get_by_role('button',name=t,exact=True).click(timeout=5000)
 try:
  with sync_playwright() as w:
   b=w.chromium.launch(executable_path=os.getenv('CHROME'),args=['--no-sandbox'])
-  host,*players=[b.new_context(viewport={'width':x,'height':y}).new_page() for x,y in [(1280,720),(390,844),(360,800)]]
+  host,*players=[b.new_context(extra_http_headers={'x-test-token':test_token},viewport={'width':x,'height':y}).new_page() for x,y in [(1280,720),(390,844),(360,800)]]
   errors=[]
   for p in [host]+players:
    p.on('pageerror',lambda e:errors.append(str(e)))
