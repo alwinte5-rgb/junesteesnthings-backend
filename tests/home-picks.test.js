@@ -263,6 +263,24 @@ test('the weekly turn: made once each Monday, for the next helper on the roster'
   assert.ok(!s.log.some((q) => /INSERT INTO staff_tasks/.test(q.sql)));
 });
 
+test('the weekly turn: handed out Monday to Wednesday only; past turns close; a late unused turn does not count', async () => {
+  let s = setup({ last: 3 });
+  const thursday = new Date('2026-12-17T18:00:00Z'), sundayNight = new Date('2026-12-14T04:30:00Z'); // Sun 22:30 Chicago
+  assert.strictEqual(await s.api.weeklyTurn(thursday), '', 'Thursday: the next turn waits for Monday');
+  assert.strictEqual(await s.api.weeklyTurn(sundayNight), '', 'nor on a Sunday evening (the first deploy)');
+  assert.ok(!s.log.some((q) => /INSERT INTO staff_tasks/.test(q.sql)));
+  const monday = new Date('2026-12-14T15:00:00Z');
+  assert.match(await s.api.weeklyTurn(monday), /turn for staff 5, week of 2026-12-14/);
+  const close = s.log.find((q) => /UPDATE staff_tasks SET done_at = NOW\(\), done_note/.test(q.sql));
+  assert.match(close.sql, /auto_ref LIKE 'home-picks:%' AND auto_ref < \$1 AND done_at IS NULL/, 'past weeks only, still open only');
+  assert.ok(!/done_by/.test(close.sql), 'credited to nobody');
+  assert.strictEqual(close.params[0], 'home-picks:2026-12-14');
+  const last = s.log.filter((q) => /auto_ref LIKE 'home-picks:%' AND auto_ref < \$1\s+AND NOT/.test(q.sql)).pop();
+  assert.match(last.sql, /done_by IS NULL AND started_at IS NULL AND \(created_at AT TIME ZONE \$2\)::date >= starts_on \+ 3/);
+  assert.deepStrictEqual(last.params, ['home-picks:2026-12-14', 'America/Chicago']);
+  assert.strictEqual(HP.todayOf(sundayNight), '2026-12-13', 'Chicago, not UTC');
+});
+
 test('the homepage feed never fails on a database hiccup: it falls back to the holiday mix', async () => {
   const broken = HP.registerHomePicks({ get() {}, post() {} }, {
     requireAdmin() {}, adminPage: String, pageHeader: String, esc: String, currentActor: () => null, read: async () => items,
