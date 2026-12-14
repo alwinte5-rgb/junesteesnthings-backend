@@ -12837,7 +12837,7 @@ function adminNav(active) {
       <datalist id="adm-pages">${offered.map((n) => `<option value="${escEmail(n.label)}">`).join('')}</datalist>
     </form>
     <nav class="adm-nav">${sections.map(section).join('')}
-      <a class="adm-link" href="https://holiday-takeover-production.up.railway.app/" target="_blank" rel="noopener noreferrer"><span>JTees Games ↗</span></a>
+      <a class="adm-link" href="${staff ? '/games' : '/admin/games'}" target="_blank" rel="noopener noreferrer"><span>JTees Games ↗</span></a>
     </nav>
     <div class="adm-foot">
       ${!staff || STAFF.mayUseRoute(staff, 'GET', '/admin/quote/new|/admin/quote/:code/edit')
@@ -45936,6 +45936,7 @@ app.post('/admin/shift-reports', requireAdmin, async (req,res)=>{
   }catch{return back(res,'/admin/shift-reports','err','Report saved. Email could not be confirmed. June can read it here.');}
 });
 
+require('./games/takeover/takeover').registerGames(app, { pool, requireAdmin, currentActor, clientIp, fromAnotherSite });
 require('./tools/lib/quest').registerQuest(app, { requireAdmin, currentActor, adminPage, pool });
 app.get('/admin/my-day', requireAdmin, async (req, res) => {
   try {
