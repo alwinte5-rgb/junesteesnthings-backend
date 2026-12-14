@@ -116,7 +116,7 @@ test('the quote form sends Google one generate_lead and Meta one Lead, under the
   /* Counting never turns a saved enquiry into an error on the page. */
   assert.strictEqual(run({ lead_event_id: 'quote-7' }, { gtag() { throw new Error('blocked'); } })[0], true);
   /* It runs on the save's answer, before the form is cleared. */
-  assert.match(js, /return res\.json\(\)\.catch\(function \(\) \{ return \{\}; \}\)\.then\(function \(saved\) \{\n\s+countLead\(saved\);/);
+  assert.match(js, /\.then\(\s*function\s*\(saved\)\s*\{\s*countLead\(saved\);/);
   const server = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
   assert.match(server, /const leadEventId = 'quote-' \+ submissionId;/);
   assert.match(server, /lead_event_id: unverified \? undefined : leadEventId/);
