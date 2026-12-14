@@ -426,7 +426,10 @@
       background-size: cover;
       background-position: center;
       transform: scale(1.05);
-      transition: transform 8s ease;
+      /* Never eased: the parallax below must follow the scroll exactly. An
+         8s ease here (2026-03 to 2026-12-14) left a white band over the
+         eyebrow and the white "Your Vision." for seconds after scrolling back
+         to the top. */
       overflow: hidden;
     }
 
