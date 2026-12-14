@@ -10,19 +10,62 @@ function cents(value,min=0){
 }
 const usd=n=>'$'+(n/100).toFixed(n%100?2:0);
 const init = () => ({
-  goals: {}, rev: 0, month: 0, year: 0, grants: [], wishes: [], ideas: [], requests: [],
+  goals: {}, rev: 0, ratePlan: 2027, month: 2000, year: 24000, grants: [], wishes: [], ideas: [], requests: [],
   shop: [
-    { name: 'Mobile load', xp: 100, cents: 200 },
-    { name: 'Grocery voucher', xp: 250, cents: 500 },
-    { name: 'Lunch on JTees', xp: 500, cents: 1000 },
-    { name: 'Coffee break', xp: 150, cents: 300 },
-    { name: 'Shopping voucher', xp: 750, cents: 1500 },
-    { name: 'Home office credit', xp: 1250, cents: 2500 }
+    { name: 'Mobile load', xp: 150, cents: 200 },
+    { name: 'Grocery voucher', xp: 375, cents: 500 },
+    { name: 'Lunch on JTees', xp: 750, cents: 1000 },
+    { name: 'Coffee break', xp: 225, cents: 300 },
+    { name: 'Shopping voucher', xp: 1125, cents: 1500 },
+    { name: 'Home office credit', xp: 1875, cents: 2500 }
   ]
 });
 function check(ok, message='Action unavailable') {
   if (!ok) throw Object.assign(new Error(message), { quest: true });
 }
+const rates={
+  assignment:['Verified assignment',3],
+  exceptional:['Exceptional work',10],
+  improvement:['Approved business improvement',50],
+  checklist:['Completed daily checklist',2,'day'],
+  daily:['Daily productivity goal',5,'day'],
+  perfect:['Perfect workweek',15,'week'],
+  weekly:['Weekly goals met',20,'week'],
+  monthly:['Monthly goals exceeded',30,'month']
+};
+function periodKey(day,unit,today){
+  check(typeof day==='string' && /^\d{4}-\d\d-\d\d$/.test(day)&&day>=launch&&day<=today,'Choose a date from launch through today');
+  const d=new Date(day+'T00:00:00Z');
+  check(Number.isFinite(+d)&&d.toISOString().slice(0,10)===day,'Invalid date');
+  if(unit==='week')d.setUTCDate(d.getUTCDate()-(d.getUTCDay()+6)%7);
+  return d.toISOString().slice(0,unit==='month'?7:10);
+}
+const options=periodic=>Object.entries(rates).filter(([,v])=>!!v[2]===periodic)
+  .map(([k,[name,xp]])=>'<option value="'+k+'">'+name+' · '+xp+' XP</option>').join('');
+const guide='<details><summary>How to earn XP</summary>'+Object.values(rates).map(([name,xp])=>'<p>'+name+' · <b>'+xp+' XP</b></p>').join('')+
+  '<p>One award per assignment. Each recurring goal counts once per person per period. Weeks start Monday, Chicago time. Verified XP never expires.</p></details>';
+function upgrade(s){
+  if(s.ratePlan===2027)return s;
+  const plan=init();
+  s.month=plan.month;s.year=plan.year;
+  for(const item of s.shop){
+    const standard=plan.shop.find(x=>x.name===item.name&&x.cents===item.cents);
+    if(standard)item.xp=standard.xp;
+  }
+  s.ratePlan=2027;s.rev++;
+  return s;
+}
+function review(s,date){
+  const d=new Date(date+'T00:00:00Z'),q=Math.floor(d.getUTCMonth()/3);
+  const range=n=>new Date(Date.UTC(d.getUTCFullYear(),3*(q+n),1)).toISOString().slice(0,10);
+  return [-1,0].map(n=>{
+    const from=range(n),to=range(n+1);
+    const xp=s.grants.filter(g=>g.date>=from&&g.date<to).reduce((v,g)=>v+g.xp,0);
+    const cost=s.requests.filter(r=>r.booked>=from&&r.booked<to).reduce((v,r)=>v+r.cents,0);
+    return '<p>'+from.slice(0,4)+' Q'+(1+Math.floor((Number(from.slice(5,7))-1)/3))+' · '+xp+' XP awarded · '+usd(cost)+' committed</p>';
+  }).join('');
+}
+
 function number(x, min=0) {
   check(/^\d{1,8}$/.test(String(x)) && +x >= min, 'Enter a valid whole number');
   return +x;
@@ -32,8 +75,8 @@ function label(x) {
   return x.trim();
 }
 function profile(s,id) {
-  const earned = s.grants.filter(g=>g.id===id);
-  const lifetime = earned.reduce((v,g)=>v+g.xp,0);
+  const all=s.grants.filter(g=>g.id===id), earned=all.filter(g=>!g.period);
+  const lifetime = all.reduce((v,g)=>v+g.xp,0);
   const held = s.requests.filter(r=>r.id===id && r.status!=='Declined').reduce((v,r)=>v+r.xp,0);
   const badges = [];
   if (earned.length) badges.push('First win');
@@ -51,7 +94,7 @@ function within(s,date) {
   const cost = spend(s,date);
   check(cost.month<=s.month && cost.year<=s.year, 'Monthly or annual budget exceeded');
 }
-function change(input,actor,b,date,tasks=[]) {
+function change(input,actor,b,date,tasks=[],names={}) {
   const s=JSON.parse(JSON.stringify(input));
   check(String(s.rev)===b.rev,'Quest changed. Refresh and try again.');
   check(date>=launch || ['limits','item','wish','goal','suggest'].includes(b.op),'XP and redemptions open January 1, 2027');
@@ -70,6 +113,7 @@ function change(input,actor,b,date,tasks=[]) {
         const k=s.wishes.findIndex(x=>x.id===id && x.i===i);
         if (k<0) s.wishes.push({id,i}); else s.wishes.splice(k,1);
       } else {
+        check(item.cents<=s.month&&item.cents<=s.year,'Reward exceeds the current budget limit');
         check(b.op==='request' && profile(s,id).available>=item.xp,'Insufficient XP or unavailable action');
         s.requests.push({...item,id,date,status:'Pending'});
       }
@@ -78,7 +122,16 @@ function change(input,actor,b,date,tasks=[]) {
     const task=tasks.find(t=>t.id===number(b.i));
     check(task && Date.parse(task.done_at)>=eligibleFrom && task.business==='jtees' && task.assigned_to && task.assigned_to===task.done_by &&
       !s.grants.some(g=>g.task===task.id),'Task unavailable or credited already');
-    s.grants.push({task:task.id,id:task.done_by,xp:number(b.xp,1),date,title:task.title});
+    const type=b.type??'assignment';
+    check(typeof type==='string'&&Object.hasOwn(rates,type)&&!rates[type][2]);
+    const [name,xp]=rates[type];
+    s.grants.push({task:task.id,id:task.done_by,xp,date,type,title:name+' · '+task.title});
+  } else if(b.op==='milestone'){
+    const employee=number(b.i,1),type=b.type;
+    check(Object.hasOwn(names,employee)&&typeof type==='string'&&Object.hasOwn(rates,type)&&rates[type][2]);
+    const [name,xp,unit]=rates[type],period=periodKey(b.day,unit,date);
+    check(!s.grants.some(g=>g.id===employee&&g.type===type&&g.period===period),'Already awarded for that period');
+    s.grants.push({id:employee,xp,type,period,date,title:name+' · '+b.day});
   } else if (b.op==='limits') {
     s.month=cents(b.month);s.year=cents(b.year);within(s,date);
   } else if (b.op==='item') {
@@ -101,15 +154,15 @@ function change(input,actor,b,date,tasks=[]) {
 }
 const esc=x=>String(x).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 function employee(s,id,date,names,form,field){
-  const p=profile(s,id),mine=a=>a.filter(x=>x.id===id),history=mine(s.grants),orders=mine(s.requests);
-  const live=date>=launch, active=s.shop.map((r,i)=>({...r,i})).filter(r=>!r.paused);
+  const p=profile(s,id),mine=a=>a.filter(x=>x.id===id),history=mine(s.grants),tasks=history.filter(g=>!g.period),orders=mine(s.requests);
+  const live=date>=launch, active=s.shop.map((r,i)=>({...r,i})).filter(r=>!r.paused&&r.cents<=s.month&&r.cents<=s.year);
   const saved=i=>s.wishes.some(w=>w.id===id&&w.i===i);
   const goal=active.find(r=>r.i===s.goals[id])||active.find(r=>saved(r.i))||active.find(r=>r.xp>p.available)||active[0];
   const gap=x=>Math.max(0,x.xp-p.available);
   const meter=(v,max)=>'<progress value="'+Math.min(v,max)+'" max="'+max+'"></progress>';
   const path=[
-    ['First win',history.length,1,'verified task'],['High five',history.length,5,'tasks'],
-    ['Print pro',p.lifetime,500,'XP'],['On a roll',history.length,15,'tasks'],['All-star',p.lifetime,1500,'XP']
+    ['First win',tasks.length,1,'verified task'],['High five',tasks.length,5,'tasks'],
+    ['Print pro',p.lifetime,500,'XP'],['On a roll',tasks.length,15,'tasks'],['All-star',p.lifetime,1500,'XP']
   ];
   const icons=[
     '<rect x="28" y="9" width="34" height="60" rx="7"/><path d="M40 15h10M43 62h4M34 37q11-12 22 0M39 42q6-6 12 0M45 48h.1"/>',
@@ -142,11 +195,11 @@ function employee(s,id,date,names,form,field){
   ${live?'':'<div class="note"><b>Opens January 1, 2027 · Chicago time</b> — Pick a goal and save favorites now. XP starts with work completed from launch day.</div>'}
   <div class="qhero"><div><div class="qtag">Level ${p.level} &nbsp; / &nbsp; Available to spend</div><div class="qbig">${p.available} XP</div>
   <div class="qline"><span>${p.lifetime} lifetime XP</span><span>${250-p.lifetime%250} XP to level ${p.level+1}</span></div>${meter(p.lifetime%250,250)}
-  <p>${history.length} verified tasks · ${orders.filter(r=>['Pending','Approved'].includes(r.status)).reduce((v,r)=>v+r.xp,0)} XP reserved</p></div>
+  <p>${tasks.length} verified tasks · ${orders.filter(r=>['Pending','Approved'].includes(r.status)).reduce((v,r)=>v+r.xp,0)} XP reserved</p></div>
   <div class="qgoal"><div class="qtag">★ &nbsp; My reward goal</div>${goal?`<h3>${esc(goal.name)} · ${usd(goal.cents)}</h3>${meter(p.available,goal.xp)}${gap(goal)?gap(goal)+' more XP to unlock':'Goal reached'} · ${goal.xp} XP`:'Choose a reward in the shop.'}</div></div>
   <h2>My badges · ${path.filter(([,v,n])=>v>=n).length} of 5</h2><div class="qbadges">${path.map(([name,v,n,unit],i)=>`<article><div class="medal ${v<n?'locked':''}">${['★','5','♛','15','★'][i]}</div><b>${name}</b><small>${v>=n?'Earned · '+n:v+' / '+n} ${unit}</small></article>`).join('')}</div>
   <h2 id="qshop">Reward shop · USD</h2><div class="qshop">${active.sort((a,b)=>Number(saved(b.i))-Number(saved(a.i))).map(reward).join('')||'No rewards available yet.'}</div>
-  <p class="note">Complete assigned JTees tasks in My Day. June verifies your work and awards XP. Requests hold XP until delivery or decline. Your level stays with you when you spend XP.</p>
+  ${guide}<p class="note">Complete assigned JTees tasks in My Day. June verifies your work and awards XP. Requests hold XP until delivery or decline. Your level stays with you when you spend XP.</p>
   <h2 id="qorders">My requests</h2>${orders.reverse().map(r=>`<div class="qrow qline"><b>${esc(r.name)} · ${usd(r.cents)}</b><span>${r.xp} XP · ${r.updated||r.date}</span><strong>${r.status}</strong></div>`).join('')||'Your reward requests will appear here.'}
   <h2>Suggest a reward</h2>${form('suggest',0,'Send suggestion',field('name'))}${mine(s.ideas).map(x=>'<div class="qrow">'+esc(x.name)+'</div>').join('')}
   <h2 id="qactivity">XP history</h2>${history.reverse().map(g=>`<div class="qrow qline"><span>${g.date} · ${esc(g.title)}</span><b>+${g.xp} XP</b></div>`).join('')||'Your first verified task will appear here.'}
@@ -176,14 +229,15 @@ function render(s,actor,date,tasks=[],names={}) {
     html+=card('<h2>USD rewards · '+date+'</h2>Starts January 1, 2027 · Chicago time<p>Approved and fulfilled this month '+usd(used.month)+' / '+usd(s.month)+
       ' · This year '+usd(used.year)+' / '+usd(s.year)+'<p>Chicago calendar. Fulfillment rechecks the current period. Confirm availability and full cost before manual delivery.</p>'+
       form('limits',0,'Save limits',field('month',s.month/100,0)+field('year',s.year/100,0)));
-    html+='<h2>Team progress</h2>'+grid(Object.keys(names).map(i=>personal(+i)));
+    html+='<h2>Quarterly review</h2>'+review(s,date)+guide+'<h2>Team progress</h2>'+grid(Object.keys(names).map(i=>personal(+i)+
+      (date<launch?'':card('<b>'+who(i)+'</b>'+form('milestone',i,'Verify milestone','<label>Achievement <select name="type">'+options(true)+'</select></label><label>Work date <input type="date" required name="day" min="'+launch+'" max="'+date+'" value="'+date+'"></label>')))));
     html+='<h2>Verify completed work</h2><p>Review the result before awarding XP. Each task can earn XP once.</p>'+
-      grid(tasks.filter(t=>!s.grants.some(g=>g.task===t.id)).map(t=>card(who(t.done_by)+' · #'+t.id+' '+esc(t.title)+'<p>'+esc(t.done_note||'')+'</p>'+form('verify',t.id,'Verify & award',field('xp')))));
+      grid(tasks.filter(t=>!s.grants.some(g=>g.task===t.id)).map(t=>card(who(t.done_by)+' · #'+t.id+' '+esc(t.title)+'<p>'+esc(t.done_note||'')+'</p>'+form('verify',t.id,'Verify & award','<select aria-label="Award" name="type">'+options(false)+'</select>'))));
   }else html+=personal(id);
   html+='<h2>Reward shop</h2>'+grid((owner?[...s.shop,null]:s.shop).map((x,i)=>{
     if(owner)return card('<b>'+(x?'Edit reward':'Add a reward')+'</b>'+form('item',i,'Save reward',field('name',x?.name)+field('xp',x?.xp)+field('usd',x?x.cents/100:'')+
       '<label><input type="checkbox" name="paused" value="yes" '+(x?.paused?'checked':'')+'> Pause</label>')+
-      '<p>Wishlist · '+s.wishes.filter(w=>w.i===i).map(w=>who(w.id)).join(', ')+'</p>');
+      (x&&(x.cents>s.month||x.cents>s.year)?'<p>Hidden · exceeds budget limit</p>':'')+'<p>Wishlist · '+s.wishes.filter(w=>w.i===i).map(w=>who(w.id)).join(', ')+'</p>');
   }));
   html+='<h2>Redemptions</h2>'+grid(s.requests.map((r,i)=>!owner&&r.id!==id?'':card(who(r.id)+' · '+r.date+'<h3>'+esc(r.name)+'</h3>'+r.xp+' XP · '+usd(r.cents)+' · '+r.status+' '+(r.updated||'')+
     (owner&&['Pending','Approved'].includes(r.status)?(r.status==='Pending'?form('approve',i,'Approve'):form('fulfill',i,'Mark delivered'))+form('decline',i,'Decline & return XP'):''))).filter(Boolean).reverse());
@@ -203,27 +257,31 @@ function registerQuest(app,{requireAdmin,currentActor,adminPage,pool}){
       db=await pool.connect();
       await db.query('BEGIN');
       await db.query('INSERT INTO shop_settings(key,value) VALUES($1,$2::jsonb) ON CONFLICT DO NOTHING',[ledgerKey,JSON.stringify(init())]);
-      const s=(await db.query('SELECT value AS ledger FROM shop_settings WHERE key=$1'+(post?' FOR UPDATE':''),[ledgerKey])).rows[0].ledger;
+      const s=(await db.query('SELECT value AS ledger FROM shop_settings WHERE key=$1 FOR UPDATE',[ledgerKey])).rows[0].ledger;
+      if(s.ratePlan!==2027){
+        upgrade(s);
+        await db.query('UPDATE shop_settings SET value=$2::jsonb,updated_at=NOW() WHERE key=$1',[ledgerKey,JSON.stringify(s)]);
+      }
       const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Chicago'}).format(new Date());
       let tasks=[],names={};
       if(actor.kind==='owner'){
         if(!post || req.body.op==='verify'){
           tasks=(await db.query("SELECT t.id,t.title,t.done_note,t.done_at,t.business,t.assigned_to,t.done_by FROM staff_tasks t JOIN staff a ON a.id=t.done_by WHERE a.active AND t.business='jtees' AND t.assigned_to=t.done_by AND t.done_at >= TIMESTAMPTZ '2027-01-01 00:00:00-06' AND NOT (t.id=ANY($1::int[])) ORDER BY t.done_at DESC LIMIT 100"+(post?' FOR SHARE OF t,a':''),[s.grants.map(g=>g.task)])).rows;
         }
-        if(!post)names=Object.fromEntries((await db.query('SELECT id,name FROM staff WHERE active')).rows.map(x=>[x.id,x.name]));
+        if(!post||req.body.op==='milestone')names=Object.fromEntries((await db.query('SELECT id,name FROM staff WHERE active')).rows.map(x=>[x.id,x.name]));
       }else names[actor.id]=actor.name;
       if(!post&&actor.kind==='owner'&&req.query?.preview==='staff'){
         await db.query('COMMIT');
         const demo=init();
-        demo.shop=s.shop;
-        demo.grants=[100,75,50,75,80,100].map((xp,i)=>({id:1,xp,date:'2027-01-0'+(i+1),title:['Review proofs','Organize photos','Update leads','Check artwork','Plan content','Verify orders'][i]}));
-        demo.requests=[{id:1,xp:100,cents:200,status:'Fulfilled',name:'Mobile load',date:'2027-01-05'}];
-        demo.goals[1]=2;
+        demo.shop=s.shop;demo.month=s.month;demo.year=s.year;
+        demo.grants=[3,10,3,3,50,10].map((xp,i)=>({id:1,xp,date:'2027-01-0'+(i+1),title:['Review proofs','Organize photos','Update leads','Check artwork','Plan content','Verify orders'][i]}));
+        demo.requests=[];
+        demo.goals[1]=0;
         const html=render(demo,{kind:'staff',id:1},'2027-01-07',[],{1:'Alex'}).replaceAll('<form ','<fieldset disabled ').replaceAll('</form>','</fieldset>').replaceAll('<fieldset disabled ', '<fieldset disabled style="border:0;margin:0;padding:0" ');
         return res.send(adminPage('Employee preview','<p>Sample activity · Read-only · <a href="/admin/quest">Back to Quest</a></p>'+html,'quest'));
       }
       if(post){
-        const next=change(s,actor,req.body,date,tasks);
+        const next=change(s,actor,req.body,date,tasks,names);
         await db.query('UPDATE shop_settings SET value=$2::jsonb,updated_at=NOW() WHERE key=$1',[ledgerKey,JSON.stringify(next)]);
       }
       await db.query('COMMIT');
@@ -237,5 +295,5 @@ function registerQuest(app,{requireAdmin,currentActor,adminPage,pool}){
   app.get('/admin/quest',requireAdmin,route);
   app.post('/admin/quest',requireAdmin,route);
 }
-module.exports={employee,init,profile,spend,change,render,registerQuest};
+module.exports={upgrade,employee,init,profile,spend,change,render,registerQuest};
 
