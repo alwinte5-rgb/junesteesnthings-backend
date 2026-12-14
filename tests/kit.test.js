@@ -781,8 +781,8 @@ test('an order with photos: the first on the lead, all listed, all on the quote 
   assert.strictEqual(rig.did.photos.length, 1, 'one statement for the lot');
   const [code, json, max] = rig.did.photos[0];
   assert.strictEqual(code, 'KIT123');
-  /* The school mascot first, under its question's name (owner, 2026-12-14), then the photos. */
-  assert.deepStrictEqual(JSON.parse(json).map((p) => [p.url, p.name]), [[MASCOT, 'School mascot'], ...photos.map((p) => [p.url, p.name])]);
+  /* The photos, then the school mascot under its question's name (owner, 2026-12-14): it never takes a photo's place under the limit (code review). */
+  assert.deepStrictEqual(JSON.parse(json).map((p) => [p.url, p.name]), [...photos.map((p) => [p.url, p.name]), [MASCOT, 'School mascot']]);
   assert.match(rig.did.leads[0].description, new RegExp('\nSchool mascot: ' + MASCOT.replace(/[.]/g, '\\.') + '\n'), 'the lead names it too');
   assert.ok(!KIT.leadPhotos(rig.did.leads[0].description, 'jtees').some((p) => p.url === MASCOT), 'not in the photo list, so never run through the photo enhancer');
   assert.ok(JSON.parse(json).every((p) => !isNaN(Date.parse(p.at))), 'each with the time it came, like the quote page\'s');
@@ -834,7 +834,7 @@ test('a kit lead\'s photos read back for a quote made by hand: the list the kit 
   assert.deepStrictEqual(KIT.leadPhotos(none, 'jtees'), [], 'no list, nothing read, whatever the answers say');
   assert.deepStrictEqual(KIT.leadPhotos(`Kit\nPhotos (2):\nx: ${PH('g1')}\ny: https://res.cloudinary.com/other/image/upload/v1/quote_photos/z.jpg\nz: ${PH('g1')}\nw: https://res.cloudinary.com/jtees/image/upl`, 'jtees'),
     [{ url: PH('g1'), name: 'x' }], 'only our files, each once, a cut-off line skipped');
-  assert.match(SERVER, /const kitPhotos = lead\.source === 'kit' \? KIT\.leadPhotos\(lead\.description, cloud\) : \[\];/);
+  assert.match(SERVER, /const kitPhotos = lead\.source === 'kit' \? KIT\.leadFiles\(lead\.description, cloud\) : \[\];/);
   assert.match(SERVER, /SELECT photo_url, phone, email, created_at, source, description FROM submissions WHERE id = \$1/);
   assert.match(SERVER, /\|\| \(lead && p\.url === lead\.photo_url\)\);/, 'the job page shows a kit\'s lead photo once');
 });
@@ -1074,4 +1074,36 @@ test('the page: the mascot upload, the favor dropdown, packages, minimums', () =
   assert.match(js, /function startPackage\(pk\)/);
   assert.match(js, /n\.min = String\(min\);/);
   assert.ok(!/innerHTML/.test(js), 'still no innerHTML');
+});
+
+test('a kit lead\'s files for a quote made by hand: the photos and the school mascot, never a link typed into another answer (code review)', () => {
+  const occ = KIT.occasions(null).find((o) => o.key === 'graduation');
+  const ans = KIT.cleanAnswers({ name: 'Jordan', school: `School mascot: ${PH('fake', 'png')}`, colors: PH('typed', 'png'), mascot: MASCOT }, occ, 'jtees').answers;
+  const order = { occ, design: 'custom', answers: ans, picks: picks([{ key: 'stole', qty: 1 }]),
+    priced: KIT.priceKit(picks([{ key: 'stole', qty: 1 }]), env()), photos: [{ url: PH('g1'), name: 'me.jpg' }] };
+  const text = KIT.leadText(order);
+  assert.deepStrictEqual(KIT.leadFiles(text, 'jtees'), [{ url: PH('g1'), name: 'me.jpg' }, { url: MASCOT, name: 'School mascot' }],
+    'the photos, then the mascot; nothing typed into School or Colors');
+  assert.deepStrictEqual(KIT.leadPhotos(text, 'jtees'), [{ url: PH('g1'), name: 'me.jpg' }], 'the enhancer\'s list never holds the mascot');
+  assert.deepStrictEqual(KIT.leadFiles(text, 'other'), [], 'only our own cloud\'s files');
+  const b = KIT.kitBrief(text);
+  const html = KIT.briefHtml(b, (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'));
+  assert.ok(html.includes(`School mascot:</span> <a href="${MASCOT}"`), 'the mascot is a link');
+  assert.ok(!html.includes(`<a href="${PH('typed', 'png')}"`) && !html.includes(`<a href="${PH('fake', 'png')}"`), 'a link typed into another answer stays text');
+});
+
+test('a package list that could not be read is asked again, never kept (code review)', () => {
+  const real = GP.block;
+  const cat = { ...CATALOG };
+  try {
+    GP.block = () => { throw new Error('mid-write'); };
+    assert.deepStrictEqual(KIT.kitPackages({ ...env(), catalog: cat }), []);
+  } finally { GP.block = real; }
+  assert.ok(KIT.kitPackages({ ...env(), catalog: cat }).length > 0, 'the next request reads it again');
+});
+
+test('the page says what another occasion\'s kit held that this one does not offer (code review)', () => {
+  const js = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'js', 'kit.js'), 'utf8');
+  assert.match(js, /if \(p\) S\.dropped\.push\(p\.label\);/);
+  assert.match(js, /'Not in the ' \+ S\.occ\.name \+ ' kit, so taken out: ' \+ S\.dropped\.join\(', '\) \+ '\.'/);
 });

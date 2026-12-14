@@ -90,6 +90,7 @@ const KIT_CSS = `    .kt-wrap{max-width:1100px;margin:0 auto;padding:0 2rem;}
     .kt-fname.bad{color:#B91C1C;}
     .kt-file .kt-hint{font-weight:400;}
     .kt-packs[hidden],.kt-favors[hidden]{display:none;}
+    .kt-dropped{grid-column:1/-1;margin:0;color:var(--navy);}
     .kt-packs{margin-bottom:1.5rem;}
     .kt-packs h3,.kt-favors h3{font-size:1.1rem;font-weight:800;color:var(--navy);}
     /* One row that scrolls sideways: a dozen packages never push the products a long way down. */

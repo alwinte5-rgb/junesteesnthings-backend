@@ -5529,7 +5529,8 @@ async function carryLeadFiles(code, leadId) {
      leadPhotos): added as they are, nothing to copy. The kit's own quote
      has them already (kit.js addPhotos), so this matters for a quote staff
      make from a kit lead by hand; adding one twice is a no-op. */
-  const kitPhotos = lead.source === 'kit' ? KIT.leadPhotos(lead.description, cloud) : [];
+  /* The kit's photos and its uploaded answers (the school mascot). */
+  const kitPhotos = lead.source === 'kit' ? KIT.leadFiles(lead.description, cloud) : [];
   for (const p of kitPhotos) {
     try { if (await addCustomerFile(code, p.url, p.name)) n++; } catch (err) {
       console.error(`kit photo not carried to ${code}:`, err.message);

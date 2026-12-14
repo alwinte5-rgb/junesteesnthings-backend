@@ -50,7 +50,7 @@
   var $ = function (id) { return document.getElementById(id); };
 
   var S = { data: null, rules: null, occ: null, kind: 'all', shown: PAGE, design: null, answers: {}, picks: {}, order: [], seq: 0, timer: 0, sent: '',
-    photos: [], files: {}, favorBase: '', favorKind: '', pack: '' };
+    photos: [], files: {}, favorBase: '', favorKind: '', pack: '', dropped: [] };
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -127,7 +127,14 @@
     S.occ = o; S.kind = 'all'; S.shown = PAGE; S.design = null; S.favorBase = ''; S.favorKind = ''; S.pack = '';
     /* Each occasion has its own products: a pick another one offered goes. */
     var on = offered();
-    S.order = S.order.filter(function (k) { if (has(on, k)) return true; delete S.picks[k]; return false; });
+    S.dropped = [];
+    S.order = S.order.filter(function (k) {
+      if (has(on, k)) return true;
+      var p = prodOf(k);
+      if (p) S.dropped.push(p.label);
+      delete S.picks[k];
+      return false;
+    });
     Array.prototype.forEach.call(document.querySelectorAll('.kt-occ'), function (b) {
       b.setAttribute('aria-pressed', b.getAttribute('data-occ') === o.key ? 'true' : 'false');
     });
@@ -335,6 +342,10 @@
       var sb = (has(mine, b.kind) ? 2 : 0) + (has(withDesigns, b.kind) ? 1 : 0);
       return sb - sa;
     });
+    /* Said, never silent: what another occasion's kit held that this one does not offer. */
+    if (S.dropped && S.dropped.length) {
+      box.appendChild(el('p', 'kt-note kt-dropped', 'Not in the ' + S.occ.name + ' kit, so taken out: ' + S.dropped.join(', ') + '.'));
+    }
     list.forEach(function (p) { box.appendChild(productCard(p, has(mine, p.kind))); });
     drawFavors();
     drawPackages();

@@ -478,13 +478,13 @@ const packCache = new WeakMap();
 function kitPackages(env) {
   const hit = env.catalog && typeof env.catalog === 'object' ? packCache.get(env.catalog) : null;
   if (hit) return hit;
-  let list = [];
+  let list = [], read = true;
   try {
     const blk = GRADPKG.block();
     list = blk && Array.isArray(blk.list) ? blk.list : [];
   } catch (err) {
     console.error('kit: packages unreadable:', err.message);
-    list = [];
+    list = []; read = false;     // asked again next time, never kept
   }
   const out = [];
   for (const pk of list) {
@@ -500,7 +500,7 @@ function kitPackages(env) {
     out.push({ id: String(pk.id), name: oneLine(pk.name, 60), group: oneLine(pk.group, 40), blurb: oneLine(pk.blurb, 200),
       items: items.map(([key, qty]) => [key, qty]), total });
   }
-  if (env.catalog && typeof env.catalog === 'object') packCache.set(env.catalog, out);
+  if (read && env.catalog && typeof env.catalog === 'object') packCache.set(env.catalog, out);
   return out;
 }
 
@@ -776,6 +776,27 @@ function leadPhotos(description, cloud) {
   return out;
 }
 
+/** A kit lead's files for a quote made from it (server.js carryLeadFiles):
+ *  its uploaded answers (the school mascot), read from their own lines under
+ *  the file questions' labels above the kit list, and its photos
+ *  (leadPhotos). Each still one of our quote-photos files, each once. The
+ *  photo enhancer reads leadPhotos only, so a logo is never "enhanced". */
+const FILE_LABELS = [...new Set(Object.values(QUESTIONS).flat().filter((q) => q.type === 'file').map((q) => q.label))];
+function leadFiles(description, cloud) {
+  const QP = require('./quote-photos');
+  /* The photos first, then the answers: the order the kit's own quote files them in. */
+  const out = leadPhotos(description, cloud), seen = new Set(out.map((p) => p.url));
+  for (const ln of String(description || '').split('\n').slice(0, 40)) {
+    if (ln.startsWith('Kit: ')) break;
+    const label = FILE_LABELS.find((l) => ln.startsWith(l + ': '));
+    const url = label ? ln.slice(label.length + 2).trim() : '';
+    if (!label || !QP.photoUrlOk(url, cloud) || seen.has(url)) continue;
+    seen.add(url);
+    out.push({ url, name: label });
+  }
+  return out;
+}
+
 /** A kit lead's words read back for the design job (step 6; leadText writes
  *  them): the occasion, the design picked or "Design it for me", and the
  *  answers. The kit list, its price and the photos below them are never
@@ -825,10 +846,12 @@ function briefHtml(b, esc) {
     ? '<b>Design it for me.</b> They picked no design: make one from their answers and photos, then put it on each item under What to make.'
     : `<b>${esc(b.design.name || 'Their design')}</b> <span class="muted">(ready-made design #${Number(b.design.id)} in the designer)</span>.
        Put this design on each item under What to make. An item it has no version for: adapt the design to fit it (their setup fee covers that).`;
-  /* An uploaded answer (the school mascot) is a link to the file: ours only. */
+  /* An uploaded answer (the school mascot) is a link to the file: only under
+     a file question's own label, whose answer the order checked was one of
+     our uploads (cleanAnswers); a link typed into any other answer stays text. */
   const FILE = /^https:\/\/res\.cloudinary\.com\/[A-Za-z0-9_-]+\/(image|raw)\/upload\/\S+$/;
   const rows = b.answers.map((a) => `<div class="row-i"><span class="row-main" style="white-space:normal">
-      <span class="muted">${esc(a.label)}:</span> ${FILE.test(a.value)
+      <span class="muted">${esc(a.label)}:</span> ${FILE_LABELS.includes(a.label) && FILE.test(a.value)
         ? `<a href="${esc(a.value)}" target="_blank" rel="noopener">open the file</a>` : esc(a.value)}</span></div>`).join('');
   return `<div class="card" id="kit"><h2 class="card-title">${esc(b.occasion)} kit: ${custom ? 'design it for them' : 'the design they chose'}</h2>
     <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start">${pic}
@@ -962,10 +985,11 @@ async function placeOrder(req, res, ctx, feed, O, opts = {}) {
            the job page, the quote page and the design job all read them
            there. A held quote takes them too, for whoever checks it. If this
            fails the lead still lists every one. The uploaded answers (the
-           school mascot) go with them, under their question's name; they
-           are not in the lead's photo list, so the enhancer leaves them alone. */
-        const files = [...occ.questions.filter((q) => q.type === 'file' && has(ans.answers, q.key))
-          .map((q) => ({ url: ans.answers[q.key], name: q.label })), ...pics.photos];
+           school mascot) go after them, under their question's name, so
+           they never take a photo's place under the limit; they are not in
+           the lead's photo list, so the enhancer leaves them alone. */
+        const files = [...pics.photos, ...occ.questions.filter((q) => q.type === 'file' && has(ans.answers, q.key))
+          .map((q) => ({ url: ans.answers[q.key], name: q.label }))];
         if (files.length) {
           await addPhotos(O.pool, quote.code, files)
             .catch((err) => O.reportError('kit-photos', err, quote.code).catch(() => {}));
@@ -1118,4 +1142,4 @@ function register(app, deps) {
 
 module.exports = { KIT_ON, KIT_PCT, KIT_MIN_PRODUCTS, MAX_PICKS, QUESTIONS, GENERAL, PRODUCTS, FEED_URL, RECEIVED,
   FOR_OCCASION, productsFor, kitPackages, questionsFor, cleanFeed, feedCache, occasions, cleanPicks, priceKit, fromPrices, payload, mockupFor, register,
-  cleanContact, cleanAnswers, cleanDesign, cleanPhotos, formFields, leadText, leadPhotos, kitBrief, briefHtml, spotFor, photoNeed, leadNeed, quoteNote, rushLines, placeOrder, addPhotos, MAX_PHOTOS };
+  cleanContact, cleanAnswers, cleanDesign, cleanPhotos, formFields, leadText, leadPhotos, leadFiles, kitBrief, briefHtml, spotFor, photoNeed, leadNeed, quoteNote, rushLines, placeOrder, addPhotos, MAX_PHOTOS };
