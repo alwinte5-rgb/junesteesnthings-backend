@@ -12425,7 +12425,6 @@ const ADMIN_NAV = [
    page folded into a section is never out of sight.
    tests/admin-nav-sections.test.js fails when a page or an entry has no home. */
 const ADMIN_SECTIONS = [
-  { key: 'achievements', label: 'Achievements', icon: 'check', items: ['quest'] },
   { key: 'mine',      label: 'My work',   icon: 'check',  items: ['myday', 'design', 'schedule', 'earnings', 'mystats', 'clock', 'myschedule'] },
   { key: 'today',     label: 'Today',     icon: 'grid',   items: ['dashboard', 'notifications', 'tasks', 'shiftreports', 'mailbox', 'chat'] },
   { key: 'sales',     label: 'Sales',     icon: 'inbox',  items: ['leads', 'quotes', 'customers', 'softleads'] },
@@ -12434,7 +12433,7 @@ const ADMIN_SECTIONS = [
   { key: 'marketing', label: 'Marketing', icon: 'star',   items: ['reviews', 'discounts', 'partners', 'calendar', 'campaign', 'blog'] },
   { key: 'money',     label: 'Money',     icon: 'dollar', items: ['money', 'certificates', 'exports', 'pay'] },
   { key: 'team',      label: 'Team',      icon: 'team',   items: ['team', 'approvals', 'activity', 'timeclock', 'workschedule', 'staff', 'agreement', 'hiring'] },
-  { key: 'learn',     label: 'Knowledge', icon: 'book',   items: ['playbook', 'resources', 'training', 'paths'] },
+  { key: 'learn',     label: 'Knowledge', icon: 'book',   items: ['playbook', 'resources', 'training', 'paths', 'quest'] },
 ];
 /* Ordered the way a shop is actually worked, not the way the routes grew: what
    needs you today, the enquiries that might become work, the work in hand, the
