@@ -276,8 +276,9 @@ test('hero: the background follows the scroll with no lag, so no white band show
   /* The parallax script moves .hero-bg as the page scrolls; a transform
      transition on it made the move ease over 8s, so scrolling back to the top
      left the hero's top 224px white for seconds (white "Your Vision." on white). */
-  const css = page.match(/\.hero-bg\s*\{([^}]*)\}/);
-  assert.ok(css, '.hero-bg rule found');
-  assert.doesNotMatch(css[1], /transition\s*:/, '.hero-bg has no transition for the parallax to lag behind');
-  assert.match(page, /heroBg\.style\.transform = `scale\(1\.05\) translateY\(\$\{scrolled \* 0\.3\}px\)`/, 'the parallax itself is unchanged');
+  const rules = [...page.matchAll(/\.hero-bg\s*\{([^}]*)\}/g)].map((m) => m[1]);
+  assert.ok(rules.length >= 2, 'the .hero-bg rule and its reduced-motion one');
+  for (const r of rules) assert.doesNotMatch(r, /transition\s*:/, '.hero-bg has no transition for the parallax to lag behind, in any rule');
+  assert.match(page, /heroBg\.style\.transform\s*=\s*`scale\(1\.05\)\s*translateY\(\$\{scrolled\s*\*\s*0\.3\}px\)`/, 'the parallax itself is unchanged');
+  assert.match(page, /prefers-reduced-motion: reduce\)'\)\.matches/, 'no parallax for visitors who ask for less motion');
 });
