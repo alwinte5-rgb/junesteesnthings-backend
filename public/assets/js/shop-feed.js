@@ -24,7 +24,7 @@
      biggest seller, so it leads). Built from the feed (DOM calls and
      textContent, never innerHTML) and only when at least one design is live;
      it is removed again when none is. */
-  function readyShelf(list) {
+  function readyShelf(list, staff) {
     var host = document.querySelector ? document.querySelector('#shop .pb-shelves') : null;
     if (!host) return;
     var old = document.getElementById('pb-shelf-ready');
@@ -33,10 +33,13 @@
     var el = function (tag, cls, txt) { var n = document.createElement(tag); if (cls) n.className = cls; if (txt != null) n.textContent = txt; return n; };
     var shelf = el('div', 'pb-shelf'); shelf.id = 'pb-shelf-ready';
     var head = el('div', 'pb-shelf-h');
-    head.appendChild(el('h3', null, 'Ready-Made Designs'));
+    /* This week's staff picks say so (owner, 2026-12-13: "Staff picks", no
+       name); the holiday mix keeps the plain heading. */
+    head.appendChild(el('h3', null, staff ? 'Staff picks' : 'Ready-Made Designs'));
     var all = el('a', null, 'See all \u2192'); all.href = '/shop-designs'; all.setAttribute('data-from', 'home_shop_readymade');
     head.appendChild(all);
     shelf.appendChild(head);
+    if (staff) shelf.appendChild(el('p', 'pb-sc-note', 'Ready-made designs our team picked this week. Change the words, then order.'));
     var row = el('div', 'pb-row');
     list.slice(0, 8).forEach(function (r) {
       var a = el('a', 'pb-card'); a.href = r.link; a.setAttribute('data-from', 'home_shop_readymade'); a.setAttribute('data-card', 'readymade');
@@ -159,8 +162,19 @@
     window.fetch('/api/design-library').then(function(r){ if (!r.ok) throw new Error('Designs unavailable'); return r.json(); })
       .then(function(lib){ if (!lib.ok || !Array.isArray(lib.items)) return;
         var designs = lib.items.filter(function(r){ return r.kind !== 'clipart'; });
-        designs.sort(function(a,b){ return Number(b.featured) - Number(a.featured); });
-        readyShelf(designs);
+        /* The shelf's eight come from the server (tools/lib/home-picks.js):
+           this week's staff picks, or the upcoming-holiday mix. A design still
+           showing the gray "add your photo" box never shows; an older server
+           sends no list, and the shelf keeps the featured-first order. */
+        var byKey = {};
+        designs.forEach(function(r){ byKey[r.kind + '-' + r.id] = r; });
+        var home = lib.home && Array.isArray(lib.home.keys) ? lib.home.keys.map(function(k){ return Object.prototype.hasOwnProperty.call(byKey, k) ? byKey[k] : null; }).filter(Boolean) : [];
+        var staff = home.length > 0 && lib.home.staff === true;
+        if (!home.length) {
+          home = designs.filter(function(r){ return r.stand_in !== true; });
+          home.sort(function(a,b){ return Number(b.featured) - Number(a.featured); });
+        }
+        readyShelf(home, staff);
         if (rmLink) rmLink.hidden = designs.length === 0;
         /* The hero's "Pick a ready-made" door, the tools card and the shop's
            category tile for the same page show from the start: the shop keeps designs live, and a
@@ -174,7 +188,7 @@
            picture is always one on sale today (the page's own is a sample). */
         var tileImg = document.getElementById && document.getElementById('cat-rm');
         tileImg = tileImg && tileImg.querySelector ? tileImg.querySelector('.pb-im img') : null;
-        if (tileImg && designs.length && IMG_OK.test(designs[0].image || '')) { tileImg.src = designs[0].image; tileImg.alt = designs[0].name || tileImg.alt; }
+        if (tileImg && home.length && IMG_OK.test(home[0].image || '')) { tileImg.src = home[0].image; tileImg.alt = home[0].name || tileImg.alt; }
       }).catch(function(){});
     var byLink = {};
     var products = d.products || [];

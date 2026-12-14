@@ -24023,13 +24023,21 @@ function dealLineOf(it) {
   return { product: it.product_id == null ? null : it.product_id, methods, qty: Number(it.qty) || 0,
     value: round2(Number(it.line_total || 0) - once) };
 }
-require('./tools/lib/design-library').registerDesignLibrary(app, {
+/* The homepage's Staff picks shelf (tools/lib/home-picks.js): bound below,
+   once the library's own reader exists. */
+let HOMEPICKS = null;
+const LIBRARY = require('./tools/lib/design-library').registerDesignLibrary(app, {
+  homeShelf: (items) => (HOMEPICKS ? HOMEPICKS.homeShelf(items) : null),
   requireAdmin, isOwner, adminPage, pageHeader, esc: escEmail, studioFetch, getCatalog,
   requireInternalKey, notifyAdd, sendEmail, NOTIFY_EMAIL, pool, rawBody: express.raw,
   designChanges: { pool, designersOnRoster, isValidEmail, pinEmail, esc: escEmail, notifyNow },
   /* A design decided here leaves the owner's alert list at once, not on the
      next 5-minute library read. */
   invalidate: () => { _shopCache.at = 0; libraryWaitingReset(); ownerAlertsCache = null; },
+});
+HOMEPICKS = require('./tools/lib/home-picks').registerHomePicks(app, {
+  requireAdmin, adminPage, pageHeader, esc: escEmail, pool, currentActor, read: LIBRARY.publicRead, notifyNow,
+  afterDone: (staffId) => taskFlowFor(staffId, { now: true }),
 });
 app.get('/shop-designs', (_req, res) => res.sendFile(require('path').join(__dirname, 'public', 'shop-designs.html')));
 
@@ -36037,6 +36045,8 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT || p
     await step('reorder nudges', sendReorderNudges);
     await step('partner code uses', recordQuotePromos);
     await step('gooten', GOOTEN.sweep);
+    /* Each Monday, one helper's turn to pick the homepage designs. */
+    await step('homepage picks turn', () => HOMEPICKS.weeklyTurn());
     await step('expire quotes', expireOldQuotes);
     await step('mailbox purge', purgeDeletedMail);
     await step('monthly costs', rollRecurringExpenses);
