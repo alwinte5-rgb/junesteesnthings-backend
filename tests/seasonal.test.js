@@ -59,9 +59,9 @@ test('the route answers before the 30-day static cache, and the pages use it', (
   for (const f of ['tools/lib/events.js', 'tools/lib/partners-invite.js', 'tools/lib/reintro.js']) assert.match(read(f), /logo-current-900\.png/, f);
 });
 
-/* The homepage and the Shop menu by season (owner, 2026-10-25: Christmas
-   banner and row until December 25, the same for every large event, and
-   "make sure the categories change based on the season"). */
+/* The homepage shelves and the Shop menu by season (owner, 2026-10-25: "make
+   sure the categories change based on the season"). The homepage opens on the
+   video hero in every season (owner, 2026-12-13): no banner or rows above it. */
 const at = (d) => new Date(`${d}T18:00:00Z`);
 const ids = (d) => S.homeEvents(at(d)).map((e) => e.id);
 
@@ -82,44 +82,49 @@ test('an event without until:event comes off after its last order day', () => {
   assert.ok(!S.homeEvents(after).map((e) => e.id).includes('graduation'));
 });
 
-test('every event is a real occasion, with real products, shelves and photos', () => {
+test('every event is a real occasion, with real shelves', () => {
   const cal = require('../tools/lib/marketing-calendar');
   const { data } = require('../tools/page-blocks').load();
   const occ = new Set(cal.OCCASIONS.map((o) => o.id));
   for (const [id, c] of Object.entries(S.HOME_EVENTS)) {
     assert.ok(occ.has(id), `${id} is in the marketing calendar`);
-    for (const r of c.rows || [{ products: c.products }]) for (const p of r.products) assert.ok(data.catalog[p], `${id}: ${p} is a page-blocks product`);
     for (const sh of c.shelves) assert.ok(data.rows[sh], `${id}: ${sh} has a shelf`);
-    const b = S.bannerFor(c);
-    if (b) for (const src of [b.src, ...b.srcset.split(',').map((x) => x.trim().split(' ')[0])]) {
-      assert.ok(fs.existsSync(path.join(ROOT, 'public', src)), `${id}: ${src}`);
-    }
   }
 });
 
-test('the homepage in Christmas season: banner, row, hoodies first', () => {
+/* The menu ends, then the hero: only blank lines and comments between them. */
+const aboveHero = (o) => o.slice(o.indexOf('<!-- site-header:end -->') + '<!-- site-header:end -->'.length, o.indexOf('<section class="hero" id="home">'));
+
+test('the homepage in Christmas season: nothing above the hero, hoodies first', () => {
   const html = read('public/index.html');
-  const out = S.dressPage(html, 'index.html', at('2026-10-25'));
-  assert.match(out, /class="ss-banner" href="\/occasions\/christmas-shirts-chicago\.html"/);
-  assert.doesNotMatch(out, /Christmas &middot; order by/);
-  assert.match(out, /<h2 id="ss-christmas-h">Christmas gifts<\/h2>/, 'gifts first (owner)');
-  assert.match(out, /<h2 id="ss-christmas-1-h">Matching Christmas clothing<\/h2>/, 'then the clothing');
-  assert.ok(out.indexOf('ss-christmas-h') < out.indexOf('ss-christmas-1-h'));
-  assert.match(out, /pb-row pb-row-lg ss-row-4">\s*<a class="pb-card" href="https:\/\/design\.jtees\.net\/product\.php\?product_id=523"/, 'four large gift cards, the mug first');
+  const out = S.dressPage(html, 'index.html', at('2026-12-13'));
+  assert.ok(out.includes('<!-- site-header:end -->') && out.includes('<section class="hero" id="home">'));
+  assert.strictEqual(aboveHero(out).replace(/<!--[\s\S]*?-->/g, '').trim(), '', 'the page opens on the video hero (owner, 2026-12-13)');
+  assert.doesNotMatch(out, /ss-banner|ss-christmas|Christmas gifts|Matching Christmas clothing/, 'no seasonal banner or rows anywhere');
   const shop = (o, head) => o.slice(o.indexOf(head)).match(/category_id=(\d+)/g).slice(0, 3).map((x) => +x.split('=')[1]);
   assert.deepStrictEqual(shop(out, '>Shop</button>'), [53, 52, 55], 'desktop menu');
   assert.deepStrictEqual(shop(out, '<summary>Shop</summary>'), [53, 52, 55], 'phone drawer');
   const shelves = out.slice(out.indexOf('pb-shelves:start')).match(/<h3>([^<]*)<\/h3>/g).slice(0, 3);
   assert.deepStrictEqual(shelves, ['<h3>Hoodies &amp; Sweatshirts</h3>', '<h3>T-Shirts</h3>', '<h3>Kids &amp; Youth</h3>']);
-  const after = S.dressPage(html, 'index.html', at('2026-12-26'));
-  assert.ok(!/ss-christmas-h|class="ss-banner"/.test(after), 'no Christmas the day after');
+});
+
+test('no day of the year puts anything above the homepage hero', () => {
+  const html = read('public/index.html');
+  const hero = html.indexOf('<section class="hero" id="home">');
+  for (let t = at('2026-12-01').getTime(); t <= at('2027-12-31').getTime(); t += 86400000) {
+    const out = S.dressPage(html, 'index.html', new Date(t));
+    /* Only the Shop menu (inside the header) is reordered above the hero, so
+       the hero starts where it does in the file, give or take nothing. */
+    assert.strictEqual(aboveHero(out).replace(/<!--[\s\S]*?-->/g, '').trim(), '', S.chicagoDay(new Date(t)));
+    assert.strictEqual(out.indexOf('<section class="hero" id="home">'), hero, S.chicagoDay(new Date(t)));
+  }
 });
 
 test('the menu keeps every link when it reorders, and the file holds the everyday version', () => {
   const html = read('public/contact.html');
   const links = (o) => (o.match(/category_id=\d+/g) || []).sort();
   assert.deepStrictEqual(links(S.dressPage(html, 'contact.html', at('2026-10-25'))), links(html));
-  assert.strictEqual(read('public/index.html').match(/season-home:start[^>]*-->\n<!-- season-home:end/) !== null, true, 'the slot is empty in the file');
+  assert.doesNotMatch(read('public/index.html'), /season-home/, 'no seasonal slot on the homepage');
 });
 
 test('every page goes through sendPage: after the gated routes, before the static files', () => {
@@ -143,7 +148,7 @@ test('a dressed page carries its own ETag, and an untouched one goes on to the s
   const a = S.dressFile(PUB, 'index.html', xmas), b = S.dressFile(PUB, 'index.html', xmas);
   assert.ok(a && /^W\/"s-/.test(a.etag), 'dressed, with an ETag');
   assert.strictEqual(a.etag, b.etag, 'the same page twice in a day keeps its ETag');
-  assert.match(a.html, /ss-christmas-h/);
+  assert.match(a.html, /<h3>Hoodies &amp; Sweatshirts<\/h3>/, 'the season\'s shelves');
   assert.strictEqual(S.dressFile(PUB, '.well-known/x.html', xmas), null);
   assert.strictEqual(S.dressFile(PUB, 'no-such-page.html', xmas), null);
 });
@@ -151,16 +156,8 @@ test('a dressed page carries its own ETag, and an untouched one goes on to the s
 test('the evening of Dec 25 in Chicago (already Dec 26 in UTC) is still Christmas', () => {
   const late = new Date('2026-12-26T01:30:00Z'); // 7:30pm Dec 25 in Chicago
   assert.strictEqual(S.chicagoDay(late), '2026-12-25');
-  assert.ok(S.homeEvents(late).some((e) => e.id === 'christmas'), 'banner and rows stay up all of Dec 25');
+  assert.ok(S.homeEvents(late).some((e) => e.id === 'christmas'), 'the Christmas shelves stay up all of Dec 25');
   assert.ok(!S.homeEvents(new Date('2026-12-26T18:00:00Z')).some((e) => e.id === 'christmas'), 'and come down on Dec 26');
-});
-
-test('the homepage banner and the occasion page banner are one record', () => {
-  const b = S.bannerFor(S.HOME_EVENTS.christmas);
-  const occ = require('../tools/occasion-pages').load().pages.find((p) => p.path === 'occasions/christmas-shirts-chicago.html');
-  assert.strictEqual(b.src, occ.banner.src);
-  assert.strictEqual(b.alt, occ.banner.alt);
-  assert.strictEqual(b.href, '/occasions/christmas-shirts-chicago.html');
 });
 
 test('a dressed page is rebuilt when its data changes, and a failure is remembered, not retried per request', () => {
@@ -168,7 +165,7 @@ test('a dressed page is rebuilt when its data changes, and a failure is remember
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'season-'));
   const PUB = path.join(ROOT, 'public');
   fs.mkdirSync(path.join(tmp, 'assets', 'data'), { recursive: true });
-  for (const f of ['page-blocks.json', 'occasion-pages.json', 'reviews.json']) fs.copyFileSync(path.join(PUB, 'assets', 'data', f), path.join(tmp, 'assets', 'data', f));
+  for (const f of ['page-blocks.json', 'reviews.json']) fs.copyFileSync(path.join(PUB, 'assets', 'data', f), path.join(tmp, 'assets', 'data', f));
   fs.copyFileSync(path.join(PUB, 'index.html'), path.join(tmp, 'index.html'));
   const xmas = at('2026-10-25');
   const a = S.dressFile(tmp, 'index.html', xmas);

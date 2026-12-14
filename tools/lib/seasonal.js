@@ -67,71 +67,46 @@ function logoFile(name, now = new Date()) {
   return `${BRAND}/seasonal/${s.id}/${plain}`;
 }
 
-/* THE HOMEPAGE AND THE SHOP MENU BY SEASON (owner, 2026-10-25: a Christmas
- * banner and row "until December 25 ... lets do this for all upcoming large
- * events. Like graduation. Make sure the categories change based on the
- * season").
+/* THE HOMEPAGE SHELVES AND THE SHOP MENU BY SEASON (owner, 2026-10-25: "lets
+ * do this for all upcoming large events. Like graduation. Make sure the
+ * categories change based on the season").
  *
- * An event shows from its season start (marketing-calendar.js), or `from`,
- * until its last order day: a row for an occasion nobody can still order for
- * sells nothing. `until: 'event'` keeps it up through the occasion itself
- * (owner: Christmas until December 25), and its "order by" note drops off
- * after the last order day. At most two at once, the
- * nearest first. While one is on:
- *   - the homepage shows its banner (when the owner has supplied one) and
- *     its row of products, under the menu;
+ * An event is on from its season start (marketing-calendar.js), or `from`,
+ * until its last order day; `until: 'event'` keeps it up through the occasion
+ * itself (Christmas until December 25). At most two at once, the nearest
+ * first. While one is on:
  *   - the homepage's three category shelves are its `shelves`;
  *   - the Shop menu lists its `shop` categories first.
  * With no event on, the shelves and the menu follow the time of year.
  *
+ * The homepage opens on the video hero, with nothing above it (owner,
+ * 2026-12-13: "The page should start from here the video hero image"): the
+ * seasonal banner and product rows that used to sit under the menu are gone.
+ * Each occasion keeps its banner and products on its own page.
+ *
  * server.js applies this as each page is sent (pages are not cached at the
  * edge), so a season starts and ends on its own day with nothing to run. The
- * committed files hold the everyday version.
- *
- * An event's products are `title` + `products` (one row), or `rows` for
- * several; a `large` row shows four big cards. Product ids are
- * page-blocks.json catalog ids; categories are designer
+ * committed files hold the everyday version. Categories are designer
  * category ids (cNN for shelves, NN for the menu).
  */
 const HOME_EVENTS = {
-  christmas: {
-    from: '2026-10-25', until: 'event', // owner: up now with the Christmas logo, until December 25
-    /* The banner is the occasion page's own (occasion-pages.json), so one
-       record holds its picture and words. */
-    banner: 'occasions/christmas-shirts-chicago.html',
-    /* Owner, 2026-10-25: "the large 4 cards gifts first then the clothing". */
-    rows: [
-      { title: 'Christmas gifts', products: ['p523', 'p530', 'p27', 'p154'], large: true },
-      { title: 'Matching Christmas clothing', products: ['p21', 'p29', 'p24', 'p12', 'p28', 'p92', 'p17', 'p13'] },
-    ],
-    shelves: ['c53', 'c52', 'c55'],
-    shop: [53, 52, 55, 97, 98],
-  },
-  'black-history-month': { title: 'Black History Month shirts', products: ['p12', 'p13', 'p21', 'p24', 'p28', 'p17'], shelves: ['c52', 'c53', 'c55'], shop: [52, 53, 55] },
-  valentines: { title: "Valentine's Day gifts", products: ['p12', 'p17', 'p24', 'p523', 'p530', 'p27'], shelves: ['c52', 'c58', 'c53'], shop: [52, 97, 98, 58] },
-  'senior-night-winter': { title: 'Senior Night big heads', products: ['p188', 'p12', 'p21', 'p28'], shelves: ['c52', 'c53', 'c57'] },
-  'senior-night-spring': { title: 'Senior Night big heads', products: ['p188', 'p12', 'p21', 'p28'], shelves: ['c52', 'c53', 'c57'] },
-  'senior-night-fall': { title: 'Senior Night big heads', products: ['p188', 'p12', 'p21', 'p28'], shelves: ['c52', 'c53', 'c57'] },
-  graduation: { title: 'Graduation shirts & big heads', products: ['p12', 'p13', 'p188', 'p28', 'p21', 'p115'], shelves: ['c52', 'c53', 'c57'], shop: [52, 53, 57] },
-  'mothers-day': { title: "Mother's Day gifts", products: ['p17', 'p78', 'p523', 'p530', 'p27', 'p173'], shelves: ['c52', 'c58', 'c54'], shop: [92, 52, 97, 98, 58] },
-  weddings: { title: 'Wedding & bachelorette', products: ['p99', 'p78', 'p17', 'p13', 'p27', 'p173'], shelves: ['c54', 'c52', 'c58'], shop: [92, 52, 58] },
-  juneteenth: { title: 'Juneteenth shirts', products: ['p12', 'p13', 'p28', 'p92', 'p19', 'p115'], shelves: ['c52', 'c55', 'c54'], shop: [52, 55] },
-  'family-reunions': { title: 'Family reunion shirts', products: ['p12', 'p28', 'p92', 'p13', 'p19', 'p27'], shelves: ['c52', 'c55', 'c54'], shop: [52, 55] },
-  'chicago-marathon': { title: 'Marathon big heads & cheer shirts', products: ['p188', 'p12', 'p13', 'p19'], shelves: ['c52', 'c54', 'c57'] },
-  halloween: { title: 'Halloween shirts', products: ['p12', 'p28', 'p92', 'p21', 'p29', 'p27'], shelves: ['c52', 'c53', 'c55'], shop: [52, 53, 55] },
+  christmas: { from: '2026-10-25', until: 'event', shelves: ['c53', 'c52', 'c55'], shop: [53, 52, 55, 97, 98] },
+  'black-history-month': { shelves: ['c52', 'c53', 'c55'], shop: [52, 53, 55] },
+  valentines: { shelves: ['c52', 'c58', 'c53'], shop: [52, 97, 98, 58] },
+  'senior-night-winter': { shelves: ['c52', 'c53', 'c57'] },
+  'senior-night-spring': { shelves: ['c52', 'c53', 'c57'] },
+  'senior-night-fall': { shelves: ['c52', 'c53', 'c57'] },
+  graduation: { shelves: ['c52', 'c53', 'c57'], shop: [52, 53, 57] },
+  'mothers-day': { shelves: ['c52', 'c58', 'c54'], shop: [92, 52, 97, 98, 58] },
+  weddings: { shelves: ['c54', 'c52', 'c58'], shop: [92, 52, 58] },
+  juneteenth: { shelves: ['c52', 'c55', 'c54'], shop: [52, 55] },
+  'family-reunions': { shelves: ['c52', 'c55', 'c54'], shop: [52, 55] },
+  'chicago-marathon': { shelves: ['c52', 'c54', 'c57'] },
+  halloween: { shelves: ['c52', 'c53', 'c55'], shop: [52, 53, 55] },
 };
 const MAX_EVENTS = 2;
 
-/** An event's banner: { href, src, srcset, width, height, alt } from the
- *  occasion page it names (occasion-pages.json), or null. */
-function bannerFor(cfg) {
-  if (!cfg.banner) return null;
-  const page = require('../occasion-pages').load().pages.find((p) => p.path === cfg.banner);
-  if (!page || !page.banner) throw new Error(`seasonal: ${cfg.banner} has no banner in occasion-pages.json`);
-  return { href: '/' + page.path, ...page.banner };
-}
-
-/** The banner markup, shared by the homepage and the occasion pages: shown
+/** An occasion page's banner markup (tools/occasion-pages.js): shown
  *  whole, never cropped, because its words are part of the picture. */
 function bannerImg(b, { href, cls, from, style = '', imgStyle = '' }) {
   const { escHtml: esc } = require('./html-escape');
@@ -154,7 +129,8 @@ function startOf(e, cal) {
 }
 
 /** The events on today (at most MAX_EVENTS, nearest first): marketing
- *  calendar dates + HOME_EVENTS, each { id, name, page, orderBy, event, end, cfg }. */
+ *  calendar dates + HOME_EVENTS, each { id, name, orderBy, event, end, cfg }.
+ *  Only cfg.shelves and cfg.shop change a page. */
 function homeEvents(now = new Date()) {
   const cal = require('./marketing-calendar');
   const day = chicagoDay(now);
@@ -191,56 +167,14 @@ function reorderShop(html, order) {
     (m, head, run) => head + (SHOP_RUN.test(run) ? run.replace(SHOP_RUN, fix) : run));
 }
 
-const SEASON_START = '<!-- season-home:start — filled by server.js from tools/lib/seasonal.js; empty in the file -->';
-const SEASON_END = '<!-- season-home:end -->';
-
-function homeBlock(events, now) {
-  if (!events.length) return '';
-  const cal = require('./marketing-calendar');
-  const pb = require('../page-blocks');
-  const { data } = pb.load();
-  const { escHtml: esc } = require('./html-escape');
-  const day = chicagoDay(now);
-  const parts = events.map((e) => {
-    const c = e.cfg, from = `home_${e.id.replace(/[^a-z0-9]+/g, '_')}`;
-    const b = bannerFor(c);
-    const page = b ? b.href : (e.page || '');
-    const banner = b ? bannerImg(b, { href: b.href, cls: 'ss-banner', from }) : '';
-    const tag = !e.noCutoff && day <= cal.ymd(e.orderBy) ? `${esc(e.name)} &middot; order by ${esc(cal.longDate(e.orderBy))}` : esc(e.name);
-    /* The first row carries the event's name, its order-by note and the link
-       to its page; the ones after it just their own heading. */
-    const rows = (c.rows || [{ title: c.title, products: c.products }]).map((r, i) => {
-      const ids = (r.products || []).filter((id) => data.catalog[id]);
-      if (!ids.length) return '';
-      const hid = `ss-${esc(e.id)}${i ? '-' + i : ''}-h`;
-      return `<section class="pb-products ss-row" aria-labelledby="${hid}">
-  <div class="pb-wrap">
-    <div class="pb-head">
-      <div>${i ? '' : `<div class="pb-tag">${tag}</div>`}<h2 id="${hid}">${esc(r.title)}</h2></div>
-      ${!i && page ? `<a class="pb-all" href="${esc(page)}" data-from="${from}">Shop ${esc(e.name)} &rarr;</a>` : ''}
-    </div>
-    <div class="pb-row${r.large ? ' pb-row-lg ss-row-4' : ''}">
-      ${ids.map((id) => pb.card(data.catalog[id], from, 'product', { badges: true })).join('\n      ')}
-    </div>
-  </div>
-</section>`;
-    });
-    return banner + rows.join('\n');
-  });
-  return `<style>.ss-banner{display:block;max-width:1400px;margin:0 auto}.ss-banner img{display:block;width:100%;height:auto}.pb-row-lg.ss-row-4{grid-template-columns:repeat(4,1fr)}@media (max-width:900px){.pb-row-lg.ss-row-4{grid-template-columns:repeat(2,1fr)}}</style>
-${parts.join('\n')}`;
-}
-
-/** A page as it should be sent today: the season's homepage block and shelves,
- *  and the Shop menu in season order. Returns the input untouched when today
+/** A page as it should be sent today: the homepage's shelves and the Shop
+ *  menu in season order. Returns the input untouched when today
  *  changes nothing on it. `rel` is the path under public/ ("index.html"). */
 function dressPage(html, rel, now = new Date()) {
   const plan = seasonPlan(now);
   let out = html;
   if (out.includes('class="jtn-dd-m"') || out.includes('<summary>Shop</summary>')) out = reorderShop(out, plan.shop);
   if (rel === 'index.html') {
-    const a = out.indexOf(SEASON_START), z = out.indexOf(SEASON_END);
-    if (a !== -1 && z > a) out = out.slice(0, a + SEASON_START.length) + '\n' + homeBlock(plan.events, now) + '\n' + out.slice(z);
     const pb = require('../page-blocks');
     const { data } = pb.load();
     const want = plan.shelves.filter((c) => data.rows[c]);
@@ -266,7 +200,7 @@ function isPage(rel) {
    mistake costs one log line, not a re-read on every request. */
 const dressed = new Map();
 let dressedDay = '';
-const DATA_FILES = ['page-blocks.json', 'occasion-pages.json', 'reviews.json'];
+const DATA_FILES = ['page-blocks.json', 'reviews.json'];
 
 /** A page as it should be sent today, or null when today leaves it as it is
  *  (or it is not a page): { html, etag }. */
@@ -299,5 +233,5 @@ function dressFile(publicDir, rel, now = new Date()) {
 
 module.exports = {
   BRAND, LOGO_FILES, LOGO_SEASONS, SEASON_ONLY, chicagoDay, logoSeason, logoFile,
-  HOME_EVENTS, homeEvents, bannerFor, bannerImg, seasonPlan, everyday, reorderShop, dressPage, dressFile, isPage, SEASON_START, SEASON_END,
+  HOME_EVENTS, homeEvents, bannerImg, seasonPlan, everyday, reorderShop, dressPage, dressFile, isPage,
 };
