@@ -244,7 +244,8 @@ function labSection(from) {
    tools/occasion-pages.js; owner, 2026-12-02: the grad page's design buttons
    go to the grad designs), else the whole catalog. A page with a `kit` has
    "Build your kit" there instead while the kit is on (tools/lib/kit-link.js;
-   owner, 2026-12-13: "phone bar make the best choice for the customer"). */
+   owner, 2026-12-13: "phone bar make the best choice for the customer"),
+   a jump to the kit built into the page. */
 function productsBlock(data, page, rel, opts = {}) {
   /* A printed-product page (calendars, pouches: tools/occasion-pages.js kind
      "print") is about one item the Design Studio does not sell; apparel
@@ -485,6 +486,16 @@ function drop(html, name) {
 
 const afterBlock = (name) => (html) => { const [, e] = mark(name); const i = html.indexOf(e); return i === -1 ? -1 : lineAfter(html, i); };
 
+/* Straight after the hero section, -1 without one. An event page's kit
+   (tools/lib/kit-page.js embedHtml, put there by tools/occasion-pages.js)
+   stays the first thing under the hero: the blocks go after it. */
+function afterHero(html) {
+  const h = html.indexOf('<section class="hero"');
+  if (h === -1) return -1;
+  const after = lineAfter(html, elementEnd(html, h) - 1);
+  return html.startsWith('<section class="kt-embed"', after) ? lineAfter(html, elementEnd(html, after) - 1) : after;
+}
+
 /* Service and area pages: the photo is the hero .container's last child and
    the rating follows the pitch under the H1; work follows the hero section,
    products follow work, reviews follow products. Blog: work (if any), then
@@ -507,16 +518,16 @@ const where = {
     return lineAfter(html, elementEnd(html, p) - 1);
   },
   work(html) {
-    const h = html.indexOf('<section class="hero"');
-    if (h !== -1) return lineAfter(html, elementEnd(html, h) - 1);
+    const h = afterHero(html);
+    if (h !== -1) return h;
     const m = html.indexOf('</main>');
     return m === -1 ? -1 : lineAfter(html, m);
   },
   products(html) {
     const w = afterBlock('pb-work')(html);
     if (w !== -1) return w;
-    const h = html.indexOf('<section class="hero"');
-    if (h !== -1) return lineAfter(html, elementEnd(html, h) - 1);
+    const h = afterHero(html);
+    if (h !== -1) return h;
     const m = html.indexOf('</main>');
     if (m !== -1) return lineAfter(html, m);
     const g = html.indexOf('<section class="blog-grid-section"');

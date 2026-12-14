@@ -118,6 +118,9 @@
   // ── Auto-instrument clicks (zero per-link markup, covers every page) ───
   //   design.jtees.net links -> designer_open {href, from}  (designer discovery)
   //   /kit links             -> kit_open {from}  (occasion toolkit)
+  //   #build-kit links       -> kit_open {from}  once a page (the kit built
+  //                             into an event page; kit.js counts a first
+  //                             press inside it the same way)
   //   a[data-card]           -> shop_card_click {kind, name, from}
   //   tel: links             -> phone_click + Meta 'Contact'
   //   sms: links             -> text_click  + Meta 'Contact'
@@ -151,6 +154,13 @@
          cta_kit, <page>_kit_sticky on the phone bar), so this tells which
          one sends people to the kit. */
       window.jtTrack('kit_open', { from: whereFrom(a) });
+    } else if (href === '#build-kit') {
+      /* The same kit, built into this page (its hero, bottom and phone bar
+         buttons jump down to it): opened once however many it takes. */
+      if (!window.jtKitOpened) {
+        window.jtKitOpened = true;
+        window.jtTrack('kit_open', { from: whereFrom(a) });
+      }
     } else if (href.indexOf('tel:') === 0) {
       window.jtTrack('phone_click', { number: href.replace('tel:', '') });
       if (fbOn && window.fbq) window.fbq('track', 'Contact');

@@ -960,6 +960,18 @@ function register(app, deps) {
   };
   app.get('/kit', (req, res, next) => (KIT_ON ? page(false)(req, res, next) : next()));
   app.get('/admin/kit', deps.requireAdmin, page(true));
+  /* An event page with the kit built in, as customers will see it once the
+     kit is on (owner, 2026-12-13: "Dont turn it on yet though I want to
+     review"): /admin/kit/page/graduation-prom-chicago. Built fresh from the
+     page data (tools/occasion-pages.js), reading the owner-only routes; a
+     page with no kit is the 404. */
+  app.get('/admin/kit/page/:slug', deps.requireAdmin, (req, res, next) => {
+    try {
+      const html = require('./kit-page').eventPreview(req.params && req.params.slug);
+      if (!html) return next();
+      res.set('Cache-Control', 'no-store').set('X-Robots-Tag', 'noindex, nofollow').type('html').send(html);
+    } catch (err) { next(err); }
+  });
 }
 
 module.exports = { KIT_ON, KIT_PCT, KIT_MIN_PRODUCTS, MAX_PICKS, QUESTIONS, GENERAL, PRODUCTS, FEED_URL, RECEIVED,
