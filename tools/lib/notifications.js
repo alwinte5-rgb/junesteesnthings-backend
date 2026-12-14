@@ -47,6 +47,9 @@ const KINDS = {
   training: { label: 'Training waiting on you',      email: false, who: 'owner' },
   team:     { label: 'Team: agreements, late tasks, notes and follow-ups', email: false, who: 'owner' },
   customer: { label: 'Customers: replies, proofs, notes and changes', email: false, who: 'owner' },
+  /* Books: statements to upload, rows to sort (statements-reminder.js). The
+     monthly email is its own send, so the bell never emails this. */
+  books:    { label: 'Books: statements to upload and rows to sort', email: false, who: 'owner' },
 };
 
 /* The ding and the browser pop-up (owner, 2026-10-21: "the notifications
