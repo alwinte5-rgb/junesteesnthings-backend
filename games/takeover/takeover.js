@@ -143,7 +143,7 @@ setInterval(()=>{if(state?.deadline&&["open","memory"].includes(state.phase)){co
 `;
 // Shared PostgreSQL store, independent namespaces for Quest and game prizes.
 const eventKey='private:jtees:takeover:v1';
-function registerGames(app,{pool,requireAdmin,currentActor,clientIp,fromAnotherSite}) {
+function gameHandlers(app,{pool,currentActor,clientIp,fromAnotherSite}) {
   const limits=new Map();
   function guard(req,res,next){
     res.set(security);
@@ -211,16 +211,13 @@ function registerGames(app,{pool,requireAdmin,currentActor,clientIp,fromAnotherS
       }finally{if(db)db.release()}
     };
   }
-  const host=[guard,requireAdmin,owner];
+
   const page=(_req,res)=>res.type('html').send(html);
   app.get('/games',guard,page);
   app.get('/games/style.css',guard,(_req,res)=>res.type('css').send(css+skin));
   app.get('/games/app.js',guard,(_req,res)=>res.type('js').send(js));
   app.get('/games/state',guard,api(false,'state'));
   app.post('/games/action',guard,api(false,'action'));
-  app.get('/admin/games',...host,page);
-  app.get('/admin/games/state',...host,api(true,'state'));
-  app.post('/admin/games/create',...host,api(true,'create'));
-  app.post('/admin/games/action',...host,api(true,'action'));
+  return {guard,owner,page,api};
 }
-module.exports={registerGames};
+module.exports={gameHandlers};
