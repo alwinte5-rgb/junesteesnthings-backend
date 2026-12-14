@@ -426,7 +426,10 @@
       background-size: cover;
       background-position: center;
       transform: scale(1.05);
-      transition: transform 8s ease;
+      /* Never eased: the parallax below must follow the scroll exactly. An
+         8s ease here (2026-03 to 2026-12-14) left a white band over the
+         eyebrow and the white "Your Vision." for seconds after scrolling back
+         to the top. */
       overflow: hidden;
     }
 
@@ -1727,7 +1730,7 @@
 
     @media (prefers-reduced-motion: reduce) {
       .fade-in, .fade-left, .fade-right { opacity: 1; transform: none; transition: none; }
-      .hero-bg { transform: none; transition: none; }
+      .hero-bg { transform: none; }
     }
     /* ── White clean scheme to match design.jtees.net (v2) ── */
     body{background:#fff;}
@@ -3298,13 +3301,17 @@
     // ============================
     // Hero parallax
     // ============================
+    // Not for visitors who ask for less motion: the inline transform would
+    // beat the prefers-reduced-motion rule in the stylesheet.
     const heroBg = document.querySelector('.hero-bg');
-    window.addEventListener('scroll', () => {
-      const scrolled = window.scrollY;
-      if (scrolled < window.innerHeight) {
-        heroBg.style.transform = `scale(1.05) translateY(${scrolled * 0.3}px)`;
-      }
-    });
+    if (heroBg && !(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches)) {
+      window.addEventListener('scroll', () => {
+        const scrolled = window.scrollY;
+        if (scrolled < window.innerHeight) {
+          heroBg.style.transform = `scale(1.05) translateY(${scrolled * 0.3}px)`;
+        }
+      }, { passive: true });
+    }
 
     // ============================
     // Scroll Animations

@@ -271,3 +271,14 @@ test('SEO stays in place: title, description, canonical, one H1, both structured
   for (const id of ['promises', 'how']) assert.match(page, new RegExp(`<section class="jt-sec alt" id="${id}"`));
   assert.match(page, /<!-- pb-cats:start[\s\S]*class="pb-card pb-cat"[\s\S]*<!-- pb-cats:end -->/);
 });
+
+test('hero: the background follows the scroll with no lag, so no white band shows over the headline (2026-12-14)', () => {
+  /* The parallax script moves .hero-bg as the page scrolls; a transform
+     transition on it made the move ease over 8s, so scrolling back to the top
+     left the hero's top 224px white for seconds (white "Your Vision." on white). */
+  const rules = [...page.matchAll(/\.hero-bg\s*\{([^}]*)\}/g)].map((m) => m[1]);
+  assert.ok(rules.length >= 2, 'the .hero-bg rule and its reduced-motion one');
+  for (const r of rules) assert.doesNotMatch(r, /transition\s*:/, '.hero-bg has no transition for the parallax to lag behind, in any rule');
+  assert.match(page, /heroBg\.style\.transform\s*=\s*`scale\(1\.05\)\s*translateY\(\$\{scrolled\s*\*\s*0\.3\}px\)`/, 'the parallax itself is unchanged');
+  assert.match(page, /prefers-reduced-motion: reduce\)'\)\.matches/, 'no parallax for visitors who ask for less motion');
+});
