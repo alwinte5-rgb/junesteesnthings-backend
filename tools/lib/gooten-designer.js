@@ -364,12 +364,24 @@ const MAX_DOWNLOAD = 100 * 1024 * 1024;
  *  colour is left out of the Add and named, never the whole product. */
 class PictureTooBig extends Error {}
 
+/** Cloudinary's words for a refusal: the SDK puts them in `message` (seen
+ *  live), some answers in `error.message`. */
+const refusal = (e) => String((e && (e.message || (e.error && e.error.message))) || '');
+
 /** Gooten's picture, fetched by the server itself: Gooten's hosts only
- *  (`gootenPicture`, checked again here), no redirects, a time limit and a
- *  size cap. */
+ *  (`gootenPicture`, checked again on every redirect, at most 3), a time
+ *  limit and a size cap. */
 async function download(fetchImpl, u) {
-  if (!gootenPicture(u)) throw new Error('a template picture is not on a Gooten host');
-  const res = await fetchImpl(u, { redirect: 'error', signal: AbortSignal.timeout(45000) });
+  const signal = AbortSignal.timeout(45000);
+  let res;
+  for (let hop = 0; ; hop++) {
+    if (!gootenPicture(u)) throw new Error('a template picture is not on a Gooten host');
+    res = await fetchImpl(u, { redirect: 'manual', signal });
+    const to = res.status >= 300 && res.status < 400 && res.headers.get('location');
+    if (!to) break;
+    if (hop >= 3) throw new Error('Gooten sent a picture through too many redirects');
+    u = new URL(to, u).href;
+  }
   if (!res.ok) throw new Error(`Gooten answered ${res.status} for a picture`);
   if (Number(res.headers.get('content-length')) > MAX_DOWNLOAD) throw new PictureTooBig('its Gooten picture file is over 100 MB');
   const parts = [];
@@ -398,11 +410,14 @@ function designerStore({ cloudinary, mysql, url, cloudReady, client = true, fetc
    *  its longer side and under 8 MB (png-shrink.js), and that copy is sent
    *  instead, marked `shrunk`. The designer shows it at most 1600px wide.
    *  Only a PNG can be shrunk here; anything else throws PictureTooBig. */
-  async function copy(src, opts) {
+  async function copy(src, opts, deadline = Infinity) {
     try { return await cloudinary.uploader.upload(src, opts); } catch (e) {
-      const why = String(e && e.message || '');
+      const why = refusal(e);
       if (!TOO_BIG.test(why)) throw e;
       return oneAtATime(async () => {
+        /* Shrinking takes seconds; past the Add's clock it is left for the
+           next press, so Cloudflare never cuts the page off at 100 seconds. */
+        if (Date.now() > deadline) throw new PictureTooBig('its Gooten picture is too big for our picture storage and there was no time left to shrink it: press Add again');
         const file = await download(fetchImpl, src);
         if (!PNG.isPng(file)) throw new PictureTooBig(`its Gooten picture is too big for our picture storage (${why}) and is not a PNG this page can shrink`);
         let small;
@@ -419,7 +434,7 @@ function designerStore({ cloudinary, mysql, url, cloudReady, client = true, fetc
    *  sidesOf() side: the blank, its canvas size W x H, and overlays with boxes
    *  on that canvas. The blank is uploaded plain first, to learn its real pixel
    *  size; each overlay is then scaled into its box at that size. */
-  async function picture(publicId, side, memo = new Map()) {
+  async function picture(publicId, side, memo = new Map(), deadline = Infinity) {
     const { bg, overlays = [], W } = side;
     for (const u of [bg, ...overlays.map((o) => o.url)]) if (!gootenPicture(u)) throw new Error('a template picture is not on a Gooten host');
     /* The plain blank is shared by every colour of a size: copied once, named
@@ -429,7 +444,7 @@ function designerStore({ cloudinary, mysql, url, cloudReady, client = true, fetc
        one too big to shrink (PictureTooBig) is kept, so the size's other
        colours are not each fetched and refused again. */
     if (!memo.has(bgId)) {
-      memo.set(bgId, copy(bg, { public_id: bgId, overwrite: false, resource_type: 'image' })
+      memo.set(bgId, copy(bg, { public_id: bgId, overwrite: false, resource_type: 'image' }, deadline)
         .catch((e) => { if (!(e instanceof PictureTooBig)) memo.delete(bgId); throw e; }));
     }
     let r = await memo.get(bgId);
@@ -438,7 +453,7 @@ function designerStore({ cloudinary, mysql, url, cloudReady, client = true, fetc
          its overlays just as a full-size one does. */
       const k = Number(r && r.width) / W;
       if (!(k > 0)) throw new Error('Cloudinary gave no picture size');
-      const ups = await Promise.all(overlays.map((ov, i) => copy(ov.url, { public_id: `${publicId}-o${i + 1}`, overwrite: false, resource_type: 'image' })));
+      const ups = await Promise.all(overlays.map((ov, i) => copy(ov.url, { public_id: `${publicId}-o${i + 1}`, overwrite: false, resource_type: 'image' }, deadline)));
       const layers = [];
       for (let i = 0; i < overlays.length; i++) {
         const o = ups[i];
@@ -449,14 +464,19 @@ function designerStore({ cloudinary, mysql, url, cloudReady, client = true, fetc
       /* A shrunk blank is flattened from its Cloudinary copy: Gooten's own
          file is the one Cloudinary refused. On a re-Add Cloudinary may hand
          back the shrunk copy it already holds without saying so, so a "too
-         big" from Gooten's file is tried again from the copy too. */
+         big" from Gooten's file is tried again from the copy too. Refused
+         from the copy as well, the colour is left out (PictureTooBig). */
       const flat = (src) => cloudinary.uploader.upload(src, { public_id: publicId, overwrite: false, resource_type: 'image', transformation: layers });
       const kept = String(r.secure_url || '');
       const keptOk = /^https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\//.test(kept);
       if (r.shrunk && !keptOk) throw new Error('Cloudinary gave no picture address');
-      r = await (r.shrunk ? flat(kept) : flat(bg).catch((e) => {
-        if (!keptOk || !TOO_BIG.test(String(e && e.message || ''))) throw e;
-        return flat(kept);
+      const tooBig = (e) => {
+        if (TOO_BIG.test(refusal(e))) throw new PictureTooBig(`its picture with the color laid on is too big for our picture storage (${refusal(e)})`);
+        throw e;
+      };
+      r = await (r.shrunk ? flat(kept).catch(tooBig) : flat(bg).catch((e) => {
+        if (!keptOk || !TOO_BIG.test(refusal(e))) throw e;
+        return flat(kept).catch(tooBig);
       }));
     }
     const out = String(r && r.secure_url || '');

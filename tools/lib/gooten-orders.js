@@ -1534,7 +1534,7 @@ function registerGooten(app, d) {
       const pics = new Map(), blanks = new Map();
       const picture = async (side) => {
         const id = GD.pictureId(pid, side.bg, side.overlays);
-        if (!pics.has(id)) pics.set(id, designer.picture(id, side, blanks));
+        if (!pics.has(id)) pics.set(id, designer.picture(id, side, blanks, t0 + GD.ADD_BUDGET_MS));
         return pics.get(id);
       };
       /* A colour whose Gooten picture is too big for Cloudinary and cannot be

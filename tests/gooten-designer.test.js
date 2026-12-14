@@ -424,7 +424,7 @@ test('store: a blank Cloudinary refuses as too big is fetched from Gooten, shrun
   refuse = (src, o) => src === side.bg && /-bg-/.test(o.public_id);
   const out = await store.picture('gooten-blanks/7-0123456789abcdef0123', side, new Map());
   assert.strictEqual(out, 'https://res.cloudinary.com/c/image/upload/c_limit,w_1600/v1/gooten-blanks/7-0123456789abcdef0123.png');
-  assert.deepStrictEqual(fetched.map(([u, o]) => [u, o.redirect]), [[side.bg, 'error']], 'only the refused picture is fetched, from Gooten, never through a redirect');
+  assert.deepStrictEqual(fetched.map(([u, o]) => [u, o.redirect]), [[side.bg, 'manual']], 'only the refused picture is fetched, from Gooten; redirects are checked by hand');
   const bgCopy = calls.find(([src]) => src.startsWith('data:image/png;base64,'));
   assert.match(bgCopy[1].public_id, /^gooten-blanks\/7-bg-[0-9a-f]{20}$/, 'the shrunk copy keeps the blank’s own name');
   assert.strictEqual(Buffer.from(bgCopy[0].split(',')[1], 'base64').readUInt32BE(16), 1250, '2500px shrunk by a box of 2');
@@ -459,6 +459,38 @@ test('store: a blank Cloudinary refuses as too big is fetched from Gooten, shrun
   const huge = async (u, o) => { fetched.push(u); return { ok: true, status: 200, headers: new Map([['content-length', String(101 * 1024 * 1024)]]), body: [] }; };
   await assert.rejects(GD.designerStore({ cloudinary, mysql: async () => null, url: 'mysql://x', cloudReady: true, fetchImpl: huge }).picture('gooten-blanks/7-x', side, new Map()),
     (e) => e instanceof GD.PictureTooBig && /over 100 MB/.test(e.message));
+  /* A redirect to another Gooten host is followed; one off Gooten is refused. */
+  const hop = (to) => async (u, o) => { fetched.push(u); return u === side.bg
+    ? { ok: false, status: 302, headers: new Map([['location', to]]), body: [] }
+    : { ok: true, status: 200, headers: new Map(), body: [wide] }; };
+  fetched.length = 0;
+  const viaGooten = GD.designerStore({ cloudinary, mysql: async () => null, url: 'mysql://x', cloudReady: true, fetchImpl: hop('https://gtnadminassets.blob.core.windows.net/x/bg.png') });
+  assert.match(await viaGooten.picture('gooten-blanks/7-cccccccccccccccccccc', side, new Map()), /^https:\/\/res\.cloudinary\.com\//);
+  assert.deepStrictEqual(fetched, [side.bg, 'https://gtnadminassets.blob.core.windows.net/x/bg.png']);
+  fetched.length = 0;
+  const offGooten = GD.designerStore({ cloudinary, mysql: async () => null, url: 'mysql://x', cloudReady: true, fetchImpl: hop('http://169.254.169.254/latest/meta-data') });
+  await assert.rejects(offGooten.picture('gooten-blanks/7-dddddddddddddddddddd', side, new Map()), (e) => /not on a Gooten host/.test(e.message) && !(e instanceof GD.PictureTooBig));
+  assert.deepStrictEqual(fetched, [side.bg], 'the address it points at is never asked for');
+  /* Past the Add's clock nothing is fetched or shrunk: the colour waits for the next press. */
+  fetched.length = 0;
+  await assert.rejects(store.picture('gooten-blanks/7-eeeeeeeeeeeeeeeeeeee', side, new Map(), Date.now() - 1),
+    (e) => e instanceof GD.PictureTooBig && /no time left to shrink it: press Add again/.test(e.message));
+  assert.strictEqual(fetched.length, 0);
+  /* Cloudinary's other shape, { error: { message } }, is read too. */
+  file = wide;
+  refuse = () => false;
+  const shaped = GD.designerStore({ cloudinary: { uploader: { upload: async (src, o) => {
+    if (src === side.bg && /-bg-/.test(o.public_id)) throw { error: { message: REFUSED.message } };
+    return cloudinary.uploader.upload(src, o);
+  } } }, mysql: async () => null, url: 'mysql://x', cloudReady: true, fetchImpl });
+  fetched.length = 0;
+  await shaped.picture('gooten-blanks/7-ffffffffffffffffffff', side, new Map());
+  assert.strictEqual(fetched.length, 1, 'shrunk');
+  /* The colour laid on is refused even from our own copy: that colour is left out, named. */
+  refuse = (src, o) => !!o.transformation;
+  await assert.rejects(store.picture('gooten-blanks/7-abababababababababab', side, new Map()),
+    (e) => e instanceof GD.PictureTooBig && /with the color laid on is too big/.test(e.message));
+  refuse = () => false;
   /* Any other refusal is passed on as it was, and nothing is fetched. */
   fetched.length = 0;
   refuse = () => false;
