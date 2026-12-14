@@ -126,7 +126,7 @@ function render(s,actor,date,tasks=[],names={}) {
   return html+'<h2>Verified XP</h2>'+grid(s.grants.filter(x=>owner||x.id===id).reverse().map(x=>card(who(x.id)+' · '+x.date+' · +'+x.xp+' XP<br>'+esc(x.title))))+'</div>';
 }
 function registerQuest(app,{requireAdmin,currentActor,adminPage,pool}){
-  let ready;
+  const ledgerKey='private:jtees:quest:v1';
   async function route(req,res){
     const actor=currentActor();
     res.set('Cache-Control','private, no-store');
@@ -135,12 +135,10 @@ function registerQuest(app,{requireAdmin,currentActor,adminPage,pool}){
     if(post && !req.is('application/x-www-form-urlencoded'))return res.sendStatus(415);
     let db;
     try {
-      if(!ready)ready=pool.query('CREATE TABLE IF NOT EXISTS jtees_quest (id integer PRIMARY KEY CHECK(id=1), ledger jsonb NOT NULL)').catch(e=>{ready=null;throw e});
-      await ready;
       db=await pool.connect();
       await db.query('BEGIN');
-      await db.query('INSERT INTO jtees_quest(id,ledger) VALUES(1,$1) ON CONFLICT DO NOTHING',[JSON.stringify(init())]);
-      const s=(await db.query('SELECT ledger FROM jtees_quest WHERE id=1'+(post?' FOR UPDATE':''))).rows[0].ledger;
+      await db.query('INSERT INTO shop_settings(key,value) VALUES($1,$2::jsonb) ON CONFLICT DO NOTHING',[ledgerKey,JSON.stringify(init())]);
+      const s=(await db.query('SELECT value AS ledger FROM shop_settings WHERE key=$1'+(post?' FOR UPDATE':''),[ledgerKey])).rows[0].ledger;
       const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Chicago'}).format(new Date());
       let tasks=[],names={};
       if(actor.kind==='owner'){
@@ -151,7 +149,7 @@ function registerQuest(app,{requireAdmin,currentActor,adminPage,pool}){
       }else names[actor.id]=actor.name;
       if(post){
         const next=change(s,actor,req.body,date,tasks);
-        await db.query('UPDATE jtees_quest SET ledger=$1 WHERE id=1',[JSON.stringify(next)]);
+        await db.query('UPDATE shop_settings SET value=$2::jsonb,updated_at=NOW() WHERE key=$1',[ledgerKey,JSON.stringify(next)]);
       }
       await db.query('COMMIT');
       if(post)return res.redirect(303,'/admin/quest');
