@@ -392,6 +392,23 @@
     };
   }
 
+  /* Conversion tracking, on a confirmed save of a NEW enquiry only: Google's
+     generate_lead, and Meta's Lead from jtTrack('quote_submitted') under the
+     id the server sent its own with, so Meta keeps one. The server sends that
+     id only for a new enquiry that passed the human check; no id (a resubmit,
+     or no human check) means it counted nothing, and nor does the page. The
+     kit's rule (kit.js countLead; owner, 2026-12-13: "yes to the kit
+     change"): before, Google heard every press, repeats included. */
+  function countLead(saved) {
+    var id = saved && typeof saved.lead_event_id === 'string' && /^quote-\d{1,12}$/.test(saved.lead_event_id) ? saved.lead_event_id : '';
+    if (!id) return false;
+    try {
+      if (window.gtag) window.gtag('event', 'generate_lead');
+      if (window.jtTrack) window.jtTrack('quote_submitted', { meta_event_id: id });
+    } catch (e) { /* counting never stops the form */ }
+    return true;
+  }
+
   function wire(form) {
     if (!form || form.jtQuoteWired) return;
     form.jtQuoteWired = true;
@@ -502,13 +519,8 @@
       }).then(function (res) {
         if (res.ok) {
           status('success', "We got it! We'll be in touch soon.");
-          /* Conversion tracking — fires only on a confirmed save. Meta's Lead
-             comes from jtTrack('quote_submitted') alone, under the id the
-             server sent it with. No id = a resubmit or an enquiry without the
-             human check: the server sent Meta nothing, and neither does the page. */
           return res.json().catch(function () { return {}; }).then(function (saved) {
-            if (window.gtag) window.gtag('event', 'generate_lead');
-            if (window.jtTrack && saved.lead_event_id) window.jtTrack('quote_submitted', { meta_event_id: saved.lead_event_id });
+            countLead(saved);
             form.reset();
             if (picks) picks.reset();
             up.clear();

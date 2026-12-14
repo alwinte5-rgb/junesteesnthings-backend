@@ -658,10 +658,10 @@
   })();
 
   /* A new kit is a lead: Google's generate_lead, and Meta's Lead under the id
-     the server sent its own with, so Meta keeps one (as quote-form.js does).
-     Stricter than the quote form, which sends generate_lead on every save:
-     here no id (a resend, no human check, a staff order from the preview)
-     means the server counted nothing, and nor does the page. */
+     the server sent its own with, so Meta keeps one. The quote form follows
+     the same rule (quote-form.js countLead): no id (a resend, no human check,
+     a staff order from the preview) means the server counted nothing, and nor
+     does the page. */
   function countLead(d) {
     if (typeof d.lead_event_id !== 'string' || !/^quote-\d{1,12}$/.test(d.lead_event_id)) return false;
     try {
