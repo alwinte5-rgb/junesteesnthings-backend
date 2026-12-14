@@ -401,3 +401,112 @@ test('Add to designer route: a colour whose Gooten picture is another colour’s
   assert.doesNotMatch(r.html, /colors has a Gooten picture/);
   assert.strictEqual(saved.length, 1, 'nothing written');
 });
+
+/* Owner, 2026-12-14: "I added one and it gave an error" = Cloudinary's Free
+   plan refused a 34.5 megapixel Gooten blank ("Maximum image size is 25
+   Megapixels. Requested 34.5 Megapixels") and the whole Add failed. */
+test('store: a blank Cloudinary refuses as too big is fetched from Gooten, shrunk, sent as a PNG, and its overlays placed on the shrunk size', async () => {
+  const P = require('../tools/lib/png-shrink');
+  const wide = await P.encode({ width: 2500, height: 10, rgba: Buffer.alloc(2500 * 10 * 4, 200) });
+  const REFUSED = { message: 'Maximum image size is 25 Megapixels. Requested 34.5 Megapixels', http_code: 400 };
+  const calls = [], fetched = [];
+  let refuse = () => false;
+  const cloudinary = { uploader: { upload: async (src, o) => {
+    calls.push([src, o]);
+    if (refuse(src, o)) throw REFUSED;                                  // the SDK rejects with a plain object
+    const width = src.startsWith('data:image/png;base64,') ? Buffer.from(src.split(',')[1], 'base64').readUInt32BE(16) : 2745;
+    return { public_id: o.public_id, width, secure_url: `https://res.cloudinary.com/c/image/upload/v1/${o.public_id}.png` };
+  } } };
+  let file = wide;
+  const fetchImpl = async (u, o) => { fetched.push([u, o]); return { ok: true, status: 200, headers: new Map([['content-length', String(file.length)]]), body: [file] }; };
+  const store = GD.designerStore({ cloudinary, mysql: async () => null, url: 'mysql://x', cloudReady: true, fetchImpl });
+  const side = { W: 3660, H: 1200, bg: CDN + 'bg.png', overlays: [{ url: CDN + 'ov.png', box: { x1: 100, y1: 40, x2: 1930, y2: 640 } }] };
+  refuse = (src, o) => src === side.bg && /-bg-/.test(o.public_id);
+  const out = await store.picture('gooten-blanks/7-0123456789abcdef0123', side, new Map());
+  assert.strictEqual(out, 'https://res.cloudinary.com/c/image/upload/c_limit,w_1600/v1/gooten-blanks/7-0123456789abcdef0123.png');
+  assert.deepStrictEqual(fetched.map(([u, o]) => [u, o.redirect]), [[side.bg, 'error']], 'only the refused picture is fetched, from Gooten, never through a redirect');
+  const bgCopy = calls.find(([src]) => src.startsWith('data:image/png;base64,'));
+  assert.match(bgCopy[1].public_id, /^gooten-blanks\/7-bg-[0-9a-f]{20}$/, 'the shrunk copy keeps the blank’s own name');
+  assert.strictEqual(Buffer.from(bgCopy[0].split(',')[1], 'base64').readUInt32BE(16), 1250, '2500px shrunk by a box of 2');
+  /* 1250px copy on a 3660 canvas. */
+  const k = 1250 / 3660;
+  const flat = calls[calls.length - 1];
+  assert.deepStrictEqual(flat[1].transformation, [
+    { overlay: 'gooten-blanks:7-0123456789abcdef0123-o1', width: Math.round(1830 * k), height: Math.round(600 * k), crop: 'scale' },
+    { flags: 'layer_apply', gravity: 'north_west', x: Math.round(100 * k), y: Math.round(40 * k) }]);
+  assert.strictEqual(flat[0], `https://res.cloudinary.com/c/image/upload/v1/${bgCopy[1].public_id}.png`, 'flattened from the shrunk copy, not Gooten’s refused file');
+  assert.ok(calls.every(([, o]) => o.overwrite === false));
+
+  /* A re-Add: Cloudinary hands back the shrunk copy it holds without a word,
+     then refuses Gooten's file for the flattened picture: tried from the copy. */
+  calls.length = 0; fetched.length = 0;
+  refuse = (src, o) => src === side.bg && !!o.transformation;
+  await store.picture('gooten-blanks/7-0123456789abcdef0123', side, new Map());
+  assert.deepStrictEqual(calls.filter(([, o]) => o.transformation).map(([src]) => src.startsWith(CDN) ? 'gooten' : 'copy'), ['gooten', 'copy']);
+  assert.strictEqual(fetched.length, 0);
+
+  /* Not a PNG: the colour is left out (PictureTooBig), with Cloudinary's words. */
+  refuse = (src, o) => src === side.bg && /-bg-/.test(o.public_id);
+  file = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+  fetched.length = 0;
+  const jpgMemo = new Map();
+  await assert.rejects(store.picture('gooten-blanks/7-aaaaaaaaaaaaaaaaaaaa', side, jpgMemo),
+    (e) => e instanceof GD.PictureTooBig && /not a PNG/.test(e.message) && /34\.5 Megapixels/.test(e.message));
+  await assert.rejects(store.picture('gooten-blanks/7-bbbbbbbbbbbbbbbbbbbb', side, jpgMemo), GD.PictureTooBig);
+  assert.strictEqual(fetched.length, 1, 'the size’s next colour is not fetched and refused all over again');
+  /* Over 100 MB: not read at all. */
+  fetched.length = 0;
+  const huge = async (u, o) => { fetched.push(u); return { ok: true, status: 200, headers: new Map([['content-length', String(101 * 1024 * 1024)]]), body: [] }; };
+  await assert.rejects(GD.designerStore({ cloudinary, mysql: async () => null, url: 'mysql://x', cloudReady: true, fetchImpl: huge }).picture('gooten-blanks/7-x', side, new Map()),
+    (e) => e instanceof GD.PictureTooBig && /over 100 MB/.test(e.message));
+  /* Any other refusal is passed on as it was, and nothing is fetched. */
+  fetched.length = 0;
+  refuse = () => false;
+  const flaky = GD.designerStore({ cloudinary: { uploader: { upload: async () => { throw new Error('Cloudinary 503'); } } }, mysql: async () => null, url: 'mysql://x', cloudReady: true, fetchImpl });
+  await assert.rejects(flaky.picture('gooten-blanks/7-x', side, new Map()), (e) => !(e instanceof GD.PictureTooBig) && /503/.test(e.message));
+  assert.strictEqual(fetched.length, 0);
+});
+
+test('Add to designer route: a colour whose picture is too big is left out and named, the rest added; all too big: nothing added; any other failure: nothing written', async () => {
+  const O = require('../tools/lib/gooten-orders');
+  const routes = {};
+  const app = { get: () => {}, post: (p, ...h) => { routes[p] = h[h.length - 1]; } };
+  const tpl = (sku) => { const t = JSON.parse(JSON.stringify(MUG)); t.Options[0].Spaces[0].Layers[3].OverlayImageUrl = `${CDN}Overlays/New/${sku}.png`; return t; };
+  const fetcher = async (u) => {
+    u = String(u);
+    if (u.includes('catalog.json')) return { status: 200, ok: true, json: async () => ({ 'product-catalog': [{ name: 'Mugs', items: [{ type: 'product', product_id: 186, name: 'Accent Mugs' }] }] }) };
+    if (u.includes('producttemplates')) return { status: 200, ok: true, json: async () => tpl(new URL(u).searchParams.get('sku')) };
+    return { status: 200, ok: true, json: async () => ({ ProductVariants: [
+      { Sku: 'Mug11oz-Black', Options: [{ Name: 'Size', Value: '11 oz' }, { Name: 'Accent Color', Value: 'Black' }] },
+      { Sku: 'Mug11oz-Red', Options: [{ Name: 'Size', Value: '11 oz' }, { Name: 'Accent Color', Value: 'Red' }] }] }) };
+  };
+  const saved = [];
+  let tooBig = (side) => /Mug11oz-Red/.test(side.overlays.map((o) => o.url).join());
+  const designer = { ready: () => true,
+    picture: async (id, side) => {
+      if (tooBig(side)) throw new GD.PictureTooBig('its Gooten picture is too big for our picture storage (Maximum image size is 25 Megapixels. Requested 34.5 Megapixels) and is not a PNG this page can shrink');
+      return `https://res.cloudinary.com/c/image/upload/c_limit,w_1600/${id}.png`;
+    },
+    save: async (pid, cols, meta) => { saved.push([pid, cols, meta]); return 779; } };
+  O.registerGooten(app, { pool: {}, requireAdmin: () => {}, adminPage: (t, b) => b, pageHeader: () => '', esc: (s) => String(s), money: String,
+    quoteCodeRe: /^[A-Z0-9]+$/, SHIP: {}, ART: {}, PHOTOS: {}, shop: {}, mayUse: () => true,
+    env: { GOOTEN_RECIPE_ID: 'r', GOOTEN_PARTNER_BILLING_KEY: 'k' }, fetcher, designer });
+  const run = async () => { const out = {}; const res = { status(c) { out.status = c; return res; }, send(b) { out.html = b; return res; } }; await routes['/admin/gooten/designer']({ body: { product: '186' } }, res); return out; };
+  let r = await run();
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(saved.length, 1);
+  assert.deepStrictEqual(Object.values(dejson(saved[0][1].variations).variations).map((x) => x.sku), ['Mug11oz-Black'], 'the black one is added without the red');
+  assert.match(r.html, /11 oz, Red \(Mug11oz-Red\): its Gooten picture is too big for our picture storage/, 'the red one is named');
+  assert.match(saved[0][2].thumb, /^https:\/\/res\.cloudinary\.com\//);
+  tooBig = () => true;
+  r = await run();
+  assert.strictEqual(r.status, 422);
+  assert.match(r.html, /No picture of this product could be copied/);
+  assert.match(r.html, /Black \(Mug11oz-Black\): its Gooten picture is too big/);
+  assert.strictEqual(saved.length, 1, 'nothing written');
+  designer.picture = async () => { throw new Error('Cloudinary 503'); };
+  r = await run();
+  assert.strictEqual(r.status, 500);
+  assert.match(r.html, /not written/);
+  assert.strictEqual(saved.length, 1, 'a passing failure takes nothing off a product already in the designer');
+});
