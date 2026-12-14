@@ -45936,7 +45936,7 @@ app.post('/admin/shift-reports', requireAdmin, async (req,res)=>{
   }catch{return back(res,'/admin/shift-reports','err','Report saved. Email could not be confirmed. June can read it here.');}
 });
 
-require('./games/takeover/takeover').registerGames(app, { pool, requireAdmin, currentActor, clientIp, fromAnotherSite });
+require('./tools/lib/games').registerGames(app, { pool, requireAdmin, currentActor, clientIp, fromAnotherSite });
 require('./tools/lib/quest').registerQuest(app, { requireAdmin, currentActor, adminPage, pool });
 app.get('/admin/my-day', requireAdmin, async (req, res) => {
   try {
