@@ -5,7 +5,8 @@ test_token=secrets.token_hex(32)
 key=secrets.token_hex(32)
 tmp=tempfile.TemporaryDirectory()
 def start():
- p=subprocess.Popen(['node','adapter.mjs'],env=dict(os.environ,TEST_TOKEN=test_token,HOST_KEY=key,DATA_DIR=tmp.name))
+ p=subprocess.Popen(['node','adapter.mjs'],stdin=subprocess.PIPE,env=dict(os.environ,HOST_KEY=key,DATA_DIR=tmp.name))
+ p.stdin.write(test_token.encode());p.stdin.close()
  time.sleep(1.3)
  return p
 server=start()
