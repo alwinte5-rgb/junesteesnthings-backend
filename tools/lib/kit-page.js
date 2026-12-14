@@ -22,6 +22,7 @@ const path = require('node:path');
 const SITENAV = require('../site-nav');
 const { scriptTag } = require('./css-tag');
 const { consentCheckboxesHtml } = require('./sms-consent');
+const { escHtml: esc } = require('./html-escape');
 
 /* Photos only, the types the quote page also takes (quote-photos.js). */
 const PHOTO_ACCEPT = '.jpg,.jpeg,.png,.webp,.heic,.heif';
@@ -30,17 +31,14 @@ const NAV = path.join(__dirname, '..', '..', 'public', 'assets', 'data', 'site-n
 const TITLE = 'Build Your Party &amp; Event Kit | June&#39;s Tees';
 const DESC = 'Pick your occasion and one design, tell us the details once, and build a kit of shirts, signs, stoles, big heads and party favors, priced as you go.';
 
-const STYLE = `<style>
-    :root{--navy:#0D0D12;--pink:#E0107A;--pink-dk:#B80D64;--white:#ffffff;--off-white:#f7f6f3;--text:#374151;--muted:#6B7280;--border:#E5E7EB;--ok:#047857;--radius:10px;--radius-lg:16px;}
-    *,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}
-    html{scroll-behavior:smooth;}body{font-family:'Inter',sans-serif;color:var(--text);background:var(--white);line-height:1.6;}
-    a{color:inherit;}
-    .kt-wrap{max-width:1100px;margin:0 auto;padding:0 2rem;}
-    .kt-hero{background:linear-gradient(135deg,#000 0%,var(--navy) 55%,#23232B 100%);color:#fff;padding:3.25rem 0 2.75rem;}
-    .kt-eyebrow{font-size:.78rem;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--pink);margin-bottom:.75rem;}
-    .kt-hero h1{font-size:clamp(1.8rem,4.6vw,2.8rem);font-weight:900;line-height:1.1;margin-bottom:1rem;}.kt-hero h1 em{font-style:normal;color:var(--pink);}
-    .kt-hero p{font-size:1.02rem;color:rgba(255,255,255,.85);max-width:640px;line-height:1.7;}
+/* The kit's colors and sizes: the /kit page sets them on :root, an event
+   page on its kit section (that page's own :root has no --pink or --ok). */
+const VARS = '--navy:#0D0D12;--pink:#E0107A;--pink-dk:#B80D64;--white:#ffffff;--off-white:#f7f6f3;--text:#374151;--muted:#6B7280;--border:#E5E7EB;--ok:#047857;--radius:10px;--radius-lg:16px;';
+
+/* The kit's own rules, all kt-*: the /kit page's and an event page's. */
+const KIT_CSS = `    .kt-wrap{max-width:1100px;margin:0 auto;padding:0 2rem;}
     .kt-preview{background:#FEF3C7;color:#78350F;font-weight:600;font-size:.9rem;padding:.7rem 0;border-bottom:1px solid #FCD34D;}
+    .kt-preview a{text-decoration:underline;}
     .kt-step{padding:2.5rem 0;border-bottom:1px solid var(--border);}.kt-step.alt{background:var(--off-white);}
     .kt-step[hidden]{display:none;}
     .kt-num{font-size:.75rem;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--pink);margin-bottom:.4rem;}
@@ -123,13 +121,121 @@ const STYLE = `<style>
     .kt-pchk .low{color:#92400E;background:#FFFBEB;border:1px solid #FDE68A;border-radius:6px;padding:.4rem .55rem;}
     .kt-done{background:#ECFDF5;border:1px solid #A7F3D0;color:#065F46;border-radius:var(--radius);padding:1rem 1.2rem;font-weight:600;}
     @media(max-width:640px){.kt-wrap{padding:0 1rem;}.kt-step{padding:2rem 0;}.kt-grid{grid-template-columns:1fr 1fr;}.kt-designs{grid-template-columns:repeat(2,minmax(0,1fr));}.kt-occ{padding:.9rem;}}
+`;
+
+const STYLE = `<style>
+    :root{${VARS}}
+    *,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}
+    html{scroll-behavior:smooth;}body{font-family:'Inter',sans-serif;color:var(--text);background:var(--white);line-height:1.6;}
+    a{color:inherit;}
+    .kt-hero{background:linear-gradient(135deg,#000 0%,var(--navy) 55%,#23232B 100%);color:#fff;padding:3.25rem 0 2.75rem;}
+    .kt-eyebrow{font-size:.78rem;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--pink);margin-bottom:.75rem;}
+    .kt-hero h1{font-size:clamp(1.8rem,4.6vw,2.8rem);font-weight:900;line-height:1.1;margin-bottom:1rem;}.kt-hero h1 em{font-style:normal;color:var(--pink);}
+    .kt-hero p{font-size:1.02rem;color:rgba(255,255,255,.85);max-width:640px;line-height:1.7;}
+${KIT_CSS}  </style>`;
+
+/* The kit built into an event page (tools/occasion-pages.js), under the
+   page's own reset and fonts. Its section holds the steps and the price bar,
+   so the bar sticks to the screen only while the kit is on it (a jump to it
+   clears the site's sticky menu by itself: site-nav.css scroll-padding-top).
+   While it is on screen the page's phone bar ("Build your kit", a jump to
+   here) steps aside (kit.js sets kt-in). The page's "Chat with us" button
+   sits at the bottom right, so the price bar keeps "See price" beside its
+   count, on the left, and on a phone wraps short of the button. */
+const EMBED_STYLE = `<style>
+    .kt-embed{${VARS}padding:0;background:var(--white);border-top:1px solid var(--border);}
+    .kt-embed .kt-head{padding:2.75rem 0 0;}
+    .kt-embed .kt-head h2{font-size:clamp(1.6rem,3.6vw,2.3rem);font-weight:900;color:var(--navy);line-height:1.15;margin-bottom:.6rem;}
+    .kt-embed .kt-head .kt-lead{margin-bottom:0;}
+${KIT_CSS}    .kt-embed .kt-bar .kt-wrap{justify-content:flex-start;}
+    @media(max-width:640px){.kt-embed .kt-bar .kt-wrap{padding-right:164px;}}
+    body.kt-in .pb-sticky{display:none!important;}
   </style>`;
+
+
+/* The five steps, the price bar and the script: the /kit page's body and
+   the kit built into an event page. `attrs` are the kit root's attributes,
+   escaped; `single` (an event page offering one occasion, which kit.js picks
+   itself) hides step 1 and numbers the steps from the design. */
+function steps({ tag, attrs, single }) {
+  const n = (i) => `Step ${single ? Math.max(i - 1, 1) : i}`;
+  return `<${tag} id="kit"${attrs}>
+  <section class="kt-step" id="kit-occ"${single ? ' hidden' : ''}>
+    <div class="kt-wrap">
+      <div class="kt-num">${n(1)}</div>
+      <h2>What are you celebrating?</h2>
+      <div class="kt-grid" id="kit-occasions"><p class="kt-load">Loading occasions…</p></div>
+    </div>
+  </section>
+  <section class="kt-step alt" id="kit-des" hidden>
+    <div class="kt-wrap">
+      <div class="kt-num">${n(2)}</div>
+      <h2>Pick a design</h2>
+      <p class="kt-lead">Every product in your kit uses this one design. Don't see the right one? Choose <b>Design it for me</b> and we make yours with you.</p>
+      <div class="kt-chips" id="kit-kinds"></div>
+      <div class="kt-designs" id="kit-designs"></div>
+      <div class="kt-more"><button type="button" class="kt-btn alt" id="kit-more" hidden>Show more designs</button></div>
+      <div class="kt-photos" id="kit-photos">
+        <h3>Your photos</h3>
+        <p class="kt-note">Add the photos for your design, like a picture of the guest of honor, or one face for each big head.
+          Send the largest, clearest version you have. We check each photo against every product you add in ${n(4).toLowerCase()}.</p>
+        <div class="kt-pgrid" id="kit-photo-grid"></div>
+        <button type="button" class="kt-btn alt" id="kit-photo-pick">Add photos</button>
+        <input type="file" id="kit-photo-file" accept="${PHOTO_ACCEPT}" multiple hidden />
+        <p class="kt-note" id="kit-photo-msg" role="status" aria-live="polite"></p>
+      </div>
+    </div>
+  </section>
+  <section class="kt-step" id="kit-info" hidden>
+    <div class="kt-wrap">
+      <div class="kt-num">${n(3)}</div>
+      <h2>Tell us once</h2>
+      <p class="kt-lead">We put these on everything in your kit.</p>
+      <div class="kt-form" id="kit-questions"></div>
+    </div>
+  </section>
+  <section class="kt-step alt" id="kit-build" hidden>
+    <div class="kt-wrap">
+      <div class="kt-num">${n(4)}</div>
+      <h2>Build your kit</h2>
+      <p class="kt-lead" id="kit-build-lead">Add what you need. One setup fee puts your design on everything (party favor sets include their design).</p>
+      <div class="kt-prods" id="kit-products"></div>
+      <div class="kt-pchk" id="kit-photo-check" aria-live="polite"></div>
+      <div class="kt-sum" id="kit-sum" aria-live="polite">
+        <h3>Your kit</h3>
+        <div id="kit-sum-body"><p class="kt-note">Add products to see your price.</p></div>
+      </div>
+    </div>
+  </section>
+  <section class="kt-step" id="kit-send-step" hidden>
+    <div class="kt-wrap">
+      <div class="kt-num">${n(5)}</div>
+      <h2>Get your quote</h2>
+      <p class="kt-lead">Your quote opens next, where you can pay the deposit or the full amount. We lay out your design on each item and send you a proof to approve before it prints.</p>
+      <form class="kt-form" id="kit-send-form" novalidate>
+        <label>Your name<input name="name" autocomplete="name" maxlength="120" required /></label>
+        <label>Phone<input name="phone" type="tel" autocomplete="tel" inputmode="tel" maxlength="40" required /></label>
+        <label>Email<input name="email" type="email" autocomplete="email" maxlength="200" required /></label>
+        <div class="kt-consent">${consentCheckboxesHtml()}</div>
+        <input class="kt-hp" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" />
+        <div id="kit-ts"></div>
+        <div class="kt-go">
+          <button type="submit" class="kt-btn" id="kit-send">Get my quote</button>
+          <p class="kt-note" id="kit-send-msg" role="status" aria-live="polite"></p>
+        </div>
+      </form>
+    </div>
+  </section>
+</${tag}>
+<div class="kt-bar" id="kit-bar" hidden><div class="kt-wrap"><span id="kit-bar-text"></span><a href="#kit-sum">See price</a></div></div>
+${scriptTag('/assets/js/kit.js').tag}
+`;
+}
 
 function skeleton(preview) {
   const api = preview ? '/admin/api/kit' : '/api/kit';
   const banner = (require('./kit').KIT_ON ? 'Staff preview: this is the kit builder customers see at /kit.'
-    : 'Staff preview: customers cannot open the kit builder yet.') +
-    ' "Get my quote" here makes a real lead and quote and emails it to the address you type: use your own.';
+    : 'Staff preview: customers cannot open the kit builder yet.') + ' ' + REAL_ORDER + previewLinks();
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -162,81 +268,62 @@ ${preview ? `<div class="kt-preview"><div class="kt-wrap">${banner}</div></div>`
     <p>Pick your occasion and a design, tell us the details once, and choose what you need: shirts, signs, stoles, big heads and party favors. Every piece carries the same design, and the price adds up as you go.</p>
   </div>
 </section>
-<main id="kit" data-api="${api}">
-  <section class="kt-step" id="kit-occ">
-    <div class="kt-wrap">
-      <div class="kt-num">Step 1</div>
-      <h2>What are you celebrating?</h2>
-      <div class="kt-grid" id="kit-occasions"><p class="kt-load">Loading occasions…</p></div>
-    </div>
-  </section>
-  <section class="kt-step alt" id="kit-des" hidden>
-    <div class="kt-wrap">
-      <div class="kt-num">Step 2</div>
-      <h2>Pick a design</h2>
-      <p class="kt-lead">Every product in your kit uses this one design. Don't see the right one? Choose <b>Design it for me</b> and we make yours with you.</p>
-      <div class="kt-chips" id="kit-kinds"></div>
-      <div class="kt-designs" id="kit-designs"></div>
-      <div class="kt-more"><button type="button" class="kt-btn alt" id="kit-more" hidden>Show more designs</button></div>
-      <div class="kt-photos" id="kit-photos">
-        <h3>Your photos</h3>
-        <p class="kt-note">Add the photos for your design, like a picture of the guest of honor, or one face for each big head.
-          Send the largest, clearest version you have. We check each photo against every product you add in step 4.</p>
-        <div class="kt-pgrid" id="kit-photo-grid"></div>
-        <button type="button" class="kt-btn alt" id="kit-photo-pick">Add photos</button>
-        <input type="file" id="kit-photo-file" accept="${PHOTO_ACCEPT}" multiple hidden />
-        <p class="kt-note" id="kit-photo-msg" role="status" aria-live="polite"></p>
-      </div>
-    </div>
-  </section>
-  <section class="kt-step" id="kit-info" hidden>
-    <div class="kt-wrap">
-      <div class="kt-num">Step 3</div>
-      <h2>Tell us once</h2>
-      <p class="kt-lead">We put these on everything in your kit.</p>
-      <div class="kt-form" id="kit-questions"></div>
-    </div>
-  </section>
-  <section class="kt-step alt" id="kit-build" hidden>
-    <div class="kt-wrap">
-      <div class="kt-num">Step 4</div>
-      <h2>Build your kit</h2>
-      <p class="kt-lead" id="kit-build-lead">Add what you need. One setup fee puts your design on everything (party favor sets include their design).</p>
-      <div class="kt-prods" id="kit-products"></div>
-      <div class="kt-pchk" id="kit-photo-check" aria-live="polite"></div>
-      <div class="kt-sum" id="kit-sum" aria-live="polite">
-        <h3>Your kit</h3>
-        <div id="kit-sum-body"><p class="kt-note">Add products to see your price.</p></div>
-      </div>
-    </div>
-  </section>
-  <section class="kt-step" id="kit-send-step" hidden>
-    <div class="kt-wrap">
-      <div class="kt-num">Step 5</div>
-      <h2>Get your quote</h2>
-      <p class="kt-lead">Your quote opens next, where you can pay the deposit or the full amount. We lay out your design on each item and send you a proof to approve before it prints.</p>
-      <form class="kt-form" id="kit-send-form" novalidate>
-        <label>Your name<input name="name" autocomplete="name" maxlength="120" required /></label>
-        <label>Phone<input name="phone" type="tel" autocomplete="tel" inputmode="tel" maxlength="40" required /></label>
-        <label>Email<input name="email" type="email" autocomplete="email" maxlength="200" required /></label>
-        <div class="kt-consent">${consentCheckboxesHtml()}</div>
-        <input class="kt-hp" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" />
-        <div id="kit-ts"></div>
-        <div class="kt-go">
-          <button type="submit" class="kt-btn" id="kit-send">Get my quote</button>
-          <p class="kt-note" id="kit-send-msg" role="status" aria-live="polite"></p>
-        </div>
-      </form>
-    </div>
-  </section>
-</main>
-<div class="kt-bar" id="kit-bar" hidden><div class="kt-wrap"><span id="kit-bar-text"></span><a href="#kit-sum">See price</a></div></div>
-${scriptTag('/assets/js/kit.js').tag}
-${SITENAV.FSTART}
+${steps({ tag: 'main', attrs: ` data-api="${api}"`, single: false })}${SITENAV.FSTART}
 ${SITENAV.FEND}
 </body>
 </html>
 `;
+}
+
+/* Said on every staff preview: the preview's "Get my quote" is real. */
+const REAL_ORDER = '"Get my quote" here makes a real lead and quote and emails it to the address you type: use your own.';
+
+/* The event pages that carry the kit (assets/data/occasion-pages.json
+   `kit`), each with its staff preview address. */
+function eventPages() {
+  return require('../occasion-pages').load().pages
+    .filter((p) => p.kind === 'event' && p.kit !== undefined && /^occasions\/[a-z0-9-]{1,80}\.html$/.test(p.path))
+    .map((p) => ({ page: p, slug: p.path.slice('occasions/'.length, -'.html'.length), name: String(p.title).split('|')[0].trim() }));
+}
+function previewLinks() {
+  const list = eventPages();
+  if (!list.length) return '';
+  return ' See it built into ' + (list.length === 1 ? 'its event page: ' : 'the event pages: ') +
+    list.map((e) => `<a href="/admin/kit/page/${e.slug}">${esc(e.name)}</a>`).join(' &middot; ') + '.';
+}
+
+/** The kit built into an event page, under its hero (tools/occasion-pages.js
+ *  render). kit: tools/lib/kit-link.js kitLink's answer. The page's own
+ *  occasion is picked on load; with others beside it (kit.also) step 1 shows
+ *  them, else step 1 is hidden. A staff preview (kit.staff) reads the
+ *  owner-only routes, like /admin/kit, and says so. `from` names the page
+ *  for analytics (page-blocks.js fromTag). */
+function embedHtml(kit, from) {
+  const single = kit.occasions.length === 1;
+  const api = kit.staff ? '/admin/api/kit' : '/api/kit';
+  const attrs = ` data-api="${api}" data-occasion="${esc(kit.occasion)}" data-occasions="${esc(kit.occasions.join(','))}"` +
+    ` data-from="${esc(from)}_kit_embed"${single ? ' data-single' : ''}`;
+  const banner = kit.staff ? `\n  <div class="kt-preview"><div class="kt-wrap">Staff preview: ${require('./kit').KIT_ON ? 'this is the kit customers see on this page.' : 'customers do not see this kit yet.'} ${REAL_ORDER}</div></div>` : '';
+  return `<section class="kt-embed" id="build-kit" aria-labelledby="kt-embed-h">
+  ${EMBED_STYLE}${banner}
+  <div class="kt-head">
+    <div class="kt-wrap">
+      <div class="kt-num">${esc(kit.label)}</div>
+      <h2 id="kt-embed-h">One design, on everything you need</h2>
+      <p class="kt-lead">${single ? 'Pick a design' : 'Pick your occasion and a design'}, tell us the details once, and choose what you need: shirts, signs, stoles, big heads and party favors. Every piece carries the same design, and the price adds up as you go.</p>
+    </div>
+  </div>
+${steps({ tag: 'div', attrs, single })}</section>
+`;
+}
+
+/** An event page with its kit on, for staff to look at first:
+ *  /admin/kit/page/<slug> (tools/lib/kit.js). null for a page with no kit. */
+function eventPreview(slug) {
+  if (typeof slug !== 'string' || !/^[a-z0-9-]{1,80}$/.test(slug)) return null;
+  const found = eventPages().find((e) => e.slug === slug);
+  if (!found) return null;
+  return require('../occasion-pages').build(found.page, new Date(), undefined, { kitPreview: true });
 }
 
 const built = new Map();
@@ -250,4 +337,4 @@ function pageHtml(preview) {
   return html;
 }
 
-module.exports = { pageHtml };
+module.exports = { pageHtml, embedHtml, eventPreview, eventPages };

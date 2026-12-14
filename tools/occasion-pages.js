@@ -275,9 +275,11 @@ function textButton(page, from) {
   return `<a href="sms:+17739004592?&amp;body=${page.text}" class="btn btn-outline-white" data-from="${from}">💬 Text ${page.text} to (773) 900-4592</a>`;
 }
 
-/* The occasion toolkit's gold button (tools/lib/kit-link.js: shown only
-   while the kit is on, or in --preview; checked either way). */
+/* The occasion toolkit's gold button, a jump to the kit built in under the
+   hero (tools/lib/kit-link.js: shown only while the kit is on, or in a
+   preview; checked either way). */
 const kitLink = (page, opts) => require('./lib/kit-link').kitLink(page.kit, page.path, opts);
+const kitEmbed = (kit, page) => (kit ? require('./lib/kit-page').embedHtml(kit, require('./page-blocks').fromTag(page.path)) : '');
 const kitButton = (kit, from) => (kit ? `<a href="${esc(kit.href)}" class="btn btn-gold" data-from="${from}">✨ ${esc(kit.label)} &rarr;</a>` : '');
 
 /* GRAD ERA EXTRAS (owner, 2026-12-07: "Lets do 1-4 dont activate anything
@@ -439,8 +441,8 @@ function render(page, style, business, now, opts = {}) {
   const print = page.kind === 'print';
   if (print && (page.design !== undefined || page.text !== undefined || page.kit !== undefined)) throw new Error(`${page.path}: "design", "text" and "kit" are for event pages; a print page has no Design Your Own, Text or kit button`);
   checkExtras(page);
-  /* With the kit on, it is the page's gold button and Design Your Own steps
-     back to a plain one. */
+  /* With the kit on, it is built into the page under the hero, its button is
+     the page's gold one, and Design Your Own steps back to a plain one. */
   const kit = kitLink(page, opts);
   const extrasTop = print ? '' : packagesSection(page, opts) + moreProductsSection(page, opts);
   const extrasGuide = print ? '' : photoGuideSection(page, opts);
@@ -511,7 +513,7 @@ ${page.banner ? bannerHtml(page.banner, require('./page-blocks').fromTag(page.pa
   ${/* the blank line is where page-blocks.js puts the main photo; it keeps the same shape on every run */ ''}
 </div>
 </section>
-${print ? pricesSection(page, fams, sum) + '\n' : ''}${extrasTop}${sections}${extrasGuide ? '\n' + extrasGuide.trimEnd() : ''}
+${kitEmbed(kit, page)}${print ? pricesSection(page, fams, sum) + '\n' : ''}${extrasTop}${sections}${extrasGuide ? '\n' + extrasGuide.trimEnd() : ''}
 <section class="alt">
   <div class="container">
     <div class="section-tag">Common questions</div>

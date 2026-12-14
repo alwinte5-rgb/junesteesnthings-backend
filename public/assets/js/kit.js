@@ -10,6 +10,14 @@
  * Everything the feed or the server sends goes in as text (textContent),
  * never as HTML. ?o=<occasion> opens that occasion's card.
  *
+ * The same kit is built into an event page under its hero (kit-page.js
+ * embedHtml; owner, 2026-12-13: "so they can use it directly without
+ * leaving"): there the root names the page's occasions (data-occasions, its
+ * own first) and step 1 offers only those, the page's own already picked; a
+ * page with one occasion hides step 1 (data-single). The address is left as
+ * it is, and the first press in the kit counts as opening it (kit_open), once
+ * a page, as a press on the page's kit buttons does (analytics.js).
+ *
  *   Photos (in step 2) go straight to Cloudinary, signed into the quote
  *   page's folder, and each picked product says whether they are sharp
  *   enough for it, in the designer's own words (php_connector.php
@@ -28,6 +36,11 @@
   var root = document.getElementById('kit');
   if (!root || !window.fetch) return;
   var API = root.getAttribute('data-api');
+  /* Built into an event page: its occasions, its own first. */
+  var ONLY = (root.getAttribute('data-occasions') || '').split(',').filter(Boolean);
+  var EMBED = ONLY.length > 0;
+  var SHIFT = root.hasAttribute('data-single') ? 1 : 0;
+  var stepName = function (n) { return 'step ' + (n - SHIFT); };
   var IMG = /^https:\/\/(design\.jtees\.net|res\.cloudinary\.com)\/[^\s"'<>]*$/;
   var MAX_QTY = 500;   // the server's own, from its rules once loaded
   var PAGE = 24;
@@ -58,18 +71,27 @@
       .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)); })
       .then(function (d) {
         if (!d || !Array.isArray(d.occasions) || !Array.isArray(d.products)) throw new Error('bad answer');
-        S.data = { occasions: d.occasions, designs: Array.isArray(d.designs) ? d.designs : [], products: d.products };
+        var occs = !EMBED ? d.occasions : ONLY.map(function (k) { return d.occasions.filter(function (o) { return o && o.key === k; })[0]; })
+          .filter(Boolean);
+        if (!occs.length) throw new Error('no occasion');
+        S.data = { occasions: occs, designs: Array.isArray(d.designs) ? d.designs : [], products: d.products };
         S.rules = d.rules && typeof d.rules === 'object' ? d.rules : null;
         if (S.rules && S.rules.maxQty > 0) MAX_QTY = S.rules.maxQty;
         drawRules();
         drawOccasions();
-        var want = new URLSearchParams(location.search).get('o');
+        var want = EMBED ? ONLY[0] : new URLSearchParams(location.search).get('o');
         var found = want ? S.data.occasions.filter(function (o) { return o.key === want; })[0] : null;
         if (found) pickOccasion(found, false);
       })
       .catch(function () {
         var box = $('kit-occasions');
         clear(box);
+        /* A page with one occasion hides step 1: show the message there alone. */
+        var step = $('kit-occ');
+        if (step.hidden) {
+          step.hidden = false;
+          Array.prototype.forEach.call(step.querySelectorAll('.kt-num, h2'), function (x) { x.hidden = true; });
+        }
         box.appendChild(el('p', 'kt-err', 'The kit builder is not available right now. Please call or text us at (773) 900-4592 and we will build your kit with you.'));
       });
   }
@@ -104,7 +126,7 @@
     Array.prototype.forEach.call(document.querySelectorAll('.kt-occ'), function (b) {
       b.setAttribute('aria-pressed', b.getAttribute('data-occ') === o.key ? 'true' : 'false');
     });
-    try {
+    if (!EMBED) try {
       var u = new URL(location.href);
       u.searchParams.set('o', o.key);
       history.replaceState(null, '', u.pathname + u.search + u.hash);
@@ -649,6 +671,17 @@
         if (!cfg || !cfg.turnstileSiteKey || !mount) return;
         window.jtKitTsKey = cfg.turnstileSiteKey;
         if (window.turnstile && window.turnstile.render) return window.jtKitTurnstile();
+        /* An event page's quote form may be loading Turnstile already: wait
+           for that copy, as quote-form.js does, since Cloudflare will not run
+           a second. */
+        if (document.querySelector('script[src*="challenges.cloudflare.com/turnstile/v0/api.js"]')) {
+          var tries = 0;
+          (function wait() {
+            if (window.turnstile && window.turnstile.render) return window.jtKitTurnstile();
+            if (++tries < 80) setTimeout(wait, 250);
+          })();
+          return;
+        }
         var sc = document.createElement('script');
         sc.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=jtKitTurnstile';
         sc.async = true; sc.defer = true;
@@ -677,14 +710,14 @@
     var btn = $('kit-send'), msg = $('kit-send-msg');
     var say = function (t, bad) { msg.textContent = t; msg.className = bad ? 'kt-err' : 'kt-note'; };
     if (btn.disabled) return;
-    if (!S.design) { say('Pick a design in step 2, or choose Design it for me.', true); $('kit-des').scrollIntoView(); return; }
+    if (!S.design) { say('Pick a design in ' + stepName(2) + ', or choose Design it for me.', true); $('kit-des').scrollIntoView(); return; }
     var built = picksForServer();
-    if (!built.picks.length) { say('Add at least one product to your kit in step 4.', true); return; }
+    if (!built.picks.length) { say('Add at least one product to your kit in ' + stepName(4) + '.', true); return; }
     if (built.waiting.length) { say(waitingText(built.waiting), true); return; }
     if (S.photos.some(function (x) { return x.state === 'up'; })) { say('Your photos are still uploading. Send your kit once they finish.', true); return; }
     /* A photo that did not upload is never dropped without a word. */
     if (S.photos.some(function (x) { return x.state === 'fail'; })) {
-      say('A photo in step 2 did not upload. Remove it (×) or add it again, then send your kit.', true);
+      say('A photo in ' + stepName(2) + ' did not upload. Remove it (×) or add it again, then send your kit.', true);
       $('kit-photos').scrollIntoView();
       return;
     }
@@ -733,6 +766,24 @@
       say('Your kit could not be sent just now. Please try again, or call or text us at (773) 900-4592.', true);
     });
   });
+
+  /* Built into an event page: the first press in the kit is opening it
+     (once a page: a press on the page's kit buttons already counts, and sets
+     the same flag), and the page's phone bar, a jump to here, steps aside
+     while the kit is on screen. */
+  if (EMBED) {
+    root.addEventListener('click', function (e) {
+      if (window.jtKitOpened || !e.target || !e.target.closest || !e.target.closest('button')) return;
+      window.jtKitOpened = true;
+      try { if (window.jtTrack) window.jtTrack('kit_open', { from: root.getAttribute('data-from') || 'kit_embed' }); } catch (err) { /* counting never stops the kit */ }
+    });
+    var box = root.closest ? root.closest('.kt-embed') : null;
+    if (box && window.IntersectionObserver) {
+      new IntersectionObserver(function (list) {
+        list.forEach(function (x) { document.body.classList.toggle('kt-in', x.isIntersecting); });
+      }).observe(box);
+    }
+  }
 
   load();
 })();

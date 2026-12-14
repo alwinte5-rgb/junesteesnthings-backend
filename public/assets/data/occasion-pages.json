@@ -1008,6 +1008,10 @@
    "path": "occasions/wedding-bachelorette-chicago.html",
    "calendar": "weddings",
    "kind": "event",
+   "kit": {
+    "occasion": "wedding",
+    "label": "Build your wedding kit"
+   },
    "keyword": "custom wedding and bachelorette gifts",
    "eyebrow": "Weddings &amp; Bachelorette · Chicago, IL",
    "title": "Custom Wedding & Bachelorette Gifts Chicago | June's Tees",
@@ -1209,7 +1213,11 @@
    "text": "GRAD",
    "kit": {
     "occasion": "graduation",
-    "label": "Build your grad kit"
+    "label": "Build your grad kit",
+    "also": [
+     "prom",
+     "senior-night"
+    ]
    },
    "packages": {
     "live": false,

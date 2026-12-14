@@ -831,7 +831,7 @@ test('the lead\'s own photo is the first an email can show, not a HEIC or a file
 test('the page: settings fetched again after a failure, a failed photo stops the send, the upload timer cleared (code review)', () => {
   const js = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'js', 'kit.js'), 'utf8');
   assert.match(js, /r\.ok \? r\.json\(\) : Promise\.reject\(new Error\('HTTP ' \+ r\.status\)\)/);
-  assert.match(js, /x\.state === 'fail'; \}\)\) \{\s*say\('A photo in step 2 did not upload/);
+  assert.match(js, /x\.state === 'fail'; \}\)\) \{\s*say\('A photo in ' \+ stepName\(2\) \+ ' did not upload/);
   assert.match(js, /clearTimeout\(timer\)/);
 });
 
