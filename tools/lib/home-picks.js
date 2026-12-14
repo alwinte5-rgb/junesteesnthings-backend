@@ -36,6 +36,17 @@ const KEY_RE = /^(?:template|readymade)-[1-9]\d{0,8}$/;
 
 const keyOf = (r) => r.kind + '-' + r.id;
 const mondayOf = (now) => SHIFTS.mondayOf(now, ZONE);
+/* Today's date in Chicago, "YYYY-MM-DD", from parts (never a locale format). */
+const todayOf = (now) => {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: ZONE, year: 'numeric', month: '2-digit', day: '2-digit' })
+    .formatToParts(now).map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day}`;
+};
+/* The last weekday (1 = Monday) a week's turn is handed out on. */
+const LAST_TURN_DAY = 3;
+/* The note on a past week's turn the sweep closed (done_by stays empty):
+   the task lists show it as closed by the shop, not by the owner. */
+const ENDED_NOTE = 'The week ended before the homepage designs were picked.';
 
 /** The designs a helper may pick: ready-mades and templates, not clipart,
  *  and none still showing the gray photo box. */
@@ -175,13 +186,34 @@ function registerHomePicks(app, d) {
   async function weeklyTurn(now = new Date()) {
     const monday = mondayOf(now);
     const ref = REF + monday;
+    /* A past week's turn nobody finished closes with the week: it cannot be
+       saved any more (the save asks for this week's turn), and an open task
+       would sit on the helper's day for good. Not credited to anyone. */
+    const { rowCount: ended, rows: closedFor } = await pool.query(
+      `UPDATE staff_tasks SET done_at = NOW(), done_note = $2
+        WHERE auto_ref LIKE 'home-picks:%' AND auto_ref < $1 AND done_at IS NULL RETURNING assigned_to`,
+      [ref, ENDED_NOTE]);
+    /* As after Done: the helper's next task comes now, not at their next visit. */
+    if (ended && typeof afterDone === 'function') {
+      for (const id of new Set((closedFor || []).map((r) => r.assigned_to).filter((v) => v != null))) {
+        try { await afterDone(id); } catch (e) { console.error('home picks task flow:', e.message); }
+      }
+    }
     const { rows: had } = await pool.query('SELECT 1 FROM staff_tasks WHERE auto_ref = $1', [ref]);
-    if (had.length) return '';
+    if (had.length) return ended ? `${ended} past turn(s) closed` : '';
+    /* A turn is handed out Monday to Wednesday: one made on a Sunday evening
+       (the first deploy, 2026-12-13) gave a helper an hour and a due date
+       already past. Later in the week, the next turn waits for Monday. */
+    if (SHIFTS.weekdayOfDate(todayOf(now)) > LAST_TURN_DAY) return ended ? `${ended} past turn(s) closed` : '';
     const { rows: roster } = await pool.query(
       'SELECT id FROM staff WHERE active AND archived_at IS NULL AND training_track = ANY($1::text[])', [TRACKS]);
+    /* Last week's helper, for whose turn is next. A turn handed out late in
+       its week (three or more days after its Monday) and closed unused does
+       not count: that helper never had a real week, so they go next. */
     const { rows: last } = await pool.query(
       `SELECT assigned_to FROM staff_tasks WHERE auto_ref LIKE 'home-picks:%' AND auto_ref < $1
-        ORDER BY auto_ref DESC LIMIT 1`, [ref]);
+          AND NOT (done_by IS NULL AND started_at IS NULL AND starts_on IS NOT NULL AND (created_at AT TIME ZONE $2)::date >= starts_on + 3)
+        ORDER BY auto_ref DESC LIMIT 1`, [ref, ZONE]);
     const who = nextHelper(roster, last[0] ? last[0].assigned_to : 0);
     /* Said, not silent: the homepage stays on the holiday mix. */
     if (!who) return `no helper on the roster to take the week of ${monday}; the homepage shows the holiday mix`;
@@ -210,7 +242,9 @@ function registerHomePicks(app, d) {
       const who = turn ? (turn.name ? esc(String(turn.name).trim().split(/\s+/)[0]) : 'A helper') : null;
       const msg = req.query.saved === '1' ? '<div class="card" role="status"><strong>Saved.</strong> Your picks are on the homepage within a minute.</div>'
         : typeof req.query.err === 'string' && req.query.err ? `<div class="card warn" role="alert">${esc(req.query.err.slice(0, 200))}</div>` : '';
-      const turnLine = !turn ? 'Nobody has a turn yet this week. The first helper on the roster gets it on the next hourly check.'
+      const turnLine = !turn ? (SHIFTS.weekdayOfDate(todayOf(now)) > LAST_TURN_DAY
+          ? 'No turn this week. The next one is handed out on Monday.'
+          : 'Nobody has a turn yet this week. The next helper on the roster gets it within the hour.')
         : turn.done_at ? `${who} picked this week's designs.` : `It is ${who}'s turn this week (week of ${esc(monday)}).`;
       const nowCards = now8.keys.map((k) => byKey.get(k)).filter(Boolean)
         .map((r) => `<img loading="lazy" src="${esc(r.image)}" alt="${esc(r.name)}" title="${esc(r.name)}">`).join('');
@@ -290,4 +324,4 @@ function registerHomePicks(app, d) {
   return { homeShelf, weeklyTurn };
 }
 
-module.exports = { registerHomePicks, shelf, cleanPicks, pickable, nextHelper, fresh, needed, MAX, FRESH_DAYS, TRACKS, SETTING, TASK, REF };
+module.exports = { registerHomePicks, shelf, cleanPicks, pickable, nextHelper, fresh, needed, todayOf, MAX, FRESH_DAYS, TRACKS, SETTING, TASK, REF, LAST_TURN_DAY, ENDED_NOTE };

@@ -89,12 +89,34 @@ test('a failed send never carries the access token in its error', async () => {
     });
 });
 
-test('the quote form sends Meta one Lead, under the server\'s id', () => {
+/* The quote form counts a lead as the kit does (owner, 2026-12-13: "yes to
+   the kit change"): Google's generate_lead and Meta's Lead, only with the id
+   the server sent Meta's Lead under. No id (resubmit, no human check) = the
+   server counted nothing, so nor does the page: before, Google heard every
+   press, repeats included. */
+test('the quote form sends Google one generate_lead and Meta one Lead, under the server\'s id', () => {
   const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
   const js = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'js', 'quote-form.js'), 'utf8');
   assert.strictEqual(html.includes("fbq('track', 'Lead')") || js.includes("fbq('track', 'Lead')"), false, 'a direct fbq Lead doubles the jtTrack one');
-  // No id (resubmit, no human check) = the server sent nothing, so nor does the page.
-  assert.match(js, /if \(window\.jtTrack && saved\.lead_event_id\) window\.jtTrack\('quote_submitted', \{ meta_event_id: saved\.lead_event_id \}\)/);
+  assert.strictEqual((js.match(/gtag\('event', 'generate_lead'\)/g) || []).length, 1, 'one place sends generate_lead');
+  const a = js.indexOf('function countLead(saved) {');
+  assert.ok(a > 0, 'countLead is in quote-form.js');
+  const countLead = new Function('window', `${js.slice(a, js.indexOf('\n  }\n', a) + 4)}; return countLead;`);
+  const run = (d, w) => {
+    const sent = [];
+    const window = w || { gtag: (...x) => sent.push(['gtag', ...x]), jtTrack: (...x) => sent.push(['jtTrack', ...x]) };
+    return [countLead(window)(d), JSON.stringify(sent)];
+  };
+  assert.deepStrictEqual(run({ ok: true, lead_event_id: 'quote-42' }),
+    [true, JSON.stringify([['gtag', 'event', 'generate_lead'], ['jtTrack', 'quote_submitted', { meta_event_id: 'quote-42' }]])]);
+  /* A resubmit answers { ok, duplicate } and no human check answers { ok }: neither is a lead. */
+  for (const d of [{ ok: true, duplicate: true }, { ok: true }, {}, null, { lead_event_id: 'quote-1x' }, { lead_event_id: 42 }, { lead_event_id: 'quote-' }]) {
+    assert.deepStrictEqual(run(d), [false, '[]'], JSON.stringify(d));
+  }
+  /* Counting never turns a saved enquiry into an error on the page. */
+  assert.strictEqual(run({ lead_event_id: 'quote-7' }, { gtag() { throw new Error('blocked'); } })[0], true);
+  /* It runs on the save's answer, before the form is cleared. */
+  assert.match(js, /\.then\(\s*function\s*\(saved\)\s*\{\s*countLead\(saved\);/);
   const server = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
   assert.match(server, /const leadEventId = 'quote-' \+ submissionId;/);
   assert.match(server, /lead_event_id: unverified \? undefined : leadEventId/);

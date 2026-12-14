@@ -12360,6 +12360,7 @@ ${RUSHFLAG.RUSH_CSS}
    links in mail already in June's inbox for no gain. /admin, the old enquiries
    page, forwards to /admin/leads for the same reason. */
 const ADMIN_NAV = [
+  { key: 'quest',      href: '/admin/quest', label: 'JTees Quest', icon: 'check' },
   { key: 'myday',      href: '/admin/my-day',        label: 'My Day',     icon: 'check',  staffOnly: true, badge: 'pinned' },
   { key: 'design',     href: '/admin/design',        label: 'Design jobs', icon: 'layers', staffOnly: true, badge: 'design' },
   { key: 'schedule',   href: '/admin/schedule',      label: 'Schedule',   icon: 'clock',  staffOnly: true },
@@ -12435,7 +12436,7 @@ const ADMIN_SECTIONS = [
   { key: 'marketing', label: 'Marketing', icon: 'star',   items: ['reviews', 'discounts', 'partners', 'calendar', 'campaign', 'blog'] },
   { key: 'money',     label: 'Money',     icon: 'dollar', items: ['money', 'certificates', 'exports', 'pay'] },
   { key: 'team',      label: 'Team',      icon: 'team',   items: ['team', 'approvals', 'activity', 'timeclock', 'workschedule', 'staff', 'agreement', 'hiring'] },
-  { key: 'learn',     label: 'Knowledge', icon: 'book',   items: ['playbook', 'resources', 'training', 'paths'] },
+  { key: 'learn',     label: 'Knowledge', icon: 'book',   items: ['playbook', 'resources', 'training', 'paths', 'quest'] },
 ];
 /* Ordered the way a shop is actually worked, not the way the routes grew: what
    needs you today, the enquiries that might become work, the work in hand, the
@@ -12839,6 +12840,7 @@ function adminNav(active) {
       <datalist id="adm-pages">${offered.map((n) => `<option value="${escEmail(n.label)}">`).join('')}</datalist>
     </form>
     <nav class="adm-nav">${sections.map(section).join('')}
+      <a class="adm-link" href="${staff ? '/games' : '/admin/games'}" target="_blank" rel="noopener noreferrer"><span>JTees Games ↗</span></a>
     </nav>
     <div class="adm-foot">
       ${!staff || STAFF.mayUseRoute(staff, 'GET', '/admin/quote/new|/admin/quote/:code/edit')
@@ -31791,7 +31793,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
         ${tasksDone.length ? `<details style="margin-top:10px">
           <summary><b>Completed in the last 7 days (${tasksDone.length})</b></summary><div class="rows">${tasksDone.map((t) => `
           <div class="row-i" style="flex-wrap:wrap"><span class="row-main" style="white-space:normal"><b>${escEmail(t.title)}</b> ${pill('completed', 'green')}
-            <div class="row-sub">${t.done_by == null && me == null ? 'You' : escEmail(nameOf(roster, t.done_by))} &middot; ${escEmail(whenShort(t.done_at))}${
+            <div class="row-sub">${closedByShop(t) ? 'Closed automatically' : t.done_by == null && me == null ? 'You' : escEmail(nameOf(roster, t.done_by))} &middot; ${escEmail(whenShort(t.done_at))}${
               t.started_at ? ` &middot; started ${escEmail(whenShort(t.started_at))}` : ''}</div>
             ${taskDetailsHtml(t, currentActor() || OWNER_ACTOR, roster, { folded: true })}</span></div>`).join('')}</div></details>` : ''}
         <details style="margin-top:10px"><summary><b>Add a task</b> <span class="muted">with the details, files and an order</span></summary>
@@ -40348,6 +40350,10 @@ const TASK_LANE_ORDER = `CASE WHEN lane IS NULL THEN 0 WHEN lane = 'daily' THEN 
 /* A project's steps open one at a time (tools/lib/task-projects.js): task
    lists show only its first step not yet completed, the rest wait on the
    project page. With the project's title and step count for the row. */
+/* A task the shop closed by itself (no one pressed Done): done_by stays
+   empty, which the lists would otherwise read as the owner. */
+const SHOP_CLOSE_NOTES = new Set(['Weekly priority withdrawn', require('./tools/lib/home-picks').ENDED_NOTE]);
+function closedByShop(t) { return !!t && t.done_by == null && SHOP_CLOSE_NOTES.has(String(t.done_note || '')); }
 const TASK_STEP_NOW = `(staff_tasks.project_id IS NULL OR NOT EXISTS (SELECT 1 FROM staff_tasks e
   WHERE e.project_id = staff_tasks.project_id AND e.done_at IS NULL
     AND (e.step_no < staff_tasks.step_no OR (e.step_no = staff_tasks.step_no AND e.id < staff_tasks.id))))`;
@@ -40857,7 +40863,7 @@ app.get('/admin/tasks', requireAdmin, async (req, res) => {
         ...roster.filter((r) => !r.archived_at && r.active).map((r) => ({ label: r.name, href: `/admin/tasks?view=done&who=${r.id}`, on: whoId === r.id }))]);
       const row = (t) => `<div class="row-i" id="task-${Number(t.id)}" style="flex-wrap:wrap"><span class="row-main" style="white-space:normal"><b>${escEmail(t.title)}</b>
           <div class="row-sub">${t.assigned_to != null ? escEmail(nameOf(roster, t.assigned_to)) : 'anyone'} &middot; completed ${escEmail(whenShort(t.done_at))} by ${
-            t.done_by == null ? 'you' : escEmail(nameOf(roster, t.done_by))}${t.started_at ? ` &middot; started ${escEmail(whenShort(t.started_at))}` : ''}</div>
+            closedByShop(t) ? 'the shop (automatically)' : t.done_by == null ? 'you' : escEmail(nameOf(roster, t.done_by))}${t.started_at ? ` &middot; started ${escEmail(whenShort(t.started_at))}` : ''}</div>
           ${taskDetailsHtml(t, OWNER_ACTOR, roster, { folded: true })}</span></div>`;
       body = `${chips}<div class="card"><h2 class="card-title">Completed in the last 30 days <span class="muted">${done.length || ''}</span></h2>
         ${done.length ? `<div class="rows">${done.map(row).join('')}</div>` : emptyState('Nothing completed in the last 30 days.')}</div>`;
@@ -46011,6 +46017,8 @@ app.post('/admin/shift-reports', requireAdmin, async (req,res)=>{
   }catch{return back(res,'/admin/shift-reports','err','Report saved. Email could not be confirmed. June can read it here.');}
 });
 
+require('./tools/lib/games').registerGames(app, { pool, requireAdmin, currentActor, clientIp, fromAnotherSite });
+require('./tools/lib/quest').registerQuest(app, { requireAdmin, currentActor, adminPage, pool });
 app.get('/admin/my-day', requireAdmin, async (req, res) => {
   try {
     const actor = currentActor() || OWNER_ACTOR;
