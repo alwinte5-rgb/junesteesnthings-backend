@@ -134,7 +134,13 @@ test('with the catalogue down the toolkit answers 503 once, never twice', async 
 });
 
 test('every occasion has its own questions, any other gets the general ones', () => {
-  assert.deepStrictEqual(KIT.questionsFor('graduation').map((q) => q.key), ['name', 'school', 'colors', 'year', 'event_date', 'need_by']);
+  assert.deepStrictEqual(KIT.questionsFor('graduation').map((q) => q.key), ['name', 'school', 'mascot', 'colors', 'year', 'event_date', 'need_by']);
+  /* The school mascot, uploaded and required (owner, 2026-12-14), on every school occasion. */
+  for (const o of ['graduation', 'prom', 'senior-night']) {
+    const m = KIT.questionsFor(o).find((q) => q.key === 'mascot');
+    assert.ok(m && m.type === 'file' && m.required === true, o);
+  }
+  for (const o of ['wedding', 'birthday', 'family-reunion', 'memorial', 'team']) assert.ok(!KIT.questionsFor(o).some((q) => q.key === 'mascot'), o);
   assert.strictEqual(KIT.questionsFor('wedding')[0].label, "Couple's names");
   assert.strictEqual(KIT.questionsFor('memorial')[1].key, 'dates');
   assert.strictEqual(KIT.questionsFor('quinceanera'), KIT.GENERAL);
@@ -142,7 +148,7 @@ test('every occasion has its own questions, any other gets the general ones', ()
   for (const qs of [...Object.values(KIT.QUESTIONS), KIT.GENERAL]) {
     for (const q of qs) {
       assert.match(q.key, /^[a-z_]+$/);
-      assert.ok(['text', 'date'].includes(q.type) && q.max > 0 && q.max <= 100, q.key);
+      assert.ok((['text', 'date'].includes(q.type) && q.max > 0 && q.max <= 100) || (q.type === 'file' && q.max === 500), q.key);
     }
     assert.ok(qs.some((q) => q.key === 'need_by'), 'every occasion asks when it is needed');
   }
@@ -384,11 +390,28 @@ test('order details are checked: contact, the occasion\'s own answers only, a de
     { name: 'Dana', phone: '312-555-0142', email: 'd@x.com' });
 
   const grad = KIT.occasions(null).find((o) => o.key === 'graduation');
-  const a = KIT.cleanAnswers({ name: ' Jordan ', school: 's'.repeat(300), toString: 'x', __proto__: { polluted: 1 }, made_up: 'y', need_by: '2027-05-20' }, grad);
-  assert.deepStrictEqual(a.answers, { name: 'Jordan', school: 's'.repeat(100), need_by: '2027-05-20' }, 'only the occasion\'s keys, capped');
-  assert.match(KIT.cleanAnswers({ need_by: '2027-02-30' }, grad).error, /Need it by: please pick a date/);
-  assert.match(KIT.cleanAnswers({ event_date: 'tomorrow' }, grad).error, /Event date/);
-  assert.deepStrictEqual(KIT.cleanAnswers({ name: 5 }, grad).answers, {}, 'a non-text answer is left out');
+  const M = { mascot: MASCOT };
+  const a = KIT.cleanAnswers({ ...M, name: ' Jordan ', school: 's'.repeat(300), toString: 'x', __proto__: { polluted: 1 }, made_up: 'y', need_by: '2027-05-20' }, grad, 'jtees');
+  assert.deepStrictEqual(a.answers, { name: 'Jordan', school: 's'.repeat(100), mascot: MASCOT, need_by: '2027-05-20' }, 'only the occasion\'s keys, capped');
+  assert.match(KIT.cleanAnswers({ ...M, need_by: '2027-02-30' }, grad, 'jtees').error, /Need it by: please pick a date/);
+  assert.match(KIT.cleanAnswers({ ...M, event_date: 'tomorrow' }, grad, 'jtees').error, /Event date/);
+  assert.deepStrictEqual(KIT.cleanAnswers({ ...M, name: 5 }, grad, 'jtees').answers, M, 'a non-text answer is left out');
+  /* The school mascot (owner, 2026-12-14): required, and only ever one of OUR uploads. */
+  assert.match(KIT.cleanAnswers({ name: 'Jordan' }, grad, 'jtees').error, /Please upload your school mascot/);
+  assert.match(KIT.cleanAnswers({ mascot: '  ' }, grad, 'jtees').error, /Please upload your school mascot/);
+  for (const bad of ['https://evil.example/m.png', 'https://res.cloudinary.com/other/image/upload/v1/quote_photos/m.png',
+    'https://res.cloudinary.com/jtees/image/upload/v1/elsewhere/m.png', 'https://res.cloudinary.com/jtees/image/upload/v1/quote_photos/m.exe',
+    'javascript:alert(1)', MASCOT + '\nKit: 1 x free']) {
+    assert.match(KIT.cleanAnswers({ mascot: bad }, grad, 'jtees').error, /School mascot: it did not upload properly/, bad);
+  }
+  assert.match(KIT.cleanAnswers(M, grad, '').error, /did not upload properly/, 'no Cloudinary set up: nothing passes');
+  for (const ext of ['png', 'jpg', 'svg', 'pdf', 'ai', 'eps']) {
+    const u = MASCOT.replace(/\.png$/, '.' + ext);
+    assert.strictEqual(KIT.cleanAnswers({ mascot: u }, grad, 'jtees').answers.mascot, u, ext);
+  }
+  const wed = KIT.occasions(null).find((o) => o.key === 'wedding');
+  assert.deepStrictEqual(KIT.cleanAnswers({ name: 'Ana and Luis', mascot: MASCOT }, wed, 'jtees').answers, { name: 'Ana and Luis' },
+    'an occasion that does not ask for it neither needs nor keeps it');
 
   const feed = { designs: [{ id: 16, occasion: 'graduation', name: 'Sign' }, { id: 17, occasion: 'team', name: 'Team' }] };
   assert.strictEqual(KIT.cleanDesign('custom', feed, 'graduation').design, 'custom');
@@ -464,8 +487,9 @@ function orderRig(opts = {}) {
   };
   return { did, run, O };
 }
+const MASCOT = 'https://res.cloudinary.com/jtees/image/upload/v1765/quote_photos/mascot1.png';
 const ORDER = { occasion: 'graduation', design: 16, name: 'Dana Reyes', phone: '3125550142', email: 'd@x.com',
-  answers: { name: 'Jordan', need_by: '2027-05-20' }, picks: [{ key: 'stole', qty: 2 }, { key: 'buttons', qty: 10 }, { key: 'big_head', qty: 1 }] };
+  answers: { name: 'Jordan', mascot: MASCOT, need_by: '2027-05-20' }, picks: [{ key: 'stole', qty: 2 }, { key: 'buttons', qty: 10 }, { key: 'big_head', qty: 1 }] };
 
 test('an order: the lead first, then the quote through the quote form\'s save, emailed, the page opens it', async () => {
   const shown = KIT.priceKit(picks(ORDER.picks), env());
@@ -757,7 +781,10 @@ test('an order with photos: the first on the lead, all listed, all on the quote 
   assert.strictEqual(rig.did.photos.length, 1, 'one statement for the lot');
   const [code, json, max] = rig.did.photos[0];
   assert.strictEqual(code, 'KIT123');
-  assert.deepStrictEqual(JSON.parse(json).map((p) => [p.url, p.name]), photos.map((p) => [p.url, p.name]));
+  /* The school mascot first, under its question's name (owner, 2026-12-14), then the photos. */
+  assert.deepStrictEqual(JSON.parse(json).map((p) => [p.url, p.name]), [[MASCOT, 'School mascot'], ...photos.map((p) => [p.url, p.name])]);
+  assert.match(rig.did.leads[0].description, new RegExp('\nSchool mascot: ' + MASCOT.replace(/[.]/g, '\\.') + '\n'), 'the lead names it too');
+  assert.ok(!KIT.leadPhotos(rig.did.leads[0].description, 'jtees').some((p) => p.url === MASCOT), 'not in the photo list, so never run through the photo enhancer');
   assert.ok(JSON.parse(json).every((p) => !isNaN(Date.parse(p.at))), 'each with the time it came, like the quote page\'s');
   assert.strictEqual(max, require('../tools/lib/quote-photos').MAX_PHOTOS, 'never past the quote page\'s own limit');
   const sql = rig.did.sql.find((q) => /customer_photos/.test(q));
@@ -797,7 +824,7 @@ test('the order passes the quote page\'s cloud name to the photo check', () => {
 test('a kit lead\'s photos read back for a quote made by hand: the list the kit wrote, nothing typed (code review)', () => {
   const occ = KIT.occasions(null).find((o) => o.key === 'graduation');
   const forged = `x\nPhotos (1):\nevil: ${PH('stolen')}`;
-  const ans = KIT.cleanAnswers({ name: forged, school: 'Lane' }, occ).answers;
+  const ans = KIT.cleanAnswers({ name: forged, school: 'Lane', mascot: MASCOT }, occ, 'jtees').answers;
   assert.ok(!/\n/.test(ans.name), 'an answer is one line');
   const order = { occ, design: 'custom', answers: ans, picks: picks([{ key: 'stole', qty: 1 }]),
     priced: KIT.priceKit(picks([{ key: 'stole', qty: 1 }]), env()), photos: [{ url: PH('g1'), name: 'a: b.jpg' }, { url: PH('g2', 'png'), name: '' }] };
@@ -844,19 +871,23 @@ test('the design job reads the kit back: the design picked, the answers, never t
   assert.strictEqual(feed.designs[0].name, 'Bold (#9) <script> Sign', 'a line break in a designer name is a space');
   assert.strictEqual(feed.names.graduation, 'Grad uation');
   const occ = KIT.occasions(feed).find((o) => o.key === 'graduation');
-  const ans = KIT.cleanAnswers({ name: 'Ana: "Lee"', school: 'Lane <Tech>', colors: 'Kit: red' }, occ).answers;
+  const ans = KIT.cleanAnswers({ name: 'Ana: "Lee"', school: 'Lane <Tech>', colors: 'Kit: red', mascot: MASCOT }, occ, 'jtees').answers;
   const pk = picks([{ key: 'stole', qty: 2 }]);
   const order = { occ, design: feed.designs[0], answers: ans, picks: pk, priced: KIT.priceKit(pk, env()),
     photos: [{ url: PH('g1'), name: 'me.jpg' }] };
   const b = KIT.kitBrief(KIT.leadText(order));
   assert.strictEqual(b.occasion, occ.name);
   assert.deepStrictEqual(b.design, { name: 'Bold (#9) <script> Sign', id: 42, image: 'https://design.jtees.net/data/s.png' });
-  assert.deepStrictEqual(b.answers.map((a) => a.value), ['Ana: "Lee"', 'Lane <Tech>', 'Kit: red'], 'each answer, whatever it says');
+  assert.deepStrictEqual(b.answers.map((a) => a.value), ['Ana: "Lee"', 'Lane <Tech>', MASCOT, 'Kit: red'], 'each answer, whatever it says');
   const html = KIT.briefHtml(b, (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'));
   assert.ok(!/<script>|<Tech>/.test(html), 'everything escaped');
   assert.match(html, /ready-made design #42 in the designer/);
   assert.match(html, /<img src="https:\/\/design\.jtees\.net\/data\/s\.png"/);
-  assert.ok(!/\$|quote_photos|me\.jpg/.test(html), 'no money, no photo list (the job has its own)');
+  assert.ok(!/\$|quote_photos\/g1|me\.jpg/.test(html), 'no money, no photo list (the job has its own)');
+  /* The mascot is an answer Ely needs: a link to the file, ours only. */
+  assert.ok(html.includes(`School mascot:</span> <a href="${MASCOT}" target="_blank" rel="noopener">open the file</a>`), html);
+  const odd = KIT.briefHtml({ ...b, answers: [{ label: 'School', value: 'https://evil.example/x.png' }] }, (v) => String(v).replace(/</g, '&lt;').replace(/"/g, '&quot;'));
+  assert.ok(!/<a href="https:\/\/evil/.test(odd), 'any other address stays text');
 
   const custom = KIT.kitBrief(KIT.leadText({ ...order, design: 'custom' }));
   assert.strictEqual(custom.design, 'custom');
@@ -923,4 +954,124 @@ test('kit cards: the page lays the chosen design on the product, and "Design it 
   assert.match(js, /var d = S\.design && S\.design !== 'custom' \? S\.design : null;/);
   assert.match(js, /IMG\.test\(d\.image\) && mockupOk\(p\.mockup\)/, 'both pictures from the two allowed hosts');
   assert.match(require('../tools/lib/kit-page').pageHtml(true), /\.kt-mock\{/);
+});
+
+/* ── Owner's review of the previews, 2026-12-14 ─────────────────────────── */
+
+const CUT = require('../tools/lib/cutouts');
+const BIGHEADS = {
+  catalog: { ...CATALOG, methods: [...CATALOG.methods,
+    method(71, 'Big Head Cutout — 24in, singles', { 1000: '40.00' }),
+    method(72, `Big Head Cutout — 18in, ${CUT.packSizeFor(18)}-pack (full sheet)`, { 1000: '172.00' }),
+    method(73, `Big Head Cutout — 24in, ${CUT.packSizeFor(24)}-pack (full sheet)`, { 1000: '156.00' }),
+    method(74, `Big Head Cutout — 36in, ${CUT.packSizeFor(36)}-pack (full sheet)`, { 1000: '130.00' })] },
+};
+
+test('bigger big heads and the full-sheet packs: the price lists add-cutouts.js keeps, 24in two at the least', () => {
+  /* The names add-cutouts.js gives its price lists: the singles typed out,
+     each pack "<size>in, " + packSizeFor(size) + "-pack (full sheet)". */
+  const add = fs.readFileSync(path.join(ROOT, 'tools', 'add-cutouts.js'), 'utf8');
+  assert.ok(add.includes(`'${GP.ITEMS.big_head_24.method}'`));
+  for (const n of [18, 24, 36]) {
+    assert.ok(add.includes(`'Big Head Cutout — ${n}in, ' + packSizeFor(${n}) + '-pack (full sheet)'`), n);
+    assert.strictEqual(GP.ITEMS[`big_head_${n}_pack`].method, `Big Head Cutout — ${n}in, ${CUT.packSizeFor(n)}-pack (full sheet)`);
+  }
+  for (const k of ['big_head_24', 'big_head_18_pack', 'big_head_24_pack', 'big_head_36_pack']) assert.ok(KIT.PRODUCTS.find((p) => p.key === k), k);
+  assert.strictEqual(KIT.cleanPicks([{ key: 'big_head_24', qty: 1 }], BIGHEADS.catalog).error, 'Big head cutouts, 24 in: 2 or more.');
+  assert.ok(!KIT.cleanPicks([{ key: 'big_head_24', qty: 2 }], BIGHEADS.catalog).error);
+  const e = { ...env(), catalog: BIGHEADS.catalog };
+  const r = KIT.priceKit(KIT.cleanPicks([{ key: 'big_head_24', qty: 2 }, { key: 'big_head_36_pack', qty: 1 }], BIGHEADS.catalog).picks, e);
+  assert.strictEqual(line(r, 'big_head_24').total, 90, '2 x $40 and the order\'s one $10 delivery');
+  assert.strictEqual(line(r, 'big_head_36_pack').total, 130, 'a pack is priced per pack, the delivery already taken');
+  const pay = KIT.payload({ designs: [], names: {} }, e);
+  const by = Object.fromEntries(pay.products.map((p) => [p.key, p]));
+  assert.strictEqual(by.big_head_24.min, 2);
+  assert.strictEqual(by.big_head_36_pack.unit, 'pack');
+  assert.deepStrictEqual(by.big_head_36_pack.print_in, [33.83, 36], 'a design made at 18 in has its photo spot scaled up');
+  /* The cut files read the pack's heads (cut-files.js). */
+  const CF = require('../tools/lib/cut-files');
+  assert.strictEqual(CF.cutOf([GP.ITEMS.big_head_24_pack.method], 2).pieces, 2 * CUT.packSizeFor(24));
+});
+
+test('each occasion offers its own products: weddings the elegant ones, schools never the drink favors', () => {
+  const P = Object.fromEntries(KIT.PRODUCTS.map((p) => [p.key, p]));
+  const things = (o) => KIT.productsFor(o).filter((k) => !P[k].favor);
+  const wed = things('wedding');
+  for (const k of ['welcome_acrylic_18', 'welcome_acrylic_24', 'welcome_poster_18', 'welcome_poster_24', 'photo_canvas_20']) assert.ok(wed.includes(k), k);
+  for (const k of ['stole', 'big_head', 'paddle_fans', 'yard_sign', 'buttons']) assert.ok(!wed.includes(k), k);
+  const grad = things('graduation');
+  for (const k of ['stole', 'big_head', 'big_head_24', 'big_head_36_pack', 'yard_sign']) assert.ok(grad.includes(k), k);
+  assert.ok(!grad.some((k) => /^welcome_/.test(k)), 'no wedding signs at a graduation');
+  assert.ok(!things('quinceanera').some((k) => /^welcome_/.test(k)), 'any other occasion: everything but the wedding signs');
+  for (const o of ['graduation', 'prom', 'senior-night', 'memorial']) {
+    assert.ok(!KIT.productsFor(o).some((k) => /^(shot_glasses|mini_liquor|liquor_bottle|party_bucket)(_filled)?$/.test(k)), o);
+  }
+  for (const o of ['wedding', 'birthday', 'family-reunion', 'quinceanera']) assert.ok(KIT.productsFor(o).includes('mini_liquor'), o);
+  assert.deepStrictEqual(KIT.occasions(null).find((o) => o.key === 'wedding').products, KIT.productsFor('wedding'));
+  assert.ok(!KIT.productsFor('toString').some((k) => /^welcome_/.test(k)), 'an inherited name is just another occasion');
+});
+
+test('every party favor is in the kit, printed and filled, named by its base set for the dropdown', () => {
+  const PF = require('../tools/lib/party-favors');
+  const favors = KIT.PRODUCTS.filter((p) => p.favor);
+  assert.strictEqual(favors.length, 5 + PF.LIBRARY_KEYS.length, 'the five first sets and the whole library');
+  for (const k of PF.LIBRARY_KEYS) {
+    const p = favors.find((x) => x.key === k);
+    assert.ok(p && GP.ITEMS[k], k);
+    assert.strictEqual(p.filled, /_filled$/.test(k), k);
+    assert.strictEqual(p.base, k.replace(/_filled$/, ''), k);
+    assert.strictEqual(p.label, PF.FAVORS[k].product, k);
+  }
+  assert.ok(favors.some((p) => p.key === 'candy_bar') && favors.some((p) => p.key === 'candy_bar_filled'), 'both ways where it comes both ways');
+  const pay = KIT.payload({ designs: [], names: {} }, env());
+  const cb = pay.products.find((p) => p.key === 'candy_bar_filled');
+  assert.deepStrictEqual([cb.base, cb.filled, typeof cb.blurb], ['candy_bar', true, 'string']);
+  assert.strictEqual(pay.products.find((p) => p.key === 'tee').base, undefined, 'only favors carry a base');
+});
+
+test('packages a kit can start from: every item a kit product, priced as the kit prices those items, shown where the occasion offers them all', () => {
+  const pay = KIT.payload({ designs: [], names: {} }, env());
+  const blk = GP.block();
+  assert.ok(pay.packages.length > 0 && pay.packages.length <= blk.list.length);
+  const ids = new Set(pay.packages.map((p) => p.id));
+  for (const pk of blk.list) {
+    const usable = pk.items.every(([k]) => KIT.PRODUCTS.some((p) => p.key === k));
+    assert.strictEqual(ids.has(String(pk.id)), usable, pk.id);
+  }
+  assert.ok(!ids.has('whole-city'), 'the arch is not sold: its package is left out');
+  const mine = pay.packages.find((p) => p.id === 'thats-my-grad');
+  const r = KIT.priceKit(picks(mine.items.map(([key, qty]) => ({ key, qty }))), env());
+  assert.strictEqual(mine.total, r.complete ? r.total : null, 'what the kit charges for exactly those items');
+  const occ = (k) => pay.occasions.find((o) => o.key === k);
+  assert.ok(occ('graduation').packages.includes('thats-my-grad'));
+  assert.ok(!occ('wedding').packages.includes('thats-my-grad'), 'a stole is not in the wedding kit');
+  assert.ok(occ('wedding').packages.includes('adult-cheers'));
+  assert.ok(!occ('graduation').packages.includes('adult-cheers'), 'no drink favors at a graduation');
+  for (const o of pay.occasions) for (const id of o.packages) {
+    const pk = pay.packages.find((p) => p.id === id);
+    assert.ok(pk.items.every(([k]) => o.products.includes(k)), `${o.key}: ${id}`);
+  }
+});
+
+test('an order holds only what its occasion offers', async () => {
+  const rig = orderRig({});
+  const out = await rig.run({ ...ORDER, occasion: 'graduation', picks: [{ key: 'welcome_acrylic_18', qty: 1 }] });
+  assert.deepStrictEqual(out, { code: 400, body: { error: 'Welcome sign, acrylic, 18 x 24 in is not in the Graduation kit.' } });
+  assert.strictEqual(rig.did.sql.length, 0, 'nothing saved');
+  const none = await rig.run({ ...ORDER, answers: { name: 'Jordan' } });
+  assert.deepStrictEqual(none, { code: 400, body: { error: 'Please upload your school mascot.' } });
+});
+
+test('the page: the mascot upload, the favor dropdown, packages, minimums', () => {
+  const js = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'js', 'kit.js'), 'utf8');
+  assert.match(js, /if \(q\.type === 'file'\) \{ box\.appendChild\(fileQuestion\(q\)\); return; \}/);
+  assert.match(js, /if \(x\.state === 'ok'\) S\.answers\[q\.key\] = x\.url;/, 'the answer is the uploaded link, set only once it is up');
+  assert.match(js, /if \(S\.files\[q\.key\] !== x\) return;/, 'a file picked again meanwhile wins');
+  assert.match(js, /q\.required && !\(has\(S\.answers, q\.key\)/, 'the send waits for a required answer');
+  assert.match(js, /return !p\.favor && has\(on, p\.key\);/, 'cards: the occasion\'s products, favors apart');
+  assert.match(js, /sel\.id = 'kit-favor-pick';/);
+  assert.match(js, /Filled: we add the treats/);
+  assert.match(js, /function startPackage\(pk\)/);
+  assert.match(js, /n\.min = String\(min\);/);
+  assert.ok(!/innerHTML/.test(js), 'still no innerHTML');
 });

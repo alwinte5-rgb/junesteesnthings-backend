@@ -61,19 +61,25 @@ const FEED_TTL = 10 * 60 * 1000;
 const round2 = (n) => Math.round(n * 100) / 100;
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const OCC_RE = /^[a-z0-9]+(-[a-z0-9]+){0,5}$/;
-const KINDS = ['apparel', 'yard_sign', 'stole', 'banner', 'big_head', 'button', 'mug', 'favor', 'sticker', 'paddle_fan'];
+const KINDS = ['apparel', 'yard_sign', 'stole', 'banner', 'big_head', 'button', 'mug', 'favor', 'sticker', 'paddle_fan', 'sign', 'canvas'];
 
 /* ── Questions ─────────────────────────────────────────────────────────── */
 
 const q = (key, label, type = 'text', max = 80) => ({ key, label, type, max });
 const NEED_BY = q('need_by', 'Need it by', 'date');
 const COLORS = q('colors', 'Colors', 'text', 80);
-const GRAD = [q('name', "Grad's name"), q('school', 'School', 'text', 100), q('colors', 'School colors'),
+/* The school's mascot, uploaded (owner, 2026-12-14: "I want them to be able
+   to upload their school mascot. Make the field manatory", for graduation,
+   prom and senior night). A file: its answer is the link of the picture the
+   page uploaded, one of OUR quote-photos files (cleanAnswers). Required: the
+   kit is not sent without it. */
+const MASCOT = { ...q('mascot', 'School mascot', 'file', 500), required: true };
+const GRAD = [q('name', "Grad's name"), q('school', 'School', 'text', 100), MASCOT, q('colors', 'School colors'),
   q('year', 'Class of', 'text', 4), q('event_date', 'Event date', 'date'), NEED_BY];
 const QUESTIONS = {
   graduation: GRAD,
-  prom: [q('name', 'Name'), q('school', 'School', 'text', 100), q('colors', 'Colors'), q('event_date', 'Prom date', 'date'), NEED_BY],
-  'senior-night': [q('name', "Senior's name"), q('school', 'School', 'text', 100), q('activity', 'Sport or activity'),
+  prom: [q('name', 'Name'), q('school', 'School', 'text', 100), MASCOT, q('colors', 'Colors'), q('event_date', 'Prom date', 'date'), NEED_BY],
+  'senior-night': [q('name', "Senior's name"), q('school', 'School', 'text', 100), MASCOT, q('activity', 'Sport or activity'),
     q('number', 'Jersey number', 'text', 4), q('colors', 'School colors'), q('event_date', 'Senior night date', 'date'), NEED_BY],
   wedding: [q('name', "Couple's names", 'text', 100), q('event_date', 'Wedding date', 'date'), COLORS, NEED_BY],
   birthday: [q('name', 'Birthday name'), q('age', 'Turning', 'text', 3), q('event_date', 'Party date', 'date'), COLORS, NEED_BY],
@@ -111,6 +117,9 @@ function questionsFor(occasion) { return has(QUESTIONS, occasion) ? QUESTIONS[oc
             size (a big head design is 18 in, a standee 6 ft; one favor design
             is one favor's piece), so the product's own spot is always used.
             Every favor is ownSpot (below). */
+/* The favors the drink-and-liquor sets are for: never offered for a school
+   occasion or a memorial (FAVORS_FOR_ADULTS). */
+const ADULT_FAVORS = new Set(['shot_glasses', 'mini_liquor', 'liquor_bottle', 'party_bucket']);
 const PRODUCTS = [
   { key: 'tee', label: 'T-shirts', kind: 'apparel', sizes: true, photo: [10, 12] },
   { key: 'hoodie', label: 'Hoodies', kind: 'apparel', sizes: true, photo: [10, 12] },
@@ -118,18 +127,50 @@ const PRODUCTS = [
   { key: 'yard_sign', label: 'Yard signs, 18 x 12 in, with stake', kind: 'yard_sign', print: [18, 12], photo: [12.5, 10] },
   { key: 'yard_sign_24', label: 'Yard signs, 24 x 18 in, with stake', kind: 'yard_sign', print: [24, 18], photo: [16.75, 13.5] },
   { key: 'big_head', label: 'Big head cutouts, 18 in', kind: 'big_head', photo: [15, 18] },
+  /* The bigger heads and the full-sheet packs (owner, 2026-12-14). A head's
+     face is about 5/6 of its height, as the 18in's 15 x 18; the print is the
+     whole head (tools/lib/cutouts.js HEAD_RATIO), so a design made at 18 in
+     has its photo spot scaled up. min: the 24in one at a time is sold two
+     at the least (tools/add-cutouts.js). unit: a pack's quantity is packs. */
+  { key: 'big_head_24', label: 'Big head cutouts, 24 in', kind: 'big_head', photo: [20, 24], print: [22.56, 24], min: 2 },
+  { key: 'big_head_18_pack', label: 'Big head cutouts, 18 in, pack of 10', kind: 'big_head', photo: [15, 18], unit: 'pack' },
+  { key: 'big_head_24_pack', label: 'Big head cutouts, 24 in, pack of 8', kind: 'big_head', photo: [20, 24], print: [22.56, 24], unit: 'pack' },
+  { key: 'big_head_36_pack', label: 'Big head cutouts, 36 in, pack of 5', kind: 'big_head', photo: [30, 36], print: [33.83, 36], unit: 'pack' },
   { key: 'paddle_fans', label: 'Photo paddle fans', kind: 'paddle_fan', photo: [10, 12] },
   { key: 'standee', label: 'Life-size standees', kind: 'big_head', photo: [24, 72], ownSpot: true },
   { key: 'banner_4x2', label: 'Banners, 4 x 2 ft', kind: 'banner', print: [48, 24], photo: [18, 18], dpi: 100 },
   { key: 'banner_6x3', label: 'Banners, 6 x 3 ft', kind: 'banner', print: [72, 36], photo: [27, 27], dpi: 100 },
   { key: 'buttons', label: 'Photo buttons, 3 in', kind: 'button', photo: [3, 3] },
   { key: 'tumbler', label: 'Photo tumblers', kind: 'mug', photo: [4, 5] },
-  { key: 'photo_magnets', label: 'Photo magnets (set)', kind: 'favor', favor: true, photo: favorPiece('photo_magnets') },
-  { key: 'sticker_sheet', label: 'Sticker sheets (set)', kind: 'favor', favor: true, photo: [3.5, 3.5] },
-  { key: 'bottle_wraps', label: 'Bottle labels (set)', kind: 'favor', favor: true, photo: favorPiece('bottle_labels') },
-  { key: 'gable_boxes', label: 'Gable favor boxes (set)', kind: 'favor', favor: true, photo: favorPiece('gable_boxes') },
-  { key: 'koozies', label: 'Koozies (set)', kind: 'favor', favor: true, photo: favorPiece('koozies') },
+  { key: 'floor_decal', label: 'Floor decal, 3 x 3 ft', kind: 'sticker', photo: [24, 24], ownSpot: true },
+  /* Wedding signs and photo canvases (owner, 2026-12-14). The photo spots are
+     MY working sizes (a couple's photo on a sign, the whole face of a canvas). */
+  { key: 'welcome_acrylic_18', label: 'Welcome sign, acrylic, 18 x 24 in', kind: 'sign', photo: [12, 12], ownSpot: true },
+  { key: 'welcome_acrylic_24', label: 'Welcome sign, acrylic, 24 x 36 in', kind: 'sign', photo: [16, 16], ownSpot: true },
+  { key: 'welcome_poster_18', label: 'Welcome sign, poster print, 18 x 24 in (paper, no board)', kind: 'sign', photo: [12, 12], ownSpot: true },
+  { key: 'welcome_poster_24', label: 'Welcome sign, poster print, 24 x 36 in (paper, no board)', kind: 'sign', photo: [16, 16], ownSpot: true },
+  { key: 'photo_canvas_20', label: 'Photo canvas, gallery wrapped, 20 x 16 in', kind: 'canvas', photo: [20, 16], ownSpot: true },
+  { key: 'photo_canvas_24', label: 'Photo canvas, gallery wrapped, 24 x 18 in', kind: 'canvas', photo: [24, 18], ownSpot: true },
+  /* Every party favor (owner, 2026-12-14: "a dropdown list for these ... show
+     filled and unfilled"): the five first sets, then the whole template
+     library (tools/lib/party-favors.js), each printed-only set and, where it
+     has one, its filled set (key_filled). The page lists them in one
+     dropdown by their base set. */
+  ...favorProducts(),
 ];
+function favorProducts() {
+  const PF = require('./party-favors');
+  /* The five first sets keep their grad-packages keys (bottle labels are
+     ITEMS.bottle_wraps); the sticker sheet's photo is one of its stickers. */
+  const first = [['photo_magnets', 'photo_magnets'], ['sticker_sheet', 'sticker_sheet', [3.5, 3.5]], ['bottle_wraps', 'bottle_labels'],
+    ['gable_boxes', 'gable_boxes'], ['koozies', 'koozies']];
+  return [...first, ...PF.LIBRARY_KEYS.map((k) => [k, k])].map(([key, src, photo]) => {
+    const f = PF.FAVORS[src];
+    const base = key.replace(/_filled$/, '');
+    return { key, label: f.product, kind: 'favor', favor: true, base, filled: !!f.filled, adult: ADULT_FAVORS.has(base),
+      blurb: String(f.description || ''), photo: photo || favorPiece(src) };
+  });
+}
 /* One piece of a party favor: a sheet designed whole (the magnets) is split
    by its grid; a favor designed piece by piece is its print size. */
 function favorPiece(key) {
@@ -144,6 +185,37 @@ for (const p of PRODUCTS) {
   if (p.favor) p.ownSpot = true;
 }
 const PRODUCT = Object.fromEntries(PRODUCTS.map((p) => [p.key, p]));
+
+/* The products each occasion offers (owner, 2026-12-14: "For weddings they
+   want more elegant things like champagn glasses and welcome signs. Can we
+   tailor the events to products"). Party favors are offered for every
+   occasion, the drink sets only where FAVORS_FOR_ADULTS says. An occasion
+   not named here offers every product but the wedding signs. */
+const BIG_HEADS = ['big_head', 'big_head_24', 'big_head_18_pack', 'big_head_24_pack', 'big_head_36_pack'];
+const PARTY = [...BIG_HEADS, 'paddle_fans', 'standee'];
+const SIGNS = ['yard_sign', 'yard_sign_24', 'banner_4x2', 'banner_6x3'];
+const WEDDING_SIGNS = ['welcome_acrylic_18', 'welcome_acrylic_24', 'welcome_poster_18', 'welcome_poster_24'];
+const CANVAS = ['photo_canvas_20', 'photo_canvas_24'];
+const FOR_OCCASION = {
+  graduation: ['tee', 'hoodie', 'stole', ...SIGNS, ...PARTY, 'buttons', 'tumbler'],
+  prom: ['tee', 'hoodie', ...SIGNS, ...PARTY, 'floor_decal', 'buttons', 'tumbler'],
+  'senior-night': ['tee', 'hoodie', ...SIGNS, ...PARTY, 'buttons', 'tumbler'],
+  wedding: [...WEDDING_SIGNS, ...CANVAS, 'floor_decal', 'tee', 'tumbler'],
+  birthday: ['tee', 'hoodie', ...SIGNS, ...PARTY, 'buttons', 'tumbler', ...CANVAS],
+  'family-reunion': ['tee', 'hoodie', ...SIGNS, ...PARTY, 'buttons', 'tumbler', ...CANVAS],
+  memorial: ['tee', 'hoodie', 'buttons', 'paddle_fans', 'banner_4x2', 'banner_6x3', 'tumbler', ...CANVAS],
+};
+const FAVORS_FOR_ADULTS = new Set(['wedding', 'birthday', 'family-reunion']);
+const SCHOOL_OR_MEMORIAL = new Set(['graduation', 'prom', 'senior-night', 'memorial']);
+for (const [occ, keys] of Object.entries(FOR_OCCASION)) {
+  for (const k of keys) if (!has(PRODUCT, k) || PRODUCT[k].favor) throw new Error(`kit: ${occ} offers ${k}, not a toolkit product`);
+}
+/** Every product key an occasion offers, in the order of PRODUCTS. */
+function productsFor(occ) {
+  const own = has(FOR_OCCASION, occ) ? new Set(FOR_OCCASION[occ]) : null;
+  const adults = FAVORS_FOR_ADULTS.has(occ) || (!own && !SCHOOL_OR_MEMORIAL.has(occ));
+  return PRODUCTS.filter((p) => (p.favor ? (adults || !p.adult) : own ? own.has(p.key) : !WEDDING_SIGNS.includes(p.key))).map((p) => p.key);
+}
 
 /** Where a photo prints on a product, in inches: the picked design's own
  *  photo spot when it was made for this product (scaled to its size when the
@@ -256,7 +328,7 @@ function occasions(feed) {
   const keys = Object.keys(count).sort((a, b) => count[b] - count[a] || a.localeCompare(b));
   for (const k of Object.keys(QUESTIONS)) if (!keys.includes(k)) keys.push(k);
   return keys.map((k) => ({ key: k, name: names[k] || NAMES[k] || k.replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase()),
-    designs: count[k] || 0, questions: questionsFor(k) }));
+    designs: count[k] || 0, questions: questionsFor(k), products: productsFor(k) }));
 }
 
 /* ── Prices ────────────────────────────────────────────────────────────── */
@@ -295,6 +367,11 @@ function cleanPicks(raw, catalog) {
       if (!n || !known) sizes = null;
     }
     if (!Number.isInteger(qty) || qty < 1 || qty > MAX_QTY) return { error: `How many ${PRODUCT[key].label.toLowerCase()}? 1 to ${MAX_QTY}.` };
+    /* A product sold at a minimum (the 24in heads, two at the least): asked
+       here, as the quote form's engine would otherwise charge the minimum
+       for fewer without a word. */
+    const min = PRODUCT[key].min || 1;
+    if (qty < min) return { error: `${PRODUCT[key].label}: ${min} or more.` };
     out.push({ key, qty, sizes });
   }
   return { picks: out };
@@ -390,17 +467,61 @@ function mockupFor(key, spots) {
   return s ? { photo: s.photo, bg: s.bg, box: s.box } : null;
 }
 
-/** What the toolkit page reads: the occasion cards with their questions and
- *  designs, and the products with their "from" prices and, when the designer
- *  has one, their photo and print box (spots: tools/lib/spots.js cleanSpots). */
+/** The owner's packages a kit can start from (owner, 2026-12-14: "Start
+ *  from a package"): the grad page's packages (grad-packages.js block) whose
+ *  every item is a toolkit product, each item once, at the product's
+ *  minimum or more. total: what the kit charges for exactly those items
+ *  (priceKit: the setup fee in, the kit's own price rule applied, no sizes'
+ *  upcharges), or null when an item has no online price. Worked out once a
+ *  catalogue, as the "from" prices. */
+const packCache = new WeakMap();
+function kitPackages(env) {
+  const hit = env.catalog && typeof env.catalog === 'object' ? packCache.get(env.catalog) : null;
+  if (hit) return hit;
+  let list = [];
+  try {
+    const blk = GRADPKG.block();
+    list = blk && Array.isArray(blk.list) ? blk.list : [];
+  } catch (err) {
+    console.error('kit: packages unreadable:', err.message);
+    list = [];
+  }
+  const out = [];
+  for (const pk of list) {
+    const items = Array.isArray(pk && pk.items) ? pk.items : [];
+    const ok = items.length > 0 && items.length <= MAX_PICKS && new Set(items.map((i) => i && i[0])).size === items.length &&
+      items.every((i) => Array.isArray(i) && has(PRODUCT, i[0]) && Number.isInteger(i[1]) && i[1] >= (PRODUCT[i[0]].min || 1) && i[1] <= MAX_QTY);
+    if (!ok) continue;
+    let total = null;
+    try {
+      const r = priceKit(items.map(([key, qty]) => ({ key, qty, sizes: null })), env);
+      if (r.complete) total = r.total;
+    } catch (err) { total = null; }
+    out.push({ id: String(pk.id), name: oneLine(pk.name, 60), group: oneLine(pk.group, 40), blurb: oneLine(pk.blurb, 200),
+      items: items.map(([key, qty]) => [key, qty]), total });
+  }
+  if (env.catalog && typeof env.catalog === 'object') packCache.set(env.catalog, out);
+  return out;
+}
+
+/** What the toolkit page reads: the occasion cards with their questions,
+ *  designs, products and packages, and the products with their "from"
+ *  prices and, when the designer has one, their photo and print box (spots:
+ *  tools/lib/spots.js cleanSpots). */
 function payload(feed, env, spots) {
   const from = fromPrices(env);
+  const packs = kitPackages(env);
   return {
-    occasions: occasions(feed),
+    occasions: occasions(feed).map((o) => {
+      const mine = new Set(o.products);
+      return { ...o, packages: packs.filter((pk) => pk.items.every(([k]) => mine.has(k))).map((pk) => pk.id) };
+    }),
     designs: (feed && feed.designs) || [],
+    packages: packs,
     products: PRODUCTS.map((p) => ({ key: p.key, label: p.label, kind: p.kind, sizes: !!p.sizes, favor: !!p.favor,
+      ...(p.favor ? { base: p.base, filled: p.filled, blurb: p.blurb } : {}), min: p.min || 1, unit: p.unit || '',
       from: from[p.key], sizeList: p.sizes ? sizeList(p.key, env.catalog) : [],
-      photo_in: p.photo, print_in: p.print || null, dpi: p.dpi || DPI_TARGET, design_spot: !p.ownSpot,
+      photo_in: p.photo || null, print_in: p.print || null, dpi: p.dpi || DPI_TARGET, design_spot: !p.ownSpot,
       mockup: mockupFor(p.key, spots) })),
     /* The kit's rules, so the page words them from the numbers that price it. */
     rules: { pct: KIT_PCT, min: KIT_MIN_PRODUCTS, maxQty: MAX_QTY, maxPhotos: MAX_PHOTOS,
@@ -452,22 +573,32 @@ function cleanContact(b, isValidEmail) {
 }
 
 /** The occasion's own answers, and nothing else: only its question keys,
- *  text capped at the question's length, a date a real calendar date.
+ *  text capped at the question's length, a date a real calendar date, a
+ *  file the link of one of OUR quote-photos uploads (quote-photos.js
+ *  photoUrlOk, the photos' own check), and every required question answered.
  *  { answers } or { error }. */
-function cleanAnswers(raw, occ) {
+function cleanAnswers(raw, occ, cloud) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const answers = {};
   for (const q of occ.questions) {
     if (!has(src, q.key) || typeof src[q.key] !== 'string') continue;
     const v = src[q.key].trim();
     if (!v) continue;
-    if (q.type === 'date') {
+    if (q.type === 'file') {
+      if (v.length > q.max || !require('./quote-photos').photoUrlOk(v, cloud)) return { error: `${q.label}: it did not upload properly. Please add it again.` };
+      answers[q.key] = v;
+    } else if (q.type === 'date') {
       const t = new Date(v + 'T12:00:00Z');
       if (!DATE_RE.test(v) || isNaN(t.getTime()) || t.toISOString().slice(0, 10) !== v) return { error: `${q.label}: please pick a date.` };
       answers[q.key] = v;
     /* One line: the page's boxes are single-line, and the lead's words are
        read back line by line (leadPhotos). */
     } else answers[q.key] = v.replace(/[\r\n\u2028\u2029]+/g, ' ').slice(0, q.max);
+  }
+  for (const q of occ.questions) {
+    if (q.required && !has(answers, q.key)) {
+      return { error: q.type === 'file' ? `Please upload your ${q.label.toLowerCase()}.` : `Please fill in ${q.label}.` };
+    }
   }
   return { answers };
 }
@@ -694,8 +825,11 @@ function briefHtml(b, esc) {
     ? '<b>Design it for me.</b> They picked no design: make one from their answers and photos, then put it on each item under What to make.'
     : `<b>${esc(b.design.name || 'Their design')}</b> <span class="muted">(ready-made design #${Number(b.design.id)} in the designer)</span>.
        Put this design on each item under What to make. An item it has no version for: adapt the design to fit it (their setup fee covers that).`;
+  /* An uploaded answer (the school mascot) is a link to the file: ours only. */
+  const FILE = /^https:\/\/res\.cloudinary\.com\/[A-Za-z0-9_-]+\/(image|raw)\/upload\/\S+$/;
   const rows = b.answers.map((a) => `<div class="row-i"><span class="row-main" style="white-space:normal">
-      <span class="muted">${esc(a.label)}:</span> ${esc(a.value)}</span></div>`).join('');
+      <span class="muted">${esc(a.label)}:</span> ${FILE.test(a.value)
+        ? `<a href="${esc(a.value)}" target="_blank" rel="noopener">open the file</a>` : esc(a.value)}</span></div>`).join('');
   return `<div class="card" id="kit"><h2 class="card-title">${esc(b.occasion)} kit: ${custom ? 'design it for them' : 'the design they chose'}</h2>
     <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start">${pic}
       <div style="flex:1 1 260px"><p style="margin:0 0 8px">${what}</p>
@@ -737,10 +871,14 @@ async function placeOrder(req, res, ctx, feed, O, opts = {}) {
   if (des.error) return res.status(400).json({ error: des.error });
   const who = cleanContact(b, O.isValidEmail);
   if (who.error) return res.status(400).json({ error: who.error });
-  const ans = cleanAnswers(b.answers, occ);
+  const ans = cleanAnswers(b.answers, occ, O.cloudName());
   if (ans.error) return res.status(400).json({ error: ans.error });
   const picks = cleanPicks(b.picks, ctx.catalog);
   if (picks.error) return res.status(400).json({ error: picks.error });
+  /* Only what the occasion offers (the page lists nothing else). */
+  const offered = new Set(occ.products);
+  const stray = picks.picks.find((p) => !offered.has(p.key));
+  if (stray) return res.status(400).json({ error: `${PRODUCT[stray.key].label} is not in the ${occ.name} kit.` });
   const pics = cleanPhotos(b.photos, O.cloudName());
   if (pics.error) return res.status(400).json({ error: pics.error });
 
@@ -823,9 +961,13 @@ async function placeOrder(req, res, ctx, feed, O, opts = {}) {
         /* The photos become the quote's artwork, as if sent from its page:
            the job page, the quote page and the design job all read them
            there. A held quote takes them too, for whoever checks it. If this
-           fails the lead still lists every one. */
-        if (pics.photos.length) {
-          await addPhotos(O.pool, quote.code, pics.photos)
+           fails the lead still lists every one. The uploaded answers (the
+           school mascot) go with them, under their question's name; they
+           are not in the lead's photo list, so the enhancer leaves them alone. */
+        const files = [...occ.questions.filter((q) => q.type === 'file' && has(ans.answers, q.key))
+          .map((q) => ({ url: ans.answers[q.key], name: q.label })), ...pics.photos];
+        if (files.length) {
+          await addPhotos(O.pool, quote.code, files)
             .catch((err) => O.reportError('kit-photos', err, quote.code).catch(() => {}));
         }
         /* What the save stored, against what the customer was shown: the
@@ -975,5 +1117,5 @@ function register(app, deps) {
 }
 
 module.exports = { KIT_ON, KIT_PCT, KIT_MIN_PRODUCTS, MAX_PICKS, QUESTIONS, GENERAL, PRODUCTS, FEED_URL, RECEIVED,
-  questionsFor, cleanFeed, feedCache, occasions, cleanPicks, priceKit, fromPrices, payload, mockupFor, register,
+  FOR_OCCASION, productsFor, kitPackages, questionsFor, cleanFeed, feedCache, occasions, cleanPicks, priceKit, fromPrices, payload, mockupFor, register,
   cleanContact, cleanAnswers, cleanDesign, cleanPhotos, formFields, leadText, leadPhotos, kitBrief, briefHtml, spotFor, photoNeed, leadNeed, quoteNote, rushLines, placeOrder, addPhotos, MAX_PHOTOS };

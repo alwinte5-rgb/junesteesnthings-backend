@@ -45,12 +45,12 @@
   var MAX_QTY = 500;   // the server's own, from its rules once loaded
   var PAGE = 24;
   var KIND_NAMES = { apparel: 'Shirts', yard_sign: 'Yard signs', stole: 'Stoles', banner: 'Banners', big_head: 'Big heads',
-    button: 'Buttons', mug: 'Tumblers', favor: 'Party favors', sticker: 'Stickers', paddle_fan: 'Paddle fans' };
+    button: 'Buttons', mug: 'Tumblers', favor: 'Party favors', sticker: 'Stickers', paddle_fan: 'Paddle fans', sign: 'Signs', canvas: 'Canvas' };
   var has = function (o, k) { return Object.prototype.hasOwnProperty.call(o, k); };
   var $ = function (id) { return document.getElementById(id); };
 
   var S = { data: null, rules: null, occ: null, kind: 'all', shown: PAGE, design: null, answers: {}, picks: {}, order: [], seq: 0, timer: 0, sent: '',
-    photos: [] };
+    photos: [], files: {}, favorBase: '', favorKind: '', pack: '' };
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -74,7 +74,9 @@
         var occs = !EMBED ? d.occasions : ONLY.map(function (k) { return d.occasions.filter(function (o) { return o && o.key === k; })[0]; })
           .filter(Boolean);
         if (!occs.length) throw new Error('no occasion');
-        S.data = { occasions: occs, designs: Array.isArray(d.designs) ? d.designs : [], products: d.products };
+        S.data = { occasions: occs, designs: Array.isArray(d.designs) ? d.designs : [], products: d.products,
+          packages: Array.isArray(d.packages) ? d.packages : [], byKey: {} };
+        d.products.forEach(function (p) { if (p && typeof p.key === 'string') S.data.byKey[p.key] = p; });
         S.rules = d.rules && typeof d.rules === 'object' ? d.rules : null;
         if (S.rules && S.rules.maxQty > 0) MAX_QTY = S.rules.maxQty;
         drawRules();
@@ -122,7 +124,10 @@
 
   function pickOccasion(o, scroll) {
     if (S.occ && S.occ.key === o.key) { if (scroll) $('kit-des').scrollIntoView(); return; }
-    S.occ = o; S.kind = 'all'; S.shown = PAGE; S.design = null;
+    S.occ = o; S.kind = 'all'; S.shown = PAGE; S.design = null; S.favorBase = ''; S.favorKind = ''; S.pack = '';
+    /* Each occasion has its own products: a pick another one offered goes. */
+    var on = offered();
+    S.order = S.order.filter(function (k) { if (has(on, k)) return true; delete S.picks[k]; return false; });
     Array.prototype.forEach.call(document.querySelectorAll('.kt-occ'), function (b) {
       b.setAttribute('aria-pressed', b.getAttribute('data-occ') === o.key ? 'true' : 'false');
     });
@@ -215,6 +220,7 @@
     var box = $('kit-questions');
     clear(box);
     (S.occ.questions || []).forEach(function (q) {
+      if (q.type === 'file') { box.appendChild(fileQuestion(q)); return; }
       var l = el('label', null, q.label);
       var i = document.createElement('input');
       i.type = q.type === 'date' ? 'date' : 'text';
@@ -227,7 +233,91 @@
     });
   }
 
+  /* A question answered with a file (the school mascot; owner, 2026-12-14:
+     "Make the field manatory"): uploaded straight to the shop's Cloudinary
+     like the photos, its link the answer. Logos come as drawings too, so
+     PDF, SVG, AI and EPS are taken besides pictures (the server's own list,
+     tools/lib/quote-photos.js). */
+  var FILE_EXT = ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif', 'svg', 'pdf', 'ai', 'eps'];
+  function fileThumb(url) {
+    if (!/\/image\/upload\//.test(url)) return '';
+    var t = url.replace('/image/upload/', '/image/upload/c_fit,w_112,h_112,q_auto,f_auto,pg_1/');
+    return /\.(jpe?g|png|webp)$/i.test(t) ? t : t.replace(/\.[A-Za-z0-9]+$/, '.jpg');
+  }
+  function fileQuestion(q) {
+    var f = has(S.files, q.key) ? S.files[q.key] : null;
+    var w = el('div', 'kt-file');
+    w.setAttribute('data-q', q.key);
+    w.appendChild(el('span', 'kt-flabel', q.label + (q.required ? ' (required)' : '')));
+    var row = el('div', 'kt-frow');
+    if (f && f.state === 'ok') {
+      var t = fileThumb(f.url);
+      if (t) { var img = document.createElement('img'); img.src = t; img.alt = ''; img.onerror = function () { img.hidden = true; }; row.appendChild(img); }
+      row.appendChild(el('span', 'kt-fname', '✓ ' + f.name));
+    } else if (f && f.state === 'up') row.appendChild(el('span', 'kt-fname', 'Uploading ' + f.name + '…'));
+    else if (f && f.state === 'fail') row.appendChild(el('span', 'kt-fname bad', f.name + ': ' + f.why));
+    var b = el('button', 'kt-btn alt', f && f.state === 'ok' ? 'Change' : 'Upload');
+    b.type = 'button';
+    b.disabled = !!(f && f.state === 'up');
+    b.setAttribute('aria-label', (f && f.state === 'ok' ? 'Change your ' : 'Upload your ') + q.label.toLowerCase());
+    var input = document.createElement('input');
+    input.type = 'file'; input.hidden = true;
+    input.accept = FILE_EXT.map(function (e) { return '.' + e; }).join(',');
+    b.addEventListener('click', function () { input.click(); });
+    input.addEventListener('change', function () {
+      var file = input.files && input.files[0];
+      input.value = '';
+      if (file) uploadAnswer(q, file);
+    });
+    row.appendChild(b);
+    w.appendChild(row);
+    w.appendChild(input);
+    w.appendChild(el('p', 'kt-hint', 'A logo or a clear picture: JPG, PNG, PDF, SVG or AI, under 10 MB.'));
+    return w;
+  }
+  function redrawFile(q) {
+    var old = document.querySelector('#kit-questions [data-q="' + q.key + '"]');
+    if (!old) return;
+    var next = fileQuestion(q);
+    old.parentNode.replaceChild(next, old);
+  }
+  function uploadAnswer(q, file) {
+    var name = String(file.name || 'file').slice(0, 120);
+    var ext = (name.split('.').pop() || '').toLowerCase();
+    var x = { name: name, state: 'up', url: '', w: 0, h: 0, why: '' };
+    delete S.answers[q.key];
+    S.files[q.key] = x;
+    if (FILE_EXT.indexOf(ext) < 0) { x.state = 'fail'; x.why = 'send a JPG, PNG, PDF, SVG or AI file'; }
+    else if (file.size > PHOTO_MAX_BYTES) { x.state = 'fail'; x.why = 'the file must be under 10 MB'; }
+    redrawFile(q);
+    if (x.state !== 'up') return;
+    signUpload(Math.round(Date.now() / 1000)).then(function (got) {
+      return upload(x, file, got.sig, got.c).catch(function (e) {
+        x.state = 'fail';
+        x.why = e && e.message === 'rejected' ? 'the upload was refused; try a PNG or JPG' : 'it did not upload; try again';
+      });
+    }, function () {
+      x.state = 'fail';
+      x.why = 'our upload service is down right now; text it to us at (773) 900-4592';
+    }).then(function () {
+      if (S.files[q.key] !== x) return;    // another file was picked meanwhile
+      if (x.state === 'ok') S.answers[q.key] = x.url;
+      redrawFile(q);
+    });
+  }
+
   /* ── Step 4: products and the price ── */
+  function prodOf(key) { return S.data && has(S.data.byKey, key) ? S.data.byKey[key] : null; }
+  /* The products this occasion offers (the server's own list). */
+  function offered() {
+    var on = {};
+    (S.occ && Array.isArray(S.occ.products) ? S.occ.products : []).forEach(function (k) { on[k] = true; });
+    return on;
+  }
+  function removePick(key) {
+    delete S.picks[key];
+    S.order = S.order.filter(function (k) { return k !== key; });
+  }
   function designKinds() {
     var k = {};
     if (S.design && S.design !== 'custom') k[S.design.kind] = true;
@@ -239,12 +329,172 @@
     var mine = designKinds();
     var withDesigns = {};
     occDesigns().forEach(function (d) { withDesigns[d.kind] = true; });
-    var list = S.data.products.slice().sort(function (a, b) {
+    var on = offered();
+    var list = S.data.products.filter(function (p) { return !p.favor && has(on, p.key); }).sort(function (a, b) {
       var sa = (has(mine, a.kind) ? 2 : 0) + (has(withDesigns, a.kind) ? 1 : 0);
       var sb = (has(mine, b.kind) ? 2 : 0) + (has(withDesigns, b.kind) ? 1 : 0);
       return sb - sa;
     });
     list.forEach(function (p) { box.appendChild(productCard(p, has(mine, p.kind))); });
+    drawFavors();
+    drawPackages();
+  }
+
+  /* The party favors, one dropdown (owner, 2026-12-14: "a dropdown list for
+     these so they dont list them all each in a seperate colum. Only display
+     image if selected. show filled and unfilled"): pick a favor, then filled
+     or unfilled where it comes both ways, then add it. The ones added are
+     listed below with their number of sets. */
+  function drawFavors() {
+    var box = $('kit-favors');
+    if (!box) return;
+    clear(box);
+    var on = offered();
+    var list = S.data.products.filter(function (p) { return p.favor && has(on, p.key); });
+    box.hidden = !list.length;
+    if (!list.length) return;
+    box.appendChild(el('h3', null, 'Party favors'));
+    box.appendChild(el('p', 'kt-note', 'Sold in sets, each with your design on it. Choose a favor, then filled (we add the treats) or unfilled (you add them).'));
+    var bases = [], byBase = {};
+    list.forEach(function (p) {
+      var b = typeof p.base === 'string' && p.base ? p.base : p.key;
+      if (!has(byBase, b)) { byBase[b] = {}; bases.push(b); }
+      byBase[b][p.filled ? 'filled' : 'plain'] = p;
+    });
+    var sel = document.createElement('select');
+    sel.id = 'kit-favor-pick';
+    sel.setAttribute('aria-label', 'Choose a party favor');
+    var first = document.createElement('option');
+    first.value = ''; first.textContent = 'Choose a party favor…';
+    sel.appendChild(first);
+    bases.forEach(function (b) {
+      var v = byBase[b].plain || byBase[b].filled;
+      var o = document.createElement('option');
+      o.value = b; o.textContent = String(v.label || '').replace(/, filled$/, '');
+      sel.appendChild(o);
+    });
+    sel.value = has(byBase, S.favorBase) ? S.favorBase : '';
+    box.appendChild(sel);
+    var detail = el('div', 'kt-fav');
+    box.appendChild(detail);
+    var drawDetail = function () {
+      clear(detail);
+      S.favorBase = sel.value;
+      if (!sel.value || !has(byBase, sel.value)) return;
+      var v = byBase[sel.value];
+      var ways = [];
+      if (v.plain) ways.push(['plain', v.plain]);
+      if (v.filled) ways.push(['filled', v.filled]);
+      var chosen = (S.favorKind && v[S.favorKind]) || ways[0][1];
+      /* Its picture only once chosen: the design on it, where the designer
+         has a photo of the favor (none yet: the card says nothing then). */
+      var d = S.design && S.design !== 'custom' ? S.design : null;
+      if (d && typeof d.image === 'string' && IMG.test(d.image) && mockupOk(chosen.mockup)) {
+        detail.appendChild(mockup(chosen.mockup, d.image, (d.name || 'Your design') + ' on ' + chosen.label));
+      }
+      if (chosen.blurb) detail.appendChild(el('p', 'kt-note', chosen.blurb));
+      var g = el('div', 'kt-fkind');
+      g.setAttribute('role', 'radiogroup');
+      g.setAttribute('aria-label', 'Filled or unfilled');
+      ways.forEach(function (w) {
+        var lab = el('label');
+        var r = document.createElement('input');
+        r.type = 'radio'; r.name = 'kit-favor-kind'; r.value = w[0]; r.checked = w[1] === chosen;
+        r.addEventListener('change', function () { S.favorKind = w[0]; drawDetail(); });
+        lab.appendChild(r);
+        lab.appendChild(el('span', null, (w[0] === 'filled' ? 'Filled: we add the treats' : 'Unfilled: printed, you add the treats') + ' · ' +
+          (typeof w[1].from === 'number' && w[1].from > 0 ? 'from ' + money(w[1].from) + ' a set' : 'priced on your quote')));
+        g.appendChild(lab);
+      });
+      detail.appendChild(g);
+      var inKit = has(S.picks, chosen.key);
+      var add = el('button', 'kt-btn' + (inKit ? ' alt' : ''), inKit ? 'In your kit ✓' : 'Add to kit');
+      add.type = 'button';
+      add.disabled = inKit;
+      add.addEventListener('click', function () {
+        if (has(S.picks, chosen.key)) return;
+        S.picks[chosen.key] = { qty: 1, sizes: {} };
+        S.order.push(chosen.key);
+        drawFavors();
+        var again = $('kit-favor-pick');
+        if (again) again.focus({ preventScroll: true });
+        price();
+      });
+      detail.appendChild(add);
+    };
+    sel.addEventListener('change', function () { S.favorKind = ''; drawDetail(); });
+    drawDetail();
+    var mine = S.order.filter(function (k) { var p = prodOf(k); return p && p.favor; });
+    if (!mine.length) return;
+    var ul = el('ul', 'kt-favlist');
+    mine.forEach(function (k) {
+      var p = prodOf(k), pick = S.picks[k];
+      var li = el('li');
+      li.appendChild(el('span', 'kt-fn', p.label));
+      var q = el('label', 'kt-qty', 'Sets');
+      var n = document.createElement('input');
+      n.type = 'number'; n.min = '1'; n.max = String(MAX_QTY); n.step = '1'; n.inputMode = 'numeric';
+      n.value = String(pick.qty);
+      n.setAttribute('aria-label', 'Sets of ' + p.label);
+      n.addEventListener('input', function () { pick.qty = Math.floor(Number(n.value)) || 0; price(); });
+      q.appendChild(n);
+      li.appendChild(q);
+      var rm = el('button', 'kt-x', '×');
+      rm.type = 'button';
+      rm.setAttribute('aria-label', 'Remove ' + p.label);
+      rm.addEventListener('click', function () { removePick(k); drawFavors(); price(); });
+      li.appendChild(rm);
+      ul.appendChild(li);
+    });
+    box.appendChild(ul);
+  }
+
+  /* The owner's packages this occasion's products make (owner, 2026-12-14:
+     "Start from a package"): one press fills the kit with its items, which
+     the customer then changes as they like. The price is the kit's own for
+     exactly those items (the server's, setup fee in, before sizes). */
+  function drawPackages() {
+    var box = $('kit-packages');
+    if (!box) return;
+    clear(box);
+    var ids = S.occ && Array.isArray(S.occ.packages) ? S.occ.packages : [];
+    var packs = (S.data.packages || []).filter(function (pk) { return pk && ids.indexOf(pk.id) >= 0 && Array.isArray(pk.items); });
+    box.hidden = !packs.length;
+    if (!packs.length) return;
+    box.appendChild(el('h3', null, 'Start from a package'));
+    box.appendChild(el('p', 'kt-note', 'Pick one to fill your kit with its items, then add, remove or change anything.'));
+    var grid = el('div', 'kt-packgrid');
+    packs.forEach(function (pk) {
+      var c = el('div', 'kt-pack' + (S.pack === pk.id ? ' on' : ''));
+      c.appendChild(el('h4', null, pk.name));
+      if (pk.blurb) c.appendChild(el('p', 'kt-note', pk.blurb));
+      c.appendChild(el('p', 'kt-pitems', pk.items.map(function (i) {
+        var p = prodOf(i[0]);
+        return i[1] + ' × ' + (p ? p.label : i[0]);
+      }).join(' · ')));
+      c.appendChild(el('div', 'kt-from', typeof pk.total === 'number' && pk.total > 0 ? 'from ' + money(pk.total) + ' before tax' : 'Priced on your quote'));
+      var b = el('button', 'kt-btn alt', S.pack === pk.id ? 'Started ✓ (start again)' : 'Start with this');
+      b.type = 'button';
+      b.addEventListener('click', function () { startPackage(pk); });
+      c.appendChild(b);
+      grid.appendChild(c);
+    });
+    box.appendChild(grid);
+  }
+  function startPackage(pk) {
+    S.picks = {}; S.order = [];
+    pk.items.forEach(function (i) {
+      var p = prodOf(i[0]);
+      if (!p || has(S.picks, p.key)) return;
+      /* Shirts are asked by size: the package's number is the hint. */
+      S.picks[p.key] = sizeGrid(p) ? { qty: 0, sizes: {}, want: i[1] } : { qty: i[1], sizes: {} };
+      S.order.push(p.key);
+    });
+    S.pack = pk.id;
+    drawProducts();
+    price();
+    var on = document.querySelector('#kit-products .kt-prod.on') || $('kit-favors');
+    if (on) on.scrollIntoView();
   }
   /* The chosen design on the product (owner, 2026-12-13: the design on other
      products in the toolkit too): the product's photo from the designer's
@@ -296,13 +546,15 @@
     }
     c.appendChild(el('h3', null, p.label));
     c.appendChild(el('div', 'kt-from', typeof p.from === 'number' && p.from > 0
-      ? 'from ' + money(p.from) + (p.favor ? ' a set' : ' each') : 'Priced on your quote'));
+      ? 'from ' + money(p.from) + (p.favor ? ' a set' : p.unit === 'pack' ? ' a pack' : ' each') : 'Priced on your quote'));
+    var min = p.min > 1 ? p.min : 1;
+    if (min > 1) c.appendChild(el('div', 'kt-hint', 'Sold ' + min + ' or more.'));
     var t = el('button', 'kt-btn' + (on ? '' : ' alt'), on ? 'Added ✓ (remove)' : 'Add to kit');
     t.type = 'button';
     t.setAttribute('aria-pressed', on ? 'true' : 'false');
     t.addEventListener('click', function () {
-      if (has(S.picks, p.key)) { delete S.picks[p.key]; S.order = S.order.filter(function (k) { return k !== p.key; }); }
-      else { S.picks[p.key] = { qty: sizeGrid(p) ? 0 : 1, sizes: {} }; S.order.push(p.key); }
+      if (has(S.picks, p.key)) removePick(p.key);
+      else { S.picks[p.key] = { qty: sizeGrid(p) ? 0 : min, sizes: {} }; S.order.push(p.key); }
       var next = productCard(p, mine);
       c.parentNode.replaceChild(next, c);
       next.querySelector('button').focus({ preventScroll: true });
@@ -312,7 +564,7 @@
     if (!on) return c;
     var pick = S.picks[p.key];
     if (sizeGrid(p)) {
-      c.appendChild(el('div', 'kt-hint', 'How many of each size?'));
+      c.appendChild(el('div', 'kt-hint', pick.want > 0 ? pick.want + ' in your package: how many of each size?' : 'How many of each size?'));
       var g = el('div', 'kt-sizes');
       p.sizeList.forEach(function (s) {
         var l = el('label', null, s.size);
@@ -333,9 +585,9 @@
       });
       c.appendChild(g);
     } else {
-      var q = el('label', 'kt-qty', p.favor ? 'Sets' : 'How many');
+      var q = el('label', 'kt-qty', p.favor ? 'Sets' : p.unit === 'pack' ? 'Packs' : 'How many');
       var n = document.createElement('input');
-      n.type = 'number'; n.min = '1'; n.max = String(MAX_QTY); n.step = '1'; n.inputMode = 'numeric';
+      n.type = 'number'; n.min = String(min); n.max = String(MAX_QTY); n.step = '1'; n.inputMode = 'numeric';
       n.value = String(pick.qty);
       n.addEventListener('input', function () { pick.qty = Math.floor(Number(n.value)) || 0; price(); });
       q.appendChild(n);
@@ -359,8 +611,8 @@
         var sizes = {}, n = 0;
         Object.keys(p.sizes).forEach(function (s) { sizes[s] = p.sizes[s]; n += p.sizes[s]; });
         if (n > 0 && n <= MAX_QTY) out.push({ key: key, sizes: sizes }); else waiting.push(prod.label);
-      } else if (p.qty >= 1 && p.qty <= MAX_QTY) out.push({ key: key, qty: p.qty });
-      else waiting.push(prod.label);
+      } else if (p.qty >= (prod.min > 1 ? prod.min : 1) && p.qty <= MAX_QTY) out.push({ key: key, qty: p.qty });
+      else waiting.push(prod.min > 1 ? prod.label + ' (' + prod.min + ' or more)' : prod.label);
     });
     return { picks: out, waiting: waiting };
   }
@@ -569,6 +821,20 @@
     $('kit-photo-pick').textContent = ok ? 'Add more photos' : 'Add photos';
   }
 
+  /* A signed upload into the quote-photos folder: { c, sig }, or a failure. */
+  function signUpload(stamp) {
+    return config().then(function (c) {
+      if (!c || !c.cloudinaryCloudName || !c.cloudinaryApiKey) throw new Error('signature');
+      return fetch('/api/cloudinary-signature', { method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ folder: 'quote_photos', timestamp: stamp }) })
+        .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('signature')); })
+        .then(function (sig) {
+          if (!sig || !sig.signature || sig.folder !== 'quote_photos') throw new Error('signature');
+          return { c: c, sig: sig };
+        });
+    });
+  }
   function upload(x, file, sig, c) {
     var go = function (kind) {
       var fd = new FormData();
@@ -612,22 +878,13 @@
     drawPhotos();
     if (!batch.length) return;
     /* One signature for the batch: the same folder and timestamp sign every file. */
-    var ts = Math.round(Date.now() / 1000);
-    config().then(function (c) {
-      if (!c || !c.cloudinaryCloudName || !c.cloudinaryApiKey) throw new Error('signature');
-      return fetch('/api/cloudinary-signature', { method: 'POST', credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ folder: 'quote_photos', timestamp: ts }) })
-        .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('signature')); })
-        .then(function (sig) {
-          if (!sig || !sig.signature || sig.folder !== 'quote_photos') throw new Error('signature');
-          return Promise.all(batch.map(function (b) {
-            return upload(b.x, b.file, sig, c).catch(function (e) {
-              b.x.state = 'fail';
-              b.x.why = e && e.message === 'rejected' ? 'the upload was refused; try a JPG' : 'it did not upload; try again';
-            }).then(function () { drawPhotos(); drawChecks(); });
-          }));
-        });
+    signUpload(Math.round(Date.now() / 1000)).then(function (got) {
+      return Promise.all(batch.map(function (b) {
+        return upload(b.x, b.file, got.sig, got.c).catch(function (e) {
+          b.x.state = 'fail';
+          b.x.why = e && e.message === 'rejected' ? 'the upload was refused; try a JPG' : 'it did not upload; try again';
+        }).then(function () { drawPhotos(); drawChecks(); });
+      }));
     }).catch(function () {
       batch.forEach(function (b) {
         if (b.x.state === 'up') { b.x.state = 'fail'; b.x.why = 'our upload service is down right now; text it to us at (773) 900-4592'; }
@@ -725,6 +982,15 @@
     if (S.photos.some(function (x) { return x.state === 'fail'; })) {
       say('A photo in ' + stepName(2) + ' did not upload. Remove it (×) or add it again, then send your kit.', true);
       $('kit-photos').scrollIntoView();
+      return;
+    }
+    /* A required answer (the school mascot): the server refuses the kit without it. */
+    var need = (S.occ.questions || []).filter(function (q) { return q.required && !(has(S.answers, q.key) && String(S.answers[q.key]).trim()); })[0];
+    if (need) {
+      var going = need.type === 'file' && has(S.files, need.key) && S.files[need.key].state === 'up';
+      say(going ? 'Your ' + need.label.toLowerCase() + ' is still uploading. Send your kit once it finishes.'
+        : (need.type === 'file' ? 'Please upload your ' : 'Please fill in your ') + need.label.toLowerCase() + ' in ' + stepName(3) + '.', true);
+      $('kit-info').scrollIntoView();
       return;
     }
     var val = function (n) { var i = form.elements[n]; return i ? String(i.value || '').trim() : ''; };
