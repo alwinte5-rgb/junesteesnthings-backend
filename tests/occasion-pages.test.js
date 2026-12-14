@@ -148,8 +148,10 @@ test('the kit is built into the event pages only while it is on, and its buttons
   const KIT = require('../tools/lib/kit');
   const p = pages.find((x) => x.calendar === 'graduation');
   assert.deepStrictEqual(p.kit, { occasion: 'graduation', label: 'Build your grad kit', also: ['prom', 'senior-night'] });
-  assert.deepStrictEqual(pages.filter((x) => x.kind === 'event').map((x) => [x.path, x.kit && x.kit.occasion]),
-    [['occasions/wedding-bachelorette-chicago.html', 'wedding'], ['occasions/graduation-prom-chicago.html', 'graduation']], 'every event page has its kit');
+  /* Owner: "all the event pages". */
+  for (const e of pages.filter((x) => x.kind === 'event')) {
+    assert.ok(e.kit && Object.prototype.hasOwnProperty.call(KIT.QUESTIONS, e.kit.occasion), `${e.path}: an event page has a kit, for an occasion the kit asks its own questions for`);
+  }
   const hasKit = (html) => /href="\/kit[?"]|href="#build-kit"|class="kt-embed"|\/assets\/js\/kit\.js/.test(html);
   for (const page of pages) {
     const html = read(page.path);
@@ -218,7 +220,8 @@ test('the staff preview of an event page with its kit', () => {
     assert.strictEqual(KP.eventPreview(slug), null, slug);
   }
   assert.strictEqual(KP.eventPreview(['graduation-prom-chicago']), null);
-  assert.deepStrictEqual(KP.eventPages().map((e) => e.slug).sort(), ['graduation-prom-chicago', 'wedding-bachelorette-chicago']);
+  assert.deepStrictEqual(KP.eventPages().map((e) => e.slug).sort(),
+    pages.filter((x) => x.kind === 'event').map((x) => x.path.replace(/^occasions\/|\.html$/g, '')).sort(), 'every event page has a staff preview');
   const kitPage = KP.pageHtml(true);
   for (const e of KP.eventPages()) assert.ok(kitPage.includes(`<a href="/admin/kit/page/${e.slug}">`), `/admin/kit links ${e.slug}`);
   assert.ok(!KP.pageHtml(false).includes('/admin/kit/page/'), 'the public /kit page does not');

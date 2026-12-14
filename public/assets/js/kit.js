@@ -661,20 +661,26 @@
     };
     var mount = $('kit-ts');
     window.jtKitTurnstile = function () {
-      if (!mount || !window.turnstile || !window.jtKitTsKey) return;
+      if (widget !== null || !mount || !window.turnstile || !window.jtKitTsKey) return;   // one widget, however it is called
       widget = window.turnstile.render(mount, { sitekey: window.jtKitTsKey, appearance: 'interaction-only',
         'error-callback': function () { failed = true; }, callback: function () { failed = false; } });
       if (widget === undefined) widget = null;
     };
-    fetch('/api/config', { headers: { Accept: 'application/json' } }).then(function (r) { return r.ok ? r.json() : null; })
+    /* Started with the kit (start below), not before: on an event page a
+       visitor who never comes near the kit loads no Turnstile for it. */
+    var begin = function () { fetch('/api/config', { headers: { Accept: 'application/json' } }).then(function (r) { return r.ok ? r.json() : null; })
       .then(function (cfg) {
         if (!cfg || !cfg.turnstileSiteKey || !mount) return;
         window.jtKitTsKey = cfg.turnstileSiteKey;
         if (window.turnstile && window.turnstile.render) return window.jtKitTurnstile();
         /* An event page's quote form may be loading Turnstile already: wait
            for that copy, as quote-form.js does, since Cloudflare will not run
-           a second. */
-        if (document.querySelector('script[src*="challenges.cloudflare.com/turnstile/v0/api.js"]')) {
+           a second: its load, however slow, and a poll in case it has run.
+           If it never loads the kit has no widget, and the server takes the
+           kit as a lead for the shop to quote (the quote form's own rule). */
+        var tag = document.querySelector('script[src*="challenges.cloudflare.com/turnstile/v0/api.js"]');
+        if (tag) {
+          tag.addEventListener('load', function () { window.jtKitTurnstile(); });
           var tries = 0;
           (function wait() {
             if (window.turnstile && window.turnstile.render) return window.jtKitTurnstile();
@@ -686,8 +692,8 @@
         sc.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=jtKitTurnstile';
         sc.async = true; sc.defer = true;
         document.head.appendChild(sc);
-      }).catch(function () { /* no check: the server decides what to do without one */ });
-    return { token: token, renew: renew, ready: ready };
+      }).catch(function () { /* no check: the server decides what to do without one */ }); };
+    return { token: token, renew: renew, ready: ready, begin: begin };
   })();
 
   /* A new kit is a lead: Google's generate_lead, and Meta's Lead under the id
@@ -785,5 +791,30 @@
     }
   }
 
-  load();
+  /* The kit starts (its occasions, designs, products and human check) at
+     once on /kit; on an event page only as it nears the screen, so a visit
+     that stays on the hero costs the shop nothing. A press on the page's kit
+     buttons jumps it onto the screen, which starts it. */
+  var started = false;
+  var start = function () { if (started) return; started = true; load(); ts.begin(); };
+  var near = EMBED && root.closest ? root.closest('.kt-embed') : null;
+  if (near && window.IntersectionObserver) {
+    /* Opened at another part of the page (#get-quote, say): the browser is
+       still on its way there, and a kit drawn meanwhile grows above it and
+       pushes it off the screen. Decide once the jump is over. */
+    var hash = location.hash && location.hash !== '#build-kit' ? location.hash.slice(1) : '';
+    var settled = true;
+    try { settled = !(hash && document.getElementById(decodeURIComponent(hash))); } catch (e) { settled = true; }
+    var io = new IntersectionObserver(function (list) {
+      if (settled && list.some(function (x) { return x.isIntersecting; })) { io.disconnect(); start(); }
+    }, { rootMargin: '200px 0px' });
+    io.observe(near);
+    if (!settled) setTimeout(function () {
+      settled = true;
+      var r = near.getBoundingClientRect();
+      if (r.bottom > -200 && r.top < window.innerHeight + 200) { io.disconnect(); start(); }
+    }, 2000);
+  } else {
+    start();
+  }
 })();
