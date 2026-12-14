@@ -20,6 +20,8 @@ const SEND_DAY = 16;
 const SEND_HOUR = 7;
 /** A statement is overdue this many days after its month ends. */
 const OVERDUE_AFTER_DAYS = 5;
+/** Books unreachable: keep trying, and send the plain reminder only from this day. */
+const FALLBACK_DAY = 20;
 /** At most this many runs of months are named per account; the rest are counted. */
 const RUNS_SHOWN = 4;
 
@@ -92,7 +94,20 @@ function outstanding(feed, { today }) {
 
 /** Is it time for this month's email? `local` is the shop's { day, hour }. */
 function reminderDue(local) {
-  return Number(local.day) >= SEND_DAY && Number(local.hour) >= SEND_HOUR;
+  return Number(local.day) > SEND_DAY || (Number(local.day) === SEND_DAY && Number(local.hour) >= SEND_HOUR);
+}
+
+/**
+ * What the monthly email does with this reading: 'off' (no key: nothing, the
+ * same as the dashboard), 'wait' (Books not read, or only an old copy: try
+ * again next sweep, and spend nothing), or 'send'. From the FALLBACK_DAY a
+ * Books still down gets the plain reminder, so a long outage cannot swallow
+ * the month.
+ */
+function reminderAction(feed, local) {
+  if (!feed || feed.off) return 'off';
+  if (feed.data && !feed.stale) return 'send';
+  return Number(local.day) >= FALLBACK_DAY ? 'send' : 'wait';
 }
 
 /**
@@ -101,26 +116,28 @@ function reminderDue(local) {
  */
 function reminderEmail(feed, { today, booksUrl, esc }) {
   const link = (path, text) => `<a href="${booksUrl}${path}" style="color:#1848B8">${esc(text)}</a>`;
-  if (!feed || !feed.data) {
-    const why = feed && feed.off ? 'The Books feed is not switched on here yet (BOOKS_FEED_KEY).'
-      : `Books could not be checked: ${(feed && feed.error) || 'no answer'}.`;
+  if (!feed || feed.off) return null;
+  if (!feed.data || feed.stale) {
     return {
       subject: 'Books: upload last month\'s statements and sort the new rows',
       html: `<p>It is past the ${SEND_DAY}th, so last month's bank and card statements are out.</p>
-        <p>${esc(why)} So this is the plain reminder: download each account's statement, then
-        ${link('/import', 'upload them to Books')} and ${link('/review', 'sort the new rows')}.</p>`,
+        <p>${esc(`Books could not be checked since the ${SEND_DAY}th: ${feed.error || 'no answer'}.`)} So this is the plain
+        reminder: download each account's statement, then ${link('/import', 'upload them to Books')} and
+        ${link('/review', 'sort the new rows')}.</p>`,
     };
   }
+  /* The same rule as the dashboard: a month is asked for once it is overdue,
+     never the month still running. */
   const o = outstanding(feed.data, { today });
-  if (!o.missing && !o.failed && !o.onMac && !o.openRows) return null;
+  if (!o.overdue && !o.failed && !o.onMac && !o.openRows) return null;
 
   const parts = [];
-  if (o.missing || o.failed || o.onMac) parts.push(plural(o.missing + o.failed + o.onMac, 'statement') + ' to upload');
+  if (o.overdue || o.failed || o.onMac) parts.push(plural(o.overdue + o.failed + o.onMac, 'statement') + ' to upload');
   if (o.openRows) parts.push(`${count(o.openRows)} ${o.openRows === 1 ? 'transaction' : 'transactions'} to sort`);
 
-  const rows = o.accounts.map((a) => {
+  const rows = o.accounts.filter((a) => a.overdue.length || a.failed.length || a.onMac.length).map((a) => {
     const bits = [];
-    if (a.missing.length) bits.push(`download ${esc(runsText(a.missing))}`);
+    if (a.overdue.length) bits.push(`download ${esc(runsText(a.overdue))}`);
     if (a.onMac.length) bits.push(`${plural(a.onMac.length, 'statement')} already on your Mac, not uploaded (${esc(runsText(a.onMac))})`);
     if (a.failed.length) bits.push(`${esc(runsText(a.failed))} did not match the bank's totals: upload again`);
     return `<li style="margin:0 0 6px"><b>${esc(a.name)}</b>: ${bits.join('; ')}</li>`;
@@ -168,6 +185,6 @@ function alertRows(data, { today, href }) {
 }
 
 module.exports = {
-  SEND_DAY, SEND_HOUR, OVERDUE_AFTER_DAYS,
-  monthRuns, runsText, overdue, outstanding, reminderDue, reminderEmail, alertRows,
+  SEND_DAY, SEND_HOUR, OVERDUE_AFTER_DAYS, FALLBACK_DAY,
+  monthRuns, runsText, overdue, outstanding, reminderDue, reminderAction, reminderEmail, alertRows,
 };

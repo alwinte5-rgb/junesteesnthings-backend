@@ -43,6 +43,7 @@ const MAX_RANGES = 24;
 function makeBooksFeed({ fetch, key, ua, now = () => Date.now() }) {
   const cache = new Map();   // "from|to" -> { at, data }
   const failed = new Map();  // "from|to" -> { at, error }
+  const inflight = new Map(); // "from|to" -> the read on its way, shared
 
   async function read({ from, to }) {
     if (!MONTH.test(String(from)) || !MONTH.test(String(to)) || from > to) {
@@ -56,7 +57,15 @@ function makeBooksFeed({ fetch, key, ua, now = () => Date.now() }) {
     if (hit && now() - hit.at < CACHE_MS) return { data: hit.data, at: hit.at, stale: false, error: null, off: false };
     const fail = failed.get(id);
     if (fail && now() - fail.at < RETRY_AFTER_MS) return fallback(id, hit, fail.error);
+    /* The page, the dashboard and the sweep can ask at the same moment: one
+       request to Books, and they all wait on it. */
+    if (inflight.has(id)) return inflight.get(id);
+    const p = ask(id, hit, k, from, to).finally(() => inflight.delete(id));
+    inflight.set(id, p);
+    return p;
+  }
 
+  async function ask(id, hit, k, from, to) {
     try {
       const r = await fetch(`${BOOKS_API_URL}/api/feed/finances?from=${from}&to=${to}`, {
         headers: { 'User-Agent': ua, 'X-Books-Key': k, Accept: 'application/json' },

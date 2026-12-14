@@ -141,6 +141,20 @@ test('after a failure it waits a minute before asking again, so pages do not eac
   assert.strictEqual(fetch.calls.length, 2);
 });
 
+test('readers asking at the same moment share one request', async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const calls = [];
+  const fetch = async (url) => { calls.push(url); await gate; return { ok: true, status: 200, json: async () => FEED }; };
+  const feed = makeBooksFeed({ fetch, key: () => KEY, ua: 'JT' });
+  const a = feed.read({ from: '2026-11', to: '2026-11' });
+  const b = feed.read({ from: '2026-11', to: '2026-11' });
+  release();
+  const [ra, rb] = await Promise.all([a, b]);
+  assert.strictEqual(calls.length, 1);
+  assert.ok(ra.data && rb.data);
+});
+
 /* ---------- the reminder rules ---------- */
 
 test('months read as runs', () => {
@@ -159,6 +173,7 @@ test('the email is due from the 16th at 7am', () => {
   assert.strictEqual(S.reminderDue({ day: 15, hour: 23 }), false);
   assert.strictEqual(S.reminderDue({ day: 16, hour: 6 }), false);
   assert.strictEqual(S.reminderDue({ day: 16, hour: 7 }), true);
+  assert.strictEqual(S.reminderDue({ day: 17, hour: 0 }), true);
   assert.strictEqual(S.reminderDue({ day: 28, hour: 7 }), true);
 });
 
@@ -180,11 +195,36 @@ test('nothing outstanding, no email', () => {
   assert.strictEqual(S.reminderEmail({ data: clean }, { today: '2026-12-16', booksUrl: BOOKS_API_URL, esc }), null);
 });
 
-test('Books off or down: still a plain reminder, saying why', () => {
-  const off = S.reminderEmail({ data: null, off: true }, { today: '2026-12-16', booksUrl: BOOKS_API_URL, esc });
-  assert.match(off.html, /not switched on/);
-  const down = S.reminderEmail({ data: null, error: 'Books answered 500' }, { today: '2026-12-16', booksUrl: BOOKS_API_URL, esc });
-  assert.match(down.html, /could not be checked: Books answered 500/);
+test('no key: no email, the same as the dashboard', () => {
+  assert.strictEqual(S.reminderAction({ data: null, off: true }, { day: 16 }), 'off');
+  assert.strictEqual(S.reminderEmail({ data: null, off: true }, { today: '2026-12-16', booksUrl: BOOKS_API_URL, esc }), null);
+});
+
+test('Books down or only an old copy: wait, spending nothing, and from the 20th the plain reminder', () => {
+  const down = { data: null, off: false, error: 'Books answered 500' };
+  const old = { data: FEED, stale: true, off: false, error: 'down' };
+  for (const f of [down, old]) {
+    assert.strictEqual(S.reminderAction(f, { day: 16 }), 'wait');
+    assert.strictEqual(S.reminderAction(f, { day: 19 }), 'wait');
+    assert.strictEqual(S.reminderAction(f, { day: 20 }), 'send');
+  }
+  assert.strictEqual(S.reminderAction({ data: FEED, stale: false }, { day: 16 }), 'send');
+  const plain = S.reminderEmail(down, { today: '2026-12-20', booksUrl: BOOKS_API_URL, esc });
+  assert.match(plain.html, /could not be checked since the 16th: Books answered 500/);
+  assert.match(S.reminderEmail(old, { today: '2026-12-20', booksUrl: BOOKS_API_URL, esc }).html, /could not be checked/);
+});
+
+test('the email asks only for overdue months, the same rule as the dashboard', () => {
+  const feed = { data: { ...FEED, to_sort: [], statements: [{ institution: 'NFCU', label: 'Checking', missing: ['2026-11', '2026-12'], failed: [], on_mac: [] }] } };
+  const m = S.reminderEmail(feed, { today: '2026-12-16', booksUrl: BOOKS_API_URL, esc });
+  assert.strictEqual(m.subject, 'Books: 1 statement to upload');
+  assert.match(m.html, /download Nov 2026</);
+  assert.ok(!/Dec 2026/.test(m.html), 'December is still running');
+  const rows = S.alertRows(feed.data, { today: '2026-12-16', href: '/admin/finances' });
+  assert.strictEqual(rows[0].title, '1 bank statement to upload to Books');
+  /* Only the running month missing: nothing to ask for yet. */
+  const early = { data: { ...feed.data, statements: [{ institution: 'NFCU', label: 'Checking', missing: ['2026-12'], failed: [], on_mac: [] }] } };
+  assert.strictEqual(S.reminderEmail(early, { today: '2026-12-16', booksUrl: BOOKS_API_URL, esc }), null);
 });
 
 test('dashboard lines: overdue statements and rows to sort, one ref per month, in a real group and kind', () => {
@@ -257,6 +297,8 @@ test('the monthly email is claimed once, after deciding there is something to se
   assert.ok(read > 0 && read < decide && decide < claim && claim < send && send < giveBack);
   assert.match(body, /ON CONFLICT DO NOTHING RETURNING/);
   assert.match(body, /to: NOTIFY_EMAIL/);
+  assert.ok(body.indexOf("if (action === 'wait')") < claim, 'nothing is claimed while Books is not read');
+  assert.ok(body.indexOf("if (action === 'off') return '';") < claim, 'no key, no email');
   assert.match(src, /await step\('bank statements reminder', bankStatementsReminder\)/);
 });
 
@@ -269,6 +311,7 @@ test('the bell clears Books rows only when Books was read', () => {
   assert.match(src, /customer: \['customers'\], books: \['books'\] \}/);
   assert.match(src, /part\('books', booksP, null\)/);
   assert.match(src, /if \(b\.off\) \{ skipped\.push\('books'\); return \[\]; \}/);
+  assert.match(src, /if \(!b\.data \|\| b\.stale\) throw/, 'an old copy is a failed read, not today\'s list');
 });
 
 test('the key is never given a default', () => {

@@ -37094,11 +37094,11 @@ async function bankStatementsReminder() {
     `SELECT 1 FROM jt_tax_reminders WHERE period = $1 AND kind = 'bank-statements'`, [now.month]);
   if (done) return '';
   const feed = await booksFeed.read({ from: now.month, to: now.month });
-  /* Books down for a moment: try again on the next few sweeps before falling
-     back to the plain reminder that says Books could not be checked. */
-  if (!feed.data && !feed.off && now.day === STATEMENTS.SEND_DAY && now.hour < STATEMENTS.SEND_HOUR + 5) {
-    return `Books not read (${feed.error}); trying again next hour`;
-  }
+  /* No key: off, like the dashboard. Books not read: nothing is claimed, the
+     next sweep tries again, and only from the 20th does the plain reminder go. */
+  const action = STATEMENTS.reminderAction(feed, now);
+  if (action === 'off') return '';
+  if (action === 'wait') return `Books not read (${feed.error}); trying again next hour`;
   const mail = STATEMENTS.reminderEmail(feed, { today: now.date, booksUrl: booksFeed.url, esc: escEmail });
   if (!mail) return 'nothing outstanding';
   const claim = await pool.query(
@@ -45438,7 +45438,9 @@ async function readOwnerAlerts() {
     const today = booksClock();
     const b = await booksFeed.read({ from: today.month, to: today.month });
     if (b.off) { skipped.push('books'); return []; }
-    if (!b.data) throw new Error(b.error || 'Books did not answer');
+    /* An old copy is not shown as today's: a statement uploaded since would
+       keep nagging. The section says Books could not be checked instead. */
+    if (!b.data || b.stale) throw new Error(b.error || 'Books did not answer');
     return STATEMENTS.alertRows(b.data, { today: today.date, href: `${FINANCES_PATH}#from-the-bank` });
   })();
   const libraryP = libraryWaiting({ studioOff }).then((library) => OWNER_ALERTS.artAlerts({ library }));

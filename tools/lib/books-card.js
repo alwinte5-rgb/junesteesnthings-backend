@@ -64,14 +64,14 @@ function financeCard(read, { from, to, name, booksUrl, esc, money, now = Date.no
     </div>
     ${unsorted.length ? `<p style="color:#b45309;font-size:13px;margin:0 0 10px"><b>Short until sorted:</b>
       ${unsorted.map((y) => `${Number(y.year)}: ${Number(y.open)} transaction${Number(y.open) === 1 ? '' : 's'}`).join(' · ')}
-      still to sort. ${open('/payers', 'Sort them in Books')}</p>` : ''}
+      still to sort in the whole year, so the figures above may be low. ${open('/payers', 'Sort them in Books')}</p>` : ''}
     ${shown.length ? `<table style="width:100%;border-collapse:collapse;font-size:13px;margin:0 0 10px"><tbody>
       ${shown.map((l) => `<tr><td style="padding:4px 0">${esc(l.name)}</td>
         <td style="padding:4px 0;text-align:right;font-variant-numeric:tabular-nums">${money(l.cents / 100)}</td></tr>`).join('')}
       ${rest ? `<tr><td style="padding:4px 0" class="muted">Everything else</td>
         <td style="padding:4px 0;text-align:right;font-variant-numeric:tabular-nums">${money(rest / 100)}</td></tr>` : ''}
       </tbody></table>` : `<p class="muted" style="font-size:13px;margin:0 0 10px">Nothing sorted as spending in ${esc(name)} yet.</p>`}
-    <p style="font-size:13px;margin:0 0 6px"><b>Statements:</b> ${gaps.length
+    <p style="font-size:13px;margin:0 0 6px"><b>Statements, every account and month:</b> ${gaps.length
       ? gaps.map((s) => {
           const label = esc(`${s.institution || ''} ${s.label || ''}`.trim());
           const bits = [];
