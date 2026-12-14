@@ -39,11 +39,25 @@ try:
   for i,q in enumerate(read()['deck']):
    click(host,'Start challenge')
    if i==8:
+    players[1].reload();host.reload();click(host,'Meet view')
     for j in range(4):players[j%2].locator('.gift:enabled').first.click()
+   elif q[0] in ['pattern','flash','target']:
+    for p in players:p.wait_for_selector('body[data-phase=open]',timeout=11000)
+    if q[0]=='pattern':
+     for p in players:
+      assert p.evaluate('state.code===undefined')
+      for digit in q[4]:click(p,digit)
+      click(p,'Lock sequence')
+    if q[0]=='flash':
+     for p in players:p.locator('#buzzer.go').click(timeout=10000)
+    if q[0]=='target':
+     for p in players:p.locator('.tile.hit:enabled').click()
+     host.wait_for_selector('body[data-phase=locked]',timeout=24000)
+     assert sum(t['hits'] for t in read()['taps'])>=1
+    click(host,'Reveal answers')
    else:
-    if i==10:time.sleep(12)
-    if i==2:
-     players[1].reload();host.reload();click(host,"Meet view")
+    if len(q)>6 and q[6]=="memory":time.sleep(12)
+
     for j,p in enumerate(players):
      if q[0]=='trivia':
       p.locator('.choice').nth((q[4]+(j if i==9 else 0))%4).click()
@@ -54,7 +68,7 @@ try:
    g=read()
    if g['eligible']!=None:
     players[g['eligible']].locator('#controls button').first.click()
-   print(i,g['phase'],sum(p['bank'] for p in g['players']),flush=True)
+   print(i,q[0],g['phase'],sum(p['bank'] for p in g['players']),flush=True)
    click(host,'Next challenge →' if i<12 else 'Finalize prize banks')
   host.wait_for_selector('body[data-phase=final]')
   assert sum(p['bank'] for p in read()['players'])==2507
