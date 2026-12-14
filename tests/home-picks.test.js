@@ -96,12 +96,13 @@ test('turns go round the roster by id, after last week\'s helper', () => {
 
 /* ── The page, the save and the weekly turn, against a pretend database ── */
 
-function setup({ actor, turn = null, stored = null, roster = [{ id: 3 }, { id: 5 }], last = null, readFails = false } = {}) {
+function setup({ actor, turn = null, stored = null, roster = [{ id: 3 }, { id: 5 }], last = null, readFails = false, ended = [] } = {}) {
   const routes = new Map(), log = [];
   const app = { get(p, ...h) { routes.set('GET ' + p, h); }, post(p, ...h) { routes.set('POST ' + p, h); } };
   const answer = (sql, params) => {
     log.push({ sql, params });
     if (/FROM shop_settings/.test(sql)) return { rows: stored ? [{ value: stored }] : [] };
+    if (/UPDATE staff_tasks SET done_at = NOW\(\), done_note = \$2/.test(sql)) return { rowCount: ended.length, rows: ended.map((id) => ({ assigned_to: id })) };
     if (/FROM staff_tasks t LEFT JOIN staff/.test(sql)) return { rows: turn && params[0] === HP.REF + MONDAY ? [turn] : [] };
     if (/SELECT 1 FROM staff_tasks WHERE auto_ref/.test(sql)) return { rows: turn ? [{}] : [] };
     if (/FROM staff WHERE active/.test(sql)) return { rows: roster };
@@ -261,6 +262,55 @@ test('the weekly turn: made once each Monday, for the next helper on the roster'
   s = setup({ roster: [] });
   assert.match(await s.api.weeklyTurn(NOW), /no helper on the roster to take the week of 2026-12-14/, 'said, not silent');
   assert.ok(!s.log.some((q) => /INSERT INTO staff_tasks/.test(q.sql)));
+});
+
+test('the weekly turn: handed out Monday to Wednesday only; past turns close; a late unused turn does not count', async () => {
+  let s = setup({ last: 3 });
+  const thursday = new Date('2026-12-17T18:00:00Z'), sundayNight = new Date('2026-12-14T04:30:00Z'); // Sun 22:30 Chicago
+  assert.strictEqual(await s.api.weeklyTurn(thursday), '', 'Thursday: the next turn waits for Monday');
+  assert.strictEqual(await s.api.weeklyTurn(sundayNight), '', 'nor on a Sunday evening (the first deploy)');
+  assert.ok(!s.log.some((q) => /INSERT INTO staff_tasks/.test(q.sql)));
+  const monday = new Date('2026-12-14T15:00:00Z');
+  assert.match(await s.api.weeklyTurn(monday), /turn for staff 5, week of 2026-12-14/);
+  const close = s.log.find((q) => /UPDATE staff_tasks SET done_at = NOW\(\), done_note/.test(q.sql));
+  assert.match(close.sql, /auto_ref LIKE 'home-picks:%' AND auto_ref < \$1 AND done_at IS NULL/, 'past weeks only, still open only');
+  assert.ok(!/done_by/.test(close.sql), 'credited to nobody');
+  assert.strictEqual(close.params[0], 'home-picks:2026-12-14');
+  const last = s.log.filter((q) => /auto_ref LIKE 'home-picks:%' AND auto_ref < \$1\s+AND NOT/.test(q.sql)).pop();
+  assert.match(last.sql, /done_by IS NULL AND started_at IS NULL AND starts_on IS NOT NULL AND \(created_at AT TIME ZONE \$2\)::date >= starts_on \+ 3/);
+  assert.deepStrictEqual(last.params, ['home-picks:2026-12-14', 'America/Chicago']);
+  assert.strictEqual(HP.todayOf(sundayNight), '2026-12-13', 'Chicago, not UTC');
+  assert.strictEqual(close.params[1], HP.ENDED_NOTE);
+  s = setup({ last: 3, ended: [3, 3, 7] });
+  assert.match(await s.api.weeklyTurn(monday), /turn for staff 5/);
+  assert.deepStrictEqual(s.flowed, [3, 7], 'each helper whose past turn closed gets their next task, once');
+  s = setup({ last: 3, ended: [3] });
+  assert.match(await s.api.weeklyTurn(thursday), /^1 past turn\(s\) closed$/, 'said in the log');
+});
+
+test('the page says when the next turn comes: within the hour Monday to Wednesday, else Monday', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-17T18:00:00Z') });
+  let s = setup({ actor: staff(3) });
+  let r = res();
+  await s.routes.get('GET /admin/home-picks')[1]({ query: {} }, r);
+  assert.match(r.body, /No turn this week\. The next one is handed out on Monday\./);
+  t.mock.timers.setTime(new Date('2026-12-15T18:00:00Z').getTime());
+  s = setup({ actor: staff(3) });
+  r = res();
+  await s.routes.get('GET /admin/home-picks')[1]({ query: {} }, r);
+  assert.match(r.body, /gets it within the hour/);
+});
+
+test('a turn the sweep closed reads "closed automatically" in the task lists, never as the owner', () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'server.js'), 'utf8');
+  assert.match(src, /const SHOP_CLOSE_NOTES = new Set\(\['Weekly priority withdrawn', require\('\.\/tools\/lib\/home-picks'\)\.ENDED_NOTE\]\);/);
+  const body = src.slice(src.indexOf('function closedByShop'), src.indexOf('\n', src.indexOf('function closedByShop')));
+  const closedByShop = new Function('SHOP_CLOSE_NOTES', body + '; return closedByShop;')(new Set(['Weekly priority withdrawn', HP.ENDED_NOTE]));
+  assert.strictEqual(closedByShop({ done_by: null, done_note: HP.ENDED_NOTE }), true);
+  assert.strictEqual(closedByShop({ done_by: 3, done_note: HP.ENDED_NOTE }), false, 'a helper who closed it themselves');
+  assert.strictEqual(closedByShop({ done_by: null, done_note: 'did it' }), false, "the owner's own Done");
+  assert.match(src, /closedByShop\(t\) \? 'Closed automatically' : t\.done_by == null && me == null \? 'You'/);
+  assert.match(src, /closedByShop\(t\) \? 'the shop \(automatically\)' : t\.done_by == null \? 'you'/);
 });
 
 test('the homepage feed never fails on a database hiccup: it falls back to the holiday mix', async () => {

@@ -31759,7 +31759,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
         ${tasksDone.length ? `<details style="margin-top:10px">
           <summary><b>Completed in the last 7 days (${tasksDone.length})</b></summary><div class="rows">${tasksDone.map((t) => `
           <div class="row-i" style="flex-wrap:wrap"><span class="row-main" style="white-space:normal"><b>${escEmail(t.title)}</b> ${pill('completed', 'green')}
-            <div class="row-sub">${t.done_by == null && me == null ? 'You' : escEmail(nameOf(roster, t.done_by))} &middot; ${escEmail(whenShort(t.done_at))}${
+            <div class="row-sub">${closedByShop(t) ? 'Closed automatically' : t.done_by == null && me == null ? 'You' : escEmail(nameOf(roster, t.done_by))} &middot; ${escEmail(whenShort(t.done_at))}${
               t.started_at ? ` &middot; started ${escEmail(whenShort(t.started_at))}` : ''}</div>
             ${taskDetailsHtml(t, currentActor() || OWNER_ACTOR, roster, { folded: true })}</span></div>`).join('')}</div></details>` : ''}
         <details style="margin-top:10px"><summary><b>Add a task</b> <span class="muted">with the details, files and an order</span></summary>
@@ -40279,6 +40279,10 @@ const TASK_LANE_ORDER = `CASE WHEN lane IS NULL THEN 0 WHEN lane = 'daily' THEN 
 /* A project's steps open one at a time (tools/lib/task-projects.js): task
    lists show only its first step not yet completed, the rest wait on the
    project page. With the project's title and step count for the row. */
+/* A task the shop closed by itself (no one pressed Done): done_by stays
+   empty, which the lists would otherwise read as the owner. */
+const SHOP_CLOSE_NOTES = new Set(['Weekly priority withdrawn', require('./tools/lib/home-picks').ENDED_NOTE]);
+function closedByShop(t) { return !!t && t.done_by == null && SHOP_CLOSE_NOTES.has(String(t.done_note || '')); }
 const TASK_STEP_NOW = `(staff_tasks.project_id IS NULL OR NOT EXISTS (SELECT 1 FROM staff_tasks e
   WHERE e.project_id = staff_tasks.project_id AND e.done_at IS NULL
     AND (e.step_no < staff_tasks.step_no OR (e.step_no = staff_tasks.step_no AND e.id < staff_tasks.id))))`;
@@ -40788,7 +40792,7 @@ app.get('/admin/tasks', requireAdmin, async (req, res) => {
         ...roster.filter((r) => !r.archived_at && r.active).map((r) => ({ label: r.name, href: `/admin/tasks?view=done&who=${r.id}`, on: whoId === r.id }))]);
       const row = (t) => `<div class="row-i" id="task-${Number(t.id)}" style="flex-wrap:wrap"><span class="row-main" style="white-space:normal"><b>${escEmail(t.title)}</b>
           <div class="row-sub">${t.assigned_to != null ? escEmail(nameOf(roster, t.assigned_to)) : 'anyone'} &middot; completed ${escEmail(whenShort(t.done_at))} by ${
-            t.done_by == null ? 'you' : escEmail(nameOf(roster, t.done_by))}${t.started_at ? ` &middot; started ${escEmail(whenShort(t.started_at))}` : ''}</div>
+            closedByShop(t) ? 'the shop (automatically)' : t.done_by == null ? 'you' : escEmail(nameOf(roster, t.done_by))}${t.started_at ? ` &middot; started ${escEmail(whenShort(t.started_at))}` : ''}</div>
           ${taskDetailsHtml(t, OWNER_ACTOR, roster, { folded: true })}</span></div>`;
       body = `${chips}<div class="card"><h2 class="card-title">Completed in the last 30 days <span class="muted">${done.length || ''}</span></h2>
         ${done.length ? `<div class="rows">${done.map(row).join('')}</div>` : emptyState('Nothing completed in the last 30 days.')}</div>`;
