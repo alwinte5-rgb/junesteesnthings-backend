@@ -31,6 +31,16 @@ test('every occasion page is current (else: node tools/occasion-pages.js --write
   assert.deepStrictEqual(O.run('check'), []);
 });
 
+test('an occasion page banner points at picture files that exist', () => {
+  for (const p of O.load().pages.filter((x) => x.banner)) {
+    const b = p.banner;
+    for (const src of [b.src, ...b.srcset.split(',').map((x) => x.trim().split(' ')[0])]) {
+      assert.ok(fs.existsSync(path.join(PUBLIC, src)), `${p.path}: ${src}`);
+    }
+    assert.ok(b.alt && b.width > 0 && b.height > 0, `${p.path}: alt and size`);
+  }
+});
+
 test('each page is written for search', () => {
   for (const p of pages) {
     const copy = p.sections.map((s) => s.h2 + ' ' + s.p.join(' ')).join(' ');

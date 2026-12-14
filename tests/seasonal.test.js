@@ -108,13 +108,15 @@ test('the homepage in Christmas season: nothing above the hero, hoodies first', 
   assert.deepStrictEqual(shelves, ['<h3>Hoodies &amp; Sweatshirts</h3>', '<h3>T-Shirts</h3>', '<h3>Kids &amp; Youth</h3>']);
 });
 
-test('no season puts anything above the homepage hero', () => {
+test('no day of the year puts anything above the homepage hero', () => {
   const html = read('public/index.html');
-  const cal = require('../tools/lib/marketing-calendar');
-  for (const id of Object.keys(S.HOME_EVENTS)) {
-    const e = cal.nextFor(id, at('2027-01-01'));
-    const out = S.dressPage(html, 'index.html', new Date(e.orderBy.getTime() - 86400000));
-    assert.strictEqual(aboveHero(out).replace(/<!--[\s\S]*?-->/g, '').trim(), '', id);
+  const hero = html.indexOf('<section class="hero" id="home">');
+  for (let t = at('2026-12-01').getTime(); t <= at('2027-12-31').getTime(); t += 86400000) {
+    const out = S.dressPage(html, 'index.html', new Date(t));
+    /* Only the Shop menu (inside the header) is reordered above the hero, so
+       the hero starts where it does in the file, give or take nothing. */
+    assert.strictEqual(aboveHero(out).replace(/<!--[\s\S]*?-->/g, '').trim(), '', S.chicagoDay(new Date(t)));
+    assert.strictEqual(out.indexOf('<section class="hero" id="home">'), hero, S.chicagoDay(new Date(t)));
   }
 });
 
@@ -163,7 +165,7 @@ test('a dressed page is rebuilt when its data changes, and a failure is remember
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'season-'));
   const PUB = path.join(ROOT, 'public');
   fs.mkdirSync(path.join(tmp, 'assets', 'data'), { recursive: true });
-  for (const f of ['page-blocks.json', 'occasion-pages.json', 'reviews.json']) fs.copyFileSync(path.join(PUB, 'assets', 'data', f), path.join(tmp, 'assets', 'data', f));
+  for (const f of ['page-blocks.json', 'reviews.json']) fs.copyFileSync(path.join(PUB, 'assets', 'data', f), path.join(tmp, 'assets', 'data', f));
   fs.copyFileSync(path.join(PUB, 'index.html'), path.join(tmp, 'index.html'));
   const xmas = at('2026-10-25');
   const a = S.dressFile(tmp, 'index.html', xmas);

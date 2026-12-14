@@ -129,7 +129,8 @@ function startOf(e, cal) {
 }
 
 /** The events on today (at most MAX_EVENTS, nearest first): marketing
- *  calendar dates + HOME_EVENTS, each { id, name, page, orderBy, event, end, cfg }. */
+ *  calendar dates + HOME_EVENTS, each { id, name, orderBy, event, end, cfg }.
+ *  Only cfg.shelves and cfg.shop change a page. */
 function homeEvents(now = new Date()) {
   const cal = require('./marketing-calendar');
   const day = chicagoDay(now);
@@ -199,7 +200,7 @@ function isPage(rel) {
    mistake costs one log line, not a re-read on every request. */
 const dressed = new Map();
 let dressedDay = '';
-const DATA_FILES = ['page-blocks.json', 'occasion-pages.json', 'reviews.json'];
+const DATA_FILES = ['page-blocks.json', 'reviews.json'];
 
 /** A page as it should be sent today, or null when today leaves it as it is
  *  (or it is not a page): { html, etag }. */
