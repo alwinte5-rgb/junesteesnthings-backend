@@ -12838,6 +12838,7 @@ function adminNav(active) {
       <datalist id="adm-pages">${offered.map((n) => `<option value="${escEmail(n.label)}">`).join('')}</datalist>
     </form>
     <nav class="adm-nav">${sections.map(section).join('')}
+      <a class="adm-link" href="https://holiday-takeover-production.up.railway.app/" target="_blank" rel="noopener noreferrer"><span>JTees Games ↗</span></a>
     </nav>
     <div class="adm-foot">
       ${!staff || STAFF.mayUseRoute(staff, 'GET', '/admin/quote/new|/admin/quote/:code/edit')
