@@ -69,6 +69,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const QSIGNS = require('./quote-signs');
 const PF = require('./party-favors');
+const CUT = require('./cutouts');
 const { escHtml: esc } = require('./html-escape');
 
 const DATA = path.join(__dirname, '..', '..', 'public', 'assets', 'data', 'occasion-pages.json');
@@ -101,6 +102,18 @@ const ITEMS = {
                  product: { name: 'White Skinny Sublimation Tumbler with Straw — 18.5 oz' } },
   big_head:    { one: 'big head cutout, 18 in', many: 'big head cutouts, 18 in', product: { id: 188 },
                  method: 'Big Head Cutout — 18in, singles' },
+  /* The bigger heads and the full-sheet packs (owner, 2026-12-14: "big heads
+     18in is there but the larger ones ... are missing"), by the price lists
+     tools/add-cutouts.js keeps: the 24in one at a time (two at the least, her
+     "two for 80"), and a pack's quantity is a number of packs. */
+  big_head_24: { one: 'big head cutout, 24 in', many: 'big head cutouts, 24 in', product: { id: 188 },
+                 method: 'Big Head Cutout — 24in, singles' },
+  big_head_18_pack: { one: `pack of ${CUT.packSizeFor(18)} big head cutouts, 18 in`, many: `packs of ${CUT.packSizeFor(18)} big head cutouts, 18 in`,
+                 product: { id: 188 }, method: `Big Head Cutout — 18in, ${CUT.packSizeFor(18)}-pack (full sheet)` },
+  big_head_24_pack: { one: `pack of ${CUT.packSizeFor(24)} big head cutouts, 24 in`, many: `packs of ${CUT.packSizeFor(24)} big head cutouts, 24 in`,
+                 product: { id: 188 }, method: `Big Head Cutout — 24in, ${CUT.packSizeFor(24)}-pack (full sheet)` },
+  big_head_36_pack: { one: `pack of ${CUT.packSizeFor(36)} big head cutouts, 36 in`, many: `packs of ${CUT.packSizeFor(36)} big head cutouts, 36 in`,
+                 product: { id: 188 }, method: `Big Head Cutout — 36in, ${CUT.packSizeFor(36)}-pack (full sheet)` },
   standee:     { one: 'life-size standee', many: 'life-size standees', product: { name: 'Full Body Cutouts' },
                  method: 'Full Body Cutout — single-sided' },
   /* A yard sign comes without a stake (owner, 2026-12-07: "they do not come
@@ -110,6 +123,17 @@ const ITEMS = {
   banner_4x2:  { one: 'banner, 4 x 2 ft', many: 'banners, 4 x 2 ft', sign: 'banner', spec: { w: 4, h: 2, mat: '13', hang: 'grommets' } },
   banner_6x3:  { one: 'banner, 6 x 3 ft', many: 'banners, 6 x 3 ft', sign: 'banner', spec: { w: 6, h: 3, mat: '13', hang: 'grommets' } },
   floor_decal: { one: 'floor decal, 3 x 3 ft', many: 'floor decals, 3 x 3 ft', sign: 'wall_floor', spec: { w: 36, h: 36, mat: 'footprints' } },
+  /* Wedding signs and the photo canvas (owner, 2026-12-14: weddings "want
+     more elegant things like ... welcome signs"; she picked acrylic and
+     poster, "the canvas can be for something else like a wedding photo").
+     Foam board waits: one sign on a Signs365 sheet is $180, and her cheaper
+     way (a $2.50 board with a Signs365 sticker) is not priced anywhere yet. */
+  welcome_acrylic_18: { one: 'acrylic welcome sign, 18 x 24 in', many: 'acrylic welcome signs, 18 x 24 in', sign: 'photo_panel', spec: { w: 18, h: 24, mat: 'acrylic' } },
+  welcome_acrylic_24: { one: 'acrylic welcome sign, 24 x 36 in', many: 'acrylic welcome signs, 24 x 36 in', sign: 'photo_panel', spec: { w: 24, h: 36, mat: 'acrylic' } },
+  welcome_poster_18: { one: 'poster welcome sign, 18 x 24 in', many: 'poster welcome signs, 18 x 24 in', sign: 'photo_panel', spec: { w: 18, h: 24, mat: 'poster' } },
+  welcome_poster_24: { one: 'poster welcome sign, 24 x 36 in', many: 'poster welcome signs, 24 x 36 in', sign: 'photo_panel', spec: { w: 24, h: 36, mat: 'poster' } },
+  photo_canvas_20: { one: 'photo canvas, 20 x 16 in', many: 'photo canvases, 20 x 16 in', sign: 'stretched_canvas', spec: { size: '20x16', mat: 'canvas' } },
+  photo_canvas_24: { one: 'photo canvas, 24 x 18 in', many: 'photo canvases, 24 x 18 in', sign: 'stretched_canvas', spec: { size: '24x18', mat: 'canvas' } },
   /* A photo paddle fan is the 12in big head, a face on a stick (owner,
      2026-12-07: "Paddle fans option a"). */
   paddle_fans: { one: 'photo paddle fan (12 in big head)', many: 'photo paddle fans (12 in big heads)', product: { id: 188 },

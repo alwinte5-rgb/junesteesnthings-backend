@@ -83,6 +83,36 @@ const KIT_CSS = `    .kt-wrap{max-width:1100px;margin:0 auto;padding:0 2rem;}
     .kt-sizes input{font:inherit;font-weight:400;width:100%;min-width:0;border:1px solid #D1D5DB;border-radius:6px;padding:.35rem .3rem;text-align:center;}
     .kt-sizes small{font-weight:500;color:var(--muted);font-size:.68rem;}
     .kt-hint{font-size:.8rem;color:var(--muted);}
+    .kt-file{display:flex;flex-direction:column;gap:.3rem;font-size:.88rem;font-weight:600;color:var(--navy);}
+    .kt-frow{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;}
+    .kt-frow img{width:56px;height:56px;object-fit:contain;border:1px solid var(--border);border-radius:8px;background:#fff;}
+    .kt-fname{font-weight:500;font-size:.85rem;color:var(--navy);min-width:0;overflow-wrap:anywhere;}
+    .kt-fname.bad{color:#B91C1C;}
+    .kt-file .kt-hint{font-weight:400;}
+    .kt-packs[hidden],.kt-favors[hidden]{display:none;}
+    .kt-dropped{grid-column:1/-1;margin:0;color:var(--navy);}
+    .kt-packs{margin-bottom:1.5rem;}
+    .kt-packs h3,.kt-favors h3{font-size:1.1rem;font-weight:800;color:var(--navy);}
+    /* One row that scrolls sideways: a dozen packages never push the products a long way down. */
+    .kt-packgrid{display:flex;align-items:flex-start;gap:14px;margin-top:.8rem;overflow-x:auto;scroll-snap-type:x mandatory;padding-bottom:.6rem;-webkit-overflow-scrolling:touch;}
+    .kt-pack{flex:0 0 260px;max-width:80vw;scroll-snap-align:start;background:#fff;border:2px dashed var(--border);border-radius:var(--radius);padding:1rem 1.1rem;display:flex;flex-direction:column;gap:.4rem;}
+    .kt-pack.on{border-style:solid;border-color:var(--pink);}
+    .kt-pack h4{font-size:1rem;font-weight:800;color:var(--navy);}
+    .kt-pitems{font-size:.85rem;color:var(--navy);}
+    .kt-pack .kt-btn{margin-top:auto;}
+    .kt-favors{margin-top:1.5rem;max-width:620px;}
+    .kt-favors select{font:inherit;width:100%;border:1px solid #D1D5DB;border-radius:8px;padding:.6rem .75rem;margin-top:.7rem;background:#fff;}
+    .kt-fav{display:flex;flex-direction:column;gap:.5rem;margin-top:.7rem;}
+    .kt-fav .kt-mock{max-width:220px;}
+    .kt-fkind{display:flex;flex-direction:column;gap:.35rem;}
+    .kt-fkind label{display:flex;gap:.5rem;align-items:flex-start;font-size:.9rem;color:var(--navy);}
+    .kt-fkind input{margin-top:.2rem;}
+    .kt-fav .kt-btn{align-self:flex-start;}
+    .kt-favlist{list-style:none;display:flex;flex-direction:column;gap:.5rem;margin-top:1rem;}
+    .kt-favlist li{display:flex;align-items:center;gap:.7rem;background:#fff;border:2px solid var(--pink);border-radius:10px;padding:.5rem .7rem;}
+    .kt-favlist .kt-fn{flex:1;min-width:0;font-size:.9rem;font-weight:600;color:var(--navy);overflow-wrap:anywhere;}
+    .kt-favlist .kt-qty input{width:4.5rem;}
+    .kt-x{width:30px;height:30px;border-radius:15px;border:0;background:var(--navy);color:#fff;font-size:16px;line-height:30px;padding:0;cursor:pointer;flex:none;}
     .kt-sum{background:#fff;border:2px solid var(--navy);border-radius:var(--radius-lg);padding:1.25rem 1.4rem;max-width:560px;margin-top:2rem;}
     .kt-sum h3{font-size:1.15rem;font-weight:800;color:var(--navy);margin-bottom:.75rem;}
     .kt-sum ul{list-style:none;display:flex;flex-direction:column;gap:.45rem;margin-bottom:.75rem;}
@@ -199,7 +229,9 @@ function steps({ tag, attrs, single }) {
       <div class="kt-num">${n(4)}</div>
       <h2>Build your kit</h2>
       <p class="kt-lead" id="kit-build-lead">Add what you need. One setup fee puts your design on everything (party favor sets include their design).</p>
+      <div class="kt-packs" id="kit-packages" hidden></div>
       <div class="kt-prods" id="kit-products"></div>
+      <div class="kt-favors" id="kit-favors" hidden></div>
       <div class="kt-pchk" id="kit-photo-check" aria-live="polite"></div>
       <div class="kt-sum" id="kit-sum" aria-live="polite">
         <h3>Your kit</h3>
