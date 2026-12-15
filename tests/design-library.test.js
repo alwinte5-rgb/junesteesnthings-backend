@@ -172,3 +172,30 @@ test('page script: more than 100 at once is refused before anything is sent',asy
   for(let i=0;i<5;i++)await p.settle();
   assert.equal(p.posts.length,0);assert.match(p.els['lib-bulk-msg'].textContent,/up to 100 designs at a time: 150 are selected/);
 });
+
+/* jtees.net's design tiles take the designer's 560px copy (jt-feed-thumbs.php):
+   the homepage's eight full previews were 7.9 MB (2026-12-14). */
+test('a card carries the designer thumbnail only from data/thumbs on design.jtees.net, else the picture', () => {
+  const t = 'https://design.jtees.net/data/thumbs/readymade-159-6e4104-3717a04f35.webp';
+  assert.equal(cleanDesignCard({ ...good, thumb: t }).thumb, t);
+  assert.equal(cleanDesignCard({ ...good, thumb: t }).image, good.image, 'the full picture stays for share cards');
+  for (const thumb of [undefined, '', 'javascript:alert(1)', 'https://evil.test/data/thumbs/x.webp', 'http://design.jtees.net/data/thumbs/x.webp',
+    'https://design.jtees.net/data/library-previews/x.png', 'https://design.jtees.net/data/thumbs/x.png', 'https://design.jtees.net/data/thumbs/../x.webp',
+    'https://design.jtees.net/data/thumbs/x.webp?a=1', 'https://user:pw@design.jtees.net/data/thumbs/x.webp', 'https://design.jtees.net/data/thumbs/a/b.webp', { href: t }]) {
+    assert.equal(cleanDesignCard({ ...good, thumb }).thumb, good.image, String(thumb));
+  }
+});
+test('the homepage shelf and the design gallery show the thumbnail', () => {
+  const fs = require('node:fs'), path = require('node:path'), read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+  const shelf = read('public/assets/js/shop-feed.js');
+  assert.match(shelf, /var pic = r\.thumb \|\| r\.image;/);
+  assert.match(shelf, /img\.src = pic;/);
+  assert.match(shelf, /var shots = \[pic\]\.concat/, 'leaving the mockups returns to the thumbnail');
+  assert.doesNotMatch(shelf, /img\.src = r\.image/);
+  const gallery = read('public/assets/js/design-gallery.js');
+  assert.match(gallery, /var pic=r\.thumb\|\|r\.image;/);
+  assert.match(gallery, /im\.src=pic;/);
+  assert.match(gallery, /var images=\[pic\]\.concat/);
+  assert.match(read('tools/lib/public-design-gallery.js'), /<img src="\$\{esc\(r\.thumb\|\|r\.image\)\}"/);
+  assert.match(read('public/index.html'), /shop-feed\.js\?v=20261214a/, 'browsers fetch the new script');
+});

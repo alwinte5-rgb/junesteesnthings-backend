@@ -6,8 +6,9 @@
   var autoMore=('IntersectionObserver' in window)?new IntersectionObserver(function(entries){if(entries.some(function(e){return e.isIntersecting;})&&!more.hidden&&items.length){limit+=48;draw();}},{rootMargin:'500px 0px'}):null;if(autoMore)autoMore.observe(more);
   function el(tag,cls,text){var n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;}
   function card(r){
-    var box=el('article','dg-card'),a=el('a','dg-art'),im=el('img');a.href=r.link;im.src=r.image;im.alt=r.name;im.loading='lazy';a.appendChild(im);box.appendChild(a);
-    var images=[r.image].concat(r.mockups||[]).filter(function(v,i,arr){return arr.indexOf(v)===i;}),at=0,timer=0;
+    var pic=r.thumb||r.image;/* the designer's 560px copy for a 320px card */
+    var box=el('article','dg-card'),a=el('a','dg-art'),im=el('img');a.href=r.link;im.src=pic;im.alt=r.name;im.loading='lazy';a.appendChild(im);box.appendChild(a);
+    var images=[pic].concat(r.mockups||[]).filter(function(v,i,arr){return arr.indexOf(v)===i;}),at=0,timer=0;
     var controls=el('div','dg-image-controls');
     function show(i){at=(i+images.length)%images.length;im.src=images[at];im.alt=r.name+(at?' — product mockup':' — artwork');Array.prototype.forEach.call(controls.children,function(b,j){b.setAttribute('aria-pressed',String(j===at));});}
     if(images.length>1){images.forEach(function(_,i){var b=el('button',null,i===0?'Artwork':'View '+i);b.type='button';b.setAttribute('aria-pressed',String(i===0));b.onclick=function(){stop();show(i);};controls.appendChild(b);});box.appendChild(controls);}

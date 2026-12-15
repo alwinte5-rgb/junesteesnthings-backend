@@ -43,9 +43,12 @@
     var row = el('div', 'pb-row');
     list.slice(0, 8).forEach(function (r) {
       var a = el('a', 'pb-card'); a.href = r.link; a.setAttribute('data-from', 'home_shop_readymade'); a.setAttribute('data-card', 'readymade');
-      var im = el('div', 'pb-im'), img = el('img'); img.src = r.image; img.alt = r.name; img.loading = 'lazy'; img.width = 300; img.height = 300;
+      /* r.thumb: the designer's 560px copy (a full preview is up to 1.5 MB
+         for this tile); an older server sends none. */
+      var pic = r.thumb || r.image;
+      var im = el('div', 'pb-im'), img = el('img'); img.src = pic; img.alt = r.name; img.loading = 'lazy'; img.width = 300; img.height = 300;
       im.appendChild(img); a.appendChild(im);
-      var shots = [r.image].concat((r.mockups || []).slice(0, 3)), shot = 0, timer = 0;
+      var shots = [pic].concat((r.mockups || []).slice(0, 3)), shot = 0, timer = 0;
       function show(i) { shot = (i + shots.length) % shots.length; img.src = shots[shot]; }
       a.addEventListener('mouseenter', function(){ if (shots.length > 1 && window.matchMedia('(hover:hover) and (prefers-reduced-motion:no-preference)').matches) { show(1); timer = setInterval(function(){ show(shot + 1); }, 1400); } });
       a.addEventListener('mouseleave', function(){ clearInterval(timer); show(0); });
