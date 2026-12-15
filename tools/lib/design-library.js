@@ -23,6 +23,13 @@ const ITEM_RE = /^(?:template|readymade|clipart)-\d{1,9}$/;
 const TOKEN_RE = /^(?:template|readymade|clipart)-\d{1,9}-[a-f0-9]{16}$/;
 const DID = { save: 'Saved.', publish: 'Published. Customers can see it.',
   hide: 'Hidden from customers.', archive: 'Archived. It is off the shop and kept here.', changes: 'Sent back for changes.' };
+/** A designer thumbnail address, or '': https://design.jtees.net/data/thumbs/<name>.webp only. */
+function thumbOf(v) {
+  if (typeof v !== 'string' || v.length > 300) return '';
+  let u;
+  try { u = new URL(v); } catch { return ''; }
+  return u.origin === 'https://design.jtees.net' && /^\/data\/thumbs\/[A-Za-z0-9_-]{1,120}\.webp$/.test(u.pathname) && !u.search && !u.hash ? u.href : '';
+}
 function cleanDesignCard(r) {
   if (!r || !KINDS.has(r.kind) || !Number.isSafeInteger(r.id) || r.id < 1) return null;
   let link, image;
@@ -36,6 +43,10 @@ function cleanDesignCard(r) {
     try { return new URL(v).protocol === 'https:'; } catch { return false; }
   });
   return { id: r.id, kind: r.kind, name: String(r.name || '').slice(0, 120), image: image.href,
+    /* The tiles' picture (homepage Ready-Made shelf, design gallery): the
+       designer's 560px copy in data/thumbs/ (jt-feed-thumbs.php), else the
+       full picture. `image` stays full size for share cards. 2026-12-14. */
+    thumb: thumbOf(r.thumb) || image.href,
     link: link.href, mockups, collection: String(r.collection || '').slice(0, 60), featured: r.featured === true,
     /* Still shows the gray "add your photo" box (designer jt_library_gray_photo):
        never on the homepage shelf (tools/lib/home-picks.js). */
