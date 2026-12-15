@@ -28,10 +28,16 @@ global.__lookupPool = { query: async (sql, params) => { asked.push({ sql, params
 const customerHistory = vm.runInThisContext(
   `(() => { const pool = global.__lookupPool; return (${between('async function customerHistory(q)', '\n}\n')}); })()`);
 
-const priorHandler = vm.runInThisContext(
-  `(() => { const pool = global.__lookupPool; return (${
-    between("app.get('/admin/api/quotes/prior', requireAdmin, ", '\n});').replace("app.get('/admin/api/quotes/prior', requireAdmin, ", '').replace(/\);$/, '')
-  }); })()`);
+/* The route's handler: its last argument, from the first `async (req, res)`
+   after the path to the route's closing `});`. Found by the path alone, so a
+   middleware added to the route does not break the test. */
+const priorHandler = (() => {
+  const route = between("'/admin/api/quotes/prior'", '\n});');
+  const at = route.indexOf('async (req, res) =>');
+  assert.ok(at > -1, 'the prior route handler is no longer `async (req, res) =>`');
+  return vm.runInThisContext(
+    `(() => { const pool = global.__lookupPool; return (${route.slice(at, -2)}); })()`);
+})();
 
 const historyParams = async (q) => {
   asked.length = 0;

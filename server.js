@@ -15894,8 +15894,9 @@ async function getShopFeed() {
   }
 }
 
-/** Everything known about one customer, matched across phone and email so a
- *  person quoted by text and one who ordered online resolve to the same record.
+/** Everything known about one customer. An email search matches that email
+ *  only; a phone search matches the phone on any quote, whatever email it
+ *  carries, so a person quoted by text is found with their online quotes.
  *  Phone matching uses the last 10 digits, since formatting varies wildly. */
 async function customerHistory(q) {
   const email = String(q || '').includes('@') ? String(q).trim().toLowerCase() : '';
