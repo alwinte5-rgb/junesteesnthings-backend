@@ -181,7 +181,7 @@ test('a card carries the designer thumbnail only from data/thumbs on design.jtee
   assert.equal(cleanDesignCard({ ...good, thumb: t }).image, good.image, 'the full picture stays for share cards');
   for (const thumb of [undefined, '', 'javascript:alert(1)', 'https://evil.test/data/thumbs/x.webp', 'http://design.jtees.net/data/thumbs/x.webp',
     'https://design.jtees.net/data/library-previews/x.png', 'https://design.jtees.net/data/thumbs/x.png', 'https://design.jtees.net/data/thumbs/../x.webp',
-    'https://design.jtees.net/data/thumbs/x.webp?a=1', 'https://design.jtees.net/data/thumbs/a/b.webp', { href: t }]) {
+    'https://design.jtees.net/data/thumbs/x.webp?a=1', 'https://user:pw@design.jtees.net/data/thumbs/x.webp', 'https://design.jtees.net/data/thumbs/a/b.webp', { href: t }]) {
     assert.equal(cleanDesignCard({ ...good, thumb }).thumb, good.image, String(thumb));
   }
 });

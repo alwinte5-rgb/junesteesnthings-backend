@@ -28,7 +28,7 @@ function thumbOf(v) {
   if (typeof v !== 'string' || v.length > 300) return '';
   let u;
   try { u = new URL(v); } catch { return ''; }
-  return u.origin === 'https://design.jtees.net' && /^\/data\/thumbs\/[A-Za-z0-9_-]{1,120}\.webp$/.test(u.pathname) && !u.search && !u.hash ? u.href : '';
+  return u.origin === 'https://design.jtees.net' && /^\/data\/thumbs\/[A-Za-z0-9_-]{1,120}\.webp$/.test(u.pathname) && !u.search && !u.hash && !u.username && !u.password ? u.origin + u.pathname : '';
 }
 function cleanDesignCard(r) {
   if (!r || !KINDS.has(r.kind) || !Number.isSafeInteger(r.id) || r.id < 1) return null;
