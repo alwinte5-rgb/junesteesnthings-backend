@@ -15899,7 +15899,9 @@ async function getShopFeed() {
  *  Phone matching uses the last 10 digits, since formatting varies wildly. */
 async function customerHistory(q) {
   const email = String(q || '').includes('@') ? String(q).trim().toLowerCase() : '';
-  const digits = String(q || '').replace(/\D/g, '').slice(-10);
+  /* Phone match for a phone search only: jane85@gmail.com's "85" matched
+     other customers' quotes (owner, 2026-12-14). */
+  const digits = email ? '' : String(q || '').replace(/\D/g, '').slice(-10);
   if (!email && digits.length < 10) return null;
 
   const { rows } = await pool.query(
@@ -15966,7 +15968,9 @@ app.post('/admin/api/sign-price', requireAdmin, (req, res) => {
 app.get('/admin/api/quotes/prior', requireAdmin, async (req, res) => {
   const q = String(req.query.q || '').trim();
   if (q.length < 5) return res.json({ found: false });
-  const rawDigits = q.replace(/\D/g, '');
+  /* A phone match only for a phone: an email's own digits are not a phone
+     number (customerHistory, 2026-12-14). */
+  const rawDigits = q.includes('@') ? '' : q.replace(/\D/g, '');
   const digits = rawDigits.length >= 10 ? rawDigits.slice(-10) : '';
   try {
     const { rows: drafts } = await pool.query(
