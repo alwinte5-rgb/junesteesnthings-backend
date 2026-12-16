@@ -27,6 +27,8 @@
  *
  * Pure functions only: the caller passes the catalogue and the quote's lines. */
 
+const { favorOfProduct, costOf: favorCostOf } = require('./party-favors');
+
 /* Anchorfish 2026, what they charge US. Keys are quantity FLOORS. */
 const SCREEN_PRINT = {          // per piece, per location, by ink colors 1..6
     50: [1.80, 2.25, 2.72, 3.19, 3.66, 4.13],
@@ -375,6 +377,17 @@ function estimateJob(items, catalog) {
        blanks. What the designer charged is typed on the job, like any service. */
     if (prod && prod.service && !places.length) {
       out.lines.push({ ix, unit_cost: 0, basis: 'service: no supplier cost', estimated: false });
+      return;
+    }
+
+    /* A party favor set: its cost already holds the print, the treats and the
+       shop's minutes (party-favors.js costOf, stored by add-party-favors.js).
+       The rules below are for a blank with printing on top: they added a table
+       cover's delivery and half the price, so a $17 set that costs $7 read as
+       costing more than it sells for (2026-12-15). */
+    const favor = favorOfProduct(prod);
+    if (favor) {
+      out.lines.push({ ix, unit_cost: r2((num(prod.cost) || favorCostOf(favor)) + ad.perLine / qty), basis: 'favor set: print, supplies and shop time', estimated: true });
       return;
     }
 

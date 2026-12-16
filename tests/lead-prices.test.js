@@ -280,3 +280,25 @@ test('a work or company order leads with the 50/50; anything else with cotton', 
   assert.match(route, /they shrink less and stay comfortable/);
 
 });
+
+/* Party favors (owner, 2026-12-15: added to the live catalogue, 95 sets). */
+test('party favors reach a reply only when asked for, priced by the whole set', () => {
+  const PF = require('../tools/lib/party-favors');
+  const favors = Object.values(PF.FAVORS).map((f, i) => ({ id: 800 + i, title: f.method, active: true, use_for_quoting: true, type: 'fixed', positions: { front: [{ min_qty: 1000, price: f.price }] } }));
+  const cat = { ...CAT, methods: [...CAT.methods, ...favors] };
+  const sheet = (asked) => P.priceSheet(cat, asked, { addons: [{ code: 'cutout_ship', label: 'Supplier delivery to our shop', kind: 'once', rate: 10 }] });
+  const plain = P.priceSheet(CAT, '24 tees for a birthday party', {});
+  for (const asked of ['24 tees for a birthday party', 'can you do me a favor and price 24 tees']) {
+    assert.doesNotMatch(sheet(asked), /Party favors|All-in/, asked);
+  }
+  assert.strictEqual(sheet('24 tees for a birthday party'), plain, 'a tee enquiry reads exactly as it did before them');
+  const bags = sheet('Do you make chip bags for a birthday?');
+  assert.match(bags, /Party favors \(the price of a WHOLE SET, never per piece; printing and design included; plus one \$10\.00 supplier delivery for the whole order\):/);
+  assert.match(bags, /- Chip Bags — set of 12: \$50\.00 for the whole set of 12\n/);
+  assert.doesNotMatch(bags, /Candy Bar|per piece: 1-1000/, 'only what they named, and never as a price per piece');
+  const titles = (asked) => P.askedFavors(favors, asked).map((m) => m.title.replace('All-in — ', ''));
+  assert.deepStrictEqual(titles('some koozies please'), ['Can Koozies, set of 6']);
+  assert.deepStrictEqual(titles('labels for water bottles'), ['Water Bottle Labels, set of 24']);
+  assert.strictEqual(titles('party favors for a baby shower').length, 95);
+  assert.match(sheet('koozies'), /Can Koozies[^\n]*\$59\.00 for the whole set of 6 \(made in our shop: no supplier delivery\)/);
+});

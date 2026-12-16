@@ -100,7 +100,7 @@ test('a favor\'s design is inside its price; a package\'s other items take one $
   assert.strictEqual(favors.complete, true);
   assert.ok(!favors.lines.some((l) => l.key === 'design'), 'a package of favors only takes no design setup');
   assert.strictEqual(favors.total, 2 * PF.FAVORS.candy_bar_filled.price + PF.FAVORS.chip_bags.price + 10);
-  assert.strictEqual(PF.FAVORS.candy_bar.price, 22, 'one set of candy bar wrappers alone: $22, not $14 + $30');
+  assert.strictEqual(PF.FAVORS.candy_bar.price, 17, 'one set of candy bar wrappers alone: $17, not $14 + $30');
   /* Favors and something else: one $30, for the something else, once. */
   const mixed = GP.priceAll([{ id: 'm', name: 'M', group: 'G', blurb: 'B', items: [['candy_bar_filled', 1], ['stole', 1], ['stole', 2]] }], env)[0];
   assert.strictEqual(mixed.complete, true);

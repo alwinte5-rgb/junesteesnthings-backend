@@ -7,7 +7,10 @@
  * What must hold:
  *   - each set sells at the owner's approved price, the cost x2 the math was
  *     shown on (no lower), plus the $8 design inside every set (owner,
- *     2026-12-12: "add a small fee inside the party favors");
+ *     2026-12-12: "add a small fee inside the party favors"), and a template
+ *     library set $5 less (owner, 2026-12-15: "we can lower the prices by 5");
+ *   - the quote form keeps them in a section of their own, out of "All
+ *     categories" (owner, 2026-12-15: "I dont want to flood the quote form");
  *   - the add script writes exactly that price, one band at any quantity;
  *   - the four Signs365 favors carry the order's one $10 Signs365 delivery,
  *     the koozies (made from stock in the shop) do not;
@@ -46,8 +49,10 @@ test('each set sells at the owner\'s approved price, worked from cost x2, with t
     assert.strictEqual(PF.costOf(key), costs[key], `${key} costs $${costs[key]} a set`);
     assert.strictEqual(PF.ruleOf(key), base, `${key}: cost x2 rounded up to the dollar is the approved base`);
   }
-  /* Every favor, approved or not: the design is in the price, never doubled. */
-  for (const [key, f] of Object.entries(PF.FAVORS)) assert.strictEqual(f.price, f.base + PF.DESIGN_FEE, key);
+  /* Every favor: the design is in the price, never doubled, and only a library
+     set carries the $5 off (owner, 2026-12-15: the first five stay as they are). */
+  assert.strictEqual(PF.LIBRARY_OFF, 5);
+  for (const [key, f] of Object.entries(PF.FAVORS)) assert.strictEqual(f.price, f.base + PF.DESIGN_FEE - (f.library ? 5 : 0), key);
   /* The mixed rule (owner, 2026-12-08): magnets and stickers designed as a
      sheet, the rest repeat one design. */
   assert.deepStrictEqual(Object.keys(PF.FAVORS).filter((k) => PF.FAVORS[k].design === 'sheet').sort(), ['photo_magnets', 'sticker_sheet']);
@@ -145,7 +150,8 @@ test('one Signs365 delivery an order, whether a sign or a cutout/favor comes fir
 
 /* The prices shown to the owner on 2026-12-09, worked by the rule (the cups
    added 2026-12-12 at 2.75 in, "Lets do 2.75", and the adult party rows the
-   same day): each set's BASE, which sells with the $8 design on top.
+   same day): each set's BASE, which sells with the $8 design on top and $5
+   off (owner, 2026-12-15), so $3 over the figure here.
    A change to any cost line moves one of these, and has to be shown to her
    again. */
 const LIBRARY_PRICES = {"candy_bar":14,"candy_bar_filled":48,"wafer_bar":17,"wafer_bar_filled":50,"rice_krispies":17,"rice_krispies_filled":33,"honey_bun":26,"honey_bun_filled":48,"toaster_pastry":26,"toaster_pastry_filled":47,"hot_cocoa":20,"hot_cocoa_filled":35,"popcorn":26,"popcorn_filled":44,"cookies":23,"cookies_filled":44,"fruit_chews":14,"fruit_chews_filled":51,"rainbow_candy":17,"rainbow_candy_filled":52,"chocolate_candy":17,"chocolate_candy_filled":54,"pb_cups":14,"pb_cups_filled":43,"taffy":14,"taffy_filled":30,"sour_candy":23,"sour_candy_filled":63,"juice_box":17,"juice_box_filled":36,"soda_can":20,"soda_can_filled":42,"chip_can":14,"chip_can_filled":39,"party_cups":28,"party_cups_filled":36,"plate_centers":33,"plate_centers_filled":41,"juice_pouch":15,"juice_pouch_filled":27,"sports_drink":20,"sports_drink_filled":40,"applesauce":25,"applesauce_filled":38,"fruit_snacks":15,"fruit_snacks_filled":24,"bubble_tape":15,"bubble_tape_filled":56,"ring_pop":10,"ring_pop_filled":29,"bubbles":15,"bubbles_filled":32,"spray_string":20,"spray_string_filled":61,"jump_rope":15,"jump_rope_filled":56,"chip_bags":47,"chip_bags_filled":66,"snack_bags":38,"snack_bags_filled":56,"mini_candy_bags":24,"mini_candy_bags_filled":39,"crayon_boxes":24,"crayon_boxes_filled":34,"cereal_boxes":32,"cereal_boxes_filled":53,"coloring_bags":20,"coloring_bags_filled":53,"treat_toppers":16,"treat_toppers_filled":35,"gift_bags":9,"gift_bags_filled":26,"game_invites":42,"game_invites_filled":68,"charger_centers":27,"charger_centers_filled":68,"party_fans":40,"card_invites":18,"gift_card_invites":18,"plastic_cups":10,"plastic_cups_filled":17,"foam_cups":10,"foam_cups_filled":16,"shot_glasses":10,"shot_glasses_filled":18,"mini_liquor":10,"liquor_bottle":8,"stickers":22,"party_bucket":7,"party_bucket_filled":27};
@@ -169,8 +175,8 @@ test('every template favor is a set (12 unless its row says), printed only and f
     assert.strictEqual(f.pieces, n, key);
     assert.strictEqual(f.base, LIBRARY_PRICES[key], `${key} at $${LIBRARY_PRICES[key]}`);
     assert.strictEqual(f.base, PF.ruleOf(key), `${key}: cost x2 rounded up to the dollar`);
-    assert.strictEqual(f.price, f.base + PF.DESIGN_FEE, `${key}: sells with its design inside`);
-    assert.ok(f.base >= PF.costOf(key) * 2, `${key}: never under x2`);
+    assert.strictEqual(f.price, LIBRARY_PRICES[key] + 3, `${key}: sells with its design inside, $5 off`);
+    assert.ok(f.price >= PF.costOf(key) * 2, `${key}: never under x2, the $5 off included`);
     assert.match(f.method, n === 1 ? /^All-in — .+, (decal only|with the tub)$/ : new RegExp(`^All-in — .+, set of ${n}(, filled)?$`), key);
     assert.ok(f.product.length <= 100 && f.method.length <= 100, `${key}: names fit their columns`);
     for (const [label, amount] of f.cost) assert.ok(typeof label === 'string' && label && Number.isFinite(amount) && amount >= 0, `${key}: ${label}`);
@@ -225,8 +231,14 @@ test('the delivery matches whole price-list names, never a name cut at a comma (
   assert.ok(SIGNS365_FREIGHT_RE.test('All-in — Chip Bags, set of 12'));
 });
 
-test('no template favor is written until the owner approves its price', () => {
-  for (const key of PF.LIBRARY_KEYS) assert.strictEqual(PF.isApproved(key), false, key);
+test('the owner approved all 48 template favors (2026-12-15); one added later waits for her', () => {
+  assert.strictEqual(Object.keys(PF.LIBRARY).length, 48);
+  assert.deepStrictEqual([...PF.APPROVED_LIBRARY].sort(), Object.keys(PF.LIBRARY).sort(), 'approved by name: a new row fails here until she says yes');
+  for (const key of PF.LIBRARY_KEYS) assert.strictEqual(PF.isApproved(key), true, key);
+  /* Written out, not read from the library: taken off the list, it is not written. */
+  PF.APPROVED_LIBRARY.delete('taffy');
+  try { assert.deepStrictEqual(['taffy', 'taffy_filled', 'ring_pop'].map(PF.isApproved), [false, false, true]); }
+  finally { PF.APPROVED_LIBRARY.add('taffy'); }
   const script = fs.readFileSync(path.join(__dirname, '..', 'tools', 'add-party-favors.js'), 'utf8');
   assert.match(script, /const WRITE = Object\.fromEntries\(Object\.entries\(PF\.FAVORS\)\.filter\(\(\[key\]\) => PF\.isApproved\(key\)\)\);/);
   assert.match(script, /const plan = Object\.entries\(WRITE\)\.map/);
@@ -260,7 +272,7 @@ test('adult party favors: cups at 2.75 in, liquor labels only, stickers cut by S
   const F = PF.FAVORS;
   /* "Lets do 2.75": 12 cup labels on one billed square foot, near $2 a cup. */
   assert.match(F.plastic_cups.cost[0][0], /^12 x 2\.75 x 2\.75 in on .* billed 1 sq ft/);
-  assert.deepStrictEqual([F.plastic_cups_filled.price, F.foam_cups_filled.price, F.plastic_cups.price], [25, 24, 18]);
+  assert.deepStrictEqual([F.plastic_cups_filled.price, F.foam_cups_filled.price, F.plastic_cups.price], [20, 19, 13]);
   /* Liquor labels are labels only: the shop never supplies the alcohol. */
   assert.strictEqual(F.mini_liquor_filled, undefined);
   assert.strictEqual(F.liquor_bottle_filled, undefined);
@@ -270,22 +282,66 @@ test('adult party favors: cups at 2.75 in, liquor labels only, stickers cut by S
   assert.match(F.plastic_cups.description, /You put them on your own cups\.$/);
   assert.strictEqual(F.liquor_bottle.pieces, 6);
   assert.strictEqual(F.liquor_bottle.product, 'Liquor Bottle Labels — set of 6');
-  assert.deepStrictEqual([F.mini_liquor.price, F.liquor_bottle.price, F.shot_glasses_filled.price], [18, 16, 26]);
+  assert.deepStrictEqual([F.mini_liquor.price, F.liquor_bottle.price, F.shot_glasses_filled.price], [13, 11, 21]);
   /* Stickers: contour cut by Signs365 at +10% (tools/lib/cutouts.js), laid out
      as the cut sheet maker lays a job, with the minutes to make the cut file. */
   assert.strictEqual(PF.MATERIALS.vinyl_cut.sqft, 2.739);
   assert.strictEqual(PF.MATERIALS.vinyl_cut.gap, PF.CUT_GAP);
   assert.match(F.stickers.cost[0][0], /contour cut by Signs365/);
   assert.match(F.stickers.cost[1][0], /cut file made in the cut sheet maker and checked, 5 min/);
-  assert.strictEqual(F.stickers.price, 30);
+  assert.strictEqual(F.stickers.price, 25);
   /* Rectangles stay trimmed by hand on the ordinary vinyl. */
   for (const k of ['plastic_cups', 'mini_liquor', 'liquor_bottle', 'shot_glasses']) assert.doesNotMatch(F[k].cost[0][0], /contour cut/, k);
   /* The bucket: a $5.84 Walmart party tub with a decal, one at a time. */
   assert.strictEqual(F.party_bucket_filled.pieces, 1);
   assert.strictEqual(F.party_bucket_filled.product, 'Party Bucket — with the tub');
   assert.strictEqual(F.party_bucket.product, 'Party Bucket — decal only');
-  assert.deepStrictEqual([F.party_bucket.price, F.party_bucket_filled.price], [15, 35]);
+  assert.deepStrictEqual([F.party_bucket.price, F.party_bucket_filled.price], [10, 30]);
   assert.ok(F.party_bucket_filled.cost.some(([l, c]) => /Walmart/.test(l) && c === 5.84));
-  /* None is approved yet: the add script writes none of them. */
-  for (const k of ['plastic_cups_filled', 'mini_liquor', 'liquor_bottle', 'stickers', 'shot_glasses_filled', 'party_bucket_filled']) assert.strictEqual(PF.isApproved(k), false, k);
+});
+
+/* THE QUOTE FORM (owner, 2026-12-15: "when you add them to the quote add a
+   seperate section. I dont want to flood the quote form with all these snacks").
+   What the browser does with it: ~/.local/share/jtees-e2e/run-favor-section.cjs. */
+const shopRow = (k) => ({ id: 1, name: PF.FAVORS[k].product, supplier: 'shop', price: 0 });
+test('a favor is known by its exact name and the shop tag; nothing else is taken for one', () => {
+  for (const k of Object.keys(PF.FAVORS)) {
+    assert.strictEqual(PF.favorOfProduct(shopRow(k)), k);
+    assert.strictEqual(PF.favorOfMethod({ title: PF.FAVORS[k].method }), k);
+  }
+  assert.strictEqual(PF.favorOfProduct({ ...shopRow('chip_bags'), supplier: 'ssa' }), '');
+  for (const n of ['White Ceramic Sublimation Mug — 11.8 oz', 'Graduation Stoles', 'Liberty Bags 8861R — Recycled Canvas Tote', '', null]) {
+    assert.strictEqual(PF.favorOfProduct({ name: n, supplier: 'shop' }), '', String(n));
+  }
+  assert.strictEqual(PF.favorOfProduct(null), '');
+  for (const t of ['All-in — Graduation Stole', 'All-in — Chip Bags', 'DTF Printing', undefined]) assert.strictEqual(PF.favorOfMethod({ title: t }), '', String(t));
+  assert.strictEqual(PF.favorOfMethod(undefined), '');
+});
+
+test('the quote form files every favor under Party Favors and offers its price list to no other item', () => {
+  assert.match(SERVER, /const FAVOR_GROUP = 'Party Favors';/);
+  assert.match(SERVER, /bucket\.get\(p\.service \? SERVICE_GROUP : PARTYFAVORS\.favorOfProduct\(p\) \? FAVOR_GROUP : productGroupOf\(p\.name\)\)\.push\(p\);/);
+  /* By name alone they would be spread over the form's other sections. */
+  const groups = vm.runInThisContext('(' + SERVER.match(/const PRODUCT_GROUPS = (\[[\s\S]*?\n\]);/)[1] + ')');
+  const byName = (n) => (groups.find(([, re]) => re.test(n)) || ['Everything else'])[0];
+  assert.deepStrictEqual(['photo_magnets', 'chip_bags', 'bottle_labels'].map((k) => byName(PF.FAVORS[k].product)), ['Signs & Display', 'Bags & Totes', 'Drinkware']);
+  /* "All categories" leaves the section out; code that sets a product opens it. */
+  assert.match(SERVER, /if \(label === '\*' \? false : label \? g\.label !== label : g\.label === FAVORS_LABEL\) return;/);
+  assert.match(SERVER, /!SUPPLIER_PRODUCT_RE\.test\(m\.title \|\| ''\) && !PARTYFAVORS\.favorOfMethod\(m\)\)/, 'no favor price list among the decorations');
+  /* Priced by the set, and said so: "for one" beside "set of 12" reads as a wrapper's price. */
+  assert.match(SERVER, /f\.pieces > 1 \? `for the set of \$\{f\.pieces\}` : 'each'/);
+});
+
+test('a favor job costs what the set costs, not a blank with printing on top (found 2026-12-15)', () => {
+  const J = require('../tools/lib/job-costs');
+  for (const k of ['candy_bar', 'candy_bar_filled', 'koozies', 'party_bucket_filled']) {
+    const f = PF.FAVORS[k];
+    const est = (cost) => J.estimateJob([{ product_id: 7, qty: 2, unit_price: f.price, description: f.product, prints: [{ loc: 'front', method_id: 8 }] }],
+      { products: [{ id: 7, name: f.product, price: 0, cost, supplier: 'shop' }], methods: [{ id: 8, title: f.method, type: 'fixed' }] });
+    const r = est(PF.costOf(k));
+    assert.strictEqual(est(0).lines[0].unit_cost, PF.costOf(k), `${k}: no cost stored on the row, the set's own is used`);
+    assert.strictEqual(r.complete, true, k);
+    assert.strictEqual(r.lines[0].unit_cost, PF.costOf(k), `${k}: was the set, a table cover's delivery and half the price again`);
+    assert.ok(r.lines[0].unit_cost < f.price);
+  }
 });

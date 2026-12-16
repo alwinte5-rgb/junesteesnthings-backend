@@ -1,6 +1,7 @@
 'use strict';
 
 const CHANGES = require('./design-changes');
+const { favorOfProduct } = require('./party-favors');
 const KINDS = new Set(['template', 'readymade', 'clipart']);
 /* Tiles, not full forms: more designs to a page (owner, 2026-11-23). */
 const PAGE_SIZE = 60;
@@ -269,7 +270,8 @@ function registerDesignLibrary(app, d) {
     try {
       if (req.query.view === 'deleted') return res.send(await deletedPage());
       const [items, cat] = await Promise.all([read(), getCatalog()]);
-      const products = cat.products || [];
+      /* Not the party favors: quote-only sets, nothing the designer opens. */
+      const products = (cat.products || []).filter(p => !favorOfProduct(p));
       const pending = items.filter(r => r.status === 'submitted').length;
       const view=libraryPage(items,req.query);
       const pageLink=n=>'/admin/design-library?'+new URLSearchParams({q:view.q,status:view.status,kind:view.kind,collection:view.collection,review:view.review,shown:view.shown,page:String(n)});
