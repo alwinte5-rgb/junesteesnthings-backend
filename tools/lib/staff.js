@@ -573,6 +573,7 @@ const ROUTES = {
   'GET /admin/training/quiz/:key/result/:id': 'any',
   'POST /admin/api/proof-signature': 'proofs.upload',
   'POST /admin/quote/:code/proofs': 'proofs.upload',
+  'POST /admin/quote/:code/proofs/remove': 'owner',
   'POST /admin/quote/:code/art/request': 'art.request',
   'POST /admin/quote/:code/art/work': 'art.work',
   'POST /admin/quote/:code/art/file': 'art.work',
