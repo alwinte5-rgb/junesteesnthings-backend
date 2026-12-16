@@ -128,6 +128,10 @@ const ITEMS = {
      poster, "the canvas can be for something else like a wedding photo").
      Foam board waits: one sign on a Signs365 sheet is $180, and her cheaper
      way (a $2.50 board with a Signs365 sticker) is not priced anywhere yet. */
+  /* Foam board mounted in the shop (owner, 2026-12-15: "Make a 18x24
+     version and a 20x30 version"; sign-families.js foam_home). */
+  welcome_foam_18: { one: 'foam board welcome sign, 18 x 24 in', many: 'foam board welcome signs, 18 x 24 in', sign: 'rigid_sign', spec: { size: '24x18', mat: 'foam_home' } },
+  welcome_foam_20: { one: 'foam board welcome sign, 20 x 30 in', many: 'foam board welcome signs, 20 x 30 in', sign: 'rigid_sign', spec: { size: '30x20', mat: 'foam_home' } },
   welcome_acrylic_18: { one: 'acrylic welcome sign, 18 x 24 in', many: 'acrylic welcome signs, 18 x 24 in', sign: 'photo_panel', spec: { w: 18, h: 24, mat: 'acrylic' } },
   welcome_acrylic_24: { one: 'acrylic welcome sign, 24 x 36 in', many: 'acrylic welcome signs, 24 x 36 in', sign: 'photo_panel', spec: { w: 24, h: 36, mat: 'acrylic' } },
   welcome_poster_18: { one: 'poster welcome sign, 18 x 24 in', many: 'poster welcome signs, 18 x 24 in', sign: 'photo_panel', spec: { w: 18, h: 24, mat: 'poster' } },
