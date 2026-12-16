@@ -27,6 +27,8 @@
  *
  * Pure functions only: the caller passes the catalogue and the quote's lines. */
 
+const { favorOfProduct, costOf: favorCostOf } = require('./party-favors');
+
 /* Anchorfish 2026, what they charge US. Keys are quantity FLOORS. */
 const SCREEN_PRINT = {          // per piece, per location, by ink colors 1..6
     50: [1.80, 2.25, 2.72, 3.19, 3.66, 4.13],
@@ -64,7 +66,6 @@ const EMBROIDERY = {
 };
 /* The shop's x2 (tools/lib/markup.js): cost is half the price where no sheet says otherwise. */
 const SHOP_MARKUP = 2;
-const { favorOfProduct } = require('./party-favors');
 
 /* Labour and design work cost the shop no supplier money. Same words the cost
    form already treats as a service (server.js COST_SERVICE_WORDS). */
@@ -384,8 +385,9 @@ function estimateJob(items, catalog) {
        The rules below are for a blank with printing on top: they added a table
        cover's delivery and half the price, so a $17 set that costs $7 read as
        costing more than it sells for (2026-12-15). */
-    if (favorOfProduct(prod) && num(prod.cost) > 0) {
-      out.lines.push({ ix, unit_cost: r2(num(prod.cost) + ad.perLine / qty), basis: 'favor set: print, supplies and shop time', estimated: true });
+    const favor = favorOfProduct(prod);
+    if (favor) {
+      out.lines.push({ ix, unit_cost: r2((num(prod.cost) || favorCostOf(favor)) + ad.perLine / qty), basis: 'favor set: print, supplies and shop time', estimated: true });
       return;
     }
 

@@ -336,8 +336,10 @@ test('a favor job costs what the set costs, not a blank with printing on top (fo
   const J = require('../tools/lib/job-costs');
   for (const k of ['candy_bar', 'candy_bar_filled', 'koozies', 'party_bucket_filled']) {
     const f = PF.FAVORS[k];
-    const r = J.estimateJob([{ product_id: 7, qty: 2, unit_price: f.price, description: f.product, prints: [{ loc: 'front', method_id: 8 }] }],
-      { products: [{ id: 7, name: f.product, price: 0, cost: PF.costOf(k), supplier: 'shop' }], methods: [{ id: 8, title: f.method, type: 'fixed' }] });
+    const est = (cost) => J.estimateJob([{ product_id: 7, qty: 2, unit_price: f.price, description: f.product, prints: [{ loc: 'front', method_id: 8 }] }],
+      { products: [{ id: 7, name: f.product, price: 0, cost, supplier: 'shop' }], methods: [{ id: 8, title: f.method, type: 'fixed' }] });
+    const r = est(PF.costOf(k));
+    assert.strictEqual(est(0).lines[0].unit_cost, PF.costOf(k), `${k}: no cost stored on the row, the set's own is used`);
     assert.strictEqual(r.complete, true, k);
     assert.strictEqual(r.lines[0].unit_cost, PF.costOf(k), `${k}: was the set, a table cover's delivery and half the price again`);
     assert.ok(r.lines[0].unit_cost < f.price);
