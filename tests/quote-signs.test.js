@@ -86,6 +86,18 @@ test('yard signs sell one at a time at the owner\'s prices, stakes extra, never 
   assert.strictEqual(QS.priceSign('yard_sign', { size: '18x12', mat: '4s', up: ['stake'] }, 6, false).hint, undefined);
 });
 
+test('the shop-mounted foam board on the quote form: two sizes, one delivery, nothing else (owner, 2026-12-15)', () => {
+  const one = QS.priceSign('rigid_sign', { size: '24x18', mat: 'foam_home' }, 1, true);
+  assert.deepStrictEqual([one.ok, one.piece, one.freight, one.each], [true, 34, 10, 44]);
+  const big = QS.priceSign('rigid_sign', { size: '30x20', mat: 'foam_home' }, 1, false);
+  assert.deepStrictEqual([big.ok, big.piece, big.each], [true, 44, 44], 'a second sign does not pay delivery again');
+  assert.match(QS.priceSign('rigid_sign', { size: '36x24', mat: 'foam_home' }, 1, true).error, /not made in that material/, 'bigger than the board');
+  assert.match(QS.priceSign('rigid_sign', { size: '18x12', mat: 'foam_home' }, 1, true).error, /not made in that material/);
+  assert.match(QS.priceSign('rigid_sign', { size: '30x20', mat: 'pvc3_s' }, 1, true).error, /not made in that material/, '20 x 30 is the foam board\'s size only');
+  const sizer = QS.sizerOptions().rigid_sign;
+  assert.ok(sizer.materials.some((m) => m.key === 'foam_home') && sizer.sizes.some((z) => z.key === '30x20'), 'the quote form can pick it');
+});
+
 test('area signs price by inches and refuse sizes outside the limits', () => {
   assert.ok(QS.priceSign('window_graphic', { w: 36, h: 24, mat: 'oww' }, 1, false).ok);
   assert.match(QS.priceSign('window_graphic', { w: 2, h: 2, mat: 'oww' }, 1, false).error, /No price/);

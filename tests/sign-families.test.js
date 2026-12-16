@@ -71,6 +71,25 @@ test('stock ladders never rise with quantity, never fall under x2, and honour th
   assert.strictEqual(t.families.rigid_sign.freight_by_size['96x48:foam_d'], 199, 'a full foam board ships at $199');
 });
 
+test('the shop-mounted foam board: 18 x 24 and 20 x 30 only, sticker + board + 5 minutes, x2', () => {
+  /* Owner, 2026-12-14/15: a $2.50 blank board with a Signs365 sticker, 20 x 30
+     the biggest board; "Make a 18x24 version and a 20x30 version". */
+  const t = F.signsTable().families.rigid_sign;
+  const p = t.prices.foam_home;
+  assert.deepStrictEqual(Object.keys(p).filter((k) => Object.keys(p[k]).length), ['24x18', '30x20'], 'two sizes, nothing bigger than the board');
+  const cost = (w, h) => sg.billableSqft(w, h) * sg.GF_VINYL + sg.FOAM_BOARD_BLANK + (sg.SHOP_RATE * sg.FOAM_BOARD_MINUTES) / 60;
+  assert.strictEqual(Math.round(cost(24, 18) * 100) / 100, 16.63);
+  assert.strictEqual(Math.round(cost(30, 20) * 100) / 100, 21.61);
+  assert.deepStrictEqual(p['24x18'][''][0], [1, 34], '$16.63 x2 evened up');
+  assert.deepStrictEqual(p['30x20'][''][0], [1, 44], '$21.61 x2 evened up');
+  for (const [q, each] of p['30x20']['']) assert.strictEqual(each, 44, `no sheet to share: ${q} cost the same each`);
+  /* 20 x 30 is not a new size for the Signs365 boards. */
+  for (const mat of Object.keys(t.prices)) if (mat !== 'foam_home') assert.deepStrictEqual(t.prices[mat]['30x20'], {}, mat);
+  assert.ok(Object.keys(t.prices.foam_s['24x18']).length, 'the Signs365 foamcore keeps its sizes');
+  assert.strictEqual(t.materials[0].key, 'foam_s', 'the designer still opens on the Signs365 foamcore');
+  assert.ok(!t.upgrades.find((u) => u.key === 'standoffs').only.includes('foam_home'), 'no standoffs through foam board');
+});
+
 test('the area formula: whole feet for sqft, exact for sqin, limits refuse', () => {
   const W = F.FAMILIES.window_graphic, oww = W.materials[0], cling = W.materials.find((m) => m.key === 'cling');
   const exp = (units, cost, kind) => sg.evenUp((units * cost + sg.labourCost(kind, 1)) * sg.MARKUP);

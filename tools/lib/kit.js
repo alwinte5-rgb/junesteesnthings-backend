@@ -145,6 +145,10 @@ const PRODUCTS = [
   { key: 'floor_decal', label: 'Floor decal, 3 x 3 ft', kind: 'sticker', photo: [24, 24], ownSpot: true },
   /* Wedding signs and photo canvases (owner, 2026-12-14). The photo spots are
      MY working sizes (a couple's photo on a sign, the whole face of a canvas). */
+  /* The foam board pair (owner, 2026-12-15); a 20 x 30 sign's photo spot is
+     2/3 of its short side, as the 18 x 24's 12 in. */
+  { key: 'welcome_foam_18', label: 'Welcome sign, foam board, 18 x 24 in', kind: 'sign', photo: [12, 12], ownSpot: true },
+  { key: 'welcome_foam_20', label: 'Welcome sign, foam board, 20 x 30 in', kind: 'sign', photo: [13, 13], ownSpot: true },
   { key: 'welcome_acrylic_18', label: 'Welcome sign, acrylic, 18 x 24 in', kind: 'sign', photo: [12, 12], ownSpot: true },
   { key: 'welcome_acrylic_24', label: 'Welcome sign, acrylic, 24 x 36 in', kind: 'sign', photo: [16, 16], ownSpot: true },
   { key: 'welcome_poster_18', label: 'Welcome sign, poster print, 18 x 24 in (paper, no board)', kind: 'sign', photo: [12, 12], ownSpot: true },
@@ -194,7 +198,7 @@ const PRODUCT = Object.fromEntries(PRODUCTS.map((p) => [p.key, p]));
 const BIG_HEADS = ['big_head', 'big_head_24', 'big_head_18_pack', 'big_head_24_pack', 'big_head_36_pack'];
 const PARTY = [...BIG_HEADS, 'paddle_fans', 'standee'];
 const SIGNS = ['yard_sign', 'yard_sign_24', 'banner_4x2', 'banner_6x3'];
-const WEDDING_SIGNS = ['welcome_acrylic_18', 'welcome_acrylic_24', 'welcome_poster_18', 'welcome_poster_24'];
+const WEDDING_SIGNS = ['welcome_foam_18', 'welcome_foam_20', 'welcome_acrylic_18', 'welcome_acrylic_24', 'welcome_poster_18', 'welcome_poster_24'];
 const CANVAS = ['photo_canvas_20', 'photo_canvas_24'];
 const FOR_OCCASION = {
   graduation: ['tee', 'hoodie', 'stole', ...SIGNS, ...PARTY, 'buttons', 'tumbler'],

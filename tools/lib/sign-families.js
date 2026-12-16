@@ -99,10 +99,17 @@ const FAMILIES = {
   rigid_sign: {
     label: 'Rigid Signs', sizing: 'stock', target_dpi: 150, labour: 'rigid',
     note: 'Flat signs on board, plastic or metal, for walls, easels and posts.',
-    sizes: [[18, 12], [24, 18], [36, 24], [48, 36], [96, 48]],
+    sizes: [[18, 12], [24, 18], [30, 20], [36, 24], [48, 36], [96, 48]],
+    /* 20 x 30 is the shop-mounted foam board's size only (owner, 2026-12-15),
+       not a new size for the Signs365 boards. */
+    size_only: { '30x20': ['foam_home'] },
     materials: [
       m('foam_s', 'Foamcore 3/16", one side', 'sheet', cat.rigid.foamcore.prices.single, { foam: true }),
       m('foam_d', 'Foamcore 3/16", both sides', 'sheet', cat.rigid.foamcore.prices.double, { foam: true, double: true }),
+      /* A Signs365 sticker on a blank board, mounted in the shop
+         (signage.js FOAM_BOARD_*): 18 x 24 and 20 x 30 only. After the
+         Signs365 boards, so the designer still opens on the first of them. */
+      m('foam_home', 'Foam board, one side (18" x 24" or 20" x 30")', 'item', null, { home_foam: true, sizes: sg.FOAM_BOARD_SIZES }),
       m('pvc3_s', 'PVC 3mm, one side', 'sheet', cat.rigid.pvc.prices['3mm'].single),
       m('pvc3_d', 'PVC 3mm, both sides', 'sheet', cat.rigid.pvc.prices['3mm'].double, { double: true }),
       m('pvc6_s', 'PVC 6mm, one side', 'sheet', cat.rigid.pvc.prices['6mm'].single),
@@ -227,6 +234,15 @@ function sheetCombos(fam) {
 
 /** Supplier cost of `qty` stock pieces, or null when the size does not fit. */
 function stockCost(famKey, fam, mat, w, h, qty, combo) {
+  const size = `${w}x${h}`;
+  /* A material made in only some sizes, and a size made in only some
+     materials: anything else has no price, so it is not for sale. */
+  if (mat.sizes && !mat.sizes.includes(size)) return null;
+  const only = (fam.size_only || {})[size];
+  if (only && !only.includes(mat.key)) return null;
+  /* The shop-mounted foam board: one GF sticker and one blank board a sign
+     (the minutes are in stockLabour). Sheet upgrades are Signs365's. */
+  if (mat.home_foam) return combo ? null : qty * (sg.billableSqft(w, h) * sg.GF_VINYL + sg.FOAM_BOARD_BLANK);
   if (famKey === 'vehicle_magnet') return qty * sg.magnetCost(w, h);
   if (famKey === 'stretched_canvas') { const c = stretchedCanvasCost(w, h); return c === null ? null : qty * c; }
   const per = sg.perSheet(w, h);
@@ -237,8 +253,10 @@ function stockCost(famKey, fam, mat, w, h, qty, combo) {
   return sheets * perSheetCost;
 }
 
-/** Labour on a stock line of `qty`. */
-function stockLabour(famKey, fam, qty) {
+/** Labour on a stock line of `qty`. The shop-mounted foam board is its
+ *  minutes a sign and nothing else, as the yard-sign singles. */
+function stockLabour(famKey, fam, qty, mat) {
+  if (mat && mat.home_foam) return (sg.SHOP_RATE * sg.FOAM_BOARD_MINUTES * qty) / 60;
   const l = sg.labourCost(fam.labour, qty);
   return famKey === 'stretched_canvas' ? l + (sg.SHOP_RATE * STRETCH_MINUTES * qty) / 60 : l;
 }
@@ -261,7 +279,7 @@ function stockLadder(famKey, fam, mat, w, h, combo) {
     for (let q = lo; q <= Math.min(hi, lo + 60); q += step) {
       const c = stockCost(famKey, fam, mat, w, h, q, combo);
       if (c === null) return null;
-      bandWorst = Math.max(bandWorst, (c + stockLabour(famKey, fam, q)) / q);
+      bandWorst = Math.max(bandWorst, (c + stockLabour(famKey, fam, q, mat)) / q);
     }
     worst = Math.max(worst, bandWorst);
     out.unshift([lo, evenUp(worst * sg.MARKUP)]);

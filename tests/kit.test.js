@@ -997,7 +997,7 @@ test('each occasion offers its own products: weddings the elegant ones, schools 
   const P = Object.fromEntries(KIT.PRODUCTS.map((p) => [p.key, p]));
   const things = (o) => KIT.productsFor(o).filter((k) => !P[k].favor);
   const wed = things('wedding');
-  for (const k of ['welcome_acrylic_18', 'welcome_acrylic_24', 'welcome_poster_18', 'welcome_poster_24', 'photo_canvas_20']) assert.ok(wed.includes(k), k);
+  for (const k of ['welcome_foam_18', 'welcome_foam_20', 'welcome_acrylic_18', 'welcome_acrylic_24', 'welcome_poster_18', 'welcome_poster_24', 'photo_canvas_20']) assert.ok(wed.includes(k), k);
   for (const k of ['stole', 'big_head', 'paddle_fans', 'yard_sign', 'buttons']) assert.ok(!wed.includes(k), k);
   const grad = things('graduation');
   for (const k of ['stole', 'big_head', 'big_head_24', 'big_head_36_pack', 'yard_sign']) assert.ok(grad.includes(k), k);
@@ -1051,6 +1051,18 @@ test('packages a kit can start from: every item a kit product, priced as the kit
     const pk = pay.packages.find((p) => p.id === id);
     assert.ok(pk.items.every(([k]) => o.products.includes(k)), `${o.key}: ${id}`);
   }
+});
+
+test('foam board welcome signs: 18 x 24 and 20 x 30, mounted in the shop, the order\'s one Signs365 delivery', () => {
+  /* Owner, 2026-12-15: "Foam board okay. Make a 18x24 version and a 20x30
+     version". A Rigid Signs line the quote form prices (quote-signs.js), so
+     the kit and a hand-made quote agree. */
+  assert.deepStrictEqual(GP.ITEMS.welcome_foam_18.spec, { size: '24x18', mat: 'foam_home' });
+  assert.deepStrictEqual(GP.ITEMS.welcome_foam_20.spec, { size: '30x20', mat: 'foam_home' });
+  const r = KIT.priceKit(picks([{ key: 'welcome_foam_18', qty: 2 }, { key: 'welcome_foam_20', qty: 1 }]), env());
+  assert.ok(r.complete, JSON.stringify(r.lines));
+  assert.strictEqual(line(r, 'welcome_foam_18').total, 78, '2 x $34 and the one $10 delivery');
+  assert.strictEqual(line(r, 'welcome_foam_20').total, 44, 'the delivery already taken');
 });
 
 test('an order holds only what its occasion offers', async () => {

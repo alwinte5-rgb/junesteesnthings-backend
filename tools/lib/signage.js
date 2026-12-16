@@ -253,6 +253,23 @@ const YARD_SIGN_MIN_QTY = 10;
 const YARD_SIGN_SINGLE = { '18x12': 25, '24x18': 30 };
 const YARD_SIGN_SINGLE_MINUTES = 5;
 
+/* FOAM BOARD, MOUNTED IN THE SHOP (owner, 2026-12-14: she buys a blank board
+   for $2.50 and puts a Signs365 sticker on it, rather than Signs365's own
+   foamcore, a $70 sheet that priced ONE sign at $180). 20 x 30 in is the
+   biggest board she buys, so the route makes two sizes (owner, 2026-12-15:
+   "Foam board okay. Make a 18x24 version and a 20x30 version"). A Signs365
+   GF sticker, the board, and 5 minutes to mount it (the yard-sign singles'
+   minutes; the 5 was put to her with the $44 and she said okay):
+
+       18x24  sticker $9.96 (4 billable sqft)  + board $2.50 + 5 min $4.17 = $16.63   x2 $33.26  -> $34
+       20x30  sticker $14.94 (6 billable sqft) + board $2.50 + 5 min $4.17 = $21.61   x2 $43.22  -> $44
+
+   Signs365's one standard delivery an order comes on top, as on every sign.
+   Keys are the Rigid Signs size keys (long side first). */
+const FOAM_BOARD_BLANK = 2.50;
+const FOAM_BOARD_SIZES = ['24x18', '30x20'];
+const FOAM_BOARD_MINUTES = 5;
+
 /* CUTTING. Signs365 cuts rectangles out of the sheet as part of the sheet price:
    the coro order screen (2026-09-22) charges only gloss, grommets and stakes,
    and rounded corners are free, so a rectangle has no cut line. Contour cutting
@@ -751,6 +768,7 @@ module.exports = {
   fullBodyCutoutCost, standeeLadder, evenUp,
   SHOP_RATE, LABOUR, labourCost, PAPER_MARKUP, PAPER_MARKUP_LARGE, paperMarkupFor,
   YARD_SIGN_MIN_QTY, YARD_SIGN_SINGLE, YARD_SIGN_SINGLE_MINUTES,
+  FOAM_BOARD_BLANK, FOAM_BOARD_SIZES, FOAM_BOARD_MINUTES,
   BANNER_GROMMETS, BANNER_GROMMET_SPACING_FT, grommetPositions, BANNER_TURNAROUND_DAYS,
   BANNER_FINISH, BANNER_HANGING, BANNER_STOCK_SIZES, stockBannerAddons, windSlitsAllowed, bannerFinishCost, bannerFinishPrice,
   BANNER_SQFT_RATE, BANNER_RATES, BANNER_MATERIALS, BANNER_MAX_FT, bannerPrice, bannerTable,
