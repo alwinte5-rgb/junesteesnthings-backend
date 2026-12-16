@@ -13212,26 +13212,40 @@ app.get(['/admin/quote/new', '/admin/quote/:code/edit'], requireAdmin, async (re
 /** Staff-only services: design fees, folding. Never shown in the shop. */
 const SERVICE_GROUP = 'Services (not in shop)';
 
+/** The party favors (tools/lib/party-favors.js), 95 sets: a section of their
+ *  own, and one "All categories" leaves out (owner, 2026-12-15: "add a seperate
+ *  section. I dont want to flood the quote form with all these snacks"). Picked
+ *  in the Category box to see them. */
+const FAVOR_GROUP = 'Party Favors';
+
 /** Which group a product belongs to. Everything lands somewhere. */
 function productGroupOf(name) {
   for (const [label, re] of PRODUCT_GROUPS) if (re.test(String(name || ''))) return label;
   return 'Everything else';
 }
 
+  /* A favor is sold by the set: "for one" beside "set of 12" reads as a price a wrapper. */
+  const favorUnit = (p) => {
+    const f = PARTYFAVORS.FAVORS[PARTYFAVORS.favorOfProduct(p)];
+    return !f ? '' : f.pieces > 1 ? `for the set of ${f.pieces}` : 'each';
+  };
   const prodOpts = (sel, cutSel) => {
     const opt = (p) =>
       `<option value="${escEmail(String(p.id))}"${String(p.id) === String(sel) ? ' selected' : ''}${retiredSinalite(p) ? ' data-retired="1"' : ''}>` +
-      `${escEmail(p.name)} — ${ALL_IN[String(p.id)] ? `${money(allInEach(p, ALL_IN[String(p.id)]))} for one, printing included` : money(p.price)}</option>`;
+      `${escEmail(p.name)} — ${ALL_IN[String(p.id)] ? `${money(allInEach(p, ALL_IN[String(p.id)]))} ${favorUnit(p) || 'for one, printing included'}` : money(p.price)}</option>`;
 
     const bucket = new Map(PRODUCT_GROUPS.map(([label]) => [label, []]));
     bucket.set('Everything else', []);
+    /* Favors by their exact names, before the name rules: "Photo Magnets" would
+       land in Signs, "Chip Bags" in Bags and "Water Bottle Labels" in Drinkware. */
+    bucket.set(FAVOR_GROUP, []);
     /* Services by flag, not name: "Business Card Design" would land in Signs. */
     bucket.set(SERVICE_GROUP, []);
     /* A retired SinaLite item (the mug, owner 2026-11-25) is not offered for
        a new pick; only an agreed quote's line still holds it. */
     for (const p of catalog.products) {
       if (retiredSinalite(p) && String(p.id) !== String(sel)) continue;
-      bucket.get(p.service ? SERVICE_GROUP : productGroupOf(p.name)).push(p);
+      bucket.get(p.service ? SERVICE_GROUP : PARTYFAVORS.favorOfProduct(p) ? FAVOR_GROUP : productGroupOf(p.name)).push(p);
     }
 
     /* A group with nothing in it is not rendered — an empty heading is worse
@@ -13276,13 +13290,17 @@ function productGroupOf(name) {
   /* The decorations a print location can take: everything quotable except
      cutout packs. A line already saved with a method since retired keeps it
      selectable, so re-saving an old quote never silently drops its printing. */
+  /* A party favor's price list belongs to that favor alone, and there are 95:
+     listed on a line that holds one, and put on by allInSync() when a favor is
+     picked, never offered to a tee. */
   const decoOpts = (sel, loc) => {
-    const list = quotable.filter((m) => !SUPPLIER_PRODUCT_RE.test(m.title || ''));
+    const list = quotable.filter((m) => !SUPPLIER_PRODUCT_RE.test(m.title || '') && !PARTYFAVORS.favorOfMethod(m));
     const kept = sel != null && sel !== '' && !list.some((m) => String(m.id) === String(sel))
       ? catalog.methods.find((m) => String(m.id) === String(sel)) : null;
+    const retired = kept && !(quotable.includes(kept) && PARTYFAVORS.favorOfMethod(kept));
     return (kept ? [kept] : []).concat(list)
-      .map((m) => `<option value="${m.id}"${String(m.id) === String(sel) ? ' selected' : ''}>` +
-        `${escEmail(decoLabel(m, loc))}${m === kept ? ' (retired)' : ''}</option>`).join('');
+      .map((m) => `<option value="${m.id}"${String(m.id) === String(sel) ? ' selected' : ''}${m === kept && !retired ? ' data-own="1"' : ''}>` +
+        `${escEmail(decoLabel(m, loc))}${m === kept && retired ? ' (retired)' : ''}</option>`).join('');
   };
 
   /* Embroidery run rates are excluded on purpose (the shop prices embroidery
@@ -13822,6 +13840,21 @@ function productGroupOf(name) {
          the printing, so no other place is charged (as in the designer). What it
          replaced is kept on the row and put back when the product changes to one
          that is not all-in. The save does the same. */
+      /* A favor's price list is in no item's decoration list (decoOpts): the
+         option comes on with its favor and goes when the favor does. Touches
+         the list only when something changes, because the recovery takes any
+         change to #lines as unfinished work. */
+      function ownOption(pm, want){
+        Array.prototype.slice.call(pm.querySelectorAll('option[data-own]')).forEach(function(o){
+          if (o.value !== want) o.parentNode.removeChild(o);
+        });
+        if (!want || Array.prototype.some.call(pm.options, function(o){ return o.value === want; })) return;
+        var m = CAT.methods.filter(function(x){ return String(x.id) === want; })[0];
+        if (!m) return;
+        var o = document.createElement('option');
+        o.value = want; o.textContent = m.title; o.setAttribute('data-own', '1');
+        pm.appendChild(o);
+      }
       function allInSync(L, prod){
         if (!prod) return;
         var want = ALL_IN[String(prod.id)] || '';
@@ -13833,6 +13866,7 @@ function productGroupOf(name) {
             var cb = r.querySelector('.pon'), pm = r.querySelector('.pm');
             if (r.dataset.was === undefined && ALL_IN_IDS.indexOf(pm.value) < 0) r.dataset.was = (cb.checked ? '1:' : '0:') + pm.value;
             cb.checked = r === keep;
+            ownOption(pm, r === keep ? want : '');
             pm.value = r === keep ? want : '';
           });
           return;
@@ -13841,9 +13875,10 @@ function productGroupOf(name) {
           var cb = r.querySelector('.pon'), pm = r.querySelector('.pm');
           if (r.dataset.was !== undefined) {
             cb.checked = r.dataset.was.charAt(0) === '1';
+            ownOption(pm, '');
             pm.value = r.dataset.was.slice(2);
             delete r.dataset.was;
-          } else if (ALL_IN_IDS.indexOf(pm.value) > -1) pm.value = '';
+          } else if (ALL_IN_IDS.indexOf(pm.value) > -1) { pm.value = ''; ownOption(pm, ''); }
         });
       }
       var SIGN_OPTS = ${JSON.stringify(QSIGNS.sizerOptions())};
@@ -13862,12 +13897,16 @@ function productGroupOf(name) {
          so each line gets a Category box built from the list's own headed
          sections (PRODUCT_GROUPS). Picking one takes the other sections out
          of that line's list, and "All categories" puts every one back from
-         the page's master copy (#pmaster).
+         the page's master copy (#pmaster) but the party favors: 95 sets, shown
+         when their own section is picked (FAVOR_GROUP).
          Delegated, because addLine() clones lines without their listeners. */
       function pcatGroupOf(sel){
         var o = sel.options[sel.selectedIndex];
         return o && o.parentNode && o.parentNode.tagName === 'OPTGROUP' ? o.parentNode.label : '';
       }
+      var FAVORS_LABEL = ${JSON.stringify(FAVOR_GROUP)};
+      /* label: a section's name; '' for all of them but the favors; '*' for
+         every one, for code about to set a product that could be a favor. */
       function pcatApply(sel, label){
         /* REMOVED, not hidden (owner, 2026-12-07: "the product list on the
            quote don't sort on a phone"). iOS Safari and Android pickers ignore
@@ -13886,7 +13925,7 @@ function productGroupOf(name) {
         var passed = !keep;
         Array.prototype.forEach.call(master.content.querySelectorAll('optgroup'), function(g){
           if (keep && g.label === keep.label) { passed = true; return; }
-          if (label && g.label !== label) return;
+          if (label === '*' ? false : label ? g.label !== label : g.label === FAVORS_LABEL) return;
           var c = g.cloneNode(true);
           if (passed) sel.appendChild(c); else sel.insertBefore(c, keep);
         });
@@ -13922,6 +13961,7 @@ function productGroupOf(name) {
             var o = document.createElement('option');
             o.value = g.label; o.textContent = g.label;
             box.appendChild(o);
+            if (g.label === FAVORS_LABEL) all.textContent = 'All categories but ' + FAVORS_LABEL;
           });
           sel.parentNode.insertBefore(box, sel);
         }
@@ -14499,6 +14539,7 @@ ${quotePricingSource()}
           /* Cleared, the line is a new one: no retired item on offer. */
           only.querySelectorAll('select.p option[data-retired]').forEach(function(o){ o.remove(); });
           only.querySelectorAll('.ploc[data-was]').forEach(function(r){ delete r.dataset.was; });
+          only.querySelectorAll('.pm option[data-own]').forEach(function(o){ o.remove(); });
           only.querySelectorAll('input,select').forEach(function(el){
             if (el.type === 'checkbox' || el.type === 'radio') el.checked = false;
             else el.value = '';
@@ -15404,9 +15445,14 @@ ${quotePricingSource()}
           if (!blank) { addLine(); L = box.lastElementChild; }
           var sel = L.querySelector('.p');
           var cat = sel.previousElementSibling;
-          if (cat && cat.classList && cat.classList.contains('pcat') && cat.value) { cat.value = ''; pcatApply(sel, ''); }
+          /* Every section while it is picked, the favors too; then the list
+             goes back to all but the favors (a favor keeps its own section). */
+          if (cat && cat.classList && cat.classList.contains('pcat')) cat.value = '';
+          pcatApply(sel, '*');
           sel.value = ln.p;
-          if (sel.value !== ln.p) { skipped.push(ln.name); return; }
+          var took = sel.value === ln.p;
+          pcatApply(sel, '');
+          if (!took) { skipped.push(ln.name); return; }
           if (ln.sign) { var bs = L.querySelector('.bsz'); if (bs) { bs.dataset.sign = JSON.stringify(ln.sign); delete bs.dataset.kind; } }
           if (ln.design && !designed) L.dataset.savedAddons = ln.design;
           sel.dispatchEvent(new Event('change', { bubbles: true }));
@@ -15438,6 +15484,8 @@ ${quotePricingSource()}
            on a new one (the SinaLite mug, owner 2026-11-25). Removed before the
            values are cleared, so the copy starts on no product, not the first. */
         tpl.querySelectorAll('select.p option[data-retired]').forEach(function(o){ o.remove(); });
+        /* Nor the price list of the favor on it (ownOption). */
+        tpl.querySelectorAll('.pm option[data-own]').forEach(function(o){ o.remove(); });
         /* The printing an all-in item replaced belongs to the line it was copied from. */
         tpl.querySelectorAll('.ploc[data-was]').forEach(function(r){ delete r.dataset.was; });
         tpl.querySelectorAll('input,select').forEach(function(el){
@@ -15829,7 +15877,7 @@ ${uploadStatusScript()}
     <script>JTQuoteRecovery({
       scope: ${JSON.stringify((currentActor() || OWNER_ACTOR).kind + ':' + ((currentActor() || OWNER_ACTOR).id || 'owner') + ':' + (isEdit ? existing.code : 'new:' + (lead ? lead.id : reorderOf ? reorderOf.code : cartEmail || '')))},
       addLine: addLine, reindex: reindex, bind: bind,
-      beforeFill: function(){ pcatEach(''); },
+      beforeFill: function(){ pcatEach('*'); },
       recalculate: function(){ pcatEach(); calc(); rushSync(false); }
     }); lookup();</script>`}
 

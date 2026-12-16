@@ -64,6 +64,7 @@ const EMBROIDERY = {
 };
 /* The shop's x2 (tools/lib/markup.js): cost is half the price where no sheet says otherwise. */
 const SHOP_MARKUP = 2;
+const { favorOfProduct } = require('./party-favors');
 
 /* Labour and design work cost the shop no supplier money. Same words the cost
    form already treats as a service (server.js COST_SERVICE_WORDS). */
@@ -375,6 +376,16 @@ function estimateJob(items, catalog) {
        blanks. What the designer charged is typed on the job, like any service. */
     if (prod && prod.service && !places.length) {
       out.lines.push({ ix, unit_cost: 0, basis: 'service: no supplier cost', estimated: false });
+      return;
+    }
+
+    /* A party favor set: its cost already holds the print, the treats and the
+       shop's minutes (party-favors.js costOf, stored by add-party-favors.js).
+       The rules below are for a blank with printing on top: they added a table
+       cover's delivery and half the price, so a $17 set that costs $7 read as
+       costing more than it sells for (2026-12-15). */
+    if (favorOfProduct(prod) && num(prod.cost) > 0) {
+      out.lines.push({ ix, unit_cost: r2(num(prod.cost) + ad.perLine / qty), basis: 'favor set: print, supplies and shop time', estimated: true });
       return;
     }
 

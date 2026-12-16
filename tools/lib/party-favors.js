@@ -54,6 +54,8 @@
 const SHOP_RATE = 50;
 /* Owner, 2026-12-12: "$8 a set", inside every favor's price. */
 const DESIGN_FEE = 8;
+/* Owner, 2026-12-15: "we can lower the prices by 5", every template library set. */
+const LIBRARY_OFF = 5;
 const minutes = (m) => (SHOP_RATE * m) / 60;
 const round2 = (n) => Math.round(n * 100) / 100;
 
@@ -118,10 +120,13 @@ const FAVORS = {
  * The party fans and the invitations have nothing to fill, so they have the
  * one version.
  *
- * NONE OF THESE PRICES IS APPROVED YET. They are worked by the same rule as
- * the five above (cost x2, shop time at $50 an hour, rounded UP to the
- * dollar) and shown to the owner on 2026-12-09; tools/add-party-favors.js
- * writes only what she approves (`approved` below).
+ * THE PRICES are worked by the same rule as the five above (cost x2, shop
+ * time at $50 an hour, rounded UP to the dollar), plus the $8 design, LESS $5
+ * A SET (LIBRARY_OFF): shown to the owner on 2026-12-15 beside what other
+ * sellers charge, she answered "we can lower the prices by 5", all 48 of the
+ * library's favors, and approved them for the quote form the same day. The
+ * first five keep their price. tools/add-party-favors.js writes only what she
+ * has approved (APPROVED_LIBRARY below).
  *
  * WHO PRINTS THEM (owner: "Price both, test first", the cheaper is used).
  * Signs365 is the cheaper on every one, so every library favor is printed by
@@ -374,16 +379,39 @@ for (const key of Object.keys(LIBRARY)) {
     LIBRARY_KEYS.push(k);
   }
 }
-/* What every set sells for: its base, plus the design inside (DESIGN_FEE). */
-for (const f of Object.values(FAVORS)) f.price = f.base + DESIGN_FEE;
+/* What every set sells for: its base, plus the design inside (DESIGN_FEE),
+   and a library set $5 less (LIBRARY_OFF). The $5 is smaller than the $8, so
+   every set still sells for more than twice what it costs. */
+for (const f of Object.values(FAVORS)) f.price = f.base + DESIGN_FEE - (f.library ? LIBRARY_OFF : 0);
 
-/* The library favors the owner has approved, by key. Only these are written
-   into the quote engine (tools/add-party-favors.js); the rest wait. */
-const APPROVED_LIBRARY = new Set([]);
+/* The library favors the owner has approved, by their LIBRARY name: each one
+   printed only and, where it has one, filled (owner, 2026-12-15, all 48 of
+   them). Written out, not read from LIBRARY, so a favor added there later
+   waits for her. Only these are written into the quote engine
+   (tools/add-party-favors.js). */
+const APPROVED_LIBRARY = new Set(['candy_bar', 'wafer_bar', 'rice_krispies', 'honey_bun', 'toaster_pastry', 'hot_cocoa',
+  'popcorn', 'cookies', 'fruit_chews', 'rainbow_candy', 'chocolate_candy', 'pb_cups', 'taffy', 'sour_candy', 'juice_box',
+  'soda_can', 'chip_can', 'party_cups', 'plate_centers', 'juice_pouch', 'sports_drink', 'applesauce', 'fruit_snacks',
+  'bubble_tape', 'ring_pop', 'bubbles', 'spray_string', 'jump_rope', 'plastic_cups', 'foam_cups', 'shot_glasses',
+  'mini_liquor', 'liquor_bottle', 'stickers', 'party_bucket', 'chip_bags', 'snack_bags', 'mini_candy_bags',
+  'crayon_boxes', 'cereal_boxes', 'coloring_bags', 'treat_toppers', 'gift_bags', 'game_invites', 'charger_centers',
+  'party_fans', 'card_invites', 'gift_card_invites']);
 
 /** Whether a favor's price is the owner's: the five she approved on
  *  2026-12-08, and the library favors in APPROVED_LIBRARY. */
-const isApproved = (key) => !FAVORS[key].library || APPROVED_LIBRARY.has(key);
+const isApproved = (key) => !FAVORS[key].library || APPROVED_LIBRARY.has(FAVORS[key].library);
+
+/* A favor in the designer's catalogue, known by the exact names
+   tools/add-party-favors.js writes. There are 95 of them, so the quote form
+   keeps them in a section of their own (owner, 2026-12-15: "add a seperate
+   section. I dont want to flood the quote form with all these snacks"), and
+   nothing else that lists the catalogue lists them with the garments. */
+const BY_PRODUCT = new Map(Object.entries(FAVORS).map(([k, f]) => [f.product, k]));
+const BY_METHOD = new Map(Object.entries(FAVORS).map(([k, f]) => [f.method, k]));
+/** The favor a catalogue product is, by key, or ''. */
+const favorOfProduct = (p) => (p && p.supplier === 'shop' && BY_PRODUCT.get(String(p.name || ''))) || '';
+/** The favor a catalogue price list belongs to, by key, or ''. */
+const favorOfMethod = (m) => (m && BY_METHOD.get(String(m.title || ''))) || '';
 
 /** A favor's cost for one set, to the cent. */
 const costOf = (key) => round2(FAVORS[key].cost.reduce((s, [, c]) => s + c, 0));
@@ -407,4 +435,4 @@ function methodNames(pick) {
 }
 
 module.exports = { FAVORS, SHOP_RATE, DESIGN_FEE, SET, CUT_GAP, CUT_MARGIN, LIBRARY, LIBRARY_KEYS, WRAPPER_PAPER, MATERIALS,
-  APPROVED_LIBRARY, isApproved, costOf, ruleOf, layout, cardYield, setPrint, signs365Prefixes };
+  LIBRARY_OFF, APPROVED_LIBRARY, isApproved, favorOfProduct, favorOfMethod, costOf, ruleOf, layout, cardYield, setPrint, signs365Prefixes };
