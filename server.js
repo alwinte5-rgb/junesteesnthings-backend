@@ -8391,17 +8391,21 @@ app.post('/q/:code/proof/approve', quoteToolRateLimit, async (req, res) => {
   if (name.length < 2) return back('name');
   try {
     const proofId = parseInt(req.body && req.body.proof, 10);
-    const { rows: pf } = await pool.query(
-      `SELECT id, sent_at FROM job_proofs WHERE quote_code = $1 AND sent_at IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1`, [code]);
-    /* Only the latest sent proof can be approved: a page open on an older one
-       must not approve artwork the shop has since replaced. */
-    if (!pf.length || pf[0].id !== proofId) return res.redirect(303, `/q/${code}#proofs`);
-    const { rows } = await pool.query(
-      /* An approval counts for the proof it was given on: a proof sent after
-         it (a fixed typo) needs approving again. */
-      `UPDATE quotes SET proof_ok_at = NOW(), proof_ok_by = $2
-        WHERE code = $1 AND (proof_ok_at IS NULL OR proof_ok_at < $3) AND cancelled_at IS NULL AND status NOT IN ('held', 'draft')
-        RETURNING code, name, email`, [code, name, pf[0].sent_at]);
+    const rows = await withProofLock(code, async (db) => {
+      const { rows: pf } = await db.query(
+        `SELECT id, sent_at FROM job_proofs WHERE quote_code = $1 AND sent_at IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1`, [code]);
+      /* Only the latest sent proof can be approved: a page open on an older one
+         must not approve artwork the shop has since replaced. */
+      if (!pf.length || pf[0].id !== proofId) return null;
+      const result = await db.query(
+        /* An approval counts for the proof it was given on: a proof sent after
+           it (a fixed typo) needs approving again. */
+        `UPDATE quotes SET proof_ok_at = NOW(), proof_ok_by = $2
+          WHERE code = $1 AND (proof_ok_at IS NULL OR proof_ok_at < $3) AND cancelled_at IS NULL AND status NOT IN ('held', 'draft')
+          RETURNING code, name, email`, [code, name, pf[0].sent_at]);
+      return result.rows;
+    });
+    if (!rows) return res.redirect(303, `/q/${code}#proofs`);
     if (!rows.length) return back('approved');
     await pool.query(`INSERT INTO lead_notes (quote_code, kind, body) VALUES ($1, 'note', $2)`,
       [code, `Proof approved on the quote page by "${name}" (proof #${proofId}, from ${clientIp(req) || 'unknown'}).`]).catch(() => {});
@@ -18245,11 +18249,11 @@ app.get('/q/:code', async (req, res) => {
     const proofsCard = !sentProofs.length ? '' : `
       <div class="card" id="proofs">
         <h1 style="font-size:18px">Your proof${sentProofs.length > 1 ? 's' : ''}</h1>
-        <p class="muted" style="margin:4px 0 12px">Check spelling, colors and placement. We print exactly what you approve.</p>
+        <p class="muted" style="margin:4px 0 12px">The gray grid shows transparent areas and will not print. Check spelling, colors and placement. We print exactly what you approve.</p>
         <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px">${sentProofs.map((r, i) =>
           `<a href="${escEmail(r.url)}" target="_blank" rel="noopener" style="text-decoration:none;color:inherit">
             <img src="${escEmail(PROOFS.thumbOf(r.url, proofCloud))}" alt="Proof ${sentProofs.length - i}"
-              style="width:100%;aspect-ratio:1;object-fit:contain;border:1px solid #e3e8f2;border-radius:10px;background:#fff">
+              style="width:100%;aspect-ratio:1;object-fit:contain;border:1px solid #e3e8f2;border-radius:10px;background:#535966 repeating-conic-gradient(#535966 0 25%,#69717e 0 50%) 0 0/20px 20px">
             <span class="muted" style="font-size:12.5px">${i === 0 ? 'Latest · ' : ''}sent ${fmtDate(r.sent_at)}</span></a>`).join('')}</div>
         ${proofKey === 'approved' ? '<p style="margin:12px 0 0;color:#166534;font-weight:600">Thank you! Your approval is recorded and the job moves on.</p>'
           : proofKey === 'changes' ? '<p style="margin:12px 0 0;color:#166534;font-weight:600">Got it. We will send a new proof.</p>'
@@ -29104,20 +29108,76 @@ app.post('/admin/design/:code/note', requireAdmin, async (req, res) => {
    Upload a proof on the job, then "Send this proof" writes the customer
    message with its link. A helper whose messages need approval has it held
    for the owner like any other message, with the picture shown there. */
+// Serialize approval and removal on the same job, including stale browser tabs.
+async function withProofLock(code, run) {
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    const job = await db.query('SELECT code FROM quotes WHERE code = $1 FOR UPDATE', [code]);
+    if (!job.rowCount) throw new Error('Missing proof job');
+    const result = await run(db);
+    await db.query('COMMIT');
+    return result;
+  } catch (err) {
+    await db.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally { db.release(); }
+}
+
+app.post('/admin/quote/:code/proofs/remove', requireAdmin, async (req, res) => {
+  if (!isOwner()) return res.sendStatus(403);
+  const code = String(req.params.code || '').toUpperCase();
+  const body = req.body || {};
+  const ids = [].concat(body.proof || []);
+  if (!QUOTE_CODE_RE.test(code) || body.confirm !== 'yes' || !ids.length ||
+      ids.length > PROOFS.MAX_PER_JOB || new Set(ids).size !== ids.length ||
+      ids.some(id => typeof id !== 'string' || !/^[1-9][0-9]{0,9}$/.test(id) || Number(id) > 2147483647))
+    return res.status(400).send('Select proofs and confirm removal.');
+  const back = msg => res.redirect(303, jobPath(code) + '?proof_msg=' + msg + '#proofs');
+  try {
+    const removed = await withProofLock(code, async db => {
+      // Approval is job-wide. Preserve every proof sent through the approval time.
+      const eligible = await db.query(
+        `SELECT p.id FROM job_proofs p JOIN quotes q ON q.code = p.quote_code
+         WHERE p.quote_code = $1 AND p.id = ANY($2::int[])
+           AND (p.sent_at IS NULL OR q.proof_ok_at IS NULL OR p.sent_at > q.proof_ok_at)
+         ORDER BY p.id FOR UPDATE OF p`, [code, ids]);
+      if (eligible.rowCount !== ids.length) return false;
+      const result = await db.query('DELETE FROM job_proofs WHERE quote_code = $1 AND id = ANY($2::int[])', [code, ids]);
+      if (result.rowCount !== ids.length) throw new Error('Proof set changed');
+      return true;
+    });
+    if (!removed) return back('protected');
+    logActivity(currentActor() || OWNER_ACTOR, 'proofs removed', { type: 'quote', id: code }, { ids });
+    return back('removed');
+  } catch (err) {
+    console.error('Proof removal failed for', code, err.message);
+    return back('removefailed');
+  }
+});
+
 async function jobProofsCard(q, query) {
   const cloud = QPHOTOS.cloudName();
   const canUpload = actorLevel('proofs.upload') === 'on';
   const canMessage = actorLevel('customers.message') !== 'off';
-  const { rows } = await pool.query('SELECT * FROM job_proofs WHERE quote_code = $1 ORDER BY created_at DESC LIMIT $2',
+  const owner = isOwner();
+  const { rows } = await pool.query(`SELECT p.*, (p.sent_at IS NOT NULL AND q.proof_ok_at IS NOT NULL
+    AND p.sent_at <= q.proof_ok_at) AS protected_proof FROM job_proofs p JOIN quotes q ON q.code = p.quote_code
+    WHERE p.quote_code = $1 ORDER BY p.created_at DESC, p.id DESC LIMIT $2`,
     [q.code, PROOFS.MAX_PER_JOB]);
-  if (!rows.length && !canUpload) return '';
+  if (!rows.length && !canUpload && !owner) return '';
   const roster = rows.some((r) => r.uploaded_by != null) ? await staffRoster().catch(() => []) : [];
-  const flashMsg = { added: 'Proof added. Check it, then send it.', bad: 'That upload could not be used. Upload a JPG, PNG, WebP or PDF.',
+  const flashMsg = { removed: 'Selected proofs removed from this job.',
+                     protected: 'Nothing removed. A proof was approved or is no longer available.',
+                     removefailed: 'Could not remove proofs. Please try again.',
+                     added: 'Proofs added. Check them before sending.', bad: 'That upload could not be used. Upload a JPG, PNG, WebP or PDF.',
                      full: 'This job has as many proofs as it can hold.' }[String(query.proof_msg || '')];
   const live = !['held', 'draft'].includes(q.status) && !q.cancelled_at;
   const item = (r, n) => `<div class="row-i"><span class="row-main" style="display:flex;gap:10px;align-items:center">
+      ${owner && !r.protected_proof ? `<input type="checkbox" name="proof" value="${r.id}" aria-label="Select proof ${r.id}">` : ''}
+      ${r.protected_proof ? pill('Protected', 'green') : ''}
       <a href="${escEmail(r.url)}" target="_blank" rel="noopener"><img src="${escEmail(PROOFS.thumbOf(r.url, cloud))}" alt="Proof"
-        style="width:72px;height:72px;object-fit:contain;border:1px solid #e3e8f2;border-radius:6px;background:#fff"></a>
+        style="width:72px;height:72px;object-fit:contain;border:1px solid #e3e8f2;border-radius:6px;background:#535966 repeating-conic-gradient(#535966 0 25%,#69717e 0 50%) 0 0/20px 20px"></a>
       <span><b>${escEmail(r.name || 'Proof')}</b>${n === 0 ? ' ' + pill('latest', 'blue') : ''}
         <div class="row-sub">${escEmail(whenShort(r.created_at))} &middot; ${escEmail(r.uploaded_by == null ? 'Owner' : nameOf(roster, r.uploaded_by))}</div></span></span>
       <span class="row-end">${r.sent_at ? pill('sent', 'green') : ''}${canMessage && live
@@ -29126,24 +29186,21 @@ async function jobProofsCard(q, query) {
     <h2 class="card-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
       <span>Proofs <span class="muted">${rows.length || ''}</span></span>${rows.length > 1 && canMessage && live
         ? `<a class="btn btn-ghost" href="${escEmail(jobPath(q.code))}?proof=all#messages">Send all ${Math.min(rows.length, PROOFS.MAX_MMS)} proofs</a>` : ''}</h2>
-    ${flashMsg ? `<div class="${query.proof_msg === 'added' ? 'ok' : 'warn'}">${escEmail(flashMsg)}</div>` : ''}
+    ${flashMsg ? `<div class="${['added', 'removed'].includes(query.proof_msg) ? 'ok' : 'warn'}">${escEmail(flashMsg)}</div>` : ''}
     ${canUpload ? `<form method="POST" action="/admin/quote/${escEmail(q.code)}/proofs" data-proofform style="margin:0 0 10px">
       <input type="hidden" name="url"><input type="hidden" name="name">
-      <label class="btn btn-ghost" style="display:inline-block;cursor:pointer">Upload a proof
-        <input type="file" accept="${PROOFS.ACCEPT}" data-prooffile style="display:none"></label>
-      <span class="muted" data-proofstat style="margin-left:8px;font-size:13px">JPG, PNG or WebP up to 20 MB, or PDF up to 10 MB. The design on the garment color, with the print size.</span>
+      <label class="btn btn-ghost" style="display:inline-block;cursor:pointer">Upload proofs
+        <input type="file" multiple accept="${PROOFS.ACCEPT}" data-prooffile style="display:none"></label>
+      <span class="muted" role="status" data-proofstat style="margin-left:8px;font-size:13px">JPG, PNG or WebP up to 20 MB, or PDF up to 10 MB. The design on the garment color, with the print size.</span>
     </form>
     <script>
       (function(){
         var f = document.querySelector('form[data-proofform]'); if (!f) return;
         var inp = f.querySelector('[data-prooffile]'), st = f.querySelector('[data-proofstat]');
-        inp.addEventListener('change', function(){
-          var file = inp.files && inp.files[0]; if (!file) return;
-          if (file.size > ${PROOFS.MAX_FILE_BYTES}) { st.textContent = 'That file is over 20 MB.'; return; }
-          /* Pictures are made smaller before sending; a PDF goes as it is, and the upload service takes 10 MB at most. */
-          if (/pdf$/i.test(file.type || file.name) && file.size > 10000000) { st.textContent = 'That PDF is over 10 MB. Export it smaller, or send it as a JPG or PNG.'; return; }
-          st.textContent = 'Uploading…';
-          fetch('/admin/api/proof-signature', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+        async function upload(file) {
+          if (file.size > ${PROOFS.MAX_FILE_BYTES}) throw new Error('over 20 MB');
+          if (/pdf$/i.test(file.type || file.name) && file.size > 10000000) throw new Error('PDF over 10 MB');
+          return fetch('/admin/api/proof-signature', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' })
             .then(function(r){ if (!r.ok) throw new Error('signature'); return r.json(); })
             .then(function(sig){
               var fd = new FormData();
@@ -29157,15 +29214,39 @@ async function jobProofsCard(q, query) {
             .then(function(r){ return r.json(); })
             .then(function(d){
               if (!d.secure_url) throw new Error(d.error && d.error.message ? d.error.message : 'upload');
-              f.querySelector('[name="url"]').value = d.secure_url;
-              f.querySelector('[name="name"]').value = file.name;
-              f.submit();
-            })
-            .catch(function(e){ st.textContent = 'The upload did not work' + (e && e.message && e.message !== 'upload' ? ' (' + e.message + ')' : '') + '. Try again, or send a smaller JPG.'; });
+              return fetch(f.action, {method:'POST', credentials:'same-origin',
+                headers:{Accept:'application/json'}, body:new URLSearchParams({url:d.secure_url,name:file.name})});
+            }).then(async function(r){
+              if (!r.ok || (await r.json()).saved !== true) throw new Error('could not save');
+            });
+        }
+        inp.addEventListener('change', async function(){
+          var files = Array.from(inp.files || []), failed = [], saved = 0;
+          if (!files.length) return;
+          inp.disabled = true;
+          for (var file of files) {
+            if (saved >= ${PROOFS.MAX_PER_JOB - rows.length}) {
+              failed.push(file.name + ' (job full)'); continue;
+            }
+            st.textContent = 'Uploading ' + (saved + failed.length + 1) + ' of ' + files.length + '…';
+            try { await upload(file); saved++; }
+            catch (e) { failed.push(file.name + (e.message === 'over 20 MB' || e.message === 'PDF over 10 MB' ? ' (' + e.message + ')' : '')); }
+          }
+          inp.value = ''; inp.disabled = false;
+          if (failed.length) alert(saved + ' saved. Check the list before retrying: ' + failed.join(', '));
+          if (saved) location.assign(location.pathname + '?proof_msg=added#proofs');
+          else st.textContent = 'No uploads confirmed. Check file sizes, job capacity and your connection.';
         });
       })();
     </script>` : ''}
-    ${rows.length ? `<div class="rows">${rows.map(item).join('')}</div>`
+    ${rows.length ? `<form method="post" action="/admin/quote/${escEmail(q.code)}/proofs/remove">
+      <div class="rows">${rows.map(item).join('')}</div>
+      ${owner && rows.some(r => !r.protected_proof) ? `<div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-top:10px">
+        <label><input type="checkbox" onchange="this.form.querySelectorAll('[name=proof]').forEach(el => el.checked = this.checked)"> Select all removable proofs</label>
+        <button class="btn btn-ghost" type="submit" name="confirm" value="yes"
+          onclick="if(!this.form.querySelector('[name=proof]:checked')){alert('Select at least one proof.');return false}return confirm('Remove the selected proofs from this job and the customer proof page? Previously sent links may still work.')">Remove selected proofs</button>
+      </div>` : ''}
+    </form>`
       : '<p class="muted">No proofs yet. Upload the mockup the customer will approve.</p>'}
   </div>`;
 }
@@ -29211,6 +29292,7 @@ app.post('/admin/quote/:code/proofs', requireAdmin, async (req, res) => {
       [code, url, PROOFS.cleanName(b.name) || null, actor && actor.kind === 'staff' ? actor.id : null, PROOFS.MAX_PER_JOB]);
     if (!rowCount) return to('full');
     logActivity(actor || OWNER_ACTOR, 'proof uploaded', { type: 'quote', id: code }, {});
+    if (req.get('Accept') === 'application/json') return res.json({saved:true});
     return to('added');
   } catch (err) {
     console.error(`proof upload on ${code} failed:`, err.message);
@@ -36882,7 +36964,7 @@ function proofPreview(text) {
   const ok = urls.filter((u) => PROOFS.proofUrlOk(u, cloud)).slice(0, 4);
   return ok.length ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">${ok.map((u) =>
     `<a href="${escEmail(u)}" target="_blank" rel="noopener"><img src="${escEmail(PROOFS.thumbOf(u, cloud))}" alt="Proof"
-      style="width:140px;height:140px;object-fit:contain;border:1px solid #e3e8f2;border-radius:8px;background:#fff"></a>`).join('')}</div>` : '';
+      style="width:140px;height:140px;object-fit:contain;border:1px solid #e3e8f2;border-radius:8px;background:#535966 repeating-conic-gradient(#535966 0 25%,#69717e 0 50%) 0 0/20px 20px"></a>`).join('')}</div>` : '';
 }
 
 /** Edit a customer message still waiting for the owner (owner, 2026-10-14:
