@@ -309,7 +309,7 @@ test('the server wires the blog in: Approvals publishes, the public pages and th
   assert.match(src, /send\(BLOG\.withSitemap\(sitemap, posts\)\)/);
   assert.match(src, /APPROVAL_WORDS = \{[^}]*blog: 'a blog post'/);
   assert.match(src, /APPROVAL_KIND_WORDS = \{[^}]*blog: 'publish a blog post'/);
-  assert.match(src, /items: \['reviews', 'discounts', 'partners', 'calendar', 'campaign', 'blog'\]/);
+  assert.match(src, /items: \['reviews', 'discounts', 'partners', 'calendar', 'campaign', 'rewards', 'blog'\]/);
 });
 
 test('on a phone the editor is one column no wider than the screen, and the list scrolls inside its card', () => {

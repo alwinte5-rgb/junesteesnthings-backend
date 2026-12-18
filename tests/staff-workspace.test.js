@@ -714,3 +714,12 @@ test('the schedule opens only the jobs it lists, and shows no money emails', () 
   assert.match(src, /if \(e && kind === 'design' && !designVisibleMessage\(e\)\) return res\.status\(404\)/);
   assert.match(src, /INSERT INTO staff_perm_grants \(grant_key\) VALUES \('jobs\.schedule:2026-10-13'\) ON CONFLICT DO NOTHING/, 'the switch-on runs once');
 });
+
+test('managing credit and campaign settings is reserved for the owner', () => {
+  const staff = {kind:'staff',perms:Object.fromEntries(Object.keys(STAFF.PERMISSIONS).map(k=>[k,'full']))};
+  for (const [method,path] of [['POST','/admin/customer/rewards'],['GET','/admin/rewards'],['POST','/admin/rewards']]) {
+    assert.equal(STAFF.ROUTES[STAFF.routeKey(method,path)],'owner');
+    assert.equal(STAFF.mayUseRoute(staff,method,path),false);
+    assert.equal(STAFF.mayUseRoute({kind:'owner'},method,path),true);
+  }
+});

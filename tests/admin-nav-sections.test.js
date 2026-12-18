@@ -164,3 +164,13 @@ test('the Go to box: a page by name first, then Find, and only pages this person
   assert.match(go, /n\.label\.toLowerCase\(\) === want/, 'whole names only');
   assert.doesNotMatch(go, /startsWith|includes\(want\)/, 'a customer called Mark must not land on Marketing calendar');
 });
+
+test('the rewards campaign link only appears for the owner when enabled', () => {
+  const owner=menu(OWNER);
+  assert.doesNotMatch(owner.adminNav('dashboard'),/href="\/admin\/rewards"/);
+  owner.process.env.JT_REWARDS='on';
+  assert.match(owner.adminNav('rewards'),/href="\/admin\/rewards" aria-current="page"/);
+  const staff=menu({kind:'staff',perms:{'customers.view':'full'}});
+  staff.process.env.JT_REWARDS='on';
+  assert.doesNotMatch(staff.adminNav('customers'),/href="\/admin\/rewards"/);
+});
