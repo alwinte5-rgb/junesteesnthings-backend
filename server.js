@@ -12409,6 +12409,7 @@ const ADMIN_NAV = [
   { key: 'softleads',  href: '/admin/software-leads', label: 'Software leads', icon: 'inbox' },
   { key: 'reviews',    href: '/admin/reviews', label: 'Reviews',    icon: 'star',   badge: 'reviews' },
   { key: 'money',      href: FINANCES_PATH,    label: 'Finances',   icon: 'dollar' },
+  { key: 'costs',      href: '/admin/cost-review',   label: 'Cost check', icon: 'tag', ownerOnly: true },
   { key: 'certificates', href: '/admin/certificates', label: 'Certificates', icon: 'cert', badge: 'certificates' },
   { key: 'exports',    href: '/admin/exports',       label: 'Exports',    icon: 'file' },
   { key: 'pay',        href: '/admin/commission',    label: 'Staff pay',  icon: 'card' },
@@ -12451,7 +12452,7 @@ const ADMIN_SECTIONS = [
   { key: 'jobs',      label: 'Jobs',      icon: 'layers', items: ['production','orders','shipping','gooten','delivery','deliveryset'] },
   { key: 'designs', label: 'Designs & studio', icon: 'edit', items: ['artwork','design-library','design-requests','studio-controls','studio-products','studio-pricing','studio-fonts','studio-collections','studio-ai','studio-uploads'] },
   { key: 'marketing', label: 'Marketing', icon: 'star',   items: ['reviews', 'discounts', 'partners', 'calendar', 'campaign', 'blog'] },
-  { key: 'money',     label: 'Money',     icon: 'dollar', items: ['money', 'certificates', 'exports', 'pay'] },
+  { key: 'money',     label: 'Money',     icon: 'dollar', items: ['money', 'costs', 'certificates', 'exports', 'pay'] },
   { key: 'team',      label: 'Team',      icon: 'team',   items: ['team', 'approvals', 'activity', 'timeclock', 'workschedule', 'staff', 'agreement', 'hiring'] },
   { key: 'learn',     label: 'Knowledge', icon: 'book',   items: ['playbook', 'resources', 'training', 'paths', 'quest'] },
 ];
@@ -24166,6 +24167,15 @@ const LIBRARY = require('./tools/lib/design-library').registerDesignLibrary(app,
 HOMEPICKS = require('./tools/lib/home-picks').registerHomePicks(app, {
   requireAdmin, adminPage, pageHeader, esc: escEmail, pool, currentActor, read: LIBRARY.publicRead, notifyNow,
   afterDone: (staffId) => taskFlowFor(staffId, { now: true }),
+});
+/* The quarterly cost check (owner, 2026-12-15): tools/lib/cost-review.js. */
+const COSTREVIEW = require('./tools/lib/cost-review').registerCostReview(app, {
+  pool, requireAdmin, adminPage, pageHeader, esc: escEmail, sendEmail, NOTIFY_EMAIL, publicBase: PUBLIC_BASE_URL,
+  back: (...a) => back(...a),   // defined further down the file
+  catalog: (sql) => {
+    const DB = require('./tools/lib/db');
+    return DB.mysqlAsync(DB.mysqlUrlFrom(process.env), sql, { rows: true });
+  },
 });
 app.get('/shop-designs', (_req, res) => res.sendFile(require('path').join(__dirname, 'public', 'shop-designs.html')));
 
@@ -36540,6 +36550,8 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT || p
     await step('broken links', brokenLinksCheck);
     await step('error digest', sendErrorDigest);
     await step('supplier sync', runSupplierSync);
+    /* After the sync, so the garment costs it compares are today's. */
+    await step('cost check', () => COSTREVIEW.run());
     /* Last, after every email the sweep itself writes, so they arrive inside it. */
     await step('SinaLite API reminder', sinaliteApiReminder);
     await step('daily summary', sendShopDigest);
