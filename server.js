@@ -36549,8 +36549,8 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT || p
     await step('google ads', googleAdsCheck);
     await step('broken links', brokenLinksCheck);
     await step('error digest', sendErrorDigest);
+    /* The cost check comes after the sync, so the garment costs it compares are today's. */
     await step('supplier sync', runSupplierSync);
-    /* After the sync, so the garment costs it compares are today's. */
     await step('cost check', () => COSTREVIEW.run());
     /* Last, after every email the sweep itself writes, so they arrive inside it. */
     await step('SinaLite API reminder', sinaliteApiReminder);

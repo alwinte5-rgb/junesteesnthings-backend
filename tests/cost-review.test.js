@@ -184,7 +184,7 @@ test('owner only, after the garment sync, and no way to write a price', () => {
     assert.strictEqual(STAFF.permForRoute(m, C.PAGE), 'owner');
     for (const preset of Object.keys(STAFF.PRESETS)) assert.ok(!STAFF.mayUseRoute({ kind: 'staff', id: 1, perms: STAFF.presetPerms(preset) }, m, C.PAGE), preset);
   }
-  assert.strictEqual((lib.match(/app\.(get|post)\(PAGE, requireAdmin,/g) || []).length, 2);
+  assert.strictEqual((lib.match(/app\.(get|post)\('\/admin\/cost-review', requireAdmin,/g) || []).length, 2);
   assert.ok(server.indexOf("step('cost check'") > server.indexOf("step('supplier sync'"));
   assert.ok(server.indexOf("step('cost check'") < server.indexOf("step('daily summary'"), 'its email goes in that morning’s summary');
   assert.doesNotMatch(lib, /UPDATE (gooten_prices|lumise_)|INSERT INTO (gooten_prices|lumise_)/);

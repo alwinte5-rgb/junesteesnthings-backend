@@ -458,7 +458,7 @@ function registerCostReview(app, d) {
     <li>If we are more than 10% above another shop for the same thing, we look at it.</li>
     <li>Only the owner changes a price. This page never does.</li></ul></details>`;
 
-  app.get(PAGE, requireAdmin, async (req, res) => {
+  app.get('/admin/cost-review', requireAdmin, async (req, res) => {
     try {
       const current = quarterOf(), asked = quarterInfo(typeof req.query.q === 'string' ? req.query.q : '') || current;
       const { rows: past } = await pool.query(`SELECT key FROM shop_settings WHERE key LIKE 'cost-review:____-Q_' ORDER BY key DESC LIMIT 12`);
@@ -485,13 +485,13 @@ function registerCostReview(app, d) {
           <p class="muted" style="margin-bottom:0">${done} of ${suppliers.length} suppliers without an automatic check are looked up this quarter. No price changes until you change it.</p></div>
         <div class="card"><h2 class="card-title">S&amp;S garments</h2><p>${garmentLine(rec)}</p>
           ${g.movers.length ? table(['Biggest moves', 'Was', 'Now', 'Sells at'], g.movers.map((m) => [esc(m.name), usd(m.was), `${usd(m.now)} <span class="muted" style="font-size:12px">${m.dir} ${pct(m.pct)}</span>`, usd(m.price)])) : ''}
-          ${g.stale.length ? `<p class="warn">S&amp;S has given no price for ${STALE_DAYS} days or more, so these costs may be old: ${esc(g.stale.map((p) => p.name).join('; '))}.</p>` : ''}</div>
+          ${g.stale.length ? `<p class="warn" style="margin-top:12px">S&amp;S has given no price for ${STALE_DAYS} days or more, so these costs may be old: ${esc(g.stale.map((p) => p.name).join('; '))}.</p>` : ''}</div>
         <div class="card"><h2 class="card-title">Gooten</h2><p>${gootenLine(rec)}</p>
           ${x.rows.length ? table(['Size', 'Item', 'Shipping', 'Sells at', 'We keep', 'By our rule'], x.rows.map((r) => {
             const v = gootenVerdict(r, approved.get(`${r.product_id}:${r.sku}`));
             return [`<a href="/admin/gooten?product=${Number(r.product_id)}">${esc(r.name)}</a>${r.label ? `, ${esc(r.label)}` : ''}`, usd(r.item), usd(r.ship), v ? usd(v.approved) : 'not approved', v ? usd(v.keep) : '', v ? usd(v.need) : ''];
           })) : ''}
-          ${x.failed.length ? `<p class="warn">Not checked: ${esc(x.failed.map((r) => `${r.name}${r.label ? `, ${r.label}` : ''} (${r.why})`).join('; '))}</p>` : ''}</div>
+          ${x.failed.length ? `<p class="warn" style="margin-top:12px">Not checked: ${esc(x.failed.map((r) => `${r.name}${r.label ? `, ${r.label}` : ''} (${r.why})`).join('; '))}</p>` : ''}</div>
         ${suppliers.map((s) => supplierCard(s, hand[s.key], asked.id, open)).join('')}
         ${marketCard(hand.market, last, asked.id, open)}${rule()}`;
       res.send(adminPage('Cost check', body, 'costs'));
@@ -501,7 +501,7 @@ function registerCostReview(app, d) {
     }
   });
 
-  app.post(PAGE, requireAdmin, async (req, res) => {
+  app.post('/admin/cost-review', requireAdmin, async (req, res) => {
     const b = req.body || {};
     try {
       const q = quarterOf();
