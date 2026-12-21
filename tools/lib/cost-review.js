@@ -68,8 +68,9 @@ const kept = (price, cost) => round2(price * (1 - CARD.pct) - CARD.flat - cost);
 function moved(was, now) {
   const a = Number(was), b = Number(now);
   if (!(a > 0) || !(b > 0)) return null;
-  const p = (b - a) / a;
-  return { pct: p, dir: p >= MOVE ? 'up' : p <= -MOVE ? 'down' : 'same' };
+  /* Rounded, so a cost that moved exactly 2% is not read as 1.9999%. */
+  const p = Math.round((b - a) / a * 1e6) / 1e6;
+  return { pct: p, dir: p > MOVE ? 'up' : p < -MOVE ? 'down' : 'same' };
 }
 
 /* ── The suppliers a person has to look up ─────────────────────────────────── */
@@ -85,12 +86,14 @@ function handSuppliers() {
   const SINA = require('../data/sinalite-costs.json');
   const { FAVORS } = require('./party-favors');
   /* Store-bought favor supplies, from each favor's own cost lines ("six white
-     gable boxes ($0.69 each)"). The same supply in two favors is listed once. */
+     gable boxes ($0.69 each)", "12 Kit Kat 1.5 oz bars ($0.94 each, Walmart,
+     36 for $33.99)"): the count comes off, the store and pack size are shown.
+     The same supply in two favors is listed once. */
   const bought = new Map();
   for (const f of Object.values(FAVORS)) {
     for (const [line] of f.cost || []) {
-      const m = /^(?:\w+ )?(.+?) \(\$(\d+(?:\.\d+)?) each\)$/.exec(String(line));
-      if (m) bought.set(m[1], Number(m[2]));
+      const m = /^(?:\d+|[a-z]+) (.+?) \(\$(\d+(?:\.\d+)?) each(?:, ([^)]*))?\)$/.exec(String(line));
+      if (m) bought.set(m[1], { have: Number(m[2]), from: m[3] || '' });
     }
   }
   const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 60);
@@ -124,12 +127,12 @@ function handSuppliers() {
         return { key: slug(k), label: `${p.label}: ${[size && size.label, mat && mat.label, `quantity ${r.qty}`].filter(Boolean).join(', ')}`, have: r.cost, href: p.url };
       }) },
     { key: 'store', name: 'Store-bought supplies', readOn: '', readText: 'September to December 2026', href: '',
-      how: 'Home Depot for the blank boards, Amazon for the blank yard sign, and wherever you last bought the party favor blanks.',
+      how: 'Home Depot for the blank boards, Amazon for the blank yard sign, and the store named beside each party favor supply. Divide the pack price by how many are in it.',
       items: [
         { key: 'board4', label: 'Blank white 4mm board, 48 x 96 (Home Depot)', have: SIGN.BLANK_BOARD['4mm_white'] },
         { key: 'board10', label: 'Blank white 10mm board, 48 x 96 (Home Depot)', have: SIGN.BLANK_BOARD['10mm_white'] },
         { key: 'yard', label: 'Blank yard sign, 24 x 18 (Amazon)', have: SIGN.AMAZON_CORO_BLANK },
-        ...[...bought].map(([label, have]) => ({ key: slug(label), label: `${label[0].toUpperCase()}${label.slice(1)}, each`, have })),
+        ...[...bought].map(([label, b]) => ({ key: slug(label), label: `${label[0].toUpperCase()}${label.slice(1)}, each${b.from ? ` (${b.from})` : ''}`, have: b.have })),
       ] },
   ];
 }
@@ -210,7 +213,7 @@ function handMoves(supplier, entry) {
 /** Everything the owner should decide, worst first: [{ level: 'loss' | 'raise'
  *  | 'lower' | 'look', text }]. Gooten and the suppliers read by hand are
  *  worked out when shown, from today's approved prices and tables, so one that
- *  was fixed drops off by itself. Catalog figures are from the day of the check. */
+ *  was fixed drops off by itself; the page reads the garments again too. */
 function findings(rec, { approved = new Map(), hand = {} } = {}) {
   const out = [];
   const g = rec.garments;
@@ -291,25 +294,30 @@ function registerCostReview(app, d) {
     const { rows } = await pool.query('SELECT value FROM shop_settings WHERE key = $1', [key]);
     return rows[0] ? rows[0].value : null;
   };
-  const save = (key, value) => pool.query('UPDATE shop_settings SET value = $2::jsonb, updated_at = NOW() WHERE key = $1', [key, JSON.stringify(value)]);
+  /* Only its own part, so it cannot put back an older copy of the rest. */
+  const saveGooten = (key, x) => pool.query(`UPDATE shop_settings SET value = value || jsonb_build_object('gooten', $2::jsonb), updated_at = NOW() WHERE key = $1`, [key, JSON.stringify(x)]);
   /* The prices Gooten sizes sell at now. */
   const approvals = async () => {
     const { rows } = await pool.query('SELECT product_id, sku, approved_price FROM gooten_prices WHERE approved_price IS NOT NULL');
     return new Map(rows.map((r) => [`${r.product_id}:${r.sku}`, Number(r.approved_price)]));
   };
 
-  /** Send once: the mark is set first, so two servers cannot both send, and
-   *  taken back if the email fails, so the next hour tries again. */
+  /** Send once: the claim is set first, so two servers cannot both send. It is
+   *  taken back if the email fails, and runs out after 30 minutes, so a server
+   *  stopped between the two does not lose the email: the next hour sends it. */
   async function sendOnce(key, mark, mail) {
+    const claim = mark + '_claim';
     const { rowCount } = await pool.query(
-      `UPDATE shop_settings SET value = value || jsonb_build_object($2::text, NOW()::text) WHERE key = $1 AND value->>($2::text) IS NULL`, [key, mark]);
+      `UPDATE shop_settings SET value = value || jsonb_build_object($2::text, NOW()::text) WHERE key = $1 AND value->>($3::text) IS NULL
+          AND (value->>($2::text) IS NULL OR (value->>($2::text))::timestamptz < NOW() - INTERVAL '30 minutes')`, [key, claim, mark]);
     if (!rowCount) return false;
     try { await sendEmail({ to: NOTIFY_EMAIL, promo: false, subject: mail.subject, html: mail.html }); }
     catch (e) {
-      await pool.query('UPDATE shop_settings SET value = value - $2::text WHERE key = $1', [key, mark])
-        .catch((e2) => console.error('cost review: mark not taken back:', e2.message));
+      await pool.query('UPDATE shop_settings SET value = value - $2::text WHERE key = $1', [key, claim])
+        .catch((e2) => console.error('cost review: claim not taken back:', e2.message));
       throw e;
     }
+    await pool.query('UPDATE shop_settings SET value = value || jsonb_build_object($2::text, NOW()::text) WHERE key = $1', [key, mark]);
     return true;
   }
 
@@ -371,7 +379,7 @@ function registerCostReview(app, d) {
     }
     if (rec.gooten.todo.length) {
       await priceSlice(rec.gooten);
-      await save(key, rec);
+      await saveGooten(key, rec.gooten);
       if (rec.gooten.todo.length) return `${q.id}: ${rec.gooten.todo.length} Gooten sizes left`;
     }
     const hand = await load(key + ':hand') || {};
@@ -467,10 +475,20 @@ function registerCostReview(app, d) {
       const head = pageHeader('Cost check', `${esc(asked.label)}. The next one is ${asked.id === current.id ? current.next : `for ${esc(current.label)}`}.`);
       const tabs = past.length > 1 ? `<p>${past.map((r) => r.key.slice(SETTING.length)).map((id) => (id === asked.id ? `<b>${esc(id)}</b>` : `<a href="${PAGE}?q=${esc(id)}">${esc(id)}</a>`)).join(' &middot; ')}</p>` : '';
       res.set('Cache-Control', 'no-store');
-      if (!rec) return res.send(adminPage('Cost check', `${head}${said}${tabs}<div class="card">This quarter’s check has not started yet. It starts by itself within the hour.</div>${rule()}`, 'costs'));
+      if (!rec) return res.send(adminPage('Cost check', `${head}${said}${tabs}<div class="card">${on(env) ? 'This quarter’s check has not started yet. It starts by itself within the hour.' : 'The cost check is switched off (JT_COST_REVIEW on the server).'}</div>${rule()}`, 'costs'));
       const hand = await load(SETTING + asked.id + ':hand') || {};
       const open = asked.id === current.id;
       const approved = await approvals();
+      /* A garment whose price was fixed since the check drops off at once. If
+         the designer does not answer, the day of the check is shown and said. */
+      let old = '';
+      if (open) {
+        try {
+          const fresh = readGarments(await catalog(GARMENT_SQL), null);
+          if (!fresh.count) throw new Error('the designer listed no garments');
+          rec.garments.under = fresh.under; rec.garments.stale = fresh.stale;
+        } catch (e) { console.error('cost review: garments not read again:', e.message); old = `<p class="muted">The designer did not answer, so garments are as of ${day(rec.started)}.</p>`; }
+      }
       const list = findings(rec, { approved, hand });
       let last = null;
       if (open && !hand.market) {
@@ -483,7 +501,7 @@ function registerCostReview(app, d) {
         <div class="card"><h2 class="card-title">${list.length ? `${list.length} to decide on` : 'Nothing to decide on'}</h2>
           ${list.length ? `<ul style="list-style:none;padding:0;margin:0">${list.map((f) => `<li style="padding:8px 0;border-bottom:1px solid #f3f4f6">${tag(f.level)} ${esc(f.text)}</li>`).join('')}</ul>` : '<p>Every cost checked so far still fits its price.</p>'}
           <p class="muted" style="margin-bottom:0">${done} of ${suppliers.length} suppliers without an automatic check are looked up this quarter. No price changes until you change it.</p></div>
-        <div class="card"><h2 class="card-title">S&amp;S garments</h2><p>${garmentLine(rec)}</p>
+        <div class="card"><h2 class="card-title">S&amp;S garments</h2><p>${garmentLine(rec)}</p>${old}
           ${g.movers.length ? table(['Biggest moves', 'Was', 'Now', 'Sells at'], g.movers.map((m) => [esc(m.name), usd(m.was), `${usd(m.now)} <span class="muted" style="font-size:12px">${m.dir} ${pct(m.pct)}</span>`, usd(m.price)])) : ''}
           ${g.stale.length ? `<p class="warn" style="margin-top:12px">S&amp;S has given no price for ${STALE_DAYS} days or more, so these costs may be old: ${esc(g.stale.map((p) => p.name).join('; '))}.</p>` : ''}</div>
         <div class="card"><h2 class="card-title">Gooten</h2><p>${gootenLine(rec)}</p>

@@ -34,12 +34,28 @@ test('the costs to look up come from the tables the prices use', () => {
   assert.strictEqual(have('anchorfish', 'dtf12'), J.DTF[12][1]);
   assert.strictEqual(have('store', 'yard'), S.AMAZON_CORO_BLANK);
   assert.strictEqual(by.sinalite.items.length, Object.keys(require('../tools/data/sinalite-costs.json').products).length);
-  assert.ok(by.store.items.some((i) => /gable box/i.test(i.label)) && by.store.items.some((i) => /neoprene/i.test(i.label)), 'favor blanks found in the favor cost lines');
+  /* Every supply a favor is priced from, snacks with a store beside the price included. */
+  const { FAVORS } = require('../tools/lib/party-favors');
+  const priced = [...new Set(Object.values(FAVORS).flatMap((f) => (f.cost || []).map(([l]) => String(l))).filter((l) => /\(\$[\d.]+ each/.test(l)))];
+  assert.ok(priced.length > 40);
+  for (const l of priced) {
+    const [, name, cost] = /^\S+ (.+?) \(\$([\d.]+) each/.exec(l);
+    const it = by.store.items.find((i) => i.label.toLowerCase().startsWith(`${name.toLowerCase()}, each`));
+    assert.ok(it, `not on the list: ${l}`);
+    assert.strictEqual(it.have, Number(cost));
+  }
   for (const s of Object.values(by)) {
     assert.strictEqual(new Set(s.items.map((i) => i.key)).size, s.items.length, `${s.key}: a key used twice would save one cost over another`);
     for (const i of s.items) { assert.ok(i.have > 0, `${s.key} ${i.key}`); assert.match(i.key, /^[a-z0-9_]+$/); }
     assert.ok(s.readOn || s.readText, `${s.key} says how old its figures are`);
   }
+});
+
+test('a move of exactly 2% is the same, a cent more is not', () => {
+  assert.strictEqual(C.moved(1.5, 1.53).dir, 'same');
+  assert.strictEqual(C.moved(1.5, 1.54).dir, 'up');
+  assert.strictEqual(C.moved(1.5, 1.47).dir, 'same');
+  assert.strictEqual(C.moved(0, 1), null);
 });
 
 test('garments: the quarter’s moves, prices that did not follow, and costs S&S stopped giving', () => {
@@ -111,9 +127,9 @@ function harness({ gooten = [], catalog, quote, mail } = {}) {
     if (/^SELECT value FROM shop_settings WHERE key = \$1/.test(sql)) return { rows: store.has(p[0]) ? [{ value: structuredClone(store.get(p[0])) }] : [] };
     if (/ORDER BY key DESC LIMIT 1/.test(sql)) { const k = [...store.keys()].filter((x) => /^cost-review:\d{4}-Q\d$/.test(x) && x < p[0]).sort().pop(); return { rows: k ? [{ value: store.get(k) }] : [] }; }
     if (/^INSERT INTO shop_settings/.test(sql)) { if (store.has(p[0])) return { rowCount: 0 }; store.set(p[0], JSON.parse(p[1])); return { rowCount: 1 }; }
-    if (/value = value \|\|/.test(sql)) { const v = store.get(p[0]); if (v[p[1]]) return { rowCount: 0 }; v[p[1]] = 'now'; return { rowCount: 1 }; }
+    if (/build_object\('gooten'/.test(sql)) { store.get(p[0]).gooten = JSON.parse(p[1]); return { rowCount: 1 }; }
+    if (/value = value \|\|/.test(sql)) { const v = store.get(p[0]); if (p[2] && (v[p[2]] || v[p[1]])) return { rowCount: 0 }; v[p[1]] = 'now'; return { rowCount: 1 }; }
     if (/value = value - /.test(sql)) { delete store.get(p[0])[p[1]]; return { rowCount: 1 }; }
-    if (/SET value = \$2::jsonb/.test(sql)) { store.set(p[0], JSON.parse(p[1])); return { rowCount: 1 }; }
     throw new Error('unexpected SQL: ' + sql);
   } };
   const app = { get() {}, post() {} };
@@ -157,6 +173,11 @@ test('a failed email is sent again the next hour; a designer that does not answe
   const dead = harness({ catalog: async () => [] });
   await assert.rejects(dead.run(now), /no S&S garments/);
   assert.strictEqual(dead.store.size, 0);
+});
+
+test('two servers send one email, and a claim left by a stopped server runs out', () => {
+  assert.match(lib, /value->>\(\$3::text\) IS NULL\s+AND \(value->>\(\$2::text\) IS NULL OR \(value->>\(\$2::text\)\)::timestamptz < NOW\(\) - INTERVAL '30 minutes'\)/);
+  assert.ok(lib.indexOf('await sendEmail(') < lib.indexOf('[key, mark]);'), 'marked sent only after it was sent');
 });
 
 test('the next quarter compares with this one, and one reminder names what nobody looked up', async () => {
