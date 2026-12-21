@@ -13233,10 +13233,16 @@ function productGroupOf(name) {
     const f = PARTYFAVORS.FAVORS[PARTYFAVORS.favorOfProduct(p)];
     return !f ? '' : f.pieces > 1 ? `for the set of ${f.pieces}` : 'each';
   };
+  /* The price beside a product's name. $0.00 beside a sign or a 3in button
+     reads as free: its price comes from the size, or from the decoration. */
+  const priceBeside = (p) => (ALL_IN[String(p.id)] ? `${money(allInEach(p, ALL_IN[String(p.id)]))} ${favorUnit(p) || 'for one, printing included'}`
+    : Number(p.price) > 0 || p.service ? money(p.price)
+      : sizedKindOf(p) ? 'priced by size'
+        : (p.printing_ids || []).length ? 'priced by its decoration' : money(p.price));
   const prodOpts = (sel, cutSel) => {
     const opt = (p) =>
       `<option value="${escEmail(String(p.id))}"${String(p.id) === String(sel) ? ' selected' : ''}${retiredSinalite(p) ? ' data-retired="1"' : ''}>` +
-      `${escEmail(p.name)} — ${ALL_IN[String(p.id)] ? `${money(allInEach(p, ALL_IN[String(p.id)]))} ${favorUnit(p) || 'for one, printing included'}` : money(p.price)}</option>`;
+      `${escEmail(p.name)} — ${priceBeside(p)}</option>`;
 
     const bucket = new Map(PRODUCT_GROUPS.map(([label]) => [label, []]));
     bucket.set('Everything else', []);
@@ -13249,6 +13255,10 @@ function productGroupOf(name) {
        a new pick; only an agreed quote's line still holds it. */
     for (const p of catalog.products) {
       if (retiredSinalite(p) && String(p.id) !== String(sel)) continue;
+      /* Its price is the "Full Body Cutout" under Cutouts & signs below. The
+         product is in the feed for the kit and the packages (owner,
+         2026-12-21), and picked here it has no price: the line saved at $0. */
+      if (p.name === 'Full Body Cutouts' && String(p.id) !== String(sel)) continue;
       bucket.get(p.service ? SERVICE_GROUP : PARTYFAVORS.favorOfProduct(p) ? FAVOR_GROUP : productGroupOf(p.name)).push(p);
     }
 
@@ -16363,6 +16373,11 @@ async function saveQuoteRoute(req, res) {
            and skip the minimum, typed price or not (code review, 2026-10-15). */
         signErrors.push({ line: i + 1, what: desc || prod.name,
           error: `Pick the ${SINALITE.table().families[signKind].label.toLowerCase()} size and material.` });
+      } else if (!signKind && prod && !prod.service && !(Number(prod.price) > 0) && (prod.printing_ids || []).length && !method && !priceTyped) {
+        /* 3in Buttons: the price is in which button it is (every one
+           different, or one design repeated), so with none picked the line
+           would save free. A typed price stands. */
+        signErrors.push({ line: i + 1, what: desc || prod.name, error: 'Pick its decoration: that is what carries its price.' });
       }
       if (priceTyped) typedPrices.push({ kind: 'unit', value: round2(Number(rawUnit)), what: desc || (prod ? prod.name : `Line ${i + 1}`) });
       /* No price typed: the sign's own price is the line's price. */
@@ -16789,7 +16804,7 @@ async function saveQuoteRoute(req, res) {
     if (signErrors.length) {
       return res.status(400).send(quotePage('A sign size cannot be made', `
         <div class="card">
-          <div class="warn">Nothing was saved — ${signErrors.length === 1 ? 'a sized item' : 'some sized items'} could not be priced.</div>
+          <div class="warn">Nothing was saved — ${signErrors.length === 1 ? 'one item' : 'some items'} could not be priced.</div>
           <ul class="muted" style="margin:8px 0 0;padding-left:18px">
             ${signErrors.map((o) => `<li>Line ${o.line} — ${escEmail(String(o.what))}: ${escEmail(o.error)}</li>`).join('')}
           </ul>

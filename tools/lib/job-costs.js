@@ -66,6 +66,8 @@ const EMBROIDERY = {
 };
 /* The shop's x2 (tools/lib/markup.js): cost is half the price where no sheet says otherwise. */
 const SHOP_MARKUP = 2;
+/* The basis of a cost read off the price: what the shop paid for everything in it. */
+const ROUGH = 'rough: half the price';
 
 /* Labour and design work cost the shop no supplier money. Same words the cost
    form already treats as a service (server.js COST_SERVICE_WORDS). */
@@ -132,7 +134,7 @@ function decorationEach(method, stage, colours, bandQty, sellEach) {
     return { each: row[embroideryColumn(method.title)] * locs, basis: 'Anchorfish embroidery rate' };
   }
   if (kind === 'digitizing') return { each: num(sellEach), basis: 'digitizing at the vendor rate' };
-  return { each: num(sellEach) / SHOP_MARKUP, basis: 'rough: half the price' };
+  return { each: num(sellEach) / SHOP_MARKUP, basis: ROUGH };
 }
 
 /* Where a line is printed, as [{ loc, method, colours }]. A line saved since
@@ -319,7 +321,7 @@ function fromWording(it, catalog, bandQty) {
     /* Whatever the words do not name — the print on a typed shirt line, a sign,
        an upcharge — at half its price. */
     decoEach = (sell - garmentSell) / SHOP_MARKUP;
-    parts.push('rough: half the price');
+    parts.push(ROUGH);
   }
   if (!g && !deco && !(sell > 0)) return null;
   return { each: garmentEach + decoEach, basis: parts.join(' + ') };
@@ -404,12 +406,6 @@ function estimateJob(items, catalog) {
       garmentSellEach = (num(it.blank_price) > 0 ? num(it.blank_price) : num(prod.price)) + num(it.size_upcharge) / qty;
       garmentEach = garmentSellEach * ratio;
       basis.push(num(prod.cost) > 0 ? 'S&S cost' : 'garment at half price');
-    } else if (prod && !(num(prod.price) > 0) && num(prod.cost) > 0) {
-      /* A blank sold inside its decoration's all-in price (the table cover,
-         tools/add-table-cover.js): its cost, and its delivery spread over the
-         line, are still costs. */
-      garmentEach = num(prod.cost) + INBOUND_SHIP / qty;
-      basis.push('blank at cost + delivery');
     }
     /* What the decoration was billed at per piece: only the rough rule uses it. */
     const decoSellEach = Math.max(0, num(it.unit_price) - garmentSellEach);
@@ -420,6 +416,21 @@ function estimateJob(items, catalog) {
     if (places.length && places.every((p) => isTableCover(p.method)) &&
         SUBLIMATED_RE.test(String(it.colour || '') + ' ' + desc0(it))) {
       deco = { each: SUB_PRINT * places.length, basis: ['sublimation supplies'] };
+    }
+    /* A blank sold inside its decoration's all-in price (the table cover,
+       tools/add-table-cover.js): its cost, and its delivery spread over the
+       line, are still costs. Not when the decoration is costed at half that
+       price (a mug, a 3in button): the half already holds the blank, and
+       adding it again had a $5 button costing $14.84. */
+    if (!ownBlanks && prod && !(num(prod.price) > 0) && num(prod.cost) > 0 && !deco.basis.includes(ROUGH)) {
+      garmentEach = num(prod.cost) + INBOUND_SHIP / qty;
+      basis.push('blank at cost + delivery');
+    }
+    /* A sized item (a Signs365 sign, a SinaLite print) has no blank and no
+       print method: its size carries the whole price. With nothing to cost, it
+       read as a $0 job, all profit; half its price, as when it is typed by hand. */
+    if (prod && !places.length && !basis.length && !deco.basis.length && num(it.unit_price) > 0) {
+      deco = { each: num(it.unit_price) / SHOP_MARKUP, basis: [ROUGH] };
     }
     basis.push(...deco.basis);
 
