@@ -90,7 +90,7 @@ const PERMISSIONS = {
      2026-12-21: given by a switch here). The Design library (Live switch,
      rename, delete, request changes, master files), Designer controls (print
      areas, fonts, collections, clipart, uploads) and, in the designer itself,
-     the owner's tools (design.jtees.net asks /api/designer-manager). Never
+     the owner's tools (design.jtees.net reads /api/designer-managers). Never
      prices: a product's details and prices, decoration pricing and the AI
      allowance stay the owner's (tools/lib/studio-controls.js OWNER_ACTIONS).
      In no preset: it is given on purpose, one person at a time. */
