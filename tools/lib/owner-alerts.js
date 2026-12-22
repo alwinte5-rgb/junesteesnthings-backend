@@ -1,5 +1,7 @@
 'use strict';
 
+const { splitFiles } = require('./job-notes');
+
 /* What needs the owner, in one list (owner, 2026-11-18: "I don't want to look
    for things, they should be displayed for me ... right now I have to look
    for everything and only certain sections notify me, that's unacceptable").
@@ -196,7 +198,7 @@ function noteAlerts(notes, followups, roster) {
   };
   return [
     ...(notes || []).map((n) => ({ group: 'team', kind: 'team', ref: `note:${Number(n.id)}`, tone: 'blue', icon: 'mail',
-      title: `${nameOf(n.author)} left you a note on ${n.quote_code}`, sub: `"${clip(n.body)}"`,
+      title: `${nameOf(n.author)} left you a note on ${n.quote_code}`, sub: splitFiles(n.body).words ? `"${clip(splitFiles(n.body).words)}"` : 'sent pictures or files',
       href: `/admin/production/${encodeURIComponent(n.quote_code)}#notes` })),
     ...(followups || []).map((f) => ({ group: 'team', kind: 'team', ref: `followup:${Number(f.id)}`, tone: 'amber', icon: 'alert',
       title: clip(f.title, 110), sub: f.quote_code ? `follow-up on ${f.quote_code}` : 'follow-up for you', href: '/admin/approvals#followups' })),
@@ -232,17 +234,16 @@ function artAlerts({ submitted = [], questions = [], library = [] }) {
 }
 
 /** Customer news for the bell (the dashboard has its own fuller list). */
-function customerAlerts({ replies = [], proofOk = [], proofChanges = [], notes = [], changes = [], disputes = [] }) {
+function customerAlerts({ replies = [], proofOk = [], proofChanges = [], changes = [], disputes = [] }) {
   const job = (code) => `/admin/production/${encodeURIComponent(code)}`;
   return [
     ...replies.map((r) => ({ group: 'customers', kind: 'customer', ref: `reply:${r.code}:${ms(r.last_in)}`, tone: 'amber', icon: 'mail',
-      title: `${r.name || r.code} is waiting for a reply`, sub: r.body ? `"${clip(r.body)}"` : 'sent a picture', href: `${job(r.code)}#messages` })),
+      title: r.is_note ? `${r.name || r.code} left a note on their quote` : `${r.name || r.code} is waiting for a reply`,
+      sub: r.body ? `"${clip(r.body)}"` : 'sent a picture', href: `${job(r.code)}#${r.is_note ? 'customer-notes' : 'messages'}` })),
     ...proofOk.map((q) => ({ group: 'customers', kind: 'customer', ref: `proof-ok:${q.code}:${ms(q.proof_ok_at)}`, tone: 'green', icon: 'check',
       title: `${q.name || q.code} approved their proof`, sub: `${q.code}: ready for production`, href: job(q.code) })),
     ...proofChanges.map((n) => ({ group: 'customers', kind: 'customer', ref: `proof-chg:${Number(n.id)}`, tone: 'amber', icon: 'edit',
       title: `${n.name || n.quote_code} asked for proof changes`, sub: `"${clip(String(n.body).replace(/^Proof changes requested on the quote page:\s*/, ''))}"`, href: job(n.quote_code) })),
-    ...notes.map((n) => ({ group: 'customers', kind: 'customer', ref: `cnote:${Number(n.id)}`, tone: 'blue', icon: 'mail',
-      title: `${n.name || n.quote_code} left a note on their quote`, sub: `"${clip(n.body)}"`, href: job(n.quote_code) })),
     ...changes.map((c) => ({ group: 'customers', kind: 'customer', ref: `change:${c.code}`, tone: 'blue', icon: 'edit',
       title: `${c.name || c.code} asked for a change`, sub: `"${clip(c.change_request)}"`, href: job(c.code) })),
     ...disputes.map((d) => ({ group: 'customers', kind: 'customer', ref: `dispute:${Number(d.id)}`, tone: 'red', icon: 'alert',
