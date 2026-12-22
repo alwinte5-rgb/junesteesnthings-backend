@@ -198,6 +198,8 @@ function noteAlerts(notes, followups, roster) {
   };
   return [
     ...(notes || []).map((n) => ({ group: 'team', kind: 'team', ref: `note:${Number(n.id)}`, tone: 'blue', icon: 'mail',
+      /* Its discussion rings the bell itself (kind mail): see ownerNotices. */
+      threaded: !!splitFiles(n.body).thread,
       title: `${nameOf(n.author)} left you a note on ${n.quote_code}`, sub: splitFiles(n.body).words ? `"${clip(splitFiles(n.body).words)}"` : 'sent pictures or files',
       href: `/admin/production/${encodeURIComponent(n.quote_code)}#notes` })),
     ...(followups || []).map((f) => ({ group: 'team', kind: 'team', ref: `followup:${Number(f.id)}`, tone: 'amber', icon: 'alert',

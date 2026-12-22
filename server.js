@@ -130,6 +130,13 @@ const CLOUDINARY_UPLOAD_MAX = 10 * 1024 * 1024;
 const CLD_UPLOAD_FN = `function jtCldUpload(cloud, fd, name){
               var ext = (String(name || '').split('.').pop() || '').toLowerCase();
               var img = ['jpg','jpeg','png','gif','webp','heic','heif'].indexOf(ext) >= 0;
+              /* An ending storage would not keep as it is ("cut.v2 final") goes up
+                 plain; the message keeps the file's real name. */
+              var end = String(name || '').indexOf('.') < 0 ? '' : ext;
+              if (/[^a-z0-9]/.test(ext) || ext.length > 20) {
+                end = end.replace(/[^a-z0-9]/g, '').slice(0, 20);
+                fd.set('file', fd.get('file'), 'file' + (end ? '.' + end : ''));
+              }
               function go(kind){
                 /* A stalled upload must fail, not hang: a pending upload keeps
                    the form's submit disabled (Codex #34, fixed 2026-10-10). */
@@ -28653,14 +28660,31 @@ async function jobNotesPinCard(actor, backTo, knownRoster) {
   const list = await openJobNotes(JOBNOTES.readerOf(actor));
   if (!list.length) return '';
   const roster = knownRoster || await staffRoster();
+  const live = await liveNoteThreads(list);
   return `<div class="card pin" id="pin-notes"><div class="pin-title">&#128172; Job messages for you (${list.length})</div>
-    <div class="muted" style="font-size:12.5px">Each stays here until you mark it addressed. A reply goes back to the sender the same way.</div>
+    <div class="muted" style="font-size:12.5px">Each stays here until you mark it addressed. A reply goes to the sender in its discussion.</div>
     ${list.map((n) => `<div class="row-i" data-clear-key="note:${Number(n.id)}:${Number(new Date(n.edited_at || n.created_at))}"><span class="row-main" style="white-space:normal">
         From <b>${escEmail(readerName(roster, n.author))}</b> about
         <a href="${escEmail(jobLinkFor(actor, n.quote_code))}#team-notes"><b>${escEmail(n.quote_code)}</b></a> ${escEmail(firstNameOf(n.name))}
         <span class="muted">&middot; ${escEmail(whenShort(n.created_at))}</span>
-        <div class="pin-body">${escEmail(JOBNOTES.splitFiles(n.body).words)}</div>${jobNoteFilesHtml(n)}${jobNoteEditedHtml(n, actor)}</span>
+        <div class="pin-body">${escEmail(JOBNOTES.splitFiles(n.body).words)}</div>${jobNoteFilesHtml(n)}${jobNoteEditedHtml(n, actor)}${jobNoteThreadLink(n, live, JOBNOTES.readerOf(actor))}</span>
         <span class="pin-acts">${addressForm(n, backTo)}</span></div>`).join('')}</div>`;
+}
+
+/** Which of these job messages' discussions can still be opened (June may
+ *  have deleted one), as a Set of conversation ids. */
+async function liveNoteThreads(notes) {
+  const ids = [...new Set(notes.map((n) => JOBNOTES.splitFiles(n.body).thread).filter(Boolean))];
+  if (!ids.length) return new Set();
+  const { rows } = await pool.query('SELECT id FROM mail_threads WHERE id = ANY($1::int[]) AND deleted_at IS NULL', [ids]);
+  return new Set(rows.map((r) => Number(r.id)));
+}
+
+/** The way into a job message's discussion, for the people in it. */
+function jobNoteThreadLink(n, live, me) {
+  const id = JOBNOTES.splitFiles(n.body).thread;
+  if (!id || !live.has(id) || !['owner', n.author, n.recipient].includes(me)) return '';
+  return `<div style="margin-top:6px"><a href="/admin/mailbox/${id}#reply">Open the discussion &rarr;</a></div>`;
 }
 
 /** Where a job message's file lives in our storage, or null if it is not ours. */
@@ -28703,11 +28727,11 @@ function jobNoteEditForm(n, backTo) {
       <button type="submit" class="btn" style="margin-top:6px">Save</button></form></details>`;
 }
 
-/* The pictures on a new job message: ticked ones already on the job, and
+/* The files on a new job message: ticked ones already on the job, and
    uploads signed into the Team chat folder, which anyone signed in may use. */
 const JOB_NOTE_FORM_SCRIPT = `<script>(function(){
   var f = document.querySelector('form[data-noteform]'); if (!f) return;
-  var EXTS = ${JSON.stringify(CHATFILES.EXTS)}, MAX = ${JOBNOTES.FILES_MAX};
+  var MAX = ${JOBNOTES.FILES_MAX};
   var ups = [], busy = 0, box = f.querySelector('[data-noteups]'), st = f.querySelector('[data-notestat]'), inp = f.querySelector('[data-noteup]');
   function draw(){
     box.textContent = '';
@@ -28720,7 +28744,6 @@ const JOB_NOTE_FORM_SCRIPT = `<script>(function(){
   }
   inp.addEventListener('change', function(){
     Array.prototype.forEach.call(inp.files || [], function(file){
-      if (file.name.indexOf('.') < 0 || EXTS.indexOf(String(file.name.split('.').pop()).toLowerCase()) < 0) { st.textContent = file.name + ' is not a file type we can send. Use a picture, a PDF or a design file.'; return; }
       if (file.size > ${CLOUDINARY_UPLOAD_MAX}) { st.textContent = file.name + ' is over 10 MB. Send a smaller copy.'; return; }
       busy++; st.textContent = 'Uploading ' + file.name + '…';
       fetch('/admin/api/chat-file-signature', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' })
@@ -28733,8 +28756,8 @@ const JOB_NOTE_FORM_SCRIPT = `<script>(function(){
           return jtCldUpload(sig.cloud, fd, file.name);
         })
         .then(function(r){ return r.json(); })
-        .then(function(d){ if (!d || !d.secure_url) throw new Error('upload'); ups.push({ url: d.secure_url, name: file.name }); draw(); st.textContent = 'Added ' + file.name + '.'; })
-        .catch(function(){ st.textContent = file.name + ' did not upload. Try again.'; })
+        .then(function(d){ if (!d || !d.secure_url) throw new Error(d && d.error && d.error.message ? d.error.message : 'upload'); ups.push({ url: d.secure_url, name: file.name }); draw(); st.textContent = 'Added ' + file.name + '.'; })
+        .catch(function(e){ st.textContent = file.name + ' did not upload' + (e && e.message && e.message !== 'upload' && e.message !== 'signature' ? ' (' + e.message + ')' : '') + '. Try again.'; })
         .then(function(){ busy--; });
     });
     inp.value = '';
@@ -28745,7 +28768,7 @@ const JOB_NOTE_FORM_SCRIPT = `<script>(function(){
     list = list.concat(ups);
     if (busy > 0) { e.preventDefault(); st.textContent = 'Wait for the upload to finish, then press Send.'; return; }
     if (list.length > MAX) { e.preventDefault(); st.textContent = 'Send at most ' + MAX + ' at a time.'; return; }
-    if (!list.length && !f.querySelector('textarea[name="body"]').value.trim()) { e.preventDefault(); st.textContent = 'Write a message or add a picture first.'; return; }
+    if (!list.length && !f.querySelector('textarea[name="body"]').value.trim()) { e.preventDefault(); st.textContent = 'Write a message or add a file first.'; return; }
     f.querySelector('input[name="files"]').value = JSON.stringify(list);
     var b = f.querySelector('button[type="submit"]'); setTimeout(function(){ b.disabled = true; }, 0);
   });
@@ -28771,17 +28794,18 @@ async function teamJobNotesCard(q, backTo) {
   const reach = await Promise.all(people.map((p) => canOpenJob(q.code, p.actor).catch(() => false)));
   const to = people.filter((_, i) => reach[i]);
   const jobFiles = to.length ? await jobFilesFor(q) : [];
+  const live = await liveNoteThreads(rows);
   const line = (n) => `<div class="jn-line${n.addressed_at ? '' : ' open'}">
       <b>${escEmail(readerName(roster, n.author))}</b> &rarr; <b>${escEmail(readerName(roster, n.recipient))}</b>
       <span class="muted">&middot; ${escEmail(whenShort(n.created_at))}</span>
-      <div class="pin-body">${escEmail(JOBNOTES.splitFiles(n.body).words)}</div>${jobNoteFilesHtml(n)}${jobNoteEditedHtml(n, actor)}
+      <div class="pin-body">${escEmail(JOBNOTES.splitFiles(n.body).words)}</div>${jobNoteFilesHtml(n)}${jobNoteEditedHtml(n, actor)}${jobNoteThreadLink(n, live, me)}
       ${n.author === me && !n.addressed_at ? jobNoteEditForm(n, backTo) : ''}
       <div class="row-sub">${n.addressed_at
         ? `${pill('addressed', 'green')} by ${escEmail(readerName(roster, n.addressed_by))} ${escEmail(whenShort(n.addressed_at))}`
         : `${pill(`waiting on ${readerName(roster, n.recipient)}`, 'amber')}`}</div>
       ${JOBNOTES.mayAddress(n, me) ? `<div class="pin-acts" style="margin-top:6px">${addressForm(n, backTo)}</div>` : ''}</div>`;
   return `${PIN_CSS}<div class="card" id="team-notes"><h2 class="card-title">Team messages about this job</h2>
-    <div class="muted" style="font-size:12.5px">For the team only; customers never see these. Each one stays pinned for the person it is sent to until they mark it addressed.</div>
+    <div class="muted" style="font-size:12.5px">For the team only; customers never see these. Each one notifies the person it is for, starts its own discussion, and stays pinned for them until they mark it addressed.</div>
     ${rows.length ? rows.map(line).join('') : '<p class="muted">No messages about this job yet.</p>'}
     ${to.length ? `<form method="post" action="/admin/job-notes" data-noteform class="row" style="gap:6px;flex-wrap:wrap;margin-top:10px">
       <input type="hidden" name="code" value="${escEmail(q.code)}"><input type="hidden" name="back" value="${escEmail(backTo)}">
@@ -28798,9 +28822,9 @@ async function teamJobNotesCard(q, backTo) {
             <input type="checkbox" data-notejobfile value="${escEmail(f.url)}" data-name="${escEmail(f.name)}" style="width:auto"> ${escEmail(f.name)}</label>`;
         }).join('')}</div>` : ''}
         <div data-noteups style="margin-top:6px"></div>
-        <label class="btn btn-ghost" style="display:inline-block;cursor:pointer;padding:6px 12px;font-size:13px;margin-top:6px">Upload pictures
-          <input type="file" multiple accept="${CHATFILES.ACCEPT}" data-noteup style="display:none"></label>
-        <span class="muted" data-notestat role="status" style="font-size:12px;margin-left:6px">Up to ${JOBNOTES.FILES_MAX} at a time, 10 MB each.</span>
+        <label class="btn btn-ghost" style="display:inline-block;cursor:pointer;padding:6px 12px;font-size:13px;margin-top:6px">Upload files
+          <input type="file" multiple data-noteup style="display:none"></label>
+        <span class="muted" data-notestat role="status" style="font-size:12px;margin-left:6px">Any type of file, up to ${JOBNOTES.FILES_MAX} at a time, 10 MB each.</span>
         <input type="hidden" name="files" value="[]"></div>
       <button type="submit" class="btn">Send about ${escEmail(q.code)}</button>
     </form>${JOB_NOTE_FORM_SCRIPT}` : '<p class="muted">Nobody else can open this job yet.</p>'}</div>`;
@@ -28812,24 +28836,101 @@ async function sendJobNote({ code, from, to, body, replyTo = null, files = [] })
   const recipient = JOBNOTES.recipientFrom(to, roster, from);
   if (!recipient) return { ok: false, msg: 'Pick who it is for.' };
   const clean = JOBNOTES.cleanBody(body);
-  if (!clean && !files.length) return { ok: false, msg: 'Write a message or add a picture first.' };
+  if (!clean && !files.length) return { ok: false, msg: 'Write a message or add a file first.' };
   if (clean.length > JOBNOTES.BODY_MAX) return { ok: false, msg: `Keep it under ${JOBNOTES.BODY_MAX} characters.` };
   const recipientActor = recipient === 'owner' ? OWNER_ACTOR : staffActorOf(roster.find((r) => r.id === JOBNOTES.staffIdOf(recipient)));
   if (!(await canOpenJob(code, recipientActor))) return { ok: false, msg: `${readerName(roster, recipient)} cannot open ${code}, so the message would lead nowhere.` };
-  /* A double click sends it once. */
-  const { rows: [n] } = await pool.query(
-    `INSERT INTO job_notes (quote_code, author, recipient, body, reply_to)
-     SELECT $1, $2, $3, $4, $5 WHERE NOT EXISTS (
-       SELECT 1 FROM job_notes WHERE quote_code = $1 AND author = $2 AND recipient = $3 AND body = $4
-          AND created_at > NOW() - interval '10 seconds')
-     RETURNING id`, [code, from, recipient, JOBNOTES.withFiles(clean, files), replyTo]);
-  if (n) {
+  const stored = JOBNOTES.withFiles(clean, files);
+  let sent = false;
+  let threadId = null;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    /* A double click sends it once: one person's sends take turns. */
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`job-note:${from}`]);
+    const { rows: dup } = await client.query(
+      `SELECT 1 FROM job_notes WHERE quote_code = $1 AND author = $2 AND recipient = $3
+          AND regexp_replace(body, $5, '') = $4 AND created_at > NOW() - interval '10 seconds' LIMIT 1`,
+      [code, from, recipient, stored, '\u2063thread:[0-9]+$']);
+    if (!dup.length) {
+      if (!replyTo) threadId = await startNoteThread(client, { code, from, recipient, clean, files });
+      await client.query('INSERT INTO job_notes (quote_code, author, recipient, body, reply_to) VALUES ($1, $2, $3, $4, $5)',
+        [code, from, recipient, JOBNOTES.withThread(stored, threadId), replyTo]);
+      sent = true;
+    }
+    await client.query('COMMIT');
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally { client.release(); }
+  if (sent) {
     const name = readerName(roster, recipient);
     pinEmail(emailOfReader(roster, recipient), name, `${replyTo ? 'Reply' : 'Message'} about ${code} from ${readerName(roster, from)}`,
       `${escEmail(readerName(roster, from))} sent you ${replyTo ? 'a reply' : 'a message'} about job <b>${escEmail(code)}</b>.`,
-      `${jobLinkFor(recipientActor, code)}#team-notes`).catch((e) => console.error(`job note email ${code} failed:`, e.message));
+      threadId ? `/admin/mailbox/${threadId}` : `${jobLinkFor(recipientActor, code)}#team-notes`).catch((e) => console.error(`job note email ${code} failed:`, e.message));
+    notifyNow();
   }
-  return { ok: true, msg: `Sent to ${readerName(roster, recipient)}. It stays on their pages until they mark it addressed.` };
+  return { ok: true, msg: `Sent to ${readerName(roster, recipient)}. ${threadId ? 'They are notified, and a discussion is open for it. ' : ''}It stays on their pages until they mark it addressed.` };
+}
+
+/** The Mailbox conversation a new job message starts, its files in it, inside
+ *  the caller's transaction. It rings the bell like any Mailbox message; the
+ *  email is the job message's own, so the Mailbox one is marked as sent. */
+async function startNoteThread(client, { code, from, recipient, clean, files }) {
+  const gist = MB.clip((clean.split('\n').find((l) => l.trim()) || (files[0] && files[0].name) || '').trim(), 80);
+  const { rows: [t] } = await client.query(
+    'INSERT INTO mail_threads (subject, quote_code, created_by) VALUES ($1, $2, $3) RETURNING id',
+    [MB.cleanSubject(`Order ${code}: ${gist}`), code, from]);
+  for (const r of new Set(['owner', from, recipient])) {
+    await client.query('INSERT INTO mail_participants (thread_id, reader) VALUES ($1, $2) ON CONFLICT DO NOTHING', [t.id, r]);
+  }
+  /* A conversation's message carries one file, so more go as their own. */
+  let last = null;
+  for (let i = 0; i < Math.max(1, files.length); i++) {
+    const f = files[i];
+    const added = await addMailMessage(client, { threadId: t.id, author: from, body: i ? '' : clean,
+      fileUrl: f ? f.url : '', fileName: f ? f.name : '', checked: true });
+    if (added.error) throw new Error(`discussion: ${added.error}`);
+    last = added.id || last;
+  }
+  await client.query(
+    `INSERT INTO team_chat_reads (reader, convo, alerted_id) VALUES ($1, $2, $3)
+     ON CONFLICT (reader, convo) DO UPDATE SET alerted_id = EXCLUDED.alerted_id`, [recipient, `mb:${t.id}`, last]);
+  return t.id;
+}
+
+/** Answer a job message in its discussion. False when there is none to answer
+ *  in (an older message, or one June deleted), so the caller sends it the
+ *  old way. */
+async function replyInNoteThread(note, author, body) {
+  const threadId = JOBNOTES.splitFiles(note.body).thread;
+  if (!threadId) return false;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    /* The Mailbox reply route's lock: a Delete at the same moment is seen. */
+    const { rows: [t] } = await client.query('SELECT deleted_at FROM mail_threads WHERE id = $1 FOR UPDATE', [threadId]);
+    if (!t || t.deleted_at) { await client.query('ROLLBACK'); return false; }
+    const added = await addMailMessage(client, { threadId, author, body });
+    if (added.error) throw new Error(added.error);
+    if (added.id) {
+      await client.query(`UPDATE mail_threads SET status = 'open', done_at = NULL, done_by = NULL, last_message_at = NOW() WHERE id = $1`, [threadId]);
+      /* The sender is emailed below, so the Mailbox alert is not a second one. */
+      await client.query(
+        `INSERT INTO team_chat_reads (reader, convo, alerted_id) VALUES ($1, $2, $3)
+         ON CONFLICT (reader, convo) DO UPDATE SET alerted_id = EXCLUDED.alerted_id`, [note.author, `mb:${threadId}`, added.id]);
+    }
+    await client.query('COMMIT');
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally { client.release(); }
+  notifyNow();
+  staffRoster().then((roster) => pinEmail(emailOfReader(roster, note.author), readerName(roster, note.author),
+    `Reply about ${note.quote_code} from ${readerName(roster, author)}`,
+    `${escEmail(readerName(roster, author))} replied to your message about job <b>${escEmail(note.quote_code)}</b>.`, `/admin/mailbox/${threadId}#reply`))
+    .catch((e) => console.error(`job note reply email ${note.quote_code} failed:`, e.message));
+  return true;
 }
 
 app.post('/admin/job-notes', requireAdmin, async (req, res) => {
@@ -28899,8 +29000,15 @@ app.post('/admin/job-notes/:id/edit', requireAdmin, async (req, res) => {
     if (was.words === body) return back(res, backTo, 'ok', 'Nothing changed: the wording was the same.');
     const { rowCount } = await pool.query(
       `UPDATE job_notes SET original_body = COALESCE(original_body, body), body = $3, edited_at = NOW()
-        WHERE id = $1 AND author = $2 AND addressed_at IS NULL AND body <> $3`, [id, me, JOBNOTES.withFiles(body, was.files)]);
+        WHERE id = $1 AND author = $2 AND addressed_at IS NULL AND body <> $3`, [id, me, JOBNOTES.withThread(JOBNOTES.withFiles(body, was.files), was.thread)]);
     if (!rowCount) return back(res, backTo, 'err', 'It was addressed just now, so it stays as it was. Send a new message instead.');
+    /* Its discussion opens with the same words. */
+    if (was.thread) {
+      await pool.query(
+        `UPDATE mail_messages SET original_body = COALESCE(original_body, body), body = $3, edited_at = NOW()
+          WHERE author = $2 AND id = (SELECT MIN(id) FROM mail_messages WHERE thread_id = $1)`, [was.thread, me, body])
+        .catch((e) => console.error(`job note ${id} discussion edit failed:`, e.message));
+    }
     /* The reader was emailed the first wording: tell them it changed. */
     const roster = await staffRoster();
     const readerActor = n.recipient === 'owner' ? OWNER_ACTOR : staffActorOf(roster.find((r) => r.id === JOBNOTES.staffIdOf(n.recipient)));
@@ -28932,7 +29040,7 @@ app.post('/admin/job-notes/:id/address', requireAdmin, async (req, res) => {
     if (!open) return back(res, backTo, 'err', 'That message is not waiting on you.');
     /* The reply goes first: one that cannot be sent leaves the message open,
        so nothing is closed on a reply nobody received. */
-    if (reply) {
+    if (reply && !(await replyInNoteThread(open, me, reply))) {
       const r = await sendJobNote({ code: open.quote_code, from: me, to: open.author, body: reply, replyTo: open.id });
       if (!r.ok) return back(res, backTo, 'err', `Your reply did not send, so the message is still open: ${r.msg}`);
     }
@@ -39916,8 +40024,10 @@ async function customerNotesCard(q, { mayMark = false } = {}) {
     <b>${isNew ? 'New note from the customer' : 'Notes from the customer'}</b>
     ${rows.slice(0, 3).map(line).join('')}
     ${rows.length > 3 ? `<details style="margin-top:8px"><summary>${rows.length - 3} earlier</summary>${rows.slice(3).map(line).join('')}</details>` : ''}
-    ${isNew && mayMark ? `<form method="POST" action="/admin/quote/${escEmail(q.code)}/replies-handled" style="margin:10px 0 0">
-      <button type="submit" class="btn btn-ghost" style="padding:6px 14px;font-size:13px">Mark as seen</button></form>` : ''}</div>`;
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px">
+      ${isNew && mayMark ? `<form method="POST" action="/admin/quote/${escEmail(q.code)}/replies-handled" style="margin:0">
+      <button type="submit" class="btn btn-ghost" style="padding:6px 14px;font-size:13px">Mark as seen</button></form>` : ''}
+      <a class="btn btn-ghost" href="/admin/mailbox/new?code=${encodeURIComponent(q.code)}&about=note" style="padding:6px 14px;font-size:13px">Discuss with the team</a></div></div>`;
 }
 
 /** The notes card on a job page. */
@@ -40855,13 +40965,12 @@ function taskVisibleTo(t, actor) {
 function taskUploadBox(label = 'Attach files') {
   return `<div class="tu" data-taskup><input type="hidden" name="files" value="">
     <label class="btn btn-ghost" style="cursor:pointer;display:inline-block">&#128206; ${escEmail(label)}
-      <input type="file" multiple accept="${CHATFILES.ACCEPT}" data-tufile hidden></label>
+      <input type="file" multiple data-tufile hidden></label>
     <span class="muted tu-stat" data-tustat style="font-size:12.5px;margin-left:6px">Up to 10 files, 10 MB each.</span>
     <div class="tu-list" data-tulist></div></div>`;
 }
 const TASK_UPLOAD_JS = `<script>
 (function(){
-  var EXTS = ${JSON.stringify(CHATFILES.EXTS)};
   document.querySelectorAll('[data-taskup]').forEach(function(box){
     var form = box.closest('form'), inp = box.querySelector('[data-tufile]'), hid = box.querySelector('[name=files]');
     var st = box.querySelector('[data-tustat]'), list = box.querySelector('[data-tulist]');
@@ -40898,8 +41007,6 @@ const TASK_UPLOAD_JS = `<script>
     }
     inp.addEventListener('change', function(){
       [].slice.call(inp.files || []).forEach(function(file){
-        var ext = String(file.name.split('.').pop()).toLowerCase();
-        if (file.name.indexOf('.') < 0 || EXTS.indexOf(ext) < 0) { st.textContent = file.name + ' is not a file type we take.'; return; }
         if (file.size > ${CLOUDINARY_UPLOAD_MAX}) { st.textContent = file.name + ' is over 10 MB.'; return; }
         if (files.length + busy >= 10) { st.textContent = 'Ten files at most.'; return; }
         upload(file);
@@ -43673,7 +43780,7 @@ app.get('/admin/team-chat', requireAdmin, async (req, res) => {
           <label class="tc-tagin">&#127991; Tag an order <input name="quote_code" maxlength="12" list="chat-orders" placeholder="Order code (optional)" autocomplete="off"></label>
           ${orderList.length ? `<datalist id="chat-orders">${orderList.map((o) => `<option value="${escEmail(o.code)}">${escEmail(o.name || '')}</option>`).join('')}</datalist>` : ''}
           <label class="btn btn-ghost tc-attach" title="Send a file">&#128206; File
-            <input type="file" accept="${CHATFILES.ACCEPT}" data-tcfile hidden></label>
+            <input type="file" data-tcfile hidden></label>
           <textarea name="body" rows="3" maxlength="${TEAM_CHAT_MAX}" placeholder="${escEmail(placeholder)}"></textarea>
           <button type="submit" class="btn" data-tcsend>Send</button>
         </form>
@@ -43986,7 +44093,6 @@ app.post('/admin/team-chat/channels', requireAdmin, async (req, res) => {
 const CHAT_FILE_PICKER_FN = `function jtFilePicker(o){
               var fin = o.fin, fu = o.fu, fn = o.fn, fst = o.fst, send = o.send;
               var st = { uploading: false }, seq = 0;
-              var EXTS = ${JSON.stringify(CHATFILES.EXTS)};
               /* The status line, with a Remove button while a file is attached. */
               function stat(t, removable){
                 fst.textContent = t; fst.hidden = !t;
@@ -44002,8 +44108,6 @@ const CHAT_FILE_PICKER_FN = `function jtFilePicker(o){
                 var file = fin.files && fin.files[0]; if (!file) return;
                 fu.value = ''; fn.value = '';
                 var mine = ++seq;
-                if (EXTS.indexOf(String(file.name.split('.').pop()).toLowerCase()) < 0 || file.name.indexOf('.') < 0) {
-                  stat(file.name + ' is not a file type ' + o.where + ' takes. Send a PDF, a picture, a design file, an Office file or a ZIP.'); fin.value = ''; return; }
                 if (file.size > ${CLOUDINARY_UPLOAD_MAX}) { stat(file.name + ' is over 10 MB, the most our file storage takes. Send a smaller copy.'); fin.value = ''; return; }
                 st.uploading = true; send.disabled = true; stat('Uploading ' + file.name + '…', true);
                 fetch('/admin/api/chat-file-signature', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' })
@@ -44247,8 +44351,9 @@ async function mailUnreadCount(actor) {
  *  conversation within 10 seconds is a double-click and is dropped. A file must
  *  be one this shop's chat storage holds, or the message is refused rather
  *  than sent without it. Returns { error } or { id }. */
-async function addMailMessage(db, { threadId, author, body, fileUrl, fileName }) {
-  if (fileUrl && !CHATFILES.fileUrlOk(fileUrl, QPHOTOS.cloudName())) return { error: 'That file could not be sent. Pick it again.' };
+/* `checked`: a job message's files, already checked against that job. */
+async function addMailMessage(db, { threadId, author, body, fileUrl, fileName, checked = false }) {
+  if (fileUrl && !checked && !CHATFILES.fileUrlOk(fileUrl, QPHOTOS.cloudName())) return { error: 'That file could not be sent. Pick it again.' };
   if (!body && !fileUrl) return { error: 'Write something or pick a file first.' };
   if (body.length > TEAM_CHAT_MAX) return { error: `That is too long. Keep it under ${TEAM_CHAT_MAX} characters.` };
   const { rows } = await db.query(
@@ -44924,6 +45029,13 @@ async function mailNewPage(res, actor, v, status = 200) {
   /* Who it is for, ticked already: the task's helper, else the project's. */
   const picked = new Set(v.to && v.to.length ? v.to : task && task.assigned_to ? [task.assigned_to]
     : project && project.assigned_to ? [project.assigned_to] : []);
+  /* "Discuss with the team" on a customer's note: their newest note, quoted,
+     for whoever may open the job page it is on (not a designer's own page). */
+  const { rows: [cn] } = code && v.about === 'note' && v.body == null
+    && (!staff || STAFF.levelOf(actor, 'quotes.view') === 'on' || await ownerTaggedFor(code, actor)) ? await pool.query(
+    `SELECT body FROM lead_notes WHERE quote_code = $1 AND (kind = 'customer_note' OR (kind = 'note' AND body LIKE 'Proof changes requested on the quote page:%'))
+      ORDER BY created_at DESC, id DESC LIMIT 1`, [code]) : { rows: [] };
+  const body = v.body != null ? v.body : cn ? `The customer wrote:\n"${String(cn.body).slice(0, 2000)}"\n\n` : '';
   const fileUrl = v.fileUrl && CHATFILES.fileUrlOk(v.fileUrl, QPHOTOS.cloudName()) ? v.fileUrl : '';
   res.status(status).set('Cache-Control', 'no-store');
   res.send(adminPage('New conversation', `${MAIL_CSS}
@@ -44945,9 +45057,9 @@ async function mailNewPage(res, actor, v, status = 200) {
       ${mailProjectSelect(projects, project ? project.id : null)}` : ''}
       ${task ? `<input type="hidden" name="task_id" value="${task.id}"><p class="muted" style="margin:8px 0 0">About the task <b>${escEmail(task.title)}</b></p>` : ''}
       <label for="mb-body">Message</label>
-      <textarea id="mb-body" name="body" rows="6" maxlength="${TEAM_CHAT_MAX}" placeholder="What do you need?">${escEmail(v.body || '')}</textarea>
+      <textarea id="mb-body" name="body" rows="6" maxlength="${TEAM_CHAT_MAX}" placeholder="What do you need?">${escEmail(body)}</textarea>
       <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
-        <input type="file" data-file accept="${CHATFILES.ACCEPT}" style="width:auto;max-width:100%;box-sizing:border-box" aria-label="Attach a file">
+        <input type="file" data-file style="width:auto;max-width:100%;box-sizing:border-box" aria-label="Attach a file">
         <input type="hidden" name="file_url" value="${escEmail(fileUrl)}"><input type="hidden" name="file_name" value="${escEmail(fileUrl ? v.fileName || 'File' : '')}">
         <span class="muted" data-fstat hidden></span></div>
       <button type="submit" style="margin-top:12px">Send</button>
@@ -44959,7 +45071,7 @@ app.get('/admin/mailbox/new', requireAdmin, async (req, res) => {
   const actor = currentActor() || OWNER_ACTOR;
   try {
     const to = intIn(req.query.to);
-    await mailNewPage(res, actor, { code: req.query.code, task: req.query.task, project: req.query.project, to: to ? [to] : [], err: text(req.query.err, 200) });
+    await mailNewPage(res, actor, { code: req.query.code, task: req.query.task, project: req.query.project, about: req.query.about, to: to ? [to] : [], err: text(req.query.err, 200) });
   } catch (err) {
     console.error('mailbox new failed:', err.message);
     res.status(500).send(adminPage('New conversation', '<div class="card"><div class="warn">Could not open the form. Refresh to try again.</div></div>', 'mailbox'));
@@ -45138,7 +45250,7 @@ app.get('/admin/mailbox/:id', requireAdmin, async (req, res) => {
         <label for="mb-reply">Reply</label>
         <textarea id="mb-reply" name="body" rows="4" maxlength="${TEAM_CHAT_MAX}"></textarea>
         <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
-          <input type="file" data-file accept="${CHATFILES.ACCEPT}" style="width:auto;max-width:100%;box-sizing:border-box" aria-label="Attach a file">
+          <input type="file" data-file style="width:auto;max-width:100%;box-sizing:border-box" aria-label="Attach a file">
           <input type="hidden" name="file_url"><input type="hidden" name="file_name">
           <span class="muted" data-fstat hidden></span></div>
         <button type="submit" style="margin-top:10px">Send reply</button>
@@ -45299,7 +45411,8 @@ app.get('/admin/mailbox/file/:id', requireAdmin, async (req, res) => {
     const { rows: [m] } = await pool.query('SELECT thread_id, file_url, file_name FROM mail_messages WHERE id = $1', [id]);
     /* The owner can still open a deleted conversation's files until it is erased. */
     const ok = m && await mailThreadFor(m.thread_id, actor, { withDeleted: true });
-    const src = ok && m.file_url ? CHATFILES.downloadSource(m.file_url, QPHOTOS.cloudName()) : null;
+    /* A job message's discussion may hold the job's own files too. */
+    const src = ok && m.file_url ? jobNoteFileSrc(m.file_url) : null;
     if (!src) return res.status(404).send('That file is not in your mailbox.');
     await sendChatFile(res, src, m.file_name, 'mailbox');
   } catch (err) {
@@ -45872,6 +45985,8 @@ async function ownerNotices(roster, leads) {
         WHERE recipient = 'owner' AND kind = 'library' AND ref NOT LIKE 'poll:%'`).catch(() => ({ rows: [] }));
     const told = new Set(hooked.map((h) => h.key));
     for (const r of alerts.rows) {
+      /* A job message with a discussion rings as that Mailbox message. */
+      if (r.threaded) continue;
       if (r.kind === 'library' && told.has(r.ref.replace(/^poll:/, ''))) continue;
       out.push({ recipient: 'owner', kind: r.kind, ref: r.ref, link: r.href, title: r.title });
     }
