@@ -148,9 +148,9 @@ const ITEMS = {
   gable_boxes: favor('gable_boxes'),
   koozies:     favor('koozies'),
   bottle_wraps: favor('bottle_labels'),
-  /* Not on the quote form yet: the arch waits on a stand that holds in the
-     wind (owner, 2026-12-08: "leave that closed for now"). */
-  arch:        { one: 'grad arch backdrop, 6 ft', many: 'grad arch backdrops, 6 ft' },
+  /* No arch: taken out of the packages until a backing that holds in the
+     wind is found (owner, 2026-12-21: "remove the arch until we find a
+     backing"; 2026-12-08: "leave that closed for now"). */
 };
 /* The whole favor template library (tools/lib/party-favors.js LIBRARY), each
    printed-only set under its own key and the filled set under key_filled, so

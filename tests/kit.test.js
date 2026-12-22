@@ -1038,7 +1038,7 @@ test('packages a kit can start from: every item a kit product, priced as the kit
     const usable = pk.items.every(([k]) => KIT.PRODUCTS.some((p) => p.key === k));
     assert.strictEqual(ids.has(String(pk.id)), usable, pk.id);
   }
-  assert.ok(!ids.has('whole-city'), 'the arch is not sold: its package is left out');
+  assert.ok(ids.has('whole-city-knows'), 'with the arch out (owner, 2026-12-21), a kit can start from Whole City KNOWS!!');
   const mine = pay.packages.find((p) => p.id === 'thats-my-grad');
   const r = KIT.priceKit(picks(mine.items.map(([key, qty]) => ({ key, qty }))), env());
   assert.strictEqual(mine.total, r.complete ? r.total : null, 'what the kit charges for exactly those items');
