@@ -85,6 +85,16 @@ const PERMISSIONS = {
      website or takes it down, so there is no "on". In no preset: it is given
      to the person running the blog. */
   'blog.write':            { group: 'Marketing',  label: 'Write blog posts and send them to you to publish', levels: ['off', 'approval'] },
+  /* The whole design back end, as the owner has it (owner, 2026-12-13: "I
+     want Ellie to be able to see the full designer back end like I can";
+     2026-12-21: given by a switch here). The Design library (Live switch,
+     rename, delete, request changes, master files), Designer controls (print
+     areas, fonts, collections, clipart, uploads) and, in the designer itself,
+     the owner's tools (design.jtees.net asks /api/designer-manager). Never
+     prices: a product's details and prices, decoration pricing and the AI
+     allowance stay the owner's (tools/lib/studio-controls.js OWNER_ACTIONS).
+     In no preset: it is given on purpose, one person at a time. */
+  'designs.manage':        { group: 'Designs',    label: 'Design library and designer controls: everything you can do with designs (never prices)', levels: ['off', 'on'] },
 };
 
 /* What no helper can ever be given, at any level, by preset or by toggle
@@ -645,21 +655,25 @@ const ROUTES = {
   'POST /admin/artwork/preview': 'art.work',
   'POST /admin/artwork/save': 'art.work',
   'POST /admin/artwork/submit': 'art.work',
-  'GET /admin/studio-controls/stock': 'owner',
-  'POST /admin/studio-controls/stock': 'owner',
-  'GET /admin/studio-controls': 'owner',
-  'GET /admin/studio-controls/data': 'owner',
-  'POST /admin/studio-controls/data': 'owner',
-  'POST /admin/studio-controls/upload': 'owner',
+  /* The design back end (designs.manage). Inside Designer controls the
+     saves that change a price stay the owner's: the handler refuses them
+     (tools/lib/studio-controls.js OWNER_ACTIONS). Design requests are
+     customer jobs and payments, not designs: the owner's. */
+  'GET /admin/studio-controls/stock': 'designs.manage',
+  'POST /admin/studio-controls/stock': 'designs.manage',
+  'GET /admin/studio-controls': 'designs.manage',
+  'GET /admin/studio-controls/data': 'designs.manage',
+  'POST /admin/studio-controls/data': 'designs.manage',
+  'POST /admin/studio-controls/upload': 'designs.manage',
   'GET /admin/design-requests': 'owner',
-  'GET /admin/design-library/master': 'owner',
-  'POST /admin/design-library/master': 'owner',
-  'GET /admin/design-library': 'owner',
-  'POST /admin/design-library': 'owner',
-  'POST /admin/design-library/delete': 'owner',
-  'POST /admin/design-library/restore': 'owner',
-  'POST /admin/design-library/live': 'owner',
-  'POST /admin/design-library/changes': 'owner',
+  'GET /admin/design-library/master': 'designs.manage',
+  'POST /admin/design-library/master': 'designs.manage',
+  'GET /admin/design-library': 'designs.manage',
+  'POST /admin/design-library': 'designs.manage',
+  'POST /admin/design-library/delete': 'designs.manage',
+  'POST /admin/design-library/restore': 'designs.manage',
+  'POST /admin/design-library/live': 'designs.manage',
+  'POST /admin/design-library/changes': 'designs.manage',
   'GET /admin/approvals': 'owner',
   'POST /admin/approvals/:id': 'owner',
   'POST /admin/approvals/:id/edit': 'any',

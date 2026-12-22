@@ -4187,6 +4187,25 @@ function isOwner() {
   const a = currentActor();
   return !a || a.kind === 'owner';
 }
+/** May the signed-in person run the design back end (Design library,
+ *  Designer controls)? The owner, or a helper with designs.manage on. */
+function mayManageDesigns() {
+  return actorLevel('designs.manage') === 'on';
+}
+/** The helpers with designs.manage on, as sha256 of their lowercased email:
+ *  design.jtees.net matches its signed-in customer against them
+ *  (jt-promote.php jt_is_designs_manager). Active, not archived and the
+ *  current staff agreement signed: what a back-office sign-in needs too
+ *  (requireAdmin). */
+async function designsManagerHashes() {
+  const { rows } = await pool.query(
+    `SELECT s.email, s.perms FROM staff s
+      WHERE s.active AND s.archived_at IS NULL AND s.email IS NOT NULL
+        AND EXISTS (SELECT 1 FROM staff_agreements a WHERE a.staff_id = s.id AND a.version = $1)`, [AGREEMENT.VERSION]);
+  return [...new Set(rows
+    .filter((s) => STAFF.levelOf({ kind: 'staff', perms: s.perms }, 'designs.manage') === 'on')
+    .map((s) => crypto.createHash('sha256').update(String(s.email).trim().toLowerCase()).digest('hex')))].sort();
+}
 
 /* Every change made in the back office, and by whom. Written when the response
    finishes, so the status and where it redirected (which is how most handlers
@@ -24008,7 +24027,7 @@ const studioFetch = (url, init) => fetch(url, Object.assign({}, init, {
 }));
 
 require('./tools/lib/artwork-workspace').registerArtworkWorkspace(app,{requireAdmin,isOwner,actorLevel,adminPage,pageHeader,esc:escEmail,studioFetch,rawBody:express.raw,invalidate:()=>{_shopCache.at=0;}});
-require('./tools/lib/studio-controls').registerStudioControls(app,{requireAdmin,isOwner,adminPage,pageHeader,esc:escEmail,studioFetch,rawBody:express.raw,pool,invalidate:()=>{_catCache.at=0;_shopCache.at=0;}});
+require('./tools/lib/studio-controls').registerStudioControls(app,{requireAdmin,isOwner,mayManageDesigns,adminPage,pageHeader,esc:escEmail,studioFetch,rawBody:express.raw,pool,invalidate:()=>{_catCache.at=0;_shopCache.at=0;}});
 /* Grad packages (owner, 2026-12-07): priced by the quote form's own engine.
    /admin/grad-packages shows the owner the math now; /api/grad-packages
    answers only once the graduation page's packages block is switched on. */
@@ -24102,7 +24121,7 @@ function dealLineOf(it) {
 let HOMEPICKS = null;
 const LIBRARY = require('./tools/lib/design-library').registerDesignLibrary(app, {
   homeShelf: (items) => (HOMEPICKS ? HOMEPICKS.homeShelf(items) : null),
-  requireAdmin, isOwner, adminPage, pageHeader, esc: escEmail, studioFetch, getCatalog,
+  requireAdmin, isOwner, mayManageDesigns, designsManagerHashes, adminPage, pageHeader, esc: escEmail, studioFetch, getCatalog,
   requireInternalKey, notifyAdd, sendEmail, NOTIFY_EMAIL, pool, rawBody: express.raw,
   designChanges: { pool, designersOnRoster, isValidEmail, pinEmail, esc: escEmail, notifyNow },
   /* A design decided here leaves the owner's alert list at once, not on the
