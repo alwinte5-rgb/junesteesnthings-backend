@@ -21,7 +21,7 @@ test('a customer note is emailed to the shop at once, with the words escaped', a
   const send = vm.runInNewContext(fnOf('async function emailCustomerNote(') + '\nemailCustomerNote', {
     pool: { query: async () => ({ rows: [{ name: 'Tyler', email: 't@example.com', phone: '', accepted_at: new Date() }] }) },
     sendEmail: async (m) => { sent.push(m); }, SHOP_EMAIL: 'shop@example.com', PUBLIC_BASE_URL: 'https://x',
-    isValidEmail: () => true, escEmail: (v) => String(v).replace(/</g, '&lt;'), console });
+    isValidEmail: () => true, text: (v, n) => String(v).slice(0, n), escEmail: (v) => String(v).replace(/</g, '&lt;'), console });
   await send('AB12CD', '<b>two more XL</b>');
   assert.strictEqual(sent.length, 1);
   assert.strictEqual(sent[0].to, 'shop@example.com');
@@ -36,8 +36,9 @@ test('both places a note is left send that email, only when a new note was saved
 });
 
 test('a note waits on the dashboard like any other customer message', () => {
-  const sql = src.slice(src.indexOf('const UNANSWERED_REPLIES_SQL'), src.indexOf('ORDER BY t.last_in LIMIT 20`'));
+  const sql = src.slice(src.indexOf('const UNANSWERED_REPLIES_SQL'), src.indexOf('ORDER BY last_in LIMIT 20`'));
   assert.match(sql, /'received', 'customer_note', body FROM lead_notes/);
+  assert.match(sql, /CASE WHEN t\.last_note > COALESCE\(q\.replies_handled_at, 'epoch'\) THEN/, 'a message about something else hides an unread note');
 });
 
 test('customer notes sit above the job, not under it', () => {

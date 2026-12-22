@@ -21586,7 +21586,7 @@ async function saveCustomerQuoteNote(code, raw) {
        SELECT code, 'customer_note', $2::text FROM quotes
        WHERE code = $1 AND status NOT IN ('held', 'draft') AND cancelled_at IS NULL
        AND NOT EXISTS (SELECT 1 FROM lead_notes WHERE quote_code = $1 AND kind = 'customer_note'
-         AND body = $2::text AND created_at > NOW() - INTERVAL '5 minutes') RETURNING id`, [code, note]);
+         AND body = $2::text AND created_at > NOW() - INTERVAL '1 day') RETURNING id`, [code, note]);
   return !!rows.length;
 }
 
@@ -21597,8 +21597,14 @@ async function emailCustomerNote(code, note) {
   try {
     const { rows: [q] } = await pool.query('SELECT name, email, phone, accepted_at FROM quotes WHERE code = $1', [code]);
     if (!q) return;
+    /* The page is public: past five notes in an hour the rest are on the job
+       and the dashboard, not in the inbox. */
+    const { rows: [c] } = await pool.query(
+      `SELECT COUNT(*)::int AS n FROM lead_notes WHERE quote_code = $1 AND kind = 'customer_note' AND created_at > NOW() - INTERVAL '1 hour'`, [code]);
+    if (c && c.n > 5) return;
+    const who = text(String(q.name || q.phone || 'customer').replace(/\s+/g, ' '), 60);
     await sendEmail({ to: SHOP_EMAIL, urgent: true, replyTo: isValidEmail(q.email || '') ? q.email : undefined,
-      subject: `📝 Customer note — quote ${code} (${q.name || q.phone || 'customer'})`,
+      subject: `📝 Customer note — quote ${code} (${who})`,
       html: `<div style="font-family:system-ui,sans-serif;max-width:560px;margin:0 auto">
         <h2 style="color:#1848B8">They left you a note</h2>
         <p style="color:#374151"><b>${escEmail(q.name || '')}</b> ${escEmail(q.phone || '')} ${escEmail(q.email || '')}</p>
@@ -28693,7 +28699,7 @@ function jobNoteEditForm(n, backTo) {
   return `<details style="margin-top:4px"><summary class="muted" style="cursor:pointer;font-size:12.5px">Edit</summary>
     <form method="post" action="/admin/job-notes/${Number(n.id)}/edit" style="margin-top:6px">
       <input type="hidden" name="back" value="${escEmail(backTo)}">
-      <textarea name="body" maxlength="${JOBNOTES.BODY_MAX}" required style="width:100%">${escEmail(JOBNOTES.splitFiles(n.body).words)}</textarea>
+      <textarea name="body" maxlength="${JOBNOTES.BODY_MAX}"${JOBNOTES.splitFiles(n.body).files.length ? '' : ' required'} style="width:100%">${escEmail(JOBNOTES.splitFiles(n.body).words)}</textarea>
       <button type="submit" class="btn" style="margin-top:6px">Save</button></form></details>`;
 }
 
@@ -28883,13 +28889,13 @@ app.post('/admin/job-notes/:id/edit', requireAdmin, async (req, res) => {
   if (!id) return back(res, backTo, 'err', 'No such message.');
   try {
     const body = JOBNOTES.cleanBody(req.body && req.body.body);
-    if (!body) return back(res, backTo, 'err', 'A message needs words. Leave it as it was, or write something.');
     if (body.length > JOBNOTES.BODY_MAX) return back(res, backTo, 'err', `Keep it under ${JOBNOTES.BODY_MAX} characters.`);
     const { rows: [n] } = await pool.query('SELECT id, quote_code, author, recipient, body, addressed_at FROM job_notes WHERE id = $1', [id]);
     if (!n || n.author !== me) return back(res, backTo, 'err', 'You can edit only your own messages.');
     if (n.addressed_at) return back(res, backTo, 'err', 'It has been addressed already, so it stays as it was. Send a new message instead.');
     if (!(await canOpenJob(n.quote_code, actor))) return back(res, backTo, 'err', 'That job is not one you can open.');
     const was = JOBNOTES.splitFiles(n.body);
+    if (!body && !was.files.length) return back(res, backTo, 'err', 'A message needs words. Leave it as it was, or write something.');
     if (was.words === body) return back(res, backTo, 'ok', 'Nothing changed: the wording was the same.');
     const { rowCount } = await pool.query(
       `UPDATE job_notes SET original_body = COALESCE(original_body, body), body = $3, edited_at = NOW()
@@ -30224,22 +30230,29 @@ const UNANSWERED_REPLIES_SQL = `
     SELECT quote_code, created_at, status, template, body FROM sms_messages
      WHERE quote_code IS NOT NULL AND created_at > NOW() - interval '21 days'
     /* A note left on the quote page is the customer writing too: it waits
-       here like an email until it is answered or marked (owner, 2026-12-22). */
+       here until somebody marks it seen (owner, 2026-12-22). A message sent
+       after it does not clear it: it may have been about something else. */
     UNION ALL
     SELECT quote_code, created_at, 'received', 'customer_note', body FROM lead_notes
      WHERE kind = 'customer_note' AND quote_code IS NOT NULL AND created_at > NOW() - interval '21 days'),
   t AS (
     SELECT quote_code,
-           MAX(created_at) FILTER (WHERE status = 'received') AS last_in,
+           MAX(created_at) FILTER (WHERE status = 'received' AND what IS DISTINCT FROM 'customer_note') AS last_msg,
+           MAX(created_at) FILTER (WHERE what = 'customer_note') AS last_note,
            MAX(created_at) FILTER (WHERE what = 'manual' AND status NOT IN ('failed', 'skipped', 'undelivered')) AS last_out
-      FROM m GROUP BY quote_code)
-  SELECT q.code, q.name, t.last_in,
-         (SELECT body FROM m WHERE m.quote_code = q.code AND m.status = 'received' ORDER BY created_at DESC LIMIT 1) AS body,
-         (SELECT what = 'customer_note' FROM m WHERE m.quote_code = q.code AND m.status = 'received' ORDER BY created_at DESC LIMIT 1) AS is_note
-    FROM t JOIN quotes q ON q.code = t.quote_code
-   WHERE t.last_in IS NOT NULL AND q.cancelled_at IS NULL
-     AND t.last_in > COALESCE(t.last_out, 'epoch') AND t.last_in > COALESCE(q.replies_handled_at, 'epoch')
-   ORDER BY t.last_in LIMIT 20`;
+      FROM m GROUP BY quote_code),
+  w AS (
+    SELECT q.code, q.name,
+           CASE WHEN t.last_msg > COALESCE(t.last_out, 'epoch') AND t.last_msg > COALESCE(q.replies_handled_at, 'epoch') THEN t.last_msg END AS msg_at,
+           CASE WHEN t.last_note > COALESCE(q.replies_handled_at, 'epoch') THEN t.last_note END AS note_at
+      FROM t JOIN quotes q ON q.code = t.quote_code WHERE q.cancelled_at IS NULL)
+  SELECT w.code, w.name, GREATEST(w.msg_at, w.note_at) AS last_in,
+         (w.note_at IS NOT NULL AND w.note_at >= COALESCE(w.msg_at, 'epoch')) AS is_note,
+         (SELECT body FROM m WHERE m.quote_code = w.code AND m.status = 'received'
+             AND m.created_at = GREATEST(w.msg_at, w.note_at) LIMIT 1) AS body
+    FROM w
+   WHERE w.msg_at IS NOT NULL OR w.note_at IS NOT NULL
+   ORDER BY last_in LIMIT 20`;
 
 /* The reminder delays: the sweeps and the job page's Coming up list both
    read them here, so the page cannot say a different time from the sweep.
@@ -39885,8 +39898,8 @@ app.post('/admin/quote/:code/note', requireAdmin, async (req, res) => {
 
 /** What the customer wrote on their quote page, near the top of the job page
  *  (owner, 2026-12-22: "the notes show in the very bottom"). Amber, with a
- *  button, until it is answered or marked as seen: the same rule that keeps
- *  it on the dashboard (UNANSWERED_REPLIES_SQL). */
+ *  button, until it is marked as seen: the same rule that keeps it on
+ *  the the dashboard (UNANSWERED_REPLIES_SQL). */
 async function customerNotesCard(q, { mayMark = false } = {}) {
   const { rows } = await pool.query(
     `SELECT kind, body, created_at FROM lead_notes
@@ -39896,10 +39909,6 @@ async function customerNotesCard(q, { mayMark = false } = {}) {
   const { rows: waiting } = await pool.query(
     `SELECT 1 FROM lead_notes n WHERE n.quote_code = $1 AND n.kind = 'customer_note'
         AND n.created_at > NOW() - interval '21 days' AND n.created_at > COALESCE($2::timestamptz, 'epoch')
-        AND NOT EXISTS (SELECT 1 FROM client_emails e WHERE e.quote_code = $1 AND e.kind = 'manual'
-                          AND e.status NOT IN ('failed', 'skipped', 'undelivered') AND e.created_at >= n.created_at)
-        AND NOT EXISTS (SELECT 1 FROM sms_messages t WHERE t.quote_code = $1 AND t.template = 'manual'
-                          AND t.status NOT IN ('failed', 'skipped', 'undelivered') AND t.created_at >= n.created_at)
       LIMIT 1`, [q.code, q.replies_handled_at || null]);
   const isNew = waiting.length > 0 && !q.cancelled_at;
   const line = (n) => `<div style="margin-top:8px;white-space:pre-wrap"><span class="muted" style="font-size:12.5px">${escEmail(whenShort(n.created_at))}</span><br>${escEmail(n.body)}</div>`;
@@ -39908,7 +39917,7 @@ async function customerNotesCard(q, { mayMark = false } = {}) {
     ${rows.slice(0, 3).map(line).join('')}
     ${rows.length > 3 ? `<details style="margin-top:8px"><summary>${rows.length - 3} earlier</summary>${rows.slice(3).map(line).join('')}</details>` : ''}
     ${isNew && mayMark ? `<form method="POST" action="/admin/quote/${escEmail(q.code)}/replies-handled" style="margin:10px 0 0">
-      <button type="submit" class="btn btn-ghost" style="padding:6px 14px;font-size:13px">Seen, no reply needed</button></form>` : ''}</div>`;
+      <button type="submit" class="btn btn-ghost" style="padding:6px 14px;font-size:13px">Mark as seen</button></form>` : ''}</div>`;
 }
 
 /** The notes card on a job page. */
