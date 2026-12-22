@@ -10530,6 +10530,11 @@ const ADDONS = [
    ADDONS by code so a quote saved before a flag existed follows it too. */
 const IN_ITEM_PRICE_CODES = ADDONS.filter((a) => a.inItemPrice).map((a) => a.code);
 const ORDER_SHARED_CODES = ADDONS.filter((a) => a.orderShared).map((a) => a.code);
+/* An add-on as the save route puts it on a line. `runShared` must come along:
+   priceLine() reads it to bill a run's screens once. Copied without it, every
+   line of a run saved its own screens while the form showed them once
+   (quote JJ8W4RNFNB, 2026-12-22: $50 too much). */
+const lineAddonOf = (a) => ({ code: a.code, label: a.label, kind: a.kind, rate: a.rate, runShared: !!a.runShared });
 /* ONE Signs365 delivery an order (owner's rule: "one delivery charge an
    order"). A sized sign takes it as its own freight (quote-signs.js), a
    cutout or a party favor as one of these add-ons; whichever comes first on
@@ -16413,7 +16418,7 @@ async function saveQuoteRoute(req, res) {
            combine them). The page unticks the other; a body that sends both
            keeps the first, so the quote never sells what cannot be ordered. */
         if (a.group) { if (groupsTaken.has(a.group)) continue; groupsTaken.add(a.group); }
-        lineAddons.push({ code: a.code, label: a.label, kind: a.kind, rate: a.rate });
+        lineAddons.push(lineAddonOf(a));
       }
       /* Screens are not a choice — a screen-print job burns them whether or not
          anyone ticked a box, and the garment color decides how many. Note the
@@ -16424,7 +16429,7 @@ async function saveQuoteRoute(req, res) {
         if (a.code === 'screens' && !SCREEN_FEES_LIVE) continue;
         /* A typed price is all-in, like the price the form shows. */
         if (a.code === 'cutout_ship' && (freightUpgraded || upgradedAt(i) || priceTyped)) continue;
-        lineAddons.push({ code: a.code, label: a.label, kind: a.kind, rate: a.rate });
+        lineAddons.push(lineAddonOf(a));
       }
 
       /* Second print location: the posted stage must be one this method really
