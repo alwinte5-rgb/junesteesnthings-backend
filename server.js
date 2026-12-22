@@ -130,6 +130,13 @@ const CLOUDINARY_UPLOAD_MAX = 10 * 1024 * 1024;
 const CLD_UPLOAD_FN = `function jtCldUpload(cloud, fd, name){
               var ext = (String(name || '').split('.').pop() || '').toLowerCase();
               var img = ['jpg','jpeg','png','gif','webp','heic','heif'].indexOf(ext) >= 0;
+              /* An ending storage would not keep as it is ("cut.v2 final") goes up
+                 plain; the message keeps the file's real name. */
+              var end = String(name || '').indexOf('.') < 0 ? '' : ext;
+              if (/[^a-z0-9]/.test(ext) || ext.length > 20) {
+                end = end.replace(/[^a-z0-9]/g, '').slice(0, 20);
+                fd.set('file', fd.get('file'), 'file' + (end ? '.' + end : ''));
+              }
               function go(kind){
                 /* A stalled upload must fail, not hang: a pending upload keeps
                    the form's submit disabled (Codex #34, fixed 2026-10-10). */
@@ -28906,13 +28913,23 @@ async function replyInNoteThread(note, author, body) {
     if (!t || t.deleted_at) { await client.query('ROLLBACK'); return false; }
     const added = await addMailMessage(client, { threadId, author, body });
     if (added.error) throw new Error(added.error);
-    if (added.id) await client.query(`UPDATE mail_threads SET status = 'open', done_at = NULL, done_by = NULL, last_message_at = NOW() WHERE id = $1`, [threadId]);
+    if (added.id) {
+      await client.query(`UPDATE mail_threads SET status = 'open', done_at = NULL, done_by = NULL, last_message_at = NOW() WHERE id = $1`, [threadId]);
+      /* The sender is emailed below, so the Mailbox alert is not a second one. */
+      await client.query(
+        `INSERT INTO team_chat_reads (reader, convo, alerted_id) VALUES ($1, $2, $3)
+         ON CONFLICT (reader, convo) DO UPDATE SET alerted_id = EXCLUDED.alerted_id`, [note.author, `mb:${threadId}`, added.id]);
+    }
     await client.query('COMMIT');
   } catch (e) {
     await client.query('ROLLBACK').catch(() => {});
     throw e;
   } finally { client.release(); }
   notifyNow();
+  staffRoster().then((roster) => pinEmail(emailOfReader(roster, note.author), readerName(roster, note.author),
+    `Reply about ${note.quote_code} from ${readerName(roster, author)}`,
+    `${escEmail(readerName(roster, author))} replied to your message about job <b>${escEmail(note.quote_code)}</b>.`, `/admin/mailbox/${threadId}#reply`))
+    .catch((e) => console.error(`job note reply email ${note.quote_code} failed:`, e.message));
   return true;
 }
 
@@ -45012,8 +45029,10 @@ async function mailNewPage(res, actor, v, status = 200) {
   /* Who it is for, ticked already: the task's helper, else the project's. */
   const picked = new Set(v.to && v.to.length ? v.to : task && task.assigned_to ? [task.assigned_to]
     : project && project.assigned_to ? [project.assigned_to] : []);
-  /* "Discuss with the team" on a customer's note: their newest note, quoted. */
-  const { rows: [cn] } = code && v.about === 'note' && v.body == null ? await pool.query(
+  /* "Discuss with the team" on a customer's note: their newest note, quoted,
+     for whoever may open the job page it is on (not a designer's own page). */
+  const { rows: [cn] } = code && v.about === 'note' && v.body == null
+    && (!staff || STAFF.levelOf(actor, 'quotes.view') === 'on' || await ownerTaggedFor(code, actor)) ? await pool.query(
     `SELECT body FROM lead_notes WHERE quote_code = $1 AND (kind = 'customer_note' OR (kind = 'note' AND body LIKE 'Proof changes requested on the quote page:%'))
       ORDER BY created_at DESC, id DESC LIMIT 1`, [code]) : { rows: [] };
   const body = v.body != null ? v.body : cn ? `The customer wrote:\n"${String(cn.body).slice(0, 2000)}"\n\n` : '';
