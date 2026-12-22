@@ -245,3 +245,11 @@ test('a mug or a 3in button is half its price: its blank is already inside', () 
   assert.strictEqual(cost(186, 1, 50, 2).unit_cost, 1);
   assert.strictEqual(cost(520, 3, 1, 20.98).unit_cost, 10.49);
 });
+
+test('a table cover keeps its blank and delivery: its print has its own sheet, never half the price', () => {
+  const cat = { products: [{ id: 300, name: 'YCC 6ft Fitted Table Cover', price: 0, cost: 18, supplier: 'ycc' }],
+    methods: [{ id: 61, title: 'Table Cover Printing — Sublimation or DTF', type: 'fixed' }] };
+  const cost = (extra) => J.estimateJob([{ product_id: 300, qty: 1, unit_price: 95, description: 'Table cover', prints: [{ loc: 'front', method_id: 61 }], ...extra }], cat).lines[0];
+  assert.match(cost({}).basis, /^blank at cost \+ delivery \+ Anchorfish DTF/);
+  assert.match(cost({ colour: 'Ivory' }).basis, /^blank at cost \+ delivery \+ sublimation supplies$/);
+});

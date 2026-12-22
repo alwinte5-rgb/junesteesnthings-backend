@@ -16373,10 +16373,12 @@ async function saveQuoteRoute(req, res) {
            and skip the minimum, typed price or not (code review, 2026-10-15). */
         signErrors.push({ line: i + 1, what: desc || prod.name,
           error: `Pick the ${SINALITE.table().families[signKind].label.toLowerCase()} size and material.` });
-      } else if (!signKind && prod && !prod.service && !(Number(prod.price) > 0) && (prod.printing_ids || []).length && !method && !priceTyped) {
+      } else if (!signKind && prod && !prod.service && !(Number(prod.price) > 0) && (prod.printing_ids || []).length && !method && !priceTyped
+        && !(agreedItems || []).some((it) => it && String(it.product_id) === String(prod.id))) {
         /* 3in Buttons: the price is in which button it is (every one
            different, or one design repeated), so with none picked the line
-           would save free. A typed price stands. */
+           would save free. A typed price stands, and so does a line an
+           agreed quote already holds (code review). */
         signErrors.push({ line: i + 1, what: desc || prod.name, error: 'Pick its decoration: that is what carries its price.' });
       }
       if (priceTyped) typedPrices.push({ kind: 'unit', value: round2(Number(rawUnit)), what: desc || (prod ? prod.name : `Line ${i + 1}`) });
@@ -16802,7 +16804,7 @@ async function saveQuoteRoute(req, res) {
         error: 'Sticker and label prices already include the $25 design. Remove this design line, or the customer pays for design twice.' });
     }
     if (signErrors.length) {
-      return res.status(400).send(quotePage('A sign size cannot be made', `
+      return res.status(400).send(quotePage('An item cannot be priced', `
         <div class="card">
           <div class="warn">Nothing was saved — ${signErrors.length === 1 ? 'one item' : 'some items'} could not be priced.</div>
           <ul class="muted" style="margin:8px 0 0;padding-left:18px">
