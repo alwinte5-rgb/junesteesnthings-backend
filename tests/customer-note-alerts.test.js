@@ -64,8 +64,8 @@ test('a job message takes uploads and files on this job, and refuses anything el
 
 test('files travel with the words, and typing the mark cannot fake one', () => {
   const stored = J.withFiles('See these', [{ url: up, name: 'a.png' }]);
-  assert.deepStrictEqual(J.splitFiles(stored), { words: 'See these', files: [{ url: up, name: 'a.png' }] });
-  assert.deepStrictEqual(J.splitFiles('plain words'), { words: 'plain words', files: [] });
+  assert.deepStrictEqual(J.splitFiles(stored), { words: 'See these', files: [{ url: up, name: 'a.png' }], thread: null });
+  assert.deepStrictEqual(J.splitFiles('plain words'), { words: 'plain words', files: [], thread: null });
   assert.deepStrictEqual(J.splitFiles(J.cleanBody(stored)).files, []);
 });
 
@@ -74,4 +74,17 @@ test('the bell shows the words of a job message, never the stored file list', ()
     { id: 2, quote_code: 'AB12', author: 'staff:1', body: J.withFiles('', [{ url: up, name: 'a' }]) }], [], []);
   assert.strictEqual(a.sub, '"Look"');
   assert.strictEqual(b.sub, 'sent pictures or files');
+});
+
+test('a job message remembers the discussion it started, and typing cannot fake one', () => {
+  const stored = J.withThread(J.withFiles('See these', [{ url: up, name: 'a.png' }]), 12);
+  assert.deepStrictEqual(J.splitFiles(stored), { words: 'See these', files: [{ url: up, name: 'a.png' }], thread: 12 });
+  assert.strictEqual(J.splitFiles(J.withThread('Hi', 3)).words, 'Hi');
+  assert.strictEqual(J.splitFiles(J.cleanBody(stored)).thread, null);
+  assert.strictEqual(A.noteAlerts([{ id: 1, quote_code: 'AB12', author: 'staff:1', body: stored }], [], [])[0].threaded, true);
+});
+
+test('erasing a deleted conversation keeps a file a job message still has', () => {
+  const purge = fs.readFileSync(path.join(__dirname, '..', 'tools', 'lib', 'mailbox-purge.js'), 'utf8');
+  assert.match(purge, /FROM job_notes n, regexp_matches/);
 });

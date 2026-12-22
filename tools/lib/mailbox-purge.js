@@ -47,11 +47,14 @@ function stemOf(src) {
 async function filesStillUsed(db, srcs, erasing, fileSource) {
   const used = new Set();
   if (!srcs.length) return used;
-  const likes = [...new Set(srcs.map((x) => `%/${stemOf(x).replace(/[\\%_]/g, '\\$&')}.%`))];
+  const likes = [...new Set(srcs.map((x) => `%/${stemOf(x).replace(/[\\%_]/g, '\\$&')}%`))];
   const { rows } = await db.query(
     `SELECT file_url FROM mail_messages WHERE file_url LIKE ANY($1::text[]) AND NOT (thread_id = ANY($2::int[]))
      UNION ALL SELECT file_url FROM team_messages WHERE file_url LIKE ANY($1::text[])
-     UNION ALL SELECT file_url FROM team_channel_messages WHERE file_url LIKE ANY($1::text[])`, [likes, erasing]);
+     UNION ALL SELECT file_url FROM team_channel_messages WHERE file_url LIKE ANY($1::text[])
+     /* A job message keeps its files in its body (tools/lib/job-notes.js). */
+     UNION ALL SELECT f.m[1] FROM job_notes n, regexp_matches(n.body, '"url":"([^"]+)"', 'g') AS f(m)
+                WHERE n.body LIKE ANY($1::text[])`, [likes, erasing]);
   for (const r of rows) {
     const o = fileSource(r.file_url);
     if (o) used.add(`${o.resourceType}|${o.publicId}`);

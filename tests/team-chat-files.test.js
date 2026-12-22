@@ -1,5 +1,5 @@
 /* Files in Team chat (owner, 2026-10-14). Only this shop's Cloudinary, in the
-   chat folder, with an allowed extension, is ever kept or shown. */
+   chat folder, is ever kept or shown. */
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -15,13 +15,19 @@ test('a file in the chat folder of our own cloud is accepted', () => {
   assert.ok(F.fileUrlOk(url('raw', 'logo.ai'), cloud));
 });
 
+test('any type of file goes, with or without an ending (owner, 2026-12-22)', () => {
+  for (const n of ['a.html', 'song.mp3', 'cut.studio3', 'font.otf', 'design.afdesign', 'README']) assert.ok(F.fileUrlOk(url('raw', n), cloud), n);
+  assert.deepStrictEqual(F.downloadSource(url('raw', 'README'), cloud), { resourceType: 'raw', publicId: 'team_chat/README', format: '', ext: '' });
+  assert.strictEqual(F.fileOf({ file_url: url('raw', 'a.html'), file_name: 'a.html' }, cloud).image, false, 'never shown, only downloaded');
+  assert.ok(!F.fileUrlOk(url('raw', '../quote_photos/a.png'), cloud), 'no way out of the folder');
+  assert.ok(!F.fileUrlOk(url('raw', 'a.b/c.png'), cloud));
+});
+
 test('anything else is refused', () => {
   assert.ok(!F.fileUrlOk(url('image', 'a.png', 'job_art'), cloud), 'another folder');
   assert.ok(!F.fileUrlOk(url('image', 'a.png', F.FOLDER, 'someoneelse'), cloud), 'another cloud');
   assert.ok(!F.fileUrlOk('https://evil.example/team_chat/a.png', cloud), 'another host');
   assert.ok(!F.fileUrlOk('http://res.cloudinary.com/jtees/image/upload/team_chat/a.png', cloud), 'not https');
-  assert.ok(!F.fileUrlOk(url('raw', 'run.exe'), cloud), 'extension not allowed');
-  assert.ok(!F.fileUrlOk(url('raw', 'a.html'), cloud), 'html is not allowed');
   assert.ok(!F.fileUrlOk(url('image', 'a.png') + '?x=<script>', cloud), 'trailing junk');
   assert.ok(!F.fileUrlOk(url('image', 'a.png'), ''), 'no cloud configured');
   assert.ok(!F.fileUrlOk(null, cloud));
