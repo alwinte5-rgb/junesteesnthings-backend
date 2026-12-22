@@ -600,6 +600,7 @@ const ROUTES = {
   'POST /admin/job-notes': 'any',
   'POST /admin/job-notes/:id/address': 'any',
   'POST /admin/job-notes/:id/edit': 'any',
+  'GET /admin/job-notes/:id/file/:n': 'any',
   'POST /admin/training/quiz/:key': 'any',
   'POST /admin/training/signoff': 'owner',
   'POST /admin/training/tips-reset': 'owner',
