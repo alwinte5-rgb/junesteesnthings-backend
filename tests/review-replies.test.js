@@ -98,6 +98,9 @@ test('a reply is needed, and Google\'s length is the most it may be', () => {
   assert.deepStrictEqual(R.validateReply('  '), { error: 'Write the reply first.' });
   assert.match(R.validateReply('x'.repeat(R.LIMITS.reply + 1)).error, /up to 4000 characters/);
   assert.deepStrictEqual(R.validateReply('  Thank you, Nyla!\r\n– June  '), { reply: 'Thank you, Nyla!\n– June' });
+  /* A browser sends each line break as two characters: counted as one, as its box did. */
+  const lines = `${'x'.repeat(99)}\r\n`.repeat(40).trim();
+  assert.strictEqual(R.validateReply(lines).reply.length, 100 * 40 - 1, 'a 4,000-character reply with line breaks is kept whole');
 });
 
 test('a helper sends a reply to June with Reviews; only she posts it, and nothing posts to Google', () => {
@@ -107,8 +110,11 @@ test('a helper sends a reply to June with Reviews; only she posts it, and nothin
   const body = route.slice(0, route.indexOf('\n});'));
   assert.match(body, /requireAdmin/);
   assert.match(body, /if \(actor\.kind !== 'staff'\)/, 'the owner posts her own');
-  assert.match(body, /VALUES \('review_reply', 'google', \$1, \$2, \$3\)/);
-  assert.match(body, /WHERE kind = 'review_reply' AND status = 'pending' AND requested_by = \$2 AND payload->>'text' = \$3/, 'a resend updates the one waiting');
+  assert.match(body, /VALUES \('review_reply', \$1, \$2, \$3, \$4\)/);
+  assert.match(body, /AND requested_by = \$1 AND subject_id = \$2/, 'one per review and helper: a resend changes the one waiting');
+  assert.match(body, /update\(JSON\.stringify\(\[r\.name, r\.stars, r\.text\]\)\)/, 'the review is its name, stars and words, so two with the same words are two');
+  assert.match(body, /pg_advisory_xact_lock/, 'two presses at once cannot both add one');
+  assert.match(src, /\['message', 'lead_email', 'review_reply'\]\.includes\(a\.kind\)\s*&& String\(\(req\.body && req\.body\.seen\)/, 'a reply changed after her page loaded is not marked posted');
   assert.ok(!/mybusiness|googleapis|fetch\(/.test(body));
   /* Approve sends nothing: it records that she posted it. */
   const decide = src.slice(src.indexOf("    if (a.kind === 'review_reply') {\n      /* Nothing is sent from here"));
@@ -120,5 +126,6 @@ test('a helper sends a reply to June with Reviews; only she posts it, and nothin
 test('their own reply is used as written, with nothing drafted', () => {
   const route = src.slice(src.indexOf("app.post('/admin/reviews/google-reply', requireAdmin"));
   const body = route.slice(0, route.indexOf('\n});'));
-  assert.match(body, /const own = REVREPLY\.validateReply\(\(req\.body \|\| \{\}\)\.reply\);\n  if \(own\.reply\) draft = own\.reply;\n  else try \{/);
+  assert.match(body, /if \(typed && own\.error\) return page\(/, 'one that cannot be used says why, and nothing is drafted');
+  assert.match(body, /if \(own\.reply\) draft = own\.reply;\n  else try \{/);
 });

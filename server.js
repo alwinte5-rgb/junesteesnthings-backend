@@ -33662,8 +33662,11 @@ app.post('/admin/reviews/google-reply', requireAdmin, async (req, res) => {
   if (v.error) return page(`<div class="warn">${escEmail(v.error)}</div>${googleReplyForm(req.body || {})}`);
   const r = v.review;
   let draft = '', error = '';
-  /* Their own reply: shown as it is, nothing drafted (and nothing paid for). */
-  const own = REVREPLY.validateReply((req.body || {}).reply);
+  /* Their own reply: shown as it is, nothing drafted (and nothing paid for).
+     One that cannot be used says why, rather than drafting another. */
+  const typed = String((req.body || {}).reply || '').trim();
+  const own = REVREPLY.validateReply(typed);
+  if (typed && own.error) return page(`<div class="warn">${escEmail(own.error)}</div>${googleReplyForm(req.body || {})}`);
   if (own.reply) draft = own.reply;
   else try {
     const key = crypto.createHash('sha256').update(JSON.stringify(r)).digest('hex');
@@ -33722,30 +33725,46 @@ app.post('/admin/reviews/google-reply', requireAdmin, async (req, res) => {
 });
 
 /* A helper's reply to a Google review, sent to June to check and post. One
-   request per review and helper while it waits, so a double press or a resend
-   updates it instead of asking her twice. */
+   request per review (its name, stars and words) and helper while it waits,
+   so a double press or a resend changes it instead of asking her twice; two
+   reviews with the same words are still two. A changed reply is marked
+   edited, so June's Posted on Google is refused if she read the old one. */
 app.post('/admin/reviews/google-reply/send', requireAdmin, async (req, res) => {
   const v = REVREPLY.validateReview(req.body);
   const rep = REVREPLY.validateReply((req.body || {}).reply);
   if (v.error || rep.error) return back(res, '/admin/reviews#google-reply', 'err', v.error || rep.error);
   const actor = currentActor() || OWNER_ACTOR;
   if (actor.kind !== 'staff') return back(res, '/admin/reviews#google-reply', 'err', 'You post your own replies: copy it and paste it under their review on Google.');
-  const payload = { ...v.review, reply: rep.reply };
+  const r = v.review;
+  const subject = 'google:' + crypto.createHash('sha256').update(JSON.stringify([r.name, r.stars, r.text])).digest('hex').slice(0, 24);
+  const client = await pool.connect();
   try {
-    const { rowCount } = await pool.query(
-      `UPDATE staff_approvals SET payload = $1::jsonb, created_at = NOW()
-        WHERE kind = 'review_reply' AND status = 'pending' AND requested_by = $2 AND payload->>'text' = $3`,
-      [JSON.stringify(payload), actor.id, payload.text]);
-    if (!rowCount) {
-      await pool.query(
-        `INSERT INTO staff_approvals (kind, subject_id, payload, reasons, requested_by) VALUES ('review_reply', 'google', $1, $2, $3)`,
-        [JSON.stringify(payload), JSON.stringify(['Replies to Google reviews go to June, who posts them.']), actor.id]);
+    await client.query('BEGIN');
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext('review_reply:' || $1::text || ':' || $2::text))`, [String(actor.id), subject]);
+    const { rows: [was] } = await client.query(
+      `SELECT id, payload FROM staff_approvals WHERE kind = 'review_reply' AND status = 'pending' AND requested_by = $1 AND subject_id = $2
+        ORDER BY id DESC LIMIT 1 FOR UPDATE`, [actor.id, subject]);
+    if (was) {
+      const old = was.payload || {};
+      if (old.reply !== rep.reply) {
+        const payload = { ...r, reply: rep.reply, edited_at: new Date().toISOString(),
+          original_text: old.original_text != null ? old.original_text : old.reply };
+        await client.query('UPDATE staff_approvals SET payload = $2::jsonb WHERE id = $1', [was.id, JSON.stringify(payload)]);
+      }
+    } else {
+      await client.query(
+        `INSERT INTO staff_approvals (kind, subject_id, payload, reasons, requested_by) VALUES ('review_reply', $1, $2, $3, $4)`,
+        [subject, JSON.stringify({ ...r, reply: rep.reply }), JSON.stringify(['Replies to Google reviews go to June, who posts them.']), actor.id]);
     }
-    logActivity(actor, 'google review reply sent to June', { type: 'review_reply' }, { name: payload.name || '' });
+    await client.query('COMMIT');
+    logActivity(actor, 'google review reply sent to June', { type: 'review_reply' }, { name: r.name || '' });
   } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
     console.error('review reply send failed:', err.message);
     reportError('review-reply-send', err).catch(() => {});
     return back(res, '/admin/reviews#google-reply', 'err', 'It was not sent. Try again.');
+  } finally {
+    client.release();
   }
   /* After the write, so the notice sweep can see the request. */
   back(res, '/admin/reviews#google-reply', 'ok', 'Sent to June. She checks it and posts it on Google; you are told when it is up.');
@@ -38303,10 +38322,12 @@ app.post('/admin/approvals/:id', requireAdmin, async (req, res) => {
   const unclaim = () => pool.query(`UPDATE staff_approvals SET status = 'pending' WHERE id = $1`, [id]).catch(() => {});
   /* Approve sends the wording the owner read: a helper's edit after her page
      loaded is refused here, and shown to her first. */
-  if (decision === 'approve' && ['message', 'lead_email'].includes(a.kind)
+  if (decision === 'approve' && ['message', 'lead_email', 'review_reply'].includes(a.kind)
       && String((req.body && req.body.seen) || '') !== String((a.payload || {}).edited_at || '')) {
     await unclaim();
-    return back(res, backTo, 'err', 'That message was edited after you opened this page. Read the new wording, then approve again.');
+    return back(res, backTo, 'err', a.kind === 'review_reply'
+      ? 'That reply was changed after you opened this page. Read the new wording, post that one, then press Posted on Google again.'
+      : 'That message was edited after you opened this page. Read the new wording, then approve again.');
   }
   try {
     /* Remove: off the list, nothing sent, and the helper is not told (only
@@ -47166,6 +47187,7 @@ app.get('/admin/my-day', requireAdmin, async (req, res) => {
           : `${escEmail(a.kind)} ${escEmail(a.subject_id)}`}${a.decision_note
           ? `<div class="row-sub">Sent back: ${escEmail(a.decision_note)}</div>` : ''}${
           ['message', 'lead_email'].includes(a.kind) && a.payload && a.payload.text ? `<div class="pin-body" style="white-space:pre-wrap">${escEmail(a.payload.text)}</div>` : ''}${
+          a.kind === 'review_reply' && a.payload && a.payload.reply ? `<div class="pin-body" style="white-space:pre-wrap">${escEmail(a.payload.reply)}</div>` : ''}${
           heldMessageEditForm(a, '/admin/my-day')}</span>
           <span class="row-end">${pill(a.status === 'rejected' ? 'sent back' : 'waiting', a.status === 'rejected' ? 'amber' : 'blue')}</span></div>`).join('') },
           { title: `Completed this week (${doneLately.length})`, n: doneLately.length, show: me == null, inner: () => doneLately.map(taskRow).join('') },

@@ -56,7 +56,9 @@ function validateReview(body) {
  *  want them to be able to write the replies even if they don't get them
  *  automatically"; she posts it on Google). */
 function validateReply(v) {
-  const reply = clip(v, LIMITS.reply + 1).replace(/\r\n?/g, '\n');
+  /* Line breaks counted as a browser counts them (one each), before the cut:
+     a textarea sends them as two characters. */
+  const reply = String(v == null ? '' : v).replace(/\r\n?/g, '\n').replace(/\u0000/g, '').trim().slice(0, LIMITS.reply + 1);
   if (!reply) return { error: 'Write the reply first.' };
   if (reply.length > LIMITS.reply) return { error: `Google takes replies of up to ${LIMITS.reply} characters. Make it shorter.` };
   return { reply };
