@@ -216,12 +216,29 @@ test('the shop, machines and lists are never customers', () => {
   const msg = (headers, from = 'kris@yahoo.com', subject = 'Ski project') =>
     ({ headers: new Map(Object.entries(headers).map(([k, v]) => [k, [v]])), from: { address: from }, subject });
   assert.ok(!J.isAutomated(msg({})));
-  assert.ok(J.isAutomated(msg({ 'list-unsubscribe': '<mailto:x>' })));
+  assert.ok(J.isAutomated(msg({ 'list-unsubscribe-post': 'List-Unsubscribe=One-Click' })));
   assert.ok(J.isAutomated(msg({ precedence: 'bulk' })));
   assert.ok(J.isAutomated(msg({ 'auto-submitted': 'auto-replied' })));
   assert.ok(!J.isAutomated(msg({ 'auto-submitted': 'no' })));
   assert.ok(J.isAutomated(msg({}, 'noreply@shopify.com')));
+  assert.ok(J.isAutomated(msg({}, 'notifications+abc@github.example')));
+  assert.ok(J.isAutomated(msg({}, 'receipts@stripe.com')));
   assert.ok(J.isAutomated(msg({}, 'kris@yahoo.com', 'Re: Automatic reply: out of office')));
+  /* A school or church writing through a Google Group is a list, not a machine:
+     it goes to Claude. And a name that merely contains a service is a person. */
+  assert.ok(!J.isAutomated(msg({ 'list-id': '<pta.googlegroups.com>', 'list-unsubscribe': '<mailto:x>', precedence: 'list' })));
+  for (const a of ['stripedesigns@gmail.com', 'support@stjohnschool.org', 'facebookfan@yahoo.com', 'meetupqueen@gmail.com', 'notificationsdept@x.org']) {
+    assert.ok(!J.isAutomated(msg({}, a)), a);
+  }
+});
+
+test('a passing database or network fault never counts against an email', () => {
+  assert.ok(J.isTransient(Object.assign(new Error('x'), { code: '57P01' })));
+  assert.ok(J.isTransient(Object.assign(new Error('x'), { code: '40P01' })));
+  assert.ok(J.isTransient(Object.assign(new Error('x'), { code: 'ECONNRESET' })));
+  assert.ok(J.isTransient(new Error('Connection terminated unexpectedly')));
+  assert.ok(!J.isTransient(Object.assign(new Error('value too long'), { code: '22001' })));
+  assert.ok(!J.isTransient(new Error('unexpected byte')));
 });
 
 test('a message is remembered by its Message-ID, else by folder and number', () => {
@@ -294,4 +311,11 @@ test('the server never writes to the mailbox and never sends anything for it', (
   assert.doesNotMatch(block, /sendEmail\(|twilioSend\(|sendSms\(|\.store\(|EXPUNGE|MOVE /);
   assert.match(src, /email:\s+\['Email', 'blue'\]/);
   assert.match(src, /step\('june mailbox', pollJuneMailbox\)/);
+  /* Changes to a lead or job come before the email is kept, so a run that
+     stops in between cannot leave them undone (a re-read stops at "seen"). */
+  const keep = src.slice(src.indexOf('async function keepJuneEmail'), src.indexOf('async function keepJuneSent'));
+  assert.ok(keep.indexOf('SET dismissed_at = NULL') < keep.indexOf("VALUES ($1, $2, $3, $4, $5)"));
+  assert.ok(keep.indexOf('SET replies_handled_at') < keep.indexOf('INSERT INTO client_emails'));
+  const sent = src.slice(src.indexOf('async function keepJuneSent'), src.indexOf('const JUNE_MAIL_MAX_TRIES'));
+  assert.ok(sent.indexOf('SET first_response_at') < sent.indexOf('INSERT INTO lead_notes'));
 });

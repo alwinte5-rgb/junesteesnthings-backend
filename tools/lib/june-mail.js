@@ -13,9 +13,12 @@
  * customer she has written back to leaves "To answer".
  *
  * Nothing is ever sent, moved, marked read or deleted in the mailbox, and
- * nobody is emailed or texted because of it: the owner already has the email
- * in her inbox. The lead is simply on the board, where the badge, the bell
- * and the daily summary count it like any other.
+ * reading it emails and texts nobody: the owner already has the email in her
+ * inbox. The lead is simply on the board, where the badge, the bell and the
+ * daily summary count it like any other. From there it is a lead like any
+ * other: once the owner has answered it (from the Leads page, or from june@,
+ * which this reads in Sent), the shop's automatic lead follow-ups run for it
+ * exactly as they do for a website enquiry she answered.
  *
  * Settings (Railway): JUNE_IMAP_PASSWORD, an app password made in Purelymail
  * for this server alone. JUNE_IMAP_USER (june@jtees.net) and JUNE_IMAP_HOST
@@ -34,9 +37,11 @@ const SETTINGS_KEY = 'june-mailbox';
 /* The first read goes this far back, so what was waiting before the reader
    existed comes onto Leads too. */
 const BACKFILL_DAYS = 45;
-/* Messages read per folder per run: a first run of a busy month is spread
-   over a few runs rather than holding one for many minutes. */
-const PER_RUN = 40;
+/* Messages read per folder per run, and how long one run may read for: a
+   first read of a busy month (about a thousand emails, most of them lists
+   that need no sorting) is spread over a few runs. */
+const PER_RUN = 500;
+const RUN_MS = 150 * 1000;
 /* After a connection that failed for any reason other than the password. */
 const CONNECT_BACKOFF_MS = 60 * 60 * 1000;
 const LIMITS = { name: 200, subject: 300, text: 4000, classify: 6000 };
@@ -74,22 +79,36 @@ function isShopAddress(addr) {
   return /@(?:[a-z0-9-]+\.)*jtees\.net$/i.test(String(addr || '').trim());
 }
 
-/* Senders that are machines or services, as the Mac mail assistant skips them
-   (~/.local/share/jtees-mail/mail_assistant.py SKIP). */
-const MACHINE_SENDER = /(noreply|no-reply|no_reply|donotreply|do-not-reply|notification|mailer-daemon|postmaster|^mailer@|^support@|recommendations@|tiktok\.com|facebook|pinterest|tax1099|printavo|twilio|cloudflare|onlinejobs|purelymail|zohocalendar|meetup|stripe|shopify|google\.com$|intuit|quickbooks|ccsend\.com)/i;
+/* Senders that are machines or services, from the Mac mail assistant's list
+   (~/.local/share/jtees-mail/mail_assistant.py SKIP), matched whole: the
+   mailbox name before the @, or the domain after it. A customer at
+   stripedesigns@gmail.com or support@theirschool.org is never one. */
+const MACHINE_LOCAL = /^(no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer-daemon|postmaster|mailer|notifications?|recommendations|bounces?)([+._-][^@]*)?$/i;
+const MACHINE_DOMAIN = /(^|\.)(tiktok\.com|facebook\.com|facebookmail\.com|pinterest\.com|tax1099\.com|printavo\.com|twilio\.com|cloudflare\.com|onlinejobs\.ph|purelymail\.com|zohocalendar\.com|meetup\.com|stripe\.com|shopify\.com|google\.com|intuit\.com|quickbooks\.com|ccsend\.com|coscreatorstudio\.com)$/i;
 
-/** Mail no person wrote: lists and newsletters, automatic replies, bounces,
- *  service notifications. Read from the headers, before anyone is asked. */
+function isMachineSender(addr) {
+  const a = String(addr || '').toLowerCase();
+  const at = a.lastIndexOf('@');
+  if (at < 1) return false;
+  return MACHINE_LOCAL.test(a.slice(0, at)) || MACHINE_DOMAIN.test(a.slice(at + 1));
+}
+
+/** Mail no person wrote: bulk mail, automatic replies, bounces, service
+ *  notifications. Read from the headers, before anyone is asked. A mailing
+ *  list is NOT this on its own: a school, church or team writing through a
+ *  Google Group carries List-Id and List-Unsubscribe too, so list mail goes to
+ *  Claude to sort. Bulk senders mark themselves (one-click unsubscribe,
+ *  Precedence: bulk), and those are skipped. */
 function isAutomated(msg) {
   const h = msg.headers || new Map();
   const one = (n) => String(((h.get(n) || [])[0]) || '').toLowerCase();
-  if (h.has('list-unsubscribe') || h.has('list-id')) return true;
-  if (/^(bulk|list|junk|auto_reply)$/.test(one('precedence').trim())) return true;
+  if (h.has('list-unsubscribe-post')) return true;
+  if (/^(bulk|junk|auto_reply)$/.test(one('precedence').trim())) return true;
   const auto = one('auto-submitted').trim();
   if (auto && auto !== 'no') return true;
   if (h.has('x-autoreply') || h.has('x-autorespond')) return true;
   if (msg.reaction) return true;   // a Gmail emoji reaction, not words
-  if (MACHINE_SENDER.test(String(msg.from && msg.from.address || ''))) return true;
+  if (isMachineSender(msg.from && msg.from.address)) return true;
   return /^(auto(matic)?[ -]?(reply|response)|out of (the )?office|undeliverable|delivery status notification|mail delivery (failed|subsystem))/i
     .test(String(msg.subject || '').replace(/^\s*((re|fwd?|aw)\s*:\s*)+/i, ''));
 }
@@ -225,6 +244,16 @@ async function classify(msg, body, { context = '', client } = {}) {
   return { kind, newRequest: !!(parsed && parsed.new_request), reason: String(parsed && parsed.reason || '').slice(0, 200) };
 }
 
+/** A failure that says nothing about the email: the database or the network
+ *  briefly unavailable. Never counted against the email, so it is never
+ *  passed over for one. */
+function isTransient(err) {
+  const code = String((err && err.code) || '');
+  return /^(08|40|53|57)/.test(code)
+    || ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'ENOTFOUND', 'EAI_AGAIN'].includes(code)
+    || /connection terminated|timeout exceeded|connection error|too many clients/i.test(String((err && err.message) || ''));
+}
+
 /** Is a sorted email for the shop to answer? */
 const isCustomer = (kind) => kind === 'customer' || kind === 'no_answer';
 
@@ -254,6 +283,6 @@ function statusLine(state, cfg, now = Date.now()) {
   return { tone: 'ok', text: `Emails to june@ are checked every few minutes; last ${when}.` };
 }
 
-module.exports = { MODEL, SETTINGS_KEY, BACKFILL_DAYS, PER_RUN, CONNECT_BACKOFF_MS, LIMITS, KINDS, SYSTEM, SCHEMA,
-                   configFrom, passwordPrint, blockedBy, isShopAddress, isAutomated, messageKey, leadName, leadText,
-                   inboundNote, sentNote, classifyMessage, classify, isCustomer, uidsToRead, statusLine };
+module.exports = { MODEL, SETTINGS_KEY, BACKFILL_DAYS, PER_RUN, RUN_MS, CONNECT_BACKOFF_MS, LIMITS, KINDS, SYSTEM, SCHEMA,
+                   configFrom, passwordPrint, blockedBy, isShopAddress, isMachineSender, isAutomated, isTransient, messageKey,
+                   leadName, leadText, inboundNote, sentNote, classifyMessage, classify, isCustomer, uidsToRead, statusLine };
