@@ -114,6 +114,9 @@ const PROJECTS = require('./tools/lib/task-projects');
 const PLANNER = require('./tools/lib/project-planner');
 const FOLLOWUPS = require('./tools/lib/followups');
 const INBOUND = require('./tools/lib/inbound-email');
+const JUNEMAIL = require('./tools/lib/june-mail');
+const IMAPLITE = require('./tools/lib/imap-lite');
+const MIMELITE = require('./tools/lib/mime-lite');
 const RELAY = require('./tools/lib/text-relay');
 const TMEDIA = require('./tools/lib/text-media');
 
@@ -6013,6 +6016,272 @@ async function keepInboundEmail(m) {
   return true;
 }
 const recentInbound = new Set();
+
+// ── Emails to june@ onto Leads (tools/lib/june-mail.js, 2026-12-23) ────────────
+/* The shop's own mailbox, read every few minutes: a customer's email becomes a
+   lead (or a note on theirs, or a message on their job), and the owner's own
+   reply from june@ marks that lead answered. Read-only; nobody is emailed or
+   texted because of it. Off until JUNE_IMAP_PASSWORD is set on Railway. */
+const JUNE_MAIL = JUNEMAIL.configFrom(process.env);
+const JUNE_MAIL_PORT = Math.min(65535, Math.max(1, parseInt(process.env.JUNE_IMAP_PORT || '993', 10) || 993));
+let juneMailRunning = false;
+
+async function juneMailState() {
+  const { rows: [r] } = await pool.query('SELECT value FROM shop_settings WHERE key = $1', [JUNEMAIL.SETTINGS_KEY]);
+  return (r && r.value && typeof r.value === 'object') ? r.value : {};
+}
+async function saveJuneMailState(state) {
+  await pool.query(
+    `INSERT INTO shop_settings (key, value) VALUES ($1, $2::jsonb)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+    [JUNEMAIL.SETTINGS_KEY, JSON.stringify(state)]);
+}
+
+/** A customer's email in the inbox. Returns what happened: 'lead' (a new
+ *  lead), 'note' (on their open lead), 'job' (on their order's messages),
+ *  'skipped' (not a customer, or a machine) or 'seen' (kept before). */
+async function keepJuneEmail(msg, key) {
+  const from = msg.from.address;
+  if (!from || JUNEMAIL.isShopAddress(from) || JUNEMAIL.isAutomated(msg)) return 'skipped';
+  /* The owner's own addresses and the team's: never a customer. */
+  const own = [NOTIFY_EMAIL, SHOP_EMAIL, ...String(process.env.OWNER_EMAILS || '').split(',')]
+    .map((e) => String(e || '').trim().toLowerCase()).filter(Boolean);
+  if (own.includes(from)) return 'skipped';
+  /* Read again after a crash or a redeploy: already kept, nothing to ask. */
+  const { rows: seen } = await pool.query(
+    `SELECT 'seen' AS k FROM submissions WHERE dedupe_key = $1
+     UNION ALL SELECT 'seen' FROM lead_notes WHERE inbound_id = $1
+     UNION ALL SELECT 'seen' FROM client_emails WHERE inbound_id = $1
+     UNION ALL SELECT 'skipped' FROM staff WHERE lower(trim(email)) = $2 LIMIT 1`, [key, from]);
+  if (seen.length) return seen[0].k;
+  const body = MIMELITE.stripQuoted(msg.text);
+  /* Their lead, as keepInboundEmail finds it: open, or let go by the
+     follow-ups or the old-contacts clean-up (their email brings it back);
+     never one the shop let go by hand. */
+  const { rows: [lead] } = await pool.query(
+    `SELECT id, dismissed_at, dismiss_reason FROM submissions WHERE lower(trim(email)) = $1
+        AND (dismissed_at IS NULL OR dismiss_reason = ANY($2))
+        AND (created_at > $4::timestamptz - INTERVAL '60 days' OR dismiss_reason = $3)
+      ORDER BY created_at DESC LIMIT 1`, [from, LEADFU.REOPEN_REASONS, LEADFU.OLD_CONTACT_REASON, msg.at]);
+  /* Otherwise their order from the last four months. */
+  const { rows: [job] } = lead ? { rows: [] } : await pool.query(
+    `SELECT code FROM quotes WHERE lower(trim(email)) = $1 AND cancelled_at IS NULL
+        AND created_at > $2::timestamptz - INTERVAL '120 days'
+      ORDER BY created_at DESC LIMIT 1`, [from, msg.at]);
+  /* Every email is sorted, theirs too: a phishing email from an address that
+     once asked for a quote is still phishing, and a plain thank-you does not
+     put them back on "To answer". Claude is told who they are. */
+  const sorted = await JUNEMAIL.classify(msg, body, {
+    context: lead ? 'the sender already has an open enquiry with the shop'
+      : job ? `the sender has an order with the shop (job ${job.code})` : '' });
+  console.log(`june mailbox: ${from} sorted as ${sorted.kind}${sorted.newRequest ? ' (new request)' : ''}: ${sorted.reason}`);
+  if (!JUNEMAIL.isCustomer(sorted.kind)) return 'skipped';
+  const thanks = sorted.kind === 'no_answer';
+  if (lead) {
+    /* 'email_in' (their email): it pauses the automatic follow-ups and the
+       lead waits for an answer. A thank-you is kept as a plain note, so the
+       conversation reads whole but nobody is asked to answer it. */
+    const { rowCount } = await pool.query(
+      `INSERT INTO lead_notes (submission_id, kind, body, inbound_id, created_at) VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (inbound_id) WHERE inbound_id IS NOT NULL DO NOTHING`,
+      [lead.id, thanks ? 'note' : 'email_in', thanks ? `No reply needed. ${JUNEMAIL.inboundNote(msg, body)}` : JUNEMAIL.inboundNote(msg, body), key, msg.at]);
+    if (rowCount && !thanks && lead.dismissed_at) {
+      await pool.query(
+        `UPDATE submissions SET dismissed_at = NULL, dismiss_reason = NULL, outcome = NULL
+          WHERE id = $1 AND dismiss_reason = ANY($2)`, [lead.id, LEADFU.REOPEN_REASONS]);
+    }
+    return rowCount ? 'note' : 'seen';
+  }
+  if (job && !sorted.newRequest) {
+    const files = msg.files.length ? `\n\nAttached: ${msg.files.join(', ')} (in the june@ inbox)` : '';
+    const { rowCount } = await pool.query(
+      `INSERT INTO client_emails (quote_code, kind, to_email, subject, preview, status, inbound_id, created_at)
+       VALUES ($1, 'reply', $2, $3, $4, 'received', $5, $6)
+       ON CONFLICT (inbound_id) WHERE inbound_id IS NOT NULL DO NOTHING`,
+      [job.code, from, msg.subject.slice(0, 300), (body.slice(0, 5000 - files.length) + files) || '(no text)', key, msg.at]);
+    /* A thank-you is on the job's messages but not waiting for an answer:
+       what "No reply needed" on the job page does. */
+    if (rowCount && thanks) {
+      await pool.query(
+        `UPDATE quotes SET replies_handled_at = $2 WHERE code = $1 AND (replies_handled_at IS NULL OR replies_handled_at < $2)`,
+        [job.code, msg.at]);
+    }
+    return rowCount ? 'job' : 'seen';
+  }
+  /* A thank-you from someone with no lead and no order: nothing to answer. */
+  if (thanks) return 'skipped';
+  const { rows: made } = await pool.query(
+    `INSERT INTO submissions (name, phone, email, description, dedupe_key, source, created_at)
+     VALUES ($1, '', $2, $3, $4, 'email', $5)
+     ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
+     RETURNING id`, [JUNEMAIL.leadName(msg), from, JUNEMAIL.leadText(msg, body), key, msg.at]);
+  return made.length ? 'lead' : 'seen';
+}
+
+/** The owner's own email from june@ (the Sent folder). A lead it went to is
+ *  answered: the email is kept on it as hers, and it leaves "To answer" until
+ *  they write back. A job's waiting replies from before it are answered too.
+ *  Returns 'answered' or 'skipped'. */
+async function keepJuneSent(msg, key) {
+  const to = msg.to.filter((a) => !JUNEMAIL.isShopAddress(a)).slice(0, 10);
+  if (!to.length) return 'skipped';
+  const body = MIMELITE.stripQuoted(msg.text);
+  let answered = 0;
+  for (const addr of to) {
+    /* Their newest open lead from before this email. */
+    const { rows: [lead] } = await pool.query(
+      `SELECT id FROM submissions WHERE lower(trim(email)) = $1 AND dismissed_at IS NULL
+          AND created_at <= $2::timestamptz AND created_at > $2::timestamptz - INTERVAL '60 days'
+        ORDER BY created_at DESC LIMIT 1`, [addr, msg.at]);
+    if (lead) {
+      /* One note per lead per email (the same email can go to two leads). */
+      const { rowCount } = await pool.query(
+        `INSERT INTO lead_notes (submission_id, kind, body, inbound_id, created_at) VALUES ($1, 'email', $2, $3, $4)
+         ON CONFLICT (inbound_id) WHERE inbound_id IS NOT NULL DO NOTHING`,
+        [lead.id, JUNEMAIL.sentNote(msg, body), `${key}:${lead.id}`, msg.at]);
+      if (rowCount) {
+        /* The owner's answer (first_response_by stays empty: hers), dated when
+           she sent it, so the follow-ups count from then and not from now. */
+        await pool.query(`UPDATE submissions SET first_response_at = $2 WHERE id = $1 AND first_response_at IS NULL`, [lead.id, msg.at]);
+        answered++;
+      }
+    }
+    const { rows: [job] } = await pool.query(
+      `SELECT code FROM quotes WHERE lower(trim(email)) = $1 AND cancelled_at IS NULL
+          AND created_at <= $2::timestamptz AND created_at > $2::timestamptz - INTERVAL '120 days'
+        ORDER BY created_at DESC LIMIT 1`, [addr, msg.at]);
+    if (job) {
+      const r = await pool.query(
+        `UPDATE quotes SET replies_handled_at = $2 WHERE code = $1 AND (replies_handled_at IS NULL OR replies_handled_at < $2)`,
+        [job.code, msg.at]);
+      answered += r.rowCount;
+    }
+  }
+  return answered ? 'answered' : 'skipped';
+}
+
+/* Tries on one message before it is passed over (and reported), so one email
+   the code cannot keep never holds up every email after it. */
+const JUNE_MAIL_MAX_TRIES = 5;
+
+/** Read one folder from where the last run stopped. Returns true when it is
+ *  caught up (nothing left for a later run). */
+async function readJuneFolder(conn, folder, dir, state, counts) {
+  const box = await conn.examine(folder);
+  const fstate = state.folders[folder];
+  const uids = await JUNEMAIL.uidsToRead(fstate, box, (c) => conn.uidSearch(c));
+  if (!fstate || fstate.validity !== box.validity) {
+    state.folders[folder] = { validity: box.validity, last: uids.length ? uids[0] - 1 : Math.max(0, (box.uidNext || 1) - 1) };
+  }
+  const batch = uids.slice(0, JUNEMAIL.PER_RUN);
+  for (const uid of batch) {
+    try {
+      const f = await conn.fetchMessage(uid);
+      if (f && f.body && !f.flags.some((x) => /^\\(deleted|draft)$/i.test(x))) {
+        const msg = MIMELITE.parseMessage(f.body);
+        /* When it arrived; never in the future, which would sort it above
+           everything said after it. */
+        const at = f.internalDate || msg.date || new Date();
+        msg.at = at > new Date() ? new Date() : at;
+        const key = JUNEMAIL.messageKey(msg, folder, box.validity, uid);
+        const what = dir === 'in' ? await keepJuneEmail(msg, key) : await keepJuneSent(msg, key);
+        counts[what] = (counts[what] || 0) + 1;
+      }
+    } catch (err) {
+      /* The connection failed, or Claude could not be reached: the run stops
+         here and the next one starts from this email again, however long
+         that takes. Neither is this email's fault, so it is never passed over. */
+      if ((err instanceof IMAPLITE.ImapError && err.kind === 'connect') || err.claude) throw err;
+      const stuck = state.stuck && state.stuck.folder === folder && state.stuck.uid === uid ? state.stuck : { folder, uid, tries: 0 };
+      stuck.tries++;
+      if (stuck.tries < JUNE_MAIL_MAX_TRIES) {
+        state.stuck = stuck;
+        await saveJuneMailState(state);
+        throw err;   // tried again next run (Claude down, say)
+      }
+      reportError('june-mailbox', err, `${folder} message ${uid} passed over after ${stuck.tries} tries`).catch(() => {});
+      counts.passed = (counts.passed || 0) + 1;
+    }
+    delete state.stuck;
+    state.folders[folder] = { validity: box.validity, last: uid };
+    await saveJuneMailState(state);
+  }
+  return uids.length <= batch.length;
+}
+
+/** One read of the mailbox. A refused password is never tried again until it
+ *  changes; a failed connection waits an hour (Purelymail blocks an address
+ *  after repeated failures, and that block locks the owner's own Mac out). */
+async function readJuneMailbox(cfg, { connectImpl } = {}) {
+  const state = await juneMailState();
+  const blocked = JUNEMAIL.blockedBy(state, cfg);
+  if (blocked) return blocked === 'auth' ? 'not read: the password was refused; waiting for a new one on Railway' : '';
+  let conn;
+  try {
+    conn = await IMAPLITE.connect({ host: cfg.host, port: JUNE_MAIL_PORT, connectImpl });
+  } catch (err) {
+    state.connectFailAt = new Date().toISOString();
+    state.lastError = String(err.message).slice(0, 200);
+    await saveJuneMailState(state);
+    throw err;
+  }
+  const counts = {};
+  try {
+    try {
+      await conn.login(cfg.user, cfg.pass);
+    } catch (err) {
+      if (err.kind === 'auth') {
+        state.authFail = { fp: JUNEMAIL.passwordPrint(cfg.pass), at: new Date().toISOString() };
+        state.lastError = 'the password was refused';
+        await saveJuneMailState(state);
+        throw new Error(`Purelymail refused the june@ password, so the mailbox is not read again until JUNE_IMAP_PASSWORD changes (${err.message})`);
+      }
+      state.connectFailAt = new Date().toISOString();
+      state.lastError = String(err.message).slice(0, 200);
+      await saveJuneMailState(state);
+      throw err;
+    }
+    delete state.authFail;
+    delete state.connectFailAt;
+    state.folders = state.folders && typeof state.folders === 'object' ? state.folders : {};
+    /* The inbox first, all of it: the owner's replies are matched to the
+       leads its emails make, so Sent waits until those leads exist. */
+    if (await readJuneFolder(conn, 'INBOX', 'in', state, counts)) {
+      const sent = (await conn.specialUse('\\Sent').catch(() => null)) || 'Sent';
+      await readJuneFolder(conn, sent, 'sent', state, counts);
+    }
+    state.lastOkAt = new Date().toISOString();
+    delete state.lastError;
+    await saveJuneMailState(state);
+  } catch (err) {
+    if (!state.authFail) {
+      state.lastError = String(err.message).slice(0, 200);
+      await saveJuneMailState(state).catch(() => {});
+    }
+    throw err;
+  } finally {
+    await conn.logout();
+  }
+  const said = Object.entries(counts).filter(([k]) => k !== 'seen' && k !== 'skipped').map(([k, n]) => `${n} ${k}`);
+  return said.length ? said.join(', ') : '';
+}
+
+/** The scheduled read: one at a time, across every copy of the server. */
+async function pollJuneMailbox(opts = {}) {
+  if (!JUNE_MAIL || juneMailRunning) return '';
+  juneMailRunning = true;
+  let lock = null;
+  try {
+    lock = await pool.connect();
+    const { rows: [{ got }] } = await lock.query(`SELECT pg_try_advisory_lock(hashtext('june-mailbox')) AS got`);
+    if (!got) return '';
+    try { return await readJuneMailbox(JUNE_MAIL, opts); }
+    finally { await lock.query(`SELECT pg_advisory_unlock(hashtext('june-mailbox'))`).catch(() => {}); }
+  } finally {
+    if (lock) lock.release();
+    juneMailRunning = false;
+  }
+}
 
 app.post('/webhooks/brevo/inbound/:secret', async (req, res) => {
   const given = Buffer.from(String(req.params.secret || ''));
@@ -31014,6 +31283,7 @@ const LEAD_SOURCES = {
   social:     ['Social', 'blue'],
   phone:      ['Phone call', 'amber'],
   text:       ['Text message', 'green'],
+  email:      ['Email', 'blue'],          // an email to june@ (tools/lib/june-mail.js)
   manual:     ['Added by hand', 'neutral'],
   kit:        ['Occasion kit', 'blue'],
 };
@@ -31374,7 +31644,7 @@ app.get('/admin/leads', requireAdmin, async (req, res) => {
        'new' is kept as the old link to "Waiting for a reply", now 'answer'. */
     const STATUSES = ['open', 'answer', 'reach', 'contacted', 'quoted', 'dismissed', 'all'];
     const asked = String(req.query.status) === 'new' ? 'answer' : String(req.query.status);
-    const SOURCES = ['all', 'form', 'designer', 'embroidery', 'chat', 'phone', 'social'];
+    const SOURCES = ['all', 'form', 'designer', 'embroidery', 'chat', 'phone', 'social', 'email'];
     const status = STATUSES.includes(asked) ? asked : 'open';
     const bucket = (l) => LEADBOARD.bucketOf(l, isFoundLead);
     /* Contacted is everyone we wrote to last; Open leaves them out until they write back. */
@@ -31459,6 +31729,7 @@ app.get('/admin/leads', requireAdmin, async (req, res) => {
     const sourceChips = filterChips([
       { label: 'Every source', href: link({ source: 'all' }), on: source === 'all' },
       { label: 'Website form', href: link({ source: 'form' }), count: count(status, 'form'), on: source === 'form' },
+      { label: 'Email', href: link({ source: 'email' }), count: count(status, 'email'), on: source === 'email' },
       { label: 'Designer', href: link({ source: 'designer' }), count: count(status, 'designer'), on: source === 'designer' },
       { label: 'Embroidery', href: link({ source: 'embroidery' }), count: count(status, 'embroidery'), on: source === 'embroidery' },
       { label: 'Chat', href: link({ source: 'chat' }), count: count(status, 'chat'), on: source === 'chat' },
@@ -31484,10 +31755,15 @@ app.get('/admin/leads', requireAdmin, async (req, res) => {
       : rendered.length ? grid(rendered)
       : none(status === 'answer' ? 'Nobody is waiting for a reply.' : status === 'reach' ? 'No found leads waiting for a first message.' : 'Nothing here.');
 
+    /* Whether emails to june@ are being read, for the owner: the one place a
+       refused password or a stalled reader shows, besides the error digest. */
+    const mailLine = isOwner() ? JUNEMAIL.statusLine(await juneMailState().catch(() => ({})), JUNE_MAIL) : null;
     res.send(adminPage('Leads', `
-      ${pageHeader('Leads', 'Every enquiry: the website form, embroidery requests and tawk.to chats that left an email.',
+      ${pageHeader('Leads', 'Every enquiry: the website form, embroidery requests, tawk.to chats that left an email, and customers\' emails to june@.',
         '<a class="btn btn-ghost" href="/admin/leads/find">Find leads with AI</a> <a class="btn" href="/admin/quote/new">New quote</a>')}
       ${flash(req.query)}
+      ${mailLine ? (mailLine.tone === 'bad' ? `<div class="warn">${escEmail(mailLine.text)}</div>`
+        : `<p class="muted" style="margin:0 0 10px">${escEmail(mailLine.text)}</p>`) : ''}
       ${tiles}
       ${logCallForm()}
       ${addLeadForm()}
@@ -36573,6 +36849,11 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT || p
   /* The task flow: everyone's routine and empty lanes, every 10 minutes. */
   setTimeout(() => step('task flow', taskFlowSweep), 40 * 1000);
   setInterval(() => step('task flow', taskFlowSweep), 10 * 60 * 1000);
+  /* Emails to june@ onto Leads: a minute after boot, then every 5 minutes.
+     Does nothing until JUNE_IMAP_PASSWORD is set. */
+  const juneMailEvery = Math.max(5000, Number(process.env.JT_JUNE_MAIL_EVERY_MS) || 5 * 60 * 1000);
+  setTimeout(() => step('june mailbox', pollJuneMailbox), Math.min(60 * 1000, juneMailEvery));
+  setInterval(() => step('june mailbox', pollJuneMailbox), juneMailEvery);
 }
 
 /* Grad ordering ended, and its old price list (a $25 big head single among
