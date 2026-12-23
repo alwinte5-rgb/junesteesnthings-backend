@@ -20,7 +20,7 @@ const grab = (start) => {
 };
 const STAGES = { new: 'S-new', qualifying: 'S-qual', pending: 'S-pend', won: 'S-won', lost: 'S-lost' };
 const make = vm.runInThisContext(`((brevo, pool, BREVO_STAGE, process, console) => {
-  const BREVO_PIPELINE = 'pipe', BREVO_CATCH_UP_TRIES = 5;
+  const BREVO_PIPELINE = 'pipe', BREVO_CATCH_UP_TRIES = 5, BREVO_QUOTE_CATCH_UP_SINCE = '2026-09-28';
   ${grab('function quoteStage(')}
   ${grab('async function brevoDealTidy(')}
   return brevoDealTidy;
@@ -67,6 +67,13 @@ test('a spare deal of a live quote closes; the quote\'s own stays', async () => 
   assert.deepStrictEqual(r.patched, { old: 'S-lost' });
 });
 
+test('a deal made in the last hour is left alone: its quote may not hold the id yet', async () => {
+  const d = deal('new', 'LIVE000001');
+  d.attributes.created_at = new Date().toISOString();
+  const r = await tidy({ deals: [d], quotes: [{ code: 'LIVE000001', status: 'sent', total: 100, brevo_deal_id: 'old' }] });
+  assert.deepStrictEqual(r.patched, {});
+});
+
 test('a deal that is not one of our quotes is never touched', async () => {
   const other = { id: 'z', attributes: { deal_name: 'School district contract', deal_stage: 'S-new' } };
   const r = await tidy({ deals: [other, deal('y', 'NOSUCH0001')], quotes: [] });
@@ -93,7 +100,9 @@ test('it runs hourly before the retries, and a full account never uses up a quot
   const at = sweep.indexOf("step('brevo deal tidy', brevoDealTidy)");
   assert.ok(at > -1 && at < sweep.indexOf("step('brevo quote catch-up'"));
   const c = grab('async function brevoQuoteCatchUp(');
-  assert.ok(c.indexOf('if (brevoDealsFull(err)) continue;') < c.indexOf('brevo_attempts = COALESCE'));
+  assert.ok(c.indexOf('if (brevoDealsFull(err)) { full = err; continue; }') < c.indexOf('brevo_attempts = COALESCE'));
+  assert.match(c, /reportError\('brevo-deals-full'/, 'a full account is reported, not silent');
+  assert.match(grab('async function brevoQuoteResync('), /!brevoDealsFull\(ids\.error\) && Date\.now\(\)/, 'nor drops a re-sync');
   const full = vm.runInThisContext(`(() => { ${/function brevoDealsFull\(.*/.exec(src)[0]} return brevoDealsFull; })()`);
   assert.strictEqual(full({ response: { data: { message: 'check plan: max limit reached' } } }), true);
   assert.strictEqual(full(null), false);

@@ -12417,7 +12417,7 @@ async function brevoQuoteResync() {
       sent++;
       await keepBrevoIds(q.id, ids);
       await pool.query('UPDATE quotes SET brevo_resync_at = NULL WHERE id = $1', [q.id]);
-    } else if (Date.now() - new Date(q.brevo_resync_at).getTime() > 3 * 86400000) {
+    } else if (!brevoDealsFull(ids.error) && Date.now() - new Date(q.brevo_resync_at).getTime() > 3 * 86400000) {
       reportError('brevo-quote-resync', ids.error, `quote ${q.code} update given up after 3 days`).catch(() => {});
       await pool.query('UPDATE quotes SET brevo_resync_at = NULL WHERE id = $1', [q.id]);
     }
@@ -12450,7 +12450,9 @@ async function brevoDealTidy() {
         for (const d of items) {
           const a = d.attributes || {};
           const m = /\(([A-Z0-9]{6}|[A-Z0-9]{10})\)\s*$/.exec(String(a.deal_name || ''));
-          if (m && a.deal_stage === stage) open.set(String(d.id), m[1]);
+          /* Made in the last hour: the quote may not hold its id yet. */
+          const fresh = Date.now() - new Date(a.created_at || 0).getTime() < 3600000;
+          if (m && a.deal_stage === stage && !fresh) open.set(String(d.id), m[1]);
         }
         if (items.length < 50) break;
       }
@@ -12479,14 +12481,14 @@ async function brevoDealTidy() {
       console.error(`brevo deal not closed for ${code}:`, err.response?.data?.message || err.message);
     }
   }
-  /* A backlog cleared, so there is room again: live quotes given up on while
-     the account was full get another go. Not after the usual one or two a day,
-     or a quote Brevo refuses for its own reasons would be reported each time. */
-  if (closed >= 10) {
+  /* There is room again: live quotes given up on while a full account still
+     counted as a try get another go. Only those made before that changed. */
+  if (closed) {
     await pool.query(
       `UPDATE quotes SET brevo_attempts = 0
         WHERE brevo_deal_id IS NULL AND brevo_attempts >= $1 AND cancelled_at IS NULL
-          AND status NOT IN ('held', 'draft', 'expired', 'cancelled')`, [BREVO_CATCH_UP_TRIES]);
+          AND status NOT IN ('held', 'draft', 'expired', 'cancelled')
+          AND created_at >= $2 AND created_at < '2026-12-25'`, [BREVO_CATCH_UP_TRIES, BREVO_QUOTE_CATCH_UP_SINCE]);
   }
   return closed || failed ? `${closed} closed${failed ? `, ${failed} refused` : ''}` : '';
 }
@@ -12500,7 +12502,7 @@ async function brevoQuoteCatchUp() {
              OR length(regexp_replace(COALESCE(phone, ''), '\\D', '', 'g')) >= 10)
         AND created_at >= $1 AND created_at < NOW() - interval '10 minutes'
       ORDER BY created_at LIMIT 20`, [BREVO_QUOTE_CATCH_UP_SINCE, BREVO_CATCH_UP_TRIES]);
-  let synced = 0;
+  let synced = 0, full = null;
   for (const q of rows) {
     const ids = await syncQuoteToBrevo(q);
     await keepBrevoIds(q.id, ids);
@@ -12513,7 +12515,7 @@ async function brevoQuoteCatchUp() {
     if (err && err.response && err.response.status === 401) {
       return `${synced} synced; Brevo is refusing the server (401), ${rows.length - synced} waiting`;
     }
-    if (brevoDealsFull(err)) continue;            // tried again next hour, uncounted
+    if (brevoDealsFull(err)) { full = err; continue; }   // tried again next hour, uncounted
     const { rows: [r] } = await pool.query(
       `UPDATE quotes SET brevo_attempts = COALESCE(brevo_attempts, 0) + 1
         WHERE id = $1 RETURNING brevo_attempts`, [q.id]);
@@ -12522,7 +12524,10 @@ async function brevoQuoteCatchUp() {
         `quote ${q.code} given up after ${BREVO_CATCH_UP_TRIES} tries`).catch(() => {});
     }
   }
-  return synced ? `${synced} synced` : '';
+  if (full) {
+    reportError('brevo-deals-full', full, 'Brevo has no room for another open deal: close old deals there, or raise the plan. Quotes are safe here and are tried again hourly.').catch(() => {});
+  }
+  return synced || full ? `${synced} synced${full ? '; Brevo is out of open deals' : ''}` : '';
 }
 
 /** Push the lead into the Lumise Customers page (separate database, reached
