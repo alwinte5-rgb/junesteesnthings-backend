@@ -12410,9 +12410,11 @@ async function brevoQuoteResync() {
   const { rows: again } = await pool.query(
     `SELECT * FROM quotes WHERE brevo_resync_at IS NOT NULL AND brevo_resync_at < NOW() - interval '10 minutes'
       ORDER BY brevo_resync_at LIMIT 10`).catch(() => ({ rows: [] }));
+  let sent = 0;
   for (const q of again) {
     const ids = await syncQuoteToBrevo(q, { note: false }).catch((e) => ({ error: e }));
     if (!ids.error) {
+      sent++;
       await keepBrevoIds(q.id, ids);
       await pool.query('UPDATE quotes SET brevo_resync_at = NULL WHERE id = $1', [q.id]);
     } else if (Date.now() - new Date(q.brevo_resync_at).getTime() > 3 * 86400000) {
@@ -12420,7 +12422,73 @@ async function brevoQuoteResync() {
       await pool.query('UPDATE quotes SET brevo_resync_at = NULL WHERE id = $1', [q.id]);
     }
   }
-  return again.length ? `${again.length} re-sent` : '';
+  return again.length ? `${sent} of ${again.length} re-sent` : '';
+}
+
+/* Brevo turning down a deal because the account is full: about the plan, not
+   the quote ("check plan: max limit reached", 2026-12-22). */
+function brevoDealsFull(err) { return /max limit reached/i.test(String(err?.response?.data?.message || err?.message || '')); }
+
+/* Deals still open in Brevo for quotes that are finished, closed every hour.
+   The plan allows 50 OPEN deals. Expiring a quote never told Brevo, so every
+   expired quote kept a slot until, in December 2026, new quotes were refused.
+   This reads Brevo's own open deals rather than waiting to be told, so it also
+   covers a stage update that failed and the second and third deals made for
+   one quote before 2026-09-28. A deal is closed, never deleted: a finished
+   quote's as won or lost, a spare one as lost. A deal whose name carries no
+   quote code, or a code no quote has, is not ours to touch.
+   tests/brevo-deal-tidy.test.js. */
+async function brevoDealTidy() {
+  if (!process.env.BREVO_API_KEY) return '';
+  const open = new Map();
+  try {
+    for (const stage of [BREVO_STAGE.new, BREVO_STAGE.qualifying, BREVO_STAGE.pending]) {
+      for (let page = 0; page < 20; page++) {
+        const { data } = await brevo.get('/crm/deals', { params: {
+          'filters[attributes.pipeline]': BREVO_PIPELINE, 'filters[attributes.deal_stage]': stage, limit: 50, offset: page * 50 } });
+        const items = (data && data.items) || [];
+        for (const d of items) {
+          const a = d.attributes || {};
+          const m = /\(([A-Z0-9]{6}|[A-Z0-9]{10})\)\s*$/.exec(String(a.deal_name || ''));
+          if (m && a.deal_stage === stage) open.set(String(d.id), m[1]);
+        }
+        if (items.length < 50) break;
+      }
+    }
+  } catch (err) {
+    if (err.response && err.response.status === 401) return '';   // brevoBreachCheck reports it
+    throw err;
+  }
+  if (!open.size) return '';
+  const { rows } = await pool.query(
+    `SELECT code, status, total, paid_amount, accepted_at, cancelled_at, brevo_deal_id FROM quotes WHERE code = ANY($1)`,
+    [[...new Set(open.values())]]);
+  const byCode = new Map(rows.map((q) => [q.code, q]));
+  let closed = 0, failed = 0;
+  for (const [id, code] of open) {
+    const q = byCode.get(code);
+    if (!q) continue;
+    const spare = q.brevo_deal_id && String(q.brevo_deal_id) !== id;
+    const stage = spare ? 'lost' : quoteStage(q);
+    if (stage !== 'won' && stage !== 'lost') continue;
+    try {
+      await brevo.patch(`/crm/deals/${id}`, { attributes: { pipeline: BREVO_PIPELINE, deal_stage: BREVO_STAGE[stage] } });
+      closed++;
+    } catch (err) {
+      failed++;
+      console.error(`brevo deal not closed for ${code}:`, err.response?.data?.message || err.message);
+    }
+  }
+  /* A backlog cleared, so there is room again: live quotes given up on while
+     the account was full get another go. Not after the usual one or two a day,
+     or a quote Brevo refuses for its own reasons would be reported each time. */
+  if (closed >= 10) {
+    await pool.query(
+      `UPDATE quotes SET brevo_attempts = 0
+        WHERE brevo_deal_id IS NULL AND brevo_attempts >= $1 AND cancelled_at IS NULL
+          AND status NOT IN ('held', 'draft', 'expired', 'cancelled')`, [BREVO_CATCH_UP_TRIES]);
+  }
+  return closed || failed ? `${closed} closed${failed ? `, ${failed} refused` : ''}` : '';
 }
 
 async function brevoQuoteCatchUp() {
@@ -12445,6 +12513,7 @@ async function brevoQuoteCatchUp() {
     if (err && err.response && err.response.status === 401) {
       return `${synced} synced; Brevo is refusing the server (401), ${rows.length - synced} waiting`;
     }
+    if (brevoDealsFull(err)) continue;            // tried again next hour, uncounted
     const { rows: [r] } = await pool.query(
       `UPDATE quotes SET brevo_attempts = COALESCE(brevo_attempts, 0) + 1
         WHERE id = $1 RETURNING brevo_attempts`, [q.id]);
@@ -36869,6 +36938,8 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT || p
     await step('brevo breach check', brevoBreachCheck);
     await step('brevo catch-up', brevoCatchUp);
     await step('brevo opt-out sync', brevoOptoutSync);
+    /* First, so the room it makes is there for the two below. */
+    await step('brevo deal tidy', brevoDealTidy);
     await step('brevo quote catch-up', brevoQuoteCatchUp);
     await step('brevo quote re-sync', brevoQuoteResync);
     /* Cancelled quotes and refunded studio orders give their delivery seats
