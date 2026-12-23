@@ -36989,6 +36989,13 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT || p
   setInterval(() => step('design follow-ups', sendDesignFollowups), 30 * 60 * 1000);
   /* Deleted mailbox conversations past their 45 days: once after boot too. */
   setTimeout(() => step('mailbox purge', purgeDeletedMail), 50 * 1000);
+  /* Finished quotes' Brevo deals, once after boot too: a day of deploys keeps
+     putting the hourly sweep off, and the deals keep their slots meanwhile. */
+  setTimeout(async () => {
+    await step('expire quotes', expireOldQuotes);
+    await step('brevo deal tidy', brevoDealTidy);
+    await step('brevo quote re-sync', brevoQuoteResync);
+  }, 45 * 1000);
   /* The notifications bell: 20 seconds after boot, then every 2 minutes. */
   setTimeout(() => step('notifications', notifySweep), 20 * 1000);
   setInterval(() => step('notifications', notifySweep), 2 * 60 * 1000);

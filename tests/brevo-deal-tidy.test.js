@@ -107,3 +107,7 @@ test('it runs hourly before the retries, and a full account never uses up a quot
   assert.strictEqual(full({ response: { data: { message: 'check plan: max limit reached' } } }), true);
   assert.strictEqual(full(null), false);
 });
+
+test('it also runs once shortly after a deploy, which restarts the hourly timer', () => {
+  assert.match(src, /setTimeout\(async \(\) => \{\n\s+await step\('expire quotes', expireOldQuotes\);\n\s+await step\('brevo deal tidy', brevoDealTidy\);\n\s+await step\('brevo quote re-sync', brevoQuoteResync\);\n\s+\}, 45 \* 1000\);/);
+});
