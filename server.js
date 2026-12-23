@@ -31943,6 +31943,12 @@ const OWING_JOBS_WHERE = `accepted_at IS NOT NULL AND cancelled_at IS NULL
    AND NOT EXISTS (SELECT 1 FROM quote_payments p WHERE p.quote_code = quotes.code AND p.kind = 'refund')
    AND NOT EXISTS (SELECT 1 FROM stripe_disputes d WHERE d.quote_code = quotes.code)`;
 
+/* A quote still in play: not cancelled, and not run out before the customer
+   said yes or paid. The dashboard, the bell and the morning email all use it,
+   so a finished quote leaves all three (owner, 2026-12-23). */
+const QUOTE_IN_PLAY_SQL = `cancelled_at IS NULL AND (accepted_at IS NOT NULL OR COALESCE(paid_amount,0) > 0
+   OR (status <> 'expired' AND (valid_until IS NULL OR valid_until >= CURRENT_DATE)))`;
+
 const REVIEWS_WAITING_SQL = `SELECT COUNT(*)::int AS n FROM reviews
   WHERE submitted_at IS NOT NULL AND deleted_at IS NULL AND moderated_at IS NULL AND approved IS NOT TRUE`;
 
@@ -32253,7 +32259,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       safe(liveJobs(), [], 'jobs'),
       one(REVIEWS_WAITING_SQL, 'reviews'),
       many(`SELECT code, name, change_request FROM quotes
-             WHERE NULLIF(btrim(change_request), '') IS NOT NULL AND cancelled_at IS NULL
+             WHERE NULLIF(btrim(change_request), '') IS NOT NULL AND ${QUOTE_IN_PLAY_SQL}
                AND COALESCE(paid_amount,0) = 0
              ORDER BY created_at DESC LIMIT 5`, 'change requests'),
       many(`SELECT id, quote_code, order_ref, amount, evidence_due FROM stripe_disputes
@@ -34541,7 +34547,7 @@ async function sendDailyDigest() {
 
     const { rows } = await pool.query(
       `SELECT * FROM quotes
-        WHERE status NOT IN ('expired', 'held', 'draft') AND delivered_at IS NULL
+        WHERE status NOT IN ('expired', 'held', 'draft') AND delivered_at IS NULL AND ${QUOTE_IN_PLAY_SQL}
         ORDER BY COALESCE(needed_by, target_date) NULLS LAST, created_at`);
     if (!rows.length && !ship && !healthHtml) return;
 
@@ -46346,7 +46352,7 @@ async function readOwnerAlerts() {
     pool.query(`SELECT n.id, n.quote_code, n.body, q.name FROM lead_notes n JOIN quotes q ON q.code = n.quote_code
                  WHERE n.kind = 'note' AND n.body LIKE 'Proof changes requested on the quote page:%' AND n.created_at > $1`, [new Date(since)]),
     pool.query(`SELECT code, name, change_request FROM quotes
-                 WHERE NULLIF(btrim(change_request), '') IS NOT NULL AND cancelled_at IS NULL AND COALESCE(paid_amount,0) = 0`),
+                 WHERE NULLIF(btrim(change_request), '') IS NOT NULL AND ${QUOTE_IN_PLAY_SQL} AND COALESCE(paid_amount,0) = 0`),
     pool.query(`SELECT id, quote_code FROM stripe_disputes WHERE status = ANY($1::text[])`, [[...DISPUTE_OPEN]]),
   ]).then(([replies, proofOk, proofChanges, changes, disputes]) => OWNER_ALERTS.customerAlerts({
     replies: replies.rows, proofOk: proofOk.rows, proofChanges: proofChanges.rows,
