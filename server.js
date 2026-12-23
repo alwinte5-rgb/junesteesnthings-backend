@@ -27590,7 +27590,7 @@ app.post('/admin/quote/:code/photo-enhance', requireAdmin, async (req, res) => {
   const code = String(req.params.code || '').toUpperCase();
   if (!QUOTE_CODE_RE.test(code)) return res.redirect('/admin/production');
   const back = (ok, msg) => res.redirect(`${jobPath(code)}?${ok ? 'ok' : 'err'}=${encodeURIComponent(msg)}#photos`);
-  if (!mayManageDesigns()) return back(false, 'Only the owner sends a photo to the enhancer again.');
+  if (!mayManageDesigns()) return back(false, 'Only the owner, or a helper with Design library and designer controls switched on, sends a photo to the enhancer again.');
   const url = String((req.body || {}).url || '').slice(0, 400);
   if (!QPHOTOS.photoUrlOk(url, QPHOTOS.cloudName())) return back(false, 'Unknown photo.');
   try {
@@ -28200,7 +28200,7 @@ app.post('/admin/quote/:code/art/cut-tag', requireAdmin, async (req, res) => {
 app.post('/admin/quote/:code/art/cut-make', requireAdmin, async (req, res) => {
   const code = String(req.params.code || '').toUpperCase();
   if (!QUOTE_CODE_RE.test(code)) return res.redirect('/admin/production');
-  if (!mayManageDesigns()) return artBack(res, code, false, 'Only the owner makes cut files.');
+  if (!mayManageDesigns()) return artBack(res, code, false, 'Only the owner, or a helper with Design library and designer controls switched on, makes cut files.');
   const raw = String((req.body || {}).line || '');
   const line = /^\d{1,3}$/.test(raw) ? Number(raw) : -1;
   if (line < 0) return artBack(res, code, false, 'Unknown item.');
@@ -29190,7 +29190,9 @@ async function designJobFor(code, actor) {
    the schedule lists: accepted, sent, not delivered. Never a draft, a held
    quote or another designer's art otherwise. The owner reaches any, and so
    does a helper with the design back end (designs.manage; owner, 2026-12-23:
-   every customer upload, so they can start without being told). */
+   every customer upload, so they can start without being told), drafts and
+   jobs waiting on payment included: this page has no money on it, and final
+   art on a held job is still refused to every helper (art/file, art/work). */
 const me = actor && actor.kind === 'staff' && STAFF.levelOf(actor, 'designs.manage') !== 'on' ? actor.id : null;
 const schedule = !!me && STAFF.levelOf(actor, 'jobs.schedule') === 'on';
 const { rows: [q] } = await pool.query(

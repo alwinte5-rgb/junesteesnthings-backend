@@ -364,7 +364,7 @@ function registerArtFix(app, d) {
   /* The owner, or a helper with the design back end (staff.js designs.manage). */
   const ownerOnly = (req, res) => {
     if (typeof d.mayManageDesigns === 'function' ? d.mayManageDesigns() : isOwner()) return true;
-    res.status(403).send('Only the owner can fix the final art.');
+    res.status(403).send('Only the owner, or a helper with Design library and designer controls switched on, can fix the final art.');
     return false;
   };
   const codeOf = (req) => {

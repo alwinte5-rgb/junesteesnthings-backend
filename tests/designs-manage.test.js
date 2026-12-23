@@ -194,7 +194,7 @@ function requests({ owner = false, manage = false } = {}) {
   const sql = [];
   const job = { code: 'JT1234', name: 'Dana Smith', notes: '', change_request: null, accepted_at: new Date(), paid_amount: 180.5,
     proof_sent_at: null, proof_ok_at: null, needed_by: null, uploads: 3, art_status: null, designer: null };
-  const lead = { id: 77, name: 'Robin Lee', description: 'Our logo for 40 shirts', photo_url: 'https://res.cloudinary.com/demo/image/upload/v1/logo.png' };
+  const lead = { id: 77, name: 'Robin Lee', description: 'Our logo for 40 shirts, call 773-555-0142 or robin@example.com', photo_url: 'https://res.cloudinary.com/demo/image/upload/v1/logo.png' };
   const bad = { id: 78, name: 'Sam', description: 'x', photo_url: 'javascript:alert(1)' };
   registerStudioControls(app, { requireAdmin: () => {}, isOwner: () => owner, mayManageDesigns: () => owner || manage,
     adminPage: (_, b) => b, pageHeader: (t, sub) => `<h1>${t}</h1><p>${sub}</p>`, esc: (x) => String(x).replace(/[&<>"']/g, ''),
@@ -216,6 +216,8 @@ test('Design requests: a helper with the switch sees every request and every upl
   assert.match(r.body, /<b>Robin<\/b> · not quoted yet · <a href="https:\/\/res\.cloudinary\.com\/demo\/image\/upload\/v1\/logo\.png"/);
   assert.ok(!/javascript:/.test(r.body), 'only our own Cloudinary pictures are linked');
   assert.ok(!/Smith|Lee/.test(r.body), 'first names only');
+  assert.match(r.body, /Our logo for 40 shirts, call \[phone\] or \[email\]/, 'no phone or email typed into a request');
+  assert.ok(!/555|example\.com/.test(r.body));
   /* Every job a customer sent files for is listed, and every recent lead with a picture. */
   assert.match(h.sql[0], /jsonb_array_length\(q\.customer_photos\)>0/);
   assert.match(h.sql[1], /s\.photo_url LIKE 'https:\/\/res\.cloudinary\.com\/%' AND s\.created_at > NOW\(\) - interval '60 days'/);
@@ -228,6 +230,7 @@ test('Design requests: the owner keeps the production and leads links; no switch
   assert.match(r.body, /href="\/admin\/production\/JT1234"/);
   assert.match(r.body, /\/admin\/leads\?status=all/);
   assert.match(r.body, /Dana Smith/);
+  assert.match(r.body, /773-555-0142 or robin@example\.com/, 'the owner sees what the customer wrote');
   const n = requests({}), r2 = res();
   await n.route({ query: {} }, r2);
   assert.equal(r2.code, 403); assert.equal(n.sql.length, 0, 'refused before the database');
