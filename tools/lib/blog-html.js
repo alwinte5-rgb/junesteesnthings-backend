@@ -268,16 +268,17 @@ function cleanCss(css) {
    inside it. */
 function scopeSelector(sel, scope) {
   let s = sel.trim();
-  let root = false;
+  /* Attached to the page itself (body.dark) or inside it (body .x). */
+  let attached = false;
   for (;;) {
     const m = /^(?:html|body|:root)(?=$|[\s.#:[>+~])/i.exec(s);
     if (!m) break;
-    root = true;
-    s = s.slice(m[0].length).trim();
+    s = s.slice(m[0].length);
+    attached = /^[.#:[]/.test(s);
+    s = s.trim();
   }
   if (!s) return scope;
-  if (root && /^[.#:[]/.test(s)) return `${scope}${s}`;
-  return `${scope} ${s}`;
+  return attached ? `${scope}${s}` : `${scope} ${s}`;
 }
 /** Every rule of a cleaned style sheet put under `scope`. */
 function scopeCss(css, scope = SCOPE) {
@@ -291,10 +292,14 @@ function scopeCss(css, scope = SCOPE) {
   return write(parseCss(cleanCss(css))).replace(/</g, '\\3c ');
 }
 
-/* What every post's content starts from, under the site's own reset (which
-   takes the bullets off lists and the space off paragraphs). The file's own
-   styles come after it and win. */
+/* What every post's content starts from. The site's own page styles every
+   paragraph, list, heading and picture its own way (grey words in an
+   article, no bullets, no space between paragraphs), which would show the
+   page differently from how it was made: a white line on a coloured banner
+   came out grey. Inside the post those are put back to what a browser does
+   for a page of its own, then the file's styles come after and win. */
 const BASE_CSS = `${SCOPE}{display:block}
+${SCOPE} *{all:revert}
 ${SCOPE} p{margin:0 0 1em}
 ${SCOPE} ul{list-style:disc;padding-left:1.4em;margin:0 0 1em}
 ${SCOPE} ol{list-style:decimal;padding-left:1.4em;margin:0 0 1em}

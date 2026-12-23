@@ -9,8 +9,8 @@ You run the **June's Tees blog** at jtees.net/blog. Each post answers a question
 
 ## How a post goes live
 
-1. **Back office → Blog → Write a new post.** Save often: nothing is on the website until June publishes it.
-2. Work through **Before it can go live** and the **SEO list** beside the editor. They update each time you save.
+1. **Make the post as a whole page** (like the holiday gift post) and save it as an .html file, with its pictures inside it. Give every section a heading (h2) and every picture alt text that says what it shows.
+2. **Back office → Blog → Write a new post → Upload the page (.html).** The website puts its own menu, products, reviews, quote form and footer around it. Check the title, short description, keyword, category and web address it read from the page, then work through **Before it can go live** and the **SEO list**. To change the page, upload a new version. Nothing is on the website until June publishes it.
 3. Press **Preview** to see the real page. Check it on your phone too.
 4. Press **Save and send to June**. The post is locked while she reads it. To change something, press **Take it back to edit**, then send it again.
 5. June publishes it, or sends it back with a note. Her note shows at the top of the post.
@@ -21,7 +21,7 @@ A post already on the website can be improved the same way: open it, change it, 
 ## What makes a post rank
 
 - **One main keyword** per post: the words a customer types, like "custom graduation stoles". Put it in the title, the web address, the short description, the first 100 words and one heading.
-- **Answer the questions people ask.** Search your keyword on Google in a private window and read the "People also ask" box. Use those questions as your ## headings.
+- **Answer the questions people ask.** Search your keyword on Google in a private window and read the "People also ask" box. Use those questions as your section headings.
 - **800 to 1,200 words.** Long enough to answer everything, short enough to read. Short paragraphs (2 to 4 sentences).
 - **Something only we can say:** how we print it, what customers usually order, a real order we made (no names or faces without permission), what to bring, when to order.
 - **Links:** two or more to our own pages (a service, an occasion page or another post) and one to the online designer, so the reader can start designing.
