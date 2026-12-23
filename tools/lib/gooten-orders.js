@@ -59,7 +59,7 @@ function gootenSizes(p) {
     v.forEach(function (x) {
       var o = document.createElement('option');
       o.value = x.sku;
-      o.text = (x.options || x.sku) + (typeof x.cost === 'number' ? ' — $' + x.cost.toFixed(2) : '');
+      o.text = (x.options || x.sku) + (typeof x.cost === 'number' ? ' — Gooten retail $' + x.cost.toFixed(2) : '');
       o.title = x.sku;
       s.add(o);
     });
@@ -292,7 +292,7 @@ function registerGooten(app, d) {
     const out = await g.outOfStock(skus, to);
     if (!Array.isArray(out)) return say(res, code, false, 'Gooten’s stock answer could not be read. Nothing was prepared.');
     if (out.length) return say(res, code, false, `Out of stock at Gooten: ${out.map(String).join(', ').slice(0, 250)}.`);
-    const est = G.estimate(await g.price(items, to, shipType));
+    const est = G.estimate(await g.price(items, to, shipType), items.map((i) => i.sku));
     if (!est) return say(res, code, false, 'Gooten gave no price for that. Check the SKUs and the shipping speed.');
     /* An address Gooten doubts is a warning to look at, not a block: new
        buildings are unknown to every checker. */
@@ -385,7 +385,7 @@ function registerGooten(app, d) {
       const stale = await job.stale(row);
       if (stale) return say(res, code, false, stale);
       const g = api();
-      const now = G.estimate(await g.price(row.items, to, row.ship_type));
+      const now = G.estimate(await g.price(row.items, to, row.ship_type), row.items.map((i) => i.sku));
       if (!now) return say(res, code, false, 'Gooten gave no price just now. Nothing was sent.');
       if (now.total !== row.est.total) {
         await pool.query(`UPDATE gooten_orders SET est = $2::jsonb WHERE id = $1 AND status = 'draft'`, [id, JSON.stringify(now)]);
@@ -901,7 +901,7 @@ function registerGooten(app, d) {
         const options = all == null
           ? '<div class="warn">Gooten’s list of options for this product could not be loaded just now. Reload the page to try again; the firm prices below are the shop’s own.</div>'
           : `<p class="muted">${all.length} option${all.length === 1 ? '' : 's'}${all.length > 200 ? ', first 200 shown: search to narrow it' : ''} (<a href="/admin/gooten?product=${pid}&amp;format=json">all as data</a>). Cost is Gooten’s price to the shop, before shipping (from ${esc(p ? p.ship : '—')}).</p>
-          <div style="overflow-x:auto"><table style="width:100%"><thead><tr><th align="left">SKU</th><th align="left">Options</th><th align="left">Cost</th><th align="left">Artwork sides</th><th align="left">Template</th></tr></thead><tbody>${
+          <div style="overflow-x:auto"><table style="width:100%"><thead><tr><th align="left">SKU</th><th align="left">Options</th><th align="left" title="Gooten’s suggested retail. What it bills us is on the Firm prices card.">Gooten retail</th><th align="left">Artwork sides</th><th align="left">Template</th></tr></thead><tbody>${
             all.slice(0, 200).map((v) => `<tr><td style="padding:6px"><code>${esc(v.sku)}</code></td><td style="padding:6px">${esc(v.options)}</td><td style="padding:6px">${v.cost != null ? money(v.cost) : 'not given'}</td><td style="padding:6px">${v.images || ''}</td><td style="padding:6px">${G.SKU_RE.test(v.sku) ? `<a href="/admin/gooten?sku=${encodeURIComponent(v.sku)}">View</a>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
         return res.send(adminPage('Gooten', `${head}<p><a href="/admin/gooten">All products</a></p>${search}
           <div class="card"><h2 class="card-title">${esc(p ? p.name : `Product ${pid}`)}</h2>
@@ -1022,12 +1022,17 @@ function registerGooten(app, d) {
         const order = (a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0);
         const asked = alone ? [] : pick.noCost.filter((s) => G.SKU_RE.test(s)).sort(order).slice(0, NOCOST_MAX);
         const cost = new Map(alone ? [[pick.sku, 0]] : []);   // item cost of each colour still in the running, all from one source
+        /* Gooten's suggested retail of each colour asked: the catalog's
+           figures are retail, so only these compare with them (below). */
+        const retailOf = new Map();
         const refusedExtra = [], unclear = [], dearerFailed = [];
-        let pickByCatalog = null;
+        let pickByCatalog = null, byRetail = false;
         const ask = async (s) => {
           sku = s;
           if (pricePauseMs) await new Promise((r) => setTimeout(r, pricePauseMs));
-          return P.itemCost(g, s, { stopped: () => !live() });
+          const r = await P.itemPrices(g, s, { stopped: () => !live() });
+          retailOf.set(s, r.retail);
+          return r.item;
         };
         for (const s of asked) {
           try {
@@ -1046,7 +1051,12 @@ function registerGooten(app, d) {
           } catch (e) {
             if (!live() || !(e instanceof G.GootenError)) throw e;
             /* Compared by its catalog cost instead, and said on the row; its
-               full quote below settles it if it is chosen. */
+               full quote below settles it if it is chosen. The catalog gives
+               Gooten's retail, not what it bills us, so every colour is then
+               ranked by its retail (asked above), the same source; a colour
+               whose answer gave none leaves the costs as they are. */
+            const sameSource = [...cost.keys()].every((s) => typeof retailOf.get(s) === 'number');
+            if (sameSource) { for (const s of [...cost.keys()]) cost.set(s, retailOf.get(s)); byRetail = true; }
             cost.set(pick.sku, pickListed);
             pickByCatalog = e.message;
           }
@@ -1150,12 +1160,13 @@ function registerGooten(app, d) {
           unasked.length && `Check: Gooten lists no cost for some colors (${few(unasked)}), more than the ${NOCOST_MAX} asked directly, so this price may not cover ${them(unasked)}.`,
           unclear.length && `Check: Gooten lists no cost for ${few(unclear)} and gave no clear answer when asked, so this price may not cover ${them(unclear)}.`,
           /* Compared with this colour's catalog cost when Gooten would not give its item cost directly. */
-          ...dearerFailed.map((x) => `Check: Gooten could not price ${x.sku} to every address (${x.why}); asked directly it costs ${money(x.cost)}, at least ${
+          ...dearerFailed.map((x) => `Check: Gooten could not price ${x.sku} to every address (${x.why}); asked directly ${byRetail ? 'its suggested retail is' : 'it costs'} ${money(x.cost)}, at least ${
             pickByCatalog && sku === pick.sku ? `this color’s catalog cost` : 'as much as this color'}, so this price may not cover it. Press again later.`),
           refusedExtra.length && `Check: Gooten says it cannot supply ${refusedExtra.join('; ')}, a color its catalog gives no cost, so this price is from the other colors.`,
           q.skipped.length && `Check: Gooten would not price shipping to ${q.skipped.join('; ')}, so this price leaves ${q.skipped.length === 1 ? 'that town' : 'those towns'} out. A customer there may not be shippable.`,
-          listedCost != null && Math.abs(listedCost - q.item) >= 0.005
-            && `Check: Gooten’s catalog lists ${money(listedCost)} for this color but prices it at ${money(q.item)}, so the dearest color may be another one.`,
+          /* Both retail: the catalog never gives what Gooten bills us. */
+          listedCost != null && q.retail != null && Math.abs(listedCost - q.retail) >= 0.005
+            && `Check: Gooten’s catalog lists ${money(listedCost)} for this color but its price answer says ${money(q.retail)} (both Gooten’s suggested retail), so the dearest color may be another one.`,
           pick.left.length && `${pick.left.length} color${pick.left.length === 1 ? ' has a SKU' : 's have SKUs'} the shop cannot take (${pick.left.slice(0, 3).join(', ')}${pick.left.length > 3 ? '…' : ''}), so ${pick.left.length === 1 ? 'it was' : 'they were'} left out; ${pick.left.length === 1 ? 'it' : 'they'} cannot be ordered here either.`,
           keepFast && `Check: faster shipping was not checked again (Gooten gave no clear answer for some addresses), so its figures are from the check on ${when(fastAt)}${prev.sku !== sku ? ` of ${prev.sku}` : ''}. Press again later.`,
           q.fastOff.length && `Faster shipping is not sold to ${q.fastOff.join(', ')}, so a customer there can have standard only.`,

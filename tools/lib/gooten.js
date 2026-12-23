@@ -228,13 +228,28 @@ const amount = (m) => {
   return Number.isFinite(n) && n >= 0 ? round2(n) : null;
 };
 
-/** Gooten's estimate → { items, shipping, total }, or null when it did not
- *  give both figures: no figure is never shown as $0. */
-function estimate(p) {
-  const items = amount(p && p.ItemsPrice && p.ItemsPrice.ItemsTotalPrice);
+/** Gooten's estimate → { items, retail, shipping, total }, or null when it
+ *  did not give both figures: no figure is never shown as $0.
+ *  `items` is what Gooten bills us: the sum of each line's PartnerPrice, a
+ *  LINE total (2 blankets = twice one). ItemsTotalPrice is NOT a cost: it adds
+ *  up CustomerPrice, Gooten's suggested retail, up to 39% higher (read live
+ *  2026-12-21: PartnerPrice matches Gooten's public catalog, and Gooten's own
+ *  tax line is worked out on it). It is kept as `retail` (or null) only to be
+ *  compared with the catalog's variant prices, which are retail too.
+ *  `skus`, when given: every SKU asked about must be among the answer's
+ *  lines, or a line left out would make the cost look lower than it is. */
+function estimate(p, skus) {
+  const lines = p && p.ItemsPrice && Array.isArray(p.ItemsPrice.Items) ? p.ItemsPrice.Items.filter(isObj) : [];
+  const each = lines.map((l) => amount(l.PartnerPrice));
+  const items = lines.length && each.every((n) => n !== null) ? round2(each.reduce((a, b) => a + b, 0)) : null;
   const shipping = amount(p && p.ShippingPrice && p.ShippingPrice.ShippingTotal);
   if (items === null || shipping === null || !(items > 0)) return null;
-  return { items, shipping, total: round2(items + shipping) };
+  if (Array.isArray(skus) && skus.length) {
+    const have = new Set(lines.map((l) => String(l.SKU || l.Sku || '').trim().toLowerCase()));
+    if (!skus.every((s) => have.has(String(s || '').trim().toLowerCase()))) return null;
+  }
+  const retail = amount(p.ItemsPrice.ItemsTotalPrice);
+  return { items, retail, shipping, total: round2(items + shipping) };
 }
 
 /** Business days from Gooten's shipping options answer (shipOptions):
@@ -337,7 +352,10 @@ function catalogProducts(cat) {
 }
 
 /* Gooten's docs name the variant price PriceInfo; PartnerPriceInfo was read
-   first and came back empty on all 5,377 live SKUs (2026-11-26). */
+   first and came back empty on all 5,377 live SKUs (2026-11-26). PriceInfo is
+   Gooten's suggested RETAIL (2026-12-21), not what it bills us: a variant's
+   `cost` only ranks the colours of one size against each other and is shown
+   as "Gooten retail". What we pay comes from the price call (estimate). */
 const firstAmount = (...ms) => { for (const m of ms) { const a = amount(m); if (a != null) return a; } return null; };
 
 /** The field NAMES a variant answer carries (never values), so a missing

@@ -6,7 +6,13 @@ const P = require('../tools/lib/gooten-prices');
 const O = require('../tools/lib/gooten-orders');
 
 const ENV = { GOOTEN_RECIPE_ID: 'recipe', GOOTEN_PARTNER_BILLING_KEY: 'sec/ret+key=' };
-const est = (items, shipping) => ({ ItemsPrice: { ItemsTotalPrice: { Price: items } }, ShippingPrice: { ShippingTotal: { Price: shipping } } });
+/* Gooten's price answer: what it bills us is each line's PartnerPrice; its
+   suggested retail (CustomerPrice, ItemsTotalPrice) is set the same here,
+   since only the catalog comparison reads it. The SKU is the one asked for
+   (fakeGooten fills in the one each request names). */
+const est = (items, shipping, sku = 'MUG-11') => ({
+  ItemsPrice: { Items: [{ SKU: sku, PartnerPrice: { Price: items }, CustomerPrice: { Price: items } }], ItemsTotalPrice: { Price: items } },
+  ShippingPrice: { ShippingTotal: { Price: shipping } } });
 const NOW = { pauseMs: 0 };   // no pause between batches in tests
 
 test('price = 2 x item + standard shipping at cost; faster adds its difference at cost (owner, 2026-11-28)', () => {
@@ -42,7 +48,7 @@ test('a SKU is priced from the dearest address, and every standard answer is req
   } };
   assert.deepStrictEqual(P.PROBES.map((p) => p.city).sort(), Object.keys(ship).sort(), 'every probe is priced, the remote towns too');
   const q = await P.quoteSku(api, 'MUG-11', NOW);
-  assert.deepStrictEqual(q, { item: 7.9, std: 13.1, fast: 19.1, dearest: "Key West, FL", itemVaries: false, fastMixed: false, fastFirmNo: false, fastUnsure: false, skipped: [], fastOff: [],
+  assert.deepStrictEqual(q, { item: 7.9, retail: 7.9, std: 13.1, fast: 19.1, dearest: "Key West, FL", itemVaries: false, fastMixed: false, fastFirmNo: false, fastUnsure: false, skipped: [], fastOff: [],
     over: 19.1, overMixed: false, overFirmNo: false, overUnsure: false, overOff: [] });
   await assert.rejects(P.quoteSku(api, "MUG-11", { ...NOW, probes: [] }), /no addresses/, "an empty address list is a clear refusal, not a crash");
   assert.strictEqual(asked.length, P.PROBES.length * 3, 'standard, expedited and overnight to every address');
@@ -337,7 +343,16 @@ const fakeGooten = (variants, price = () => ({}), days = () => answer(shipOpts()
   if (url.includes('productvariants')) return answer({ ProductVariants: variants });
   if (url.includes('shippingprices')) { const b = JSON.parse(opts.body); return days(b.Items[0].SKU, b); }
   const body = JSON.parse(opts.body);
-  return price(body.Items[0].SKU, body.ShipToAddress, body.Items[0].ShipType);
+  const r = await price(body.Items[0].SKU, body.ShipToAddress, body.Items[0].ShipType);
+  /* Each answer line names the SKU its request line asked for, as Gooten's does. */
+  if (!r || typeof r.json !== 'function') return r;
+  const read = r.json;
+  return { ...r, json: async () => {
+    const j = await read();
+    const lines = j && j.ItemsPrice && Array.isArray(j.ItemsPrice.Items) ? j.ItemsPrice.Items : null;
+    if (lines) lines.forEach((l, i) => { if (body.Items[i]) l.SKU = body.Items[i].SKU; });
+    return j;
+  } };
 };
 const MUG = [{ Sku: 'MUG-11', PriceInfo: { Price: 7.9 }, Options: [{ Name: 'Size', Value: '11oz' }] }];
 
@@ -823,6 +838,20 @@ test('a colour with no catalog cost is compared with the catalog’s dearest by 
   await h.post('/admin/gooten/prices', { product: '186' });
   await h.settled();
   assert.deepStrictEqual(ran(h, /INSERT INTO gooten_prices/).map((x) => x.params[1]), ['TEE-M-A']);
+
+  /* The catalog gives Gooten's retail, not what it bills us (2026-12-21). With
+     the dearest listed colour compared by its catalog figure, every colour is
+     ranked by retail: Heather bills 8 but retails 10.40, above White's 10, so
+     Heather is the dearer one. Ranked by bill against catalog, White's 10
+     would have beaten Heather's 8. */
+  const split = (sku, partner, retail) => ({ ItemsPrice: { Items: [{ SKU: sku, PartnerPrice: { Price: partner }, CustomerPrice: { Price: retail } }],
+    ItemsTotalPrice: { Price: retail } }, ShippingPrice: { ShippingTotal: { Price: 5 } } });
+  h = harness({ fetcher: fakeGooten(TEES, (sku, to) => (sku === 'TEE-M-W' && to.City === 'Olympia' ? answer({}, 503)
+    : answer(sku === 'TEE-M-W' ? split(sku, 7.7, 10) : split(sku, 8, 10.4)))) });
+  await h.post('/admin/gooten/prices', { product: '186' });
+  await h.settled();
+  assert.deepStrictEqual(ran(h, /INSERT INTO gooten_prices/).map((x) => [x.params[1], x.params[4], x.params[7]]), [['TEE-M-H', 8, 21]],
+    'Heather, priced on what Gooten bills (2 x 8 + 5), never on its retail');
 });
 
 test('a dearer colour with no catalog cost that cannot be priced to every address gives way to the next, and never fails its size on every press', async () => {
@@ -897,7 +926,7 @@ test('a dearer colour with no catalog cost that cannot be priced to every addres
   html = await h.settled();
   assert.doesNotMatch(html, /Not priced/);
   assert.deepStrictEqual(ran(h, /INSERT INTO gooten_prices/).map((x) => x.params[1]), ['TEE-M-W']);
-  assert.match(notesOf(h, 'TEE-M-W'), /^Check: Gooten could not price TEE-M-H to every address \(standard to Miami, FL: Something went wrong\); asked directly it costs \$11\.00, at least this color’s catalog cost, so this price may not cover it\. Press again later\.$/m);
+  assert.match(notesOf(h, 'TEE-M-W'), /^Check: Gooten could not price TEE-M-H to every address \(standard to Miami, FL: Something went wrong\); asked directly its suggested retail is \$11\.00, at least this color’s catalog cost, so this price may not cover it\. Press again later\.$/m);
 
   /* The last colour left fails too: the size's error names the dearer ones tried first. */
   const BARE = [{ Sku: 'TEE-M-A', Options: [{ Name: 'Size', Value: 'M' }, { Name: 'Color', Value: 'Ash' }] },
@@ -1027,7 +1056,7 @@ test('a catalog price that is not Gooten’s price is flagged on the row; a cata
   const h = harness({ fetcher: fakeGooten(MUG, () => answer(est(8.25, 5))) });     // catalog says 7.90
   await h.post('/admin/gooten/prices', { product: '186' });
   await h.settled();
-  assert.match(notesOf(h, 'MUG-11'), /^Check: Gooten’s catalog lists \$7\.90 for this color but prices it at \$8\.25/m);
+  assert.match(notesOf(h, 'MUG-11'), /^Check: Gooten’s catalog lists \$7\.90 for this color but its price answer says \$8\.25 \(both Gooten’s suggested retail\)/m);
 
   const down = (u, o) => (String(u).includes('catalog.json') ? answer({}, 503) : fakeGooten(MUG, () => answer(est(7.9, 5)))(u, o));
   const out = harness({ fetcher: down });

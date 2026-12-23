@@ -29,7 +29,7 @@ test('firm prices on a real Postgres: every query the card runs', { skip }, asyn
     made = true;
     pool = new Pool({ connectionString: URL_, options: `-c search_path=${schema}` });
     const answer = (json, status = 200) => ({ status, ok: status < 300, json: async () => json });
-    const est = (items, shipping) => ({ ItemsPrice: { ItemsTotalPrice: { Price: items } }, ShippingPrice: { ShippingTotal: { Price: shipping } } });
+    const est = (items, shipping, sku) => ({ ItemsPrice: { Items: [{ SKU: sku, PartnerPrice: { Price: items } }], ItemsTotalPrice: { Price: items } }, ShippingPrice: { ShippingTotal: { Price: shipping } } });
     const catalog = { 'product-catalog': [{ name: 'Drinkware', items: [{ type: 'product', product_id: 186, name: 'Accent Mugs' }] }] };
     let variants = [], priceOf = () => answer({}, 503);
     const fetcher = async (u, opts) => {
@@ -39,7 +39,11 @@ test('firm prices on a real Postgres: every query the card runs', { skip }, asyn
       if (url.includes('shippingprices')) return answer({ Result: [{ ShipOptions: [{ MethodType: 'Standard', MaxDays: 6 }, { MethodType: 'Expedited', MaxDays: 3 }, { MethodType: 'Overnight', MaxDays: 1 }],
         ProductionTimesOptions: [{ MaxDays: 4 }] }] });
       const body = JSON.parse(opts.body);
-      return priceOf(body.Items[0].SKU, body.ShipToAddress, body.Items[0].ShipType);
+      const r = await priceOf(body.Items[0].SKU, body.ShipToAddress, body.Items[0].ShipType);
+      /* Each answer line names the SKU asked for, as Gooten's does. */
+      if (!r || typeof r.json !== 'function') return r;
+      const read = r.json;
+      return { ...r, json: async () => { const j = await read(); ((j && j.ItemsPrice && j.ItemsPrice.Items) || []).forEach((l, i) => { if (body.Items[i]) l.SKU = body.Items[i].SKU; }); return j; } };
     };
     const v = (Sku, size, color, price) => ({ Sku, PriceInfo: price == null ? undefined : { Price: price }, Options: [{ Name: 'Size', Value: size }, { Name: 'Color', Value: color }] });
     const fastAdd = (speed) => (/expedited/i.test(speed) ? 4 : /overnight/i.test(speed) ? 15 : 0);
