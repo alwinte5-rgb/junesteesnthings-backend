@@ -32167,7 +32167,7 @@ async function brokenLinksCheck() {
    on its own: a broken query shows a dash, never a blank dashboard. */
 /** What a helper is asking the owner to approve, in plain words. */
 const APPROVAL_KIND_WORDS = { quote: 'send a quote', message: 'send a message to a customer',
-  lead_email: 'email a lead', kb: 'add to the playbook', blog: 'publish a blog post' };
+  lead_email: 'email a lead', kb: 'add to the playbook', blog: 'publish a blog post', review_reply: 'post a reply to a Google review' };
 
 /** The last 30 days against the 30 before, for the dashboard (plan Part 4):
  *  orders (quotes accepted and studio orders paid), the average order, quotes
@@ -32461,7 +32461,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
           <input type="hidden" name="back" value="/admin/dashboard#team">
           <input type="hidden" name="seen" value="${escEmail((a.payload && a.payload.edited_at) || '')}">
           <input name="note" placeholder="Note back to them (optional)" maxlength="500" style="flex:1 1 180px">
-          <button type="submit" name="decision" value="approve">${['message', 'lead_email'].includes(a.kind) ? 'Approve and send' : a.kind === 'blog' ? 'Approve and publish' : 'Approve'}</button>
+          <button type="submit" name="decision" value="approve">${['message', 'lead_email'].includes(a.kind) ? 'Approve and send' : a.kind === 'blog' ? 'Approve and publish' : a.kind === 'review_reply' ? 'Posted on Google' : 'Approve'}</button>
           <button type="submit" name="decision" value="reject" class="btn-ghost">Send back</button>
           ${a.kind === 'quote' ? '' : `<button type="submit" name="decision" value="remove" class="btn-ghost" title="Take it off the list. Nothing is sent, and the helper is not told.">Remove</button>`}
         </form>`}</span></div>`),
@@ -33525,10 +33525,22 @@ app.get('/admin/reviews', requireAdmin, async (req, res) => {
           </tr>`; }).join('')}</tbody></table></div></div>
       </details>`;
 
+    /* Helpers' replies to Google reviews waiting for June to post. */
+    const replyAsks = await pool.query(`SELECT requested_by FROM staff_approvals WHERE kind = 'review_reply' AND status = 'pending'`)
+      .then((x) => x.rows).catch(() => []);
+    const me = currentActor();
+    const mine = me && me.kind === 'staff' ? replyAsks.filter((x) => x.requested_by === me.id).length : 0;
+    const plural = (n) => `${n} repl${n === 1 ? 'y' : 'ies'}`;
+    const replyNote = isOwner()
+      ? (replyAsks.length ? `<div class="ok">${plural(replyAsks.length)} to Google reviews from your team ${replyAsks.length === 1 ? 'waits' : 'wait'} for you to post: <a href="/admin/approvals">open Approvals</a>.</div>` : '')
+      : (mine ? `<div class="ok">${plural(mine)} you wrote ${mine === 1 ? 'is' : 'are'} with June to post on Google.</div>` : '');
+
     res.send(adminPage('Reviews', `
       ${pageHeader('Reviews', 'What customers said, and who has been asked')}
+      ${flash(req.query)}
       ${req.query.failed ? '<div class="warn">That change did not save, so the review is as it was. Try again.</div>' : ''}
       ${tiles}
+      ${replyNote}
       ${googleReplyForm()}
       ${waitingSec}
       ${liveSec}
@@ -33608,16 +33620,19 @@ app.post('/admin/reviews/backfill', requireAdmin, async (req, res) => {
 
 /* ── Replies to Google reviews ─────────────────────────────────────────────
    Paste a review, get a reply drafted in June's voice (tools/lib/review-
-   replies.js), edit it, copy it to Google. Nothing is posted from here: the
-   owner approves every reply (2026-10-02). Nothing is stored either; the
-   draft lives on the page that shows it. */
+   replies.js), or write your own, edit it, copy it to Google. Nothing is
+   posted from here: the owner approves every reply (2026-10-02). A helper's
+   reply is sent to her (staff_approvals kind 'review_reply', owner
+   2026-12-23: "I want them to be able to write the replies even if they
+   don't get them automatically"); she checks it, posts it on Google and
+   marks it posted, and the helper is told. */
 function googleReplyForm(v = {}) {
   const star = (n) => `<option value="${n}"${Number(v.stars) === n ? ' selected' : ''}>${'★'.repeat(n)} ${n}</option>`;
   return `
       <div class="card" id="google-reply">
         <b>Reply to a Google review</b>
         <p class="muted" style="margin:4px 0 10px;font-size:13px">Paste the review from Google. You get a reply to
-          read, edit and paste back under it. Nothing is posted for you.</p>
+          read and edit${isOwner() ? ', then paste it under their review. Nothing is posted for you.' : ', then send it to June. She checks it and posts it on Google.'}</p>
         <form method="POST" action="/admin/reviews/google-reply" onsubmit="var b=this.querySelector('button[type=submit],button:not([type])');if(b){b.disabled=true;b.textContent='Drafting…'}">
           <label>Their name, as Google shows it</label>
           <input name="name" maxlength="${REVREPLY.LIMITS.name}" value="${escEmail(v.name || '')}" placeholder="e.g. Nyla Pruitt">
@@ -33627,7 +33642,9 @@ function googleReplyForm(v = {}) {
           <textarea name="text" rows="5" required maxlength="${REVREPLY.LIMITS.text}">${escEmail(v.text || '')}</textarea>
           <label>What you made for them <span class="muted" style="text-transform:none">(optional, helps the reply be specific)</span></label>
           <input name="job" maxlength="${REVREPLY.LIMITS.job}" value="${escEmail(v.job || '')}" placeholder="e.g. 40 reunion shirts">
-          <button type="submit" class="btn" style="width:100%;margin-top:12px">Draft a reply</button>
+          <label>Your own reply <span class="muted" style="text-transform:none">(optional: leave it empty and one is drafted for you)</span></label>
+          <textarea name="reply" rows="4" maxlength="${REVREPLY.LIMITS.reply}">${escEmail(v.reply || '')}</textarea>
+          <button type="submit" class="btn" style="width:100%;margin-top:12px">Draft a reply, or use mine</button>
         </form>
       </div>`;
 }
@@ -33645,7 +33662,10 @@ app.post('/admin/reviews/google-reply', requireAdmin, async (req, res) => {
   if (v.error) return page(`<div class="warn">${escEmail(v.error)}</div>${googleReplyForm(req.body || {})}`);
   const r = v.review;
   let draft = '', error = '';
-  try {
+  /* Their own reply: shown as it is, nothing drafted (and nothing paid for). */
+  const own = REVREPLY.validateReply((req.body || {}).reply);
+  if (own.reply) draft = own.reply;
+  else try {
     const key = crypto.createHash('sha256').update(JSON.stringify(r)).digest('hex');
     let p = _reviewDraftsInFlight.get(key);
     if (!p) {
@@ -33661,12 +33681,14 @@ app.post('/admin/reviews/google-reply', requireAdmin, async (req, res) => {
   const again = `<form method="POST" action="/admin/reviews/google-reply" onsubmit="var b=this.querySelector('button[type=submit],button:not([type])');if(b){b.disabled=true;b.textContent='Drafting…'}" style="margin:0">
       ${['name', 'stars', 'text', 'job'].map((k) => `<input type="hidden" name="${k}" value="${escEmail(String(r[k] || ''))}">`).join('')}
       <button type="submit" class="btn btn-ghost" style="width:100%">${draft ? 'Draft a different version' : 'Try again'}</button></form>`;
+  /* A helper sends it to June; the owner copies it to Google herself. */
+  const owner = isOwner();
   page(`
     <div class="card">
       <div class="muted" style="font-size:12.5px">${escEmail(r.name || 'No name')} &middot; ${'★'.repeat(r.stars)}${'☆'.repeat(5 - r.stars)}</div>
       <div style="margin-top:6px;white-space:pre-wrap">${escEmail(r.text)}</div>
     </div>
-    ${error ? `<div class="card"><div class="warn">${escEmail(error)}</div>${again}</div>` : `
+    ${error ? `<div class="card"><div class="warn">${escEmail(error)}</div>${again}${owner ? '' : googleReplyForm({ ...r, reply: '' })}</div>` : owner ? `
     <div class="card">
       <b>Your reply</b>
       <textarea id="gr-draft" rows="7" style="margin-top:8px">${escEmail(draft)}</textarea>
@@ -33674,6 +33696,16 @@ app.post('/admin/reviews/google-reply', requireAdmin, async (req, res) => {
         <button type="button" class="btn" data-copy-from="gr-draft">Copy reply</button>
         <a class="btn btn-ghost" href="https://business.google.com/reviews" target="_blank" rel="noopener">Open Google reviews</a>
       </div>
+      <div style="margin-top:10px">${again}</div>
+    </div>` : `
+    <div class="card">
+      <form method="POST" action="/admin/reviews/google-reply/send" onsubmit="var b=this.querySelector('button[type=submit]');if(b){b.disabled=true;b.textContent='Sending…'}">
+        ${['name', 'stars', 'text', 'job'].map((k) => `<input type="hidden" name="${k}" value="${escEmail(String(r[k] || ''))}">`).join('')}
+        <b>Your reply</b> <span class="muted">(change anything, then send it to June)</span>
+        <textarea name="reply" id="gr-draft" rows="7" required maxlength="${REVREPLY.LIMITS.reply}" style="margin-top:8px">${escEmail(draft)}</textarea>
+        <button type="submit" class="btn" style="width:100%;margin-top:10px">Send to June to post</button>
+      </form>
+      <div class="muted" style="margin-top:6px;font-size:12.5px">June reads it, posts it under their review on Google, and you are told when it is up.</div>
       <div style="margin-top:10px">${again}</div>
     </div>`}
     <script>
@@ -33687,6 +33719,37 @@ app.post('/admin/reviews/google-reply', requireAdmin, async (req, res) => {
         });
       });
     </script>`);
+});
+
+/* A helper's reply to a Google review, sent to June to check and post. One
+   request per review and helper while it waits, so a double press or a resend
+   updates it instead of asking her twice. */
+app.post('/admin/reviews/google-reply/send', requireAdmin, async (req, res) => {
+  const v = REVREPLY.validateReview(req.body);
+  const rep = REVREPLY.validateReply((req.body || {}).reply);
+  if (v.error || rep.error) return back(res, '/admin/reviews#google-reply', 'err', v.error || rep.error);
+  const actor = currentActor() || OWNER_ACTOR;
+  if (actor.kind !== 'staff') return back(res, '/admin/reviews#google-reply', 'err', 'You post your own replies: copy it and paste it under their review on Google.');
+  const payload = { ...v.review, reply: rep.reply };
+  try {
+    const { rowCount } = await pool.query(
+      `UPDATE staff_approvals SET payload = $1::jsonb, created_at = NOW()
+        WHERE kind = 'review_reply' AND status = 'pending' AND requested_by = $2 AND payload->>'text' = $3`,
+      [JSON.stringify(payload), actor.id, payload.text]);
+    if (!rowCount) {
+      await pool.query(
+        `INSERT INTO staff_approvals (kind, subject_id, payload, reasons, requested_by) VALUES ('review_reply', 'google', $1, $2, $3)`,
+        [JSON.stringify(payload), JSON.stringify(['Replies to Google reviews go to June, who posts them.']), actor.id]);
+    }
+    logActivity(actor, 'google review reply sent to June', { type: 'review_reply' }, { name: payload.name || '' });
+  } catch (err) {
+    console.error('review reply send failed:', err.message);
+    reportError('review-reply-send', err).catch(() => {});
+    return back(res, '/admin/reviews#google-reply', 'err', 'It was not sent. Try again.');
+  }
+  /* After the write, so the notice sweep can see the request. */
+  back(res, '/admin/reviews#google-reply', 'ok', 'Sent to June. She checks it and posts it on Google; you are told when it is up.');
+  notifyNow();
 });
 
 app.post('/admin/reviews/:id', requireAdmin, async (req, res) => {
@@ -37739,6 +37802,25 @@ function approvalBody(a, q) {
       <div class="muted" style="margin-top:4px">Approve puts it on jtees.net/blog/${escEmail(p.slug || '')}.html. Send back with a note to tell her what to change.</div>
       <div class="msg" style="white-space:pre-wrap;margin-top:6px">${escEmail(String(p.excerpt || '').slice(0, 1200))}</div>`;
   }
+  if (a.kind === 'review_reply') {
+    /* Posted by hand: there is no Google access from here. Change it in the
+       box, copy it, paste it under their review, then press Posted on Google. */
+    const stars = Math.max(1, Math.min(5, Number(p.stars) || 5));
+    const box = `rr-${Number(a.id)}`;
+    return `<div>Reply to a Google review from <b>${escEmail(p.name || 'no name')}</b> &middot; <span title="${stars} of 5">${'★'.repeat(stars)}${'☆'.repeat(5 - stars)}</span></div>
+      <div class="msg" style="white-space:pre-wrap;margin-top:6px">${escEmail(String(p.text || '').slice(0, 4000))}</div>
+      <div style="margin-top:8px"><b>Their reply</b> <span class="muted">(change anything here before you copy it)</span></div>
+      <textarea id="${box}" rows="6" style="width:100%;margin-top:4px">${escEmail(String(p.reply || '').slice(0, REVREPLY.LIMITS.reply))}</textarea>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+        <button type="button" class="btn btn-ghost" data-copy-reply="${box}">Copy the reply</button>
+        <a class="btn btn-ghost" href="https://business.google.com/reviews" target="_blank" rel="noopener">Open Google reviews</a></div>
+      <div class="muted" style="margin-top:4px">Paste it under their review on Google, then press Posted on Google. Send back with a note to have it changed.</div>
+      <script>(function(){var b=document.querySelector('[data-copy-reply="${box}"]');if(!b||b.dataset.on)return;b.dataset.on='1';
+        b.addEventListener('click',function(){var t=document.getElementById('${box}'),l=b.textContent;
+          function ok(){b.textContent='Copied';setTimeout(function(){b.textContent=l;},1500);}
+          function old(){try{t.select();if(document.execCommand('copy'))ok();}catch(e){}}
+          if(navigator.clipboard&&window.isSecureContext)navigator.clipboard.writeText(t.value).then(ok,old);else old();});})();</script>`;
+  }
   if (a.kind === 'kb') {
     return `<div>Playbook ${p.id ? 'edit' : 'article'}: <b>${escEmail(p.title || '')}</b> (${escEmail(p.kind || '')})</div>
       <div class="msg" style="white-space:pre-wrap;margin-top:6px">${escEmail(String(p.body || '').slice(0, 1500))}</div>`;
@@ -38097,7 +38179,7 @@ app.get('/admin/approvals', requireAdmin, async (req, res) => {
       <form method="post" action="/admin/approvals/${a.id}" class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px">
         <input type="hidden" name="seen" value="${escEmail((a.payload && a.payload.edited_at) || '')}">
         <input name="note" placeholder="Note back to them (optional)" maxlength="500" style="flex:1 1 220px">
-        <button type="submit" name="decision" value="approve">${['message', 'lead_email'].includes(a.kind) ? 'Approve and send' : a.kind === 'blog' ? 'Approve and publish' : 'Approve'}</button>
+        <button type="submit" name="decision" value="approve">${['message', 'lead_email'].includes(a.kind) ? 'Approve and send' : a.kind === 'blog' ? 'Approve and publish' : a.kind === 'review_reply' ? 'Posted on Google' : 'Approve'}</button>
         <button type="submit" name="decision" value="reject" class="btn-ghost">Send back</button>
         ${a.kind === 'quote' ? '' : `<button type="submit" name="decision" value="remove" class="btn-ghost" title="Take it off the list. Nothing is sent, and the helper is not told.">Remove</button>`}
       </form></div>`;
@@ -38290,6 +38372,12 @@ app.post('/admin/approvals/:id', requireAdmin, async (req, res) => {
       await finish('approved');
       logActivity(currentActor() || OWNER_ACTOR, 'blog post published', { type: 'blog', id: intIn(a.subject_id) }, { slug: out.slug });
       return back(res, backTo, 'ok', `Published: jtees.net/blog/${out.slug}.html`);
+    }
+    if (a.kind === 'review_reply') {
+      /* Nothing is sent from here: she posted it on Google herself. */
+      await finish('approved');
+      logActivity(currentActor() || OWNER_ACTOR, 'google review reply posted', { type: 'review_reply', id }, { name: (a.payload || {}).name || '' });
+      return back(res, backTo, 'ok', 'Marked as posted on Google. The helper who wrote it is told.');
     }
     if (a.kind === 'kb') {
       const saved = await saveKbArticle(a.payload || {}, a.requested_by);
@@ -46074,7 +46162,8 @@ async function sendChatAlerts() {
    Record-based kinds look back NOTIFY_LOOKBACK, so the first run after a
    deploy does not bring up months of history. */
 const NOTIFY_LOOKBACK_DAYS = 3;
-const APPROVAL_WORDS = { quote: 'a quote', message: 'a message to a customer', lead_email: 'an email to a lead', kb: 'a playbook change', blog: 'a blog post' };
+const APPROVAL_WORDS = { quote: 'a quote', message: 'a message to a customer', lead_email: 'an email to a lead', kb: 'a playbook change', blog: 'a blog post',
+  review_reply: 'a reply to a Google review' };
 
 /* A My Day section's anchor is made from its title; the approval notice links
    to the "To send" one, so both read the title from here. Route patterns, not
@@ -46114,6 +46203,7 @@ function approvalOutcome(a, helper, live = false) {
       link: live && a.quote_to_send ? `/admin/my-day#sec-${myDaySecKey(MY_DAY_TO_SEND)}` : jobOr() };
   }
   if (a.kind === 'kb') return { what: '. It is in the playbook now.', link: '/admin/my-day' };
+  if (a.kind === 'review_reply') return { what: '. It is on Google now.', link: may('/admin/reviews') ? '/admin/reviews#google-reply' : '/admin/my-day' };
   if (a.kind === 'blog') {
     const blogLink = may('/admin/blog/:id') && intIn(code) ? `/admin/blog/${intIn(code)}` : '/admin/my-day';
     return { what: '. It is on the website now.', link: blogLink };
@@ -47072,6 +47162,7 @@ app.get('/admin/my-day', requireAdmin, async (req, res) => {
           { title: 'Waiting on the owner', n: mine.rows.length, show: true, inner: () => mine.rows.map((a) => `
         <div class="row-i" style="flex-wrap:wrap"><span class="row-main" style="white-space:normal">${a.kind === 'blog' && intIn(a.subject_id)
           ? `Blog post: <a href="/admin/blog/${intIn(a.subject_id)}">${escEmail((a.payload && a.payload.title) || 'Untitled draft')}</a>`
+          : a.kind === 'review_reply' ? `Reply to ${a.payload && a.payload.name ? `${escEmail(a.payload.name)}'s` : 'a'} Google review`
           : `${escEmail(a.kind)} ${escEmail(a.subject_id)}`}${a.decision_note
           ? `<div class="row-sub">Sent back: ${escEmail(a.decision_note)}</div>` : ''}${
           ['message', 'lead_email'].includes(a.kind) && a.payload && a.payload.text ? `<div class="pin-body" style="white-space:pre-wrap">${escEmail(a.payload.text)}</div>` : ''}${

@@ -91,3 +91,34 @@ test('stars must be exactly 1 to 5', () => {
   for (const bad of ['3.9', '5anything', '0', '6', '', 'x']) assert.ok(RR.validateReview({ stars: bad, text: 'ok' }).error, bad);
   assert.strictEqual(RR.validateReview({ stars: '4', text: 'ok' }).review.stars, 4);
 });
+
+/* Helpers' replies go to June to post (owner, 2026-12-23: "I want them to be
+   able to write the replies even if they dont get them automatically"). */
+test('a reply is needed, and Google\'s length is the most it may be', () => {
+  assert.deepStrictEqual(R.validateReply('  '), { error: 'Write the reply first.' });
+  assert.match(R.validateReply('x'.repeat(R.LIMITS.reply + 1)).error, /up to 4000 characters/);
+  assert.deepStrictEqual(R.validateReply('  Thank you, Nyla!\r\n– June  '), { reply: 'Thank you, Nyla!\n– June' });
+});
+
+test('a helper sends a reply to June with Reviews; only she posts it, and nothing posts to Google', () => {
+  const STAFF = require('../tools/lib/staff');
+  assert.strictEqual(STAFF.ROUTES['POST /admin/reviews/google-reply/send'], 'reviews.manage');
+  const route = src.slice(src.indexOf("app.post('/admin/reviews/google-reply/send'"));
+  const body = route.slice(0, route.indexOf('\n});'));
+  assert.match(body, /requireAdmin/);
+  assert.match(body, /if \(actor\.kind !== 'staff'\)/, 'the owner posts her own');
+  assert.match(body, /VALUES \('review_reply', 'google', \$1, \$2, \$3\)/);
+  assert.match(body, /WHERE kind = 'review_reply' AND status = 'pending' AND requested_by = \$2 AND payload->>'text' = \$3/, 'a resend updates the one waiting');
+  assert.ok(!/mybusiness|googleapis|fetch\(/.test(body));
+  /* Approve sends nothing: it records that she posted it. */
+  const decide = src.slice(src.indexOf("    if (a.kind === 'review_reply') {\n      /* Nothing is sent from here"));
+  assert.match(decide.slice(0, decide.indexOf('\n    }')), /await finish\('approved'\)/);
+  assert.match(src, /review_reply: 'a reply to a Google review'/);
+  assert.match(src, /a\.kind === 'review_reply' \? 'Posted on Google'/);
+});
+
+test('their own reply is used as written, with nothing drafted', () => {
+  const route = src.slice(src.indexOf("app.post('/admin/reviews/google-reply', requireAdmin"));
+  const body = route.slice(0, route.indexOf('\n});'));
+  assert.match(body, /const own = REVREPLY\.validateReply\(\(req\.body \|\| \{\}\)\.reply\);\n  if \(own\.reply\) draft = own\.reply;\n  else try \{/);
+});
