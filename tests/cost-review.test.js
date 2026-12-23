@@ -49,6 +49,17 @@ test('the costs to look up come from the tables the prices use', () => {
     for (const i of s.items) { assert.ok(i.have > 0, `${s.key} ${i.key}`); assert.match(i.key, /^[a-z0-9_]+$/); }
     assert.ok(s.readOn || s.readText, `${s.key} says how old its figures are`);
   }
+  /* Two long names that share their first 60 characters still get a key each (code review 2026-12-23). */
+  const PF = require('../tools/lib/party-favors');
+  const long = 'individually wrapped assorted milk chocolate and caramel and peanut butter mini';
+  const extra = { cost: [[`12 ${long} bars ($0.50 each, Walmart)`], [`12 ${long} cups ($0.60 each, Walmart)`]] };
+  PF.FAVORS.__test_long = extra;
+  try {
+    const store = C.handSuppliers().find((x) => x.key === 'store');
+    const both = store.items.filter((i) => i.label.toLowerCase().startsWith(long));
+    assert.strictEqual(both.length, 2);
+    assert.notStrictEqual(both[0].key, both[1].key);
+  } finally { delete PF.FAVORS.__test_long; }
 });
 
 test('a move of exactly 2% is the same, a cent more is not', () => {
@@ -127,6 +138,8 @@ function harness({ gooten = [], catalog, quote, mail } = {}) {
     if (/^SELECT value FROM shop_settings WHERE key = \$1/.test(sql)) return { rows: store.has(p[0]) ? [{ value: structuredClone(store.get(p[0])) }] : [] };
     if (/ORDER BY key DESC LIMIT 1/.test(sql)) { const k = [...store.keys()].filter((x) => /^cost-review:\d{4}-Q\d$/.test(x) && x < p[0]).sort().pop(); return { rows: k ? [{ value: store.get(k) }] : [] }; }
     if (/^INSERT INTO shop_settings/.test(sql)) { if (store.has(p[0])) return { rowCount: 0 }; store.set(p[0], JSON.parse(p[1])); return { rowCount: 1 }; }
+    if (/'pricing_claim', NOW/.test(sql)) { const v = store.get(p[0]); if (v.pricing_claim) return { rowCount: 0 }; v.pricing_claim = 'now'; return { rowCount: 1 }; }
+    if (/value - 'pricing_claim'/.test(sql)) { delete store.get(p[0]).pricing_claim; return { rowCount: 1 }; }
     if (/build_object\('gooten'/.test(sql)) { store.get(p[0]).gooten = JSON.parse(p[1]); return { rowCount: 1 }; }
     if (/value = value \|\|/.test(sql)) { const v = store.get(p[0]); if (p[2] && (v[p[2]] || v[p[1]])) return { rowCount: 0 }; v[p[1]] = 'now'; return { rowCount: 1 }; }
     if (/value = value - /.test(sql)) { delete store.get(p[0])[p[1]]; return { rowCount: 1 }; }
@@ -152,6 +165,21 @@ test('a long Gooten list is priced over several hours, then one email goes out',
   for (let i = 0; i < 3; i++) await h.run(now);
   assert.strictEqual(h.sent.length, 1);
   assert.ok(!h.sqls.some((q) => /(UPDATE|INSERT INTO|DELETE FROM) (?!shop_settings)/.test(q)), 'it writes its own record and nothing else');
+});
+
+test('one copy of the server prices Gooten at a time; the claim is given back and runs out', async () => {
+  const h = harness({ gooten: sizes(C.SLICE + 5), quote: () => ({ item: 45, std: 20 }) });
+  const now = new Date('2027-01-01T13:00:00Z');
+  await h.run(now);   // starts the record and prices the first slice
+  assert.strictEqual(h.store.get('cost-review:2027-Q1').pricing_claim, undefined, 'given back after the slice');
+  h.store.get('cost-review:2027-Q1').pricing_claim = 'now';   // another copy holds it
+  const before = h.asked.length;
+  assert.match(await h.run(now), /another copy of the server is pricing/);
+  assert.strictEqual(h.asked.length, before, 'nothing priced twice');
+  delete h.store.get('cost-review:2027-Q1').pricing_claim;
+  assert.match(await h.run(now), /report sent/);
+  assert.strictEqual(h.asked.length, C.SLICE + 5, 'each size priced once');
+  assert.match(lib, /value->>'pricing_claim' IS NULL OR \(value->>'pricing_claim'\)::timestamptz < NOW\(\) - INTERVAL '30 minutes'/, 'a claim left by a stopped server runs out');
 });
 
 test('a size Gooten will not answer for is tried again, then listed as not checked', async () => {

@@ -239,17 +239,31 @@ const amount = (m) => {
  *  `skus`, when given: every SKU asked about must be among the answer's
  *  lines, or a line left out would make the cost look lower than it is. */
 function estimate(p, skus) {
+  if (estimateGap(p, skus)) return null;
+  const lines = p.ItemsPrice.Items.filter(isObj);
+  const items = round2(lines.map((l) => amount(l.PartnerPrice)).reduce((a, b) => a + b, 0));
+  return { items, retail: amount(p.ItemsPrice.ItemsTotalPrice), shipping: amount(p.ShippingPrice.ShippingTotal), total: round2(items + amount(p.ShippingPrice.ShippingTotal)) };
+}
+
+/** Why Gooten's answer gives no estimate, in words for the row or the page,
+ *  or '' when it gives one: a change in the answer's shape (no billed price,
+ *  a line left out) must read differently from Gooten pricing nothing (code
+ *  review 2026-12-23). The shape was read live on 2026-12-23. */
+function estimateGap(p, skus) {
   const lines = p && p.ItemsPrice && Array.isArray(p.ItemsPrice.Items) ? p.ItemsPrice.Items.filter(isObj) : [];
-  const each = lines.map((l) => amount(l.PartnerPrice));
-  const items = lines.length && each.every((n) => n !== null) ? round2(each.reduce((a, b) => a + b, 0)) : null;
   const shipping = amount(p && p.ShippingPrice && p.ShippingPrice.ShippingTotal);
-  if (items === null || shipping === null || !(items > 0)) return null;
+  if (!lines.length) return p && p.ItemsPrice && p.ItemsPrice.ItemsTotalPrice ? 'its answer listed no items, only a retail total' : 'its answer had no item prices';
+  if (lines.some((l) => amount(l.PartnerPrice) === null)) return 'its answer had no billed price (PartnerPrice) on a line';
+  /* "freight", not "shipping": these words end up in error messages that
+     gooten-prices.js reads for place and speed words (PLACE_NO, SPEED_NO). */
+  if (shipping === null) return 'its answer had no freight figure';
+  if (!(lines.map((l) => amount(l.PartnerPrice)).reduce((a, b) => a + b, 0) > 0)) return 'its answer priced the items at $0';
   if (Array.isArray(skus) && skus.length) {
     const have = new Set(lines.map((l) => String(l.SKU || l.Sku || '').trim().toLowerCase()));
-    if (!skus.every((s) => have.has(String(s || '').trim().toLowerCase()))) return null;
+    const gone = skus.filter((x) => !have.has(String(x || '').trim().toLowerCase()));
+    if (gone.length) return `its answer left out ${gone.slice(0, 3).map((x) => text(x, 60)).join(', ')}`;
   }
-  const retail = amount(p.ItemsPrice.ItemsTotalPrice);
-  return { items, retail, shipping, total: round2(items + shipping) };
+  return '';
 }
 
 /** Business days from Gooten's shipping options answer (shipOptions):
@@ -418,6 +432,6 @@ function variantExport(product, rows, fields = []) {
 module.exports = {
   templateOptions, imageUrl, variantExport, variantFields, SKU_RE,
   CATALOG_URL, SHIP_TYPES, MAX_LINES, MAX_QTY, PRINT_EXTS, GootenError, keys, configured, live, client, errorText,
-  submitOutcome, isDuplicate, artworkChoices, parseLines, splitName, orderPayload, sourceId, estimate, billed, shipDays,
+  submitOutcome, isDuplicate, artworkChoices, parseLines, splitName, orderPayload, sourceId, estimate, estimateGap, billed, shipDays,
   standing, trackingLine, findBySource, catalogProducts, variantRows,
 };

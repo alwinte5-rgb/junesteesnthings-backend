@@ -97,6 +97,11 @@ function handSuppliers() {
     }
   }
   const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 60);
+  /* Each key once within its supplier: two long names can share their first
+     60 characters, and one form field would then fill both (code review
+     2026-12-23). A repeat gets _2, _3 in list order. */
+  const once = (list) => { const seen = new Map(); return list.map((it) => {
+    const n = (seen.get(it.key) || 0) + 1; seen.set(it.key, n); return n > 1 ? { ...it, key: `${it.key}_${n}` } : it; }); };
   return [
     { key: 'signs365', name: 'Signs365 (signs, banners, magnets)', readOn: S365.READ_ON, href: 'https://signs365.com',
       how: 'Sign in and open each product’s order screen. The price is shown before you order.',
@@ -134,7 +139,7 @@ function handSuppliers() {
         { key: 'yard', label: 'Blank yard sign, 24 x 18 (Amazon)', have: SIGN.AMAZON_CORO_BLANK },
         ...[...bought].map(([label, b]) => ({ key: slug(label), label: `${label[0].toUpperCase()}${label.slice(1)}, each${b.from ? ` (${b.from})` : ''}`, have: b.have })),
       ] },
-  ];
+  ].map((sup) => ({ ...sup, items: once(sup.items) }));
 }
 
 /** Designer products that carry a cost but no supplier feed reads it, as one
@@ -295,6 +300,14 @@ function registerCostReview(app, d) {
     return rows[0] ? rows[0].value : null;
   };
   /* Only its own part, so it cannot put back an older copy of the rest. */
+  /* One copy of the server prices Gooten at a time: a deploy runs two for a
+     while, and each would price the same sizes and save over the other's
+     (code review 2026-12-23). The claim runs out after 30 minutes, so a copy
+     stopped mid-slice (a slice takes at most SLICE_MS) holds nothing for long. */
+  const claimPricing = async (key) => (await pool.query(
+    `UPDATE shop_settings SET value = value || jsonb_build_object('pricing_claim', NOW()::text) WHERE key = $1
+       AND (value->>'pricing_claim' IS NULL OR (value->>'pricing_claim')::timestamptz < NOW() - INTERVAL '30 minutes')`, [key])).rowCount > 0;
+  const releasePricing = (key) => pool.query(`UPDATE shop_settings SET value = value - 'pricing_claim' WHERE key = $1`, [key]);
   const saveGooten = (key, x) => pool.query(`UPDATE shop_settings SET value = value || jsonb_build_object('gooten', $2::jsonb), updated_at = NOW() WHERE key = $1`, [key, JSON.stringify(x)]);
   /* The prices Gooten sizes sell at now. */
   const approvals = async () => {
@@ -378,8 +391,16 @@ function registerCostReview(app, d) {
       if (!rowCount) return '';        // another copy of the server started it
     }
     if (rec.gooten.todo.length) {
-      await priceSlice(rec.gooten);
-      await saveGooten(key, rec.gooten);
+      if (!(await claimPricing(key))) return `${q.id}: another copy of the server is pricing the Gooten sizes`;
+      try {
+        rec = (await load(key)) || rec;   // the list as the last copy left it
+        if (rec.gooten.todo.length) {
+          await priceSlice(rec.gooten);
+          await saveGooten(key, rec.gooten);
+        }
+      } finally {
+        await releasePricing(key).catch((e) => console.error('cost review: pricing claim not taken back:', e.message));
+      }
       if (rec.gooten.todo.length) return `${q.id}: ${rec.gooten.todo.length} Gooten sizes left`;
     }
     const hand = await load(key + ':hand') || {};
@@ -500,7 +521,8 @@ function registerCostReview(app, d) {
       const body = `${head}${said}${tabs}
         <div class="card"><h2 class="card-title">${list.length ? `${list.length} to decide on` : 'Nothing to decide on'}</h2>
           ${list.length ? `<ul style="list-style:none;padding:0;margin:0">${list.map((f) => `<li style="padding:8px 0;border-bottom:1px solid #f3f4f6">${tag(f.level)} ${esc(f.text)}</li>`).join('')}</ul>` : '<p>Every cost checked so far still fits its price.</p>'}
-          <p class="muted" style="margin-bottom:0">${done} of ${suppliers.length} suppliers without an automatic check are looked up this quarter. No price changes until you change it.</p></div>
+          <p class="muted" style="margin-bottom:0">${done} of ${suppliers.length} suppliers without an automatic check are looked up this quarter. No price changes until you change it.</p>
+          ${open ? '' : `<p class="muted" style="margin:6px 0 0">An earlier quarter: this list is worked out from today’s prices and cost tables, so it can differ from that quarter’s email.</p>`}</div>
         <div class="card"><h2 class="card-title">S&amp;S garments</h2><p>${garmentLine(rec)}</p>${old}
           ${g.movers.length ? table(['Biggest moves', 'Was', 'Now', 'Sells at'], g.movers.map((m) => [esc(m.name), usd(m.was), `${usd(m.now)} <span class="muted" style="font-size:12px">${m.dir} ${pct(m.pct)}</span>`, usd(m.price)])) : ''}
           ${g.stale.length ? `<p class="warn" style="margin-top:12px">S&amp;S has given no price for ${STALE_DAYS} days or more, so these costs may be old: ${esc(g.stale.map((p) => p.name).join('; '))}.</p>` : ''}</div>

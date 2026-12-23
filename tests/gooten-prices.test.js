@@ -852,6 +852,28 @@ test('a colour with no catalog cost is compared with the catalog’s dearest by 
   await h.settled();
   assert.deepStrictEqual(ran(h, /INSERT INTO gooten_prices/).map((x) => [x.params[1], x.params[4], x.params[7]]), [['TEE-M-H', 8, 21]],
     'Heather, priced on what Gooten bills (2 x 8 + 5), never on its retail');
+
+  /* Heather's answer carries no retail: nothing to rank White's catalog figure
+     against, so the size is not priced, never ranked on a mix (code review). */
+  const noRetail = (sku) => { const a = split(sku, 8, 10.4); delete a.ItemsPrice.ItemsTotalPrice; return a; };
+  h = harness({ fetcher: fakeGooten(TEES, (sku, to) => (sku === 'TEE-M-W' && to.City === 'Olympia' ? answer({}, 503)
+    : answer(sku === 'TEE-M-W' ? split(sku, 7.7, 10) : noRetail(sku)))) });
+  await h.post('/admin/gooten/prices', { product: '186' });
+  const html = await h.settled();
+  assert.strictEqual(ran(h, /INSERT INTO gooten_prices/).length, 0);
+  assert.match(html, /TEE-M-H came back without a retail figure to compare it with/);
+});
+
+test('an answer without what Gooten bills us says so, apart from no price at all', async () => {
+  const at = { price: async () => ({ ItemsPrice: { ItemsTotalPrice: { Price: 44.07 } }, ShippingPrice: { ShippingTotal: { Price: 13.49 } } }) };
+  await assert.rejects(P.quoteSku(at, 'MUG-11', NOW), /no standard price to .*\(its answer listed no items, only a retail total\)/);
+  const left = { price: async () => est(7.9, 5, 'OTHER-SKU') };
+  await assert.rejects(P.quoteSku(left, 'MUG-11', NOW), /\(its answer left out MUG-11\)/, 'a line for another SKU is not this one’s price');
+  await assert.rejects(P.itemCost(at, 'MUG-11'), /no item price to .*\(its answer listed no items/);
+  for (const words of ['its answer listed no items, only a retail total', 'its answer had no item prices', 'its answer had no billed price (PartnerPrice) on a line',
+    'its answer had no freight figure', 'its answer priced the items at $0', 'its answer left out MUG-11']) {
+    assert.ok(!P.PLACE_NO.test(words) && !P.SPEED_NO.test(words) && !P.itemGone(words), `${words}: must not read as a place, speed or item refusal`);
+  }
 });
 
 test('a dearer colour with no catalog cost that cannot be priced to every address gives way to the next, and never fails its size on every press', async () => {

@@ -175,10 +175,13 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 
     const settled = await Promise.allSettled(jobs.slice(i, i + concurrency).map(async (j) => {
       const at = `${j.to.city}, ${j.to.state}`;
       try {
-        const est = G.estimate(await api.price([{ sku, qty: 1 }], j.to, j.speed), [sku]);
+        const raw = await api.price([{ sku, qty: 1 }], j.to, j.speed);
+        const est = G.estimate(raw, [sku]);
         /* A well-formed answer without the figure: a no, but not a firm one. */
         if (!est && j.k !== 'std') return { ...j, est: null, firm: false };
-        if (!est) throw new G.GootenError(`Gooten gave no ${j.speed} price to ${at}.`, 'refused', null, true);
+        /* Why, in its words (G.estimateGap), so a change in Gooten's answer
+           reads differently from no price (code review 2026-12-23). */
+        if (!est) throw new G.GootenError(`Gooten gave no ${j.speed} price to ${at} (${G.estimateGap(raw, [sku])}).`, 'refused', null, true);
         return { ...j, est };
       } catch (e) {
         if (j.k === 'std' && j.to.remote && saidNo(e) && PLACE_NO.test(e.message)) return { ...j, est: null, skip: `${at}: ${e.message}` };
@@ -275,16 +278,17 @@ async function itemCost(api, sku, opts) {
 async function itemPrices(api, sku, { probe = PROBES[0], stopped = () => false } = {}) {
   if (stopped()) throw new G.GootenError('This check was replaced by a newer one.', 'unknown');
   const at = `${probe.city}, ${probe.state}`;
-  let est;
+  let est, raw;
   try {
-    est = G.estimate(await api.price([{ sku, qty: 1 }], probe, SPEEDS.std), [sku]);
+    raw = await api.price([{ sku, qty: 1 }], probe, SPEEDS.std);
+    est = G.estimate(raw, [sku]);
   } catch (e) {
     if (!(e instanceof G.GootenError)) throw e;
     const out = new G.GootenError(`standard to ${at}: ${e.message}`, e.kind, e.status, e.said);
     out.gone = saidNo(e) && itemGone(e.message);
     throw out;
   }
-  if (!est || !(est.items > 0)) throw new G.GootenError(`Gooten gave no item price to ${at}.`, 'refused');
+  if (!est || !(est.items > 0)) throw new G.GootenError(`Gooten gave no item price to ${at} (${G.estimateGap(raw, [sku]) || 'no figure'}).`, 'refused');
   return { item: est.items, retail: est.retail };
 }
 

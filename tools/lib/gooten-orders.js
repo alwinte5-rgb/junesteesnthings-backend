@@ -292,8 +292,9 @@ function registerGooten(app, d) {
     const out = await g.outOfStock(skus, to);
     if (!Array.isArray(out)) return say(res, code, false, 'Gooten’s stock answer could not be read. Nothing was prepared.');
     if (out.length) return say(res, code, false, `Out of stock at Gooten: ${out.map(String).join(', ').slice(0, 250)}.`);
-    const est = G.estimate(await g.price(items, to, shipType), items.map((i) => i.sku));
-    if (!est) return say(res, code, false, 'Gooten gave no price for that. Check the SKUs and the shipping speed.');
+    const raw = await g.price(items, to, shipType);
+    const est = G.estimate(raw, items.map((i) => i.sku));
+    if (!est) return say(res, code, false, `Gooten gave no price for that (${G.estimateGap(raw, items.map((i) => i.sku))}). Check the SKUs and the shipping speed.`);
     /* An address Gooten doubts is a warning to look at, not a block: new
        buildings are unknown to every checker. */
     const warnings = [];
@@ -385,8 +386,9 @@ function registerGooten(app, d) {
       const stale = await job.stale(row);
       if (stale) return say(res, code, false, stale);
       const g = api();
-      const now = G.estimate(await g.price(row.items, to, row.ship_type), row.items.map((i) => i.sku));
-      if (!now) return say(res, code, false, 'Gooten gave no price just now. Nothing was sent.');
+      const raw = await g.price(row.items, to, row.ship_type);
+      const now = G.estimate(raw, row.items.map((i) => i.sku));
+      if (!now) return say(res, code, false, `Gooten gave no price just now (${G.estimateGap(raw, row.items.map((i) => i.sku))}). Nothing was sent.`);
       if (now.total !== row.est.total) {
         await pool.query(`UPDATE gooten_orders SET est = $2::jsonb WHERE id = $1 AND status = 'draft'`, [id, JSON.stringify(now)]);
         return say(res, code, false, `Gooten’s price is now ${money(now.total)} (it was ${money(row.est.total)}). Nothing was sent: check it and send again.`);
@@ -1053,10 +1055,18 @@ function registerGooten(app, d) {
             /* Compared by its catalog cost instead, and said on the row; its
                full quote below settles it if it is chosen. The catalog gives
                Gooten's retail, not what it bills us, so every colour is then
-               ranked by its retail (asked above), the same source; a colour
-               whose answer gave none leaves the costs as they are. */
+               ranked by its retail (asked above), the same source. A colour
+               whose answer gave no retail cannot be ranked against it: the
+               size fails (its row and approval stay), never ranked on a mix
+               of retail and cost, which would favour the pick (code review). */
             const sameSource = [...cost.keys()].every((s) => typeof retailOf.get(s) === 'number');
-            if (sameSource) { for (const s of [...cost.keys()]) cost.set(s, retailOf.get(s)); byRetail = true; }
+            if (!sameSource) {
+              throw new G.GootenError(`Gooten would not give ${pick.sku}’s item cost directly (${e.message}), and ${
+                [...cost.keys()].filter((s) => typeof retailOf.get(s) !== 'number').slice(0, 3).join(', ')} came back without a retail figure to compare it with. Press again later.`,
+              'refused');
+            }
+            for (const s of [...cost.keys()]) cost.set(s, retailOf.get(s));
+            byRetail = true;
             cost.set(pick.sku, pickListed);
             pickByCatalog = e.message;
           }
