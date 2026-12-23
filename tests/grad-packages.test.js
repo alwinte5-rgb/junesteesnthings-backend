@@ -181,9 +181,6 @@ test('an item the quote form cannot price leaves the package unpriced, named and
   assert.strictEqual(small.complete, false);
   assert.strictEqual(small.total, null);
   assert.match(small.lines[1].why, /minimum of 10/);
-  const later = one([['arch', 1]]);
-  assert.strictEqual(later.complete, false);
-  assert.match(later.lines[0].why, /Not on the quote form yet/);
   const gone = one([['standee', 1]]);
   assert.match(gone.lines[0].why, /Not in the quote form's catalogue \(Full Body Cutouts\)/);
   const off = one([['tee', 1]], { ...CATALOG, methods: CATALOG.methods.map((m) => (m.id === 5 ? { ...m, use_for_quoting: 0 } : m)) });
@@ -195,7 +192,7 @@ test('an item the quote form cannot price leaves the package unpriced, named and
 });
 
 test('the page sees complete packages only, and nothing while the packages are off', () => {
-  const priced = GP.priceAll([pkg([['stole', 1]]), { ...pkg([['arch', 1]]), id: 'later' }], env());
+  const priced = GP.priceAll([pkg([['stole', 1]]), { ...pkg([['standee', 1]]), id: 'later' }], env());
   assert.strictEqual(GP.publicPayload({ live: false }, priced), null);
   assert.deepStrictEqual(GP.publicPayload({ live: true }, priced), { packages: [{ id: 'test', price: '75.00' }] });
 });
@@ -219,7 +216,7 @@ test('the owner page is owner-only and the price feed is a 404 while the package
   assert.strictEqual(r.code, 200);
   assert.match(r.body, /OFF/);
   assert.match(r.body, /That&#39;s My GRAD!!|That&#x27;s My GRAD!!/);
-  assert.match(r.body, /Not on the quote form yet/, 'an item not on the quote form is named on the owner page');
+  assert.match(r.body, /No price:<\/b> Not in the quote form&#39;s catalogue/, 'an item the quote form cannot price is named on the owner page');
   assert.strictEqual(r.headers['Cache-Control'], 'no-store');
   r = res(); await routes['/api/grad-packages'][1]({}, r);
   assert.strictEqual(r.code, 404);
@@ -301,7 +298,7 @@ test('a package with a discount takes that percent off its items, never off the 
   assert.match(html, /&minus;\$18\.00/);
   assert.match(html, /\$197\.00/);
   /* An incomplete package still has no price, discount or not. */
-  const [x] = GP.priceAll([{ ...pkg([['stole', 1], ['arch', 1]]), discount: 10 }], env());
+  const [x] = GP.priceAll([{ ...pkg([['stole', 1], ['standee', 1]]), discount: 10 }], env());
   assert.strictEqual(x.total, null);
   assert.strictEqual(x.saving, null);
   /* The math on its own. */
@@ -344,4 +341,12 @@ test('the favor packages are 10% off and hold only favors the quote form can pri
   for (const p of grad.packages.list.filter((x) => x.group !== 'Party favors' && x.group !== 'Adult parties' && x.id !== 'party-table')) assert.strictEqual(p.discount, undefined, p.id);
   /* Chip bags are sets of 12 now: the party table holds one filled set, not twelve sets. */
   assert.deepStrictEqual(grad.packages.list.find((x) => x.id === 'party-table').items[0], ['chip_bags_filled', 1]);
+});
+
+test('no arch: it is out of every package until a backing is found (owner, 2026-12-21)', () => {
+  assert.ok(!Object.prototype.hasOwnProperty.call(GP.ITEMS, 'arch'));
+  const blk = GP.block();
+  assert.ok(blk.list.every((p) => p.items.every(([k]) => k !== 'arch')));
+  assert.deepStrictEqual(blk.list.find((p) => p.id === 'whole-city-knows').items, [['standee', 1], ['big_head', 4], ['banner_6x3', 1]]);
+  assert.deepStrictEqual(GP.validate(blk), []);
 });

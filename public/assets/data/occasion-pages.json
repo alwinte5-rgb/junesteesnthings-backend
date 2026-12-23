@@ -1369,10 +1369,6 @@
        [
         "banner_6x3",
         1
-       ],
-       [
-        "arch",
-        1
        ]
       ]
      },
@@ -1807,10 +1803,6 @@
      {
       "name": "Sticker sheets",
       "text": "Photo stickers for favors, cards and gift bags."
-     },
-     {
-      "name": "Grad arches",
-      "text": "A standing arch backdrop with the grad's name and class year."
      }
     ]
    },
