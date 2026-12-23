@@ -9,9 +9,18 @@
  * A published post is the frame of a real blog page (SHELL, kept current by
  * tools/site-nav.js and tools/page-blocks.js like every other page) with its
  * own head, hero, words and "More from the blog" put in, so it always has the
- * site's own menu, footer, product shelves, reviews and quote form. */
+ * site's own menu, footer, product shelves, reviews and quote form.
+ *
+ * A post is either typed here with the marks (format 'marks', the first way)
+ * or uploaded as a whole page made elsewhere (format 'html', owner
+ * 2026-12-23: "change the blog style ... to accommodate an upload like this
+ * instead of the one where everything is built separately"; read and cleaned
+ * by tools/lib/blog-html.js). An uploaded page brings its own hero, words,
+ * design blocks and styles; the site's frame is the same around both. */
 
 const { escHtml: esc } = require('./html-escape');
+const PAGE = require('./blog-html');
+const crypto = require('node:crypto');
 
 const BASE = 'https://www.jtees.net';
 const SHELL = 'blog/group-event-shirt-ideas.html';
@@ -62,12 +71,16 @@ function fromForm(b = {}, { cloud } = {}) {
     body: clean(b.body, MAX.body),
     hero_url: imageOk(hero, cloud) ? hero : '',
     hero_alt: line(b.hero_alt, MAX.alt),
+    /* Never from the form: an uploaded page is only ever set by the upload,
+       which cleans it (the server keeps a post's page when its form is saved). */
+    format: 'marks',
+    css: '',
   };
 }
 
 /* The words of a post that can change; a live post's changes wait in
    `pending` (these keys) until the owner publishes them. */
-const FIELDS = ['title', 'description', 'keyword', 'category', 'body', 'hero_url', 'hero_alt'];
+const FIELDS = ['title', 'description', 'keyword', 'category', 'body', 'hero_url', 'hero_alt', 'format', 'css'];
 
 /** The words being worked on: the live ones with any waiting changes on top. */
 function working(p) {
@@ -117,18 +130,26 @@ function saveErrors(p) {
 /** What a post still needs before June can publish it. */
 function readyErrors(p, { cloud } = {}) {
   const out = [...saveErrors(p)];
+  const page = isPage(p);
   if (p.title && (p.title.length < 20 || p.title.length > 65)) out.push('The title should be 20 to 65 characters.');
   if (p.description.length < 70 || p.description.length > 160) out.push('The short description should be 70 to 160 characters.');
   if (!p.category) out.push('Pick a category.');
-  if (!p.hero_url || !imageOk(p.hero_url, cloud)) out.push('Add a cover photo.');
+  /* An uploaded page has its own top of the page; a cover photo is then only
+     for the blog list and for sharing, so it is advice (the SEO list). */
+  if (!page && (!p.hero_url || !imageOk(p.hero_url, cloud))) out.push('Add a cover photo.');
   if (p.hero_url && !p.hero_alt) out.push('Describe the cover photo (what it shows), for Google and screen readers.');
-  const n = words(plainText(p.body));
+  if (page && !String(p.body || '').trim()) out.push('Upload the page.');
+  const n = words(textOf(p));
   if (n < MIN_WORDS) out.push(`The post has ${n} words; it needs at least ${MIN_WORDS}.`);
-  if (headings(p.body).length < 2) out.push('Break it into at least two sections with ## headings.');
+  if (headingsOf(p).length < 2) out.push(page ? 'Break the page into at least two sections with headings (h2).' : 'Break it into at least two sections with ## headings.');
   if (isDraftSlug(p.slug)) out.push('Give the post a real web address: it still has the stand-in draft one.');
-  const photos = photosIn(p.body);
-  if (photos.some((ph) => !imageOk(ph.url, cloud))) out.push('A photo in the post is not one of ours: add photos with "Add a photo here", never a link from another site.');
-  if (photos.some((ph) => !ph.alt || ph.alt === PHOTO_PLACEHOLDER)) out.push(`Describe every photo in the post: replace "${PHOTO_PLACEHOLDER}" with what it shows.`);
+  const photos = photosOf(p);
+  if (photos.some((ph) => !ourPhoto(ph.url, cloud))) out.push(page
+    ? 'A picture in the page is not one of ours: upload the page again so its pictures are moved to our photo storage.'
+    : 'A photo in the post is not one of ours: add photos with "Add a photo here", never a link from another site.');
+  if (photos.some((ph) => !ph.alt || ph.alt === PHOTO_PLACEHOLDER)) out.push(page
+    ? 'Describe every picture in the page: give each one alt text that says what it shows, then upload it again.'
+    : `Describe every photo in the post: replace "${PHOTO_PLACEHOLDER}" with what it shows.`);
   return out;
 }
 
@@ -144,19 +165,49 @@ function plainText(md) {
 }
 const readMinutes = (md) => Math.max(1, Math.round(words(plainText(md)) / 220));
 
+/* The same questions asked of either kind of post. */
+/** Is this post an uploaded page (format 'html')? */
+const isPage = (p) => Boolean(p) && p.format === 'html';
+/** The words a reader sees. */
+const textOf = (p) => (isPage(p) ? PAGE.textOf(p.body) : plainText(p && p.body));
+/** The section headings. */
+const headingsOf = (p) => (isPage(p) ? PAGE.headings(p.body) : headings(p && p.body));
+/** Every link's address. */
+const linksOf = (p) => (isPage(p) ? PAGE.links(p.body) : linksIn(p && p.body));
+/** Every photo: { url, alt }. */
+const photosOf = (p) => (isPage(p) ? PAGE.photos(p.body) : photosIn(p && p.body));
+/* An uploaded page is cleaned, scoped and counted once per version, not on
+   every view of the post or the blog list: the newest results, by content. */
+const memo = new Map();
+function remember(parts, make) {
+  const key = crypto.createHash('sha1').update(JSON.stringify(parts)).digest('hex');
+  if (memo.has(key)) return memo.get(key);
+  const v = make();
+  memo.set(key, v);
+  if (memo.size > 200) memo.delete(memo.keys().next().value);
+  return v;
+}
+/** Minutes to read it. */
+const minutesOf = (p) => (isPage(p)
+  ? remember(['minutes', p.body], () => Math.max(1, Math.round(words(textOf(p)) / 220)))
+  : Math.max(1, Math.round(words(textOf(p)) / 220)));
+/** A picture a post may show: one in our blog photo folder, or the site's own. */
+const ourPhoto = (url, cloud) => imageOk(url, cloud) || PAGE.isSiteAsset(url);
+
 /** The SEO list shown beside the editor: each { ok, label, tip }. Advice, not
  *  a gate: readyErrors is what stops a post. */
 function seoChecks(p) {
   const kw = String(p.keyword || '').toLowerCase().trim();
   const has = (s) => Boolean(kw) && String(s || '').toLowerCase().includes(kw);
-  const text = plainText(p.body);
+  const page = isPage(p);
+  const text = textOf(p);
   const n = words(text);
   const first = text.split(/\s+/).slice(0, 100).join(' ');
-  const links = linksIn(p.body);
+  const links = linksOf(p);
   const inside = links.filter((u) => /^\/(?![/\\])/.test(u) || /^https:\/\/(www\.)?jtees\.net\//.test(u));
   const studio = links.filter((u) => /^https:\/\/design\.jtees\.net\//.test(u));
-  const photos = photosIn(p.body);
-  const hs = headings(p.body);
+  const photos = photosOf(p);
+  const hs = headingsOf(p);
   const slugWords = kw.split(/\s+/).filter((w) => w.length > 2);
   return [
     { ok: Boolean(kw), label: 'A main keyword is set', tip: 'The words a customer types into Google, e.g. "graduation shirts Chicago".' },
@@ -165,15 +216,15 @@ function seoChecks(p) {
     { ok: p.description.length >= 120 && p.description.length <= 160, label: `Short description is 120 to 160 characters (now ${p.description.length})`, tip: 'Shown under the title in Google. Say what the reader gets.' },
     { ok: has(p.description), label: 'The keyword is in the short description', tip: '' },
     { ok: has(first), label: 'The keyword is in the first 100 words', tip: 'Tell readers in the first lines that they are in the right place.' },
-    { ok: hs.some(has), label: 'The keyword (or close to it) is in a ## heading', tip: '' },
+    { ok: hs.some(has), label: page ? 'The keyword (or close to it) is in a heading' : 'The keyword (or close to it) is in a ## heading', tip: '' },
     { ok: slugWords.length > 0 && slugWords.every((w) => p.slug.includes(w)), label: 'The keyword is in the web address', tip: 'Set before the first publish; it never changes after.' },
     { ok: n >= 800, label: `800 words or more (now ${n})`, tip: `${MIN_WORDS} is the least we publish; the posts that rank are usually longer and answer more questions.` },
-    { ok: hs.length >= 3, label: `3 or more ## sections (now ${hs.length})`, tip: 'One idea per section; readers skim the headings.' },
+    { ok: hs.length >= 3, label: `3 or more ${page ? '' : '## '}sections (now ${hs.length})`, tip: 'One idea per section; readers skim the headings.' },
     { ok: inside.length >= 2, label: `2 or more links to our own pages (now ${inside.length})`, tip: 'A service, occasion or other blog page: e.g. /services/screen-printing.html.' },
     { ok: studio.length >= 1, label: 'A link to the online designer', tip: 'e.g. a product or collection on design.jtees.net, so readers can start designing.' },
-    { ok: Boolean(p.hero_url) && Boolean(p.hero_alt), label: 'A cover photo with a description', tip: 'Our own photo of real work.' },
+    { ok: Boolean(p.hero_url) && Boolean(p.hero_alt), label: 'A cover photo with a description', tip: page ? 'Shown on the blog list and when the post is shared. Our own photo of real work.' : 'Our own photo of real work.' },
     { ok: photos.length >= 1 && photos.every((ph) => ph.alt && ph.alt !== PHOTO_PLACEHOLDER), label: 'At least one photo in the post, each described', tip: 'Real work from the shop, never photos copied from the web.' },
-    { ok: /\?/.test(hs.join(' ')) || /\?\s*$/m.test(p.body), label: 'Answers a question people ask', tip: 'A heading like "How early should I order grad shirts?" can show up in Google\'s answers.' },
+    { ok: /\?/.test(hs.join(' ')) || (page ? /\?(\s|$)/.test(text) : /\?\s*$/m.test(p.body)), label: 'Answers a question people ask', tip: 'A heading like "How early should I order grad shirts?" can show up in Google\'s answers.' },
   ];
 }
 
@@ -316,7 +367,7 @@ function pageHtml(frame, p, { cloud, related = [], preview = false } = {}) {
       <h1>${esc(p.title)}</h1>
       <div class="post-meta">
         <span>📅 ${esc(monthYear(published))}</span>
-        <span>🕒 ${readMinutes(p.body)} min read</span>
+        <span>🕒 ${minutesOf(p)} min read</span>
         <span>✍️ June's Tees &amp; Things</span>
       </div>
       <p class="intro">${esc(p.description)}</p>
@@ -324,13 +375,33 @@ function pageHtml(frame, p, { cloud, related = [], preview = false } = {}) {
   </div>
 
   `;
-  html = swapBetween(html, '<div class="blog-hero">', '<main>', hero, { keepEnd: true });
-  const main = `<main>
+  if (isPage(p)) {
+    /* An uploaded page: its own top and words in place of the frame's, cleaned
+       again here so nothing stored can carry what the upload would refuse; its
+       styles under .post-html, after the site's, so they win inside it only. */
+    const { content, css } = remember(['page', cloud || '', p.slug || '', p.body, p.css || ''], () => ({
+      content: PAGE.sanitizeBody(p.body, {
+        ourImage: (u) => ourPhoto(u, cloud),
+        imageUrl: (u) => (imageOk(u, cloud) ? imgSrc(u, 1600) : u),
+        from: 'blog_' + String(p.slug || '').replace(/[^a-z0-9]+/gi, '_'),
+      }).html,
+      css: PAGE.scopeCss(p.css || ''),
+    }));
+    const own = /<h1[\s>]/i.test(content);
+    const block = `${own ? '' : hero}<div class="post-html">
+    ${/<main[\s>]/i.test(content) ? content : `<main>${content}</main>`}
+  </div>`;
+    html = swapBetween(html, '<div class="blog-hero">', '</main>', block);
+    html = swap(html, /<\/head>/, `<style>\n${PAGE.BASE_CSS}\n${css}\n</style>\n</head>`);
+  } else {
+    html = swapBetween(html, '<div class="blog-hero">', '<main>', hero, { keepEnd: true });
+    const main = `<main>
     <div class="article-wrap">
       ${cover ? `<figure class="post-cover"><img src="${esc(imgSrc(cover, 1200, 675))}" alt="${esc(p.hero_alt)}" width="1200" height="675" /></figure>\n      ` : ''}${bodyHtml(p.body, { cloud, slug: p.slug })}
     </div>
   </main>`;
-  html = swapBetween(html, '<main>', '</main>', main);
+    html = swapBetween(html, '<main>', '</main>', main);
+  }
   if (related.length) html = swapBetween(html, '<section class="related-section">', '</section>', relatedHtml(related));
   /* The back office's preview is not a visit: no analytics and no chat box. */
   if (preview) {
@@ -354,7 +425,7 @@ function indexCards(posts, { cloud } = {}) {
           <div class="blog-card-cat">${esc(p.category)}</div>
           <h2>${esc(p.title)}</h2>
           <p>${esc(p.description)}</p>
-          <div class="blog-card-meta">${esc(monthYear(p.published_at))} &nbsp;·&nbsp; ${readMinutes(p.body)} min read</div>
+          <div class="blog-card-meta">${esc(monthYear(p.published_at))} &nbsp;·&nbsp; ${minutesOf(p)} min read</div>
           <a href="${esc(href)}" class="blog-card-link">Read Article</a>
         </div>
       </article>`;
@@ -399,5 +470,6 @@ function withSitemap(xml, posts) {
 module.exports = {
   BASE, SHELL, FOLDER, SUFFIX, CATEGORIES, MAX, MIN_WORDS, FIELDS, PHOTO_PLACEHOLDER, isDraftSlug,
   slugify, validSlug, imageOk, imgSrc, fromForm, saveErrors, readyErrors, seoChecks, plainText, readMinutes, words,
+  isPage, textOf, headingsOf, linksOf, photosOf, minutesOf, ourPhoto,
   savable, working, changesFor, related, bodyHtml, pageHtml, indexCards, withIndexCards, fileCards, withSitemap, monthYear,
 };

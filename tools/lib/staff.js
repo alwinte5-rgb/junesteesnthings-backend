@@ -503,6 +503,8 @@ const ROUTES = {
   'POST /admin/blog': 'blog.write',
   'GET /admin/blog/:id': 'blog.write',
   'POST /admin/blog/:id': 'blog.write',
+  'POST /admin/blog/upload': 'blog.write',
+  'POST /admin/blog/:id/upload': 'blog.write',
   'GET /admin/blog/:id/preview': 'blog.write',
   'POST /admin/api/blog-photo-signature': 'blog.write',
   'POST /admin/lead/:id/note': 'leads.view',
