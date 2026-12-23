@@ -337,6 +337,8 @@ const ROUTES = {
   'POST /admin/shipping/buy': 'shipping.labels',
   'GET /admin/gooten': 'gooten.send',
   'POST /admin/gooten/designer': 'owner',
+  'GET /admin/cost-review': 'owner',
+  'POST /admin/cost-review': 'owner',
   /* Prices are the owner's (2026-10-08 price lock): working them out and approving them. */
   'POST /admin/gooten/prices': 'owner',
   'POST /admin/gooten/prices/approve': 'owner',

@@ -228,13 +228,42 @@ const amount = (m) => {
   return Number.isFinite(n) && n >= 0 ? round2(n) : null;
 };
 
-/** Gooten's estimate → { items, shipping, total }, or null when it did not
- *  give both figures: no figure is never shown as $0. */
-function estimate(p) {
-  const items = amount(p && p.ItemsPrice && p.ItemsPrice.ItemsTotalPrice);
+/** Gooten's estimate → { items, retail, shipping, total }, or null when it
+ *  did not give both figures: no figure is never shown as $0.
+ *  `items` is what Gooten bills us: the sum of each line's PartnerPrice, a
+ *  LINE total (2 blankets = twice one). ItemsTotalPrice is NOT a cost: it adds
+ *  up CustomerPrice, Gooten's suggested retail, up to 39% higher (read live
+ *  2026-12-21: PartnerPrice matches Gooten's public catalog, and Gooten's own
+ *  tax line is worked out on it). It is kept as `retail` (or null) only to be
+ *  compared with the catalog's variant prices, which are retail too.
+ *  `skus`, when given: every SKU asked about must be among the answer's
+ *  lines, or a line left out would make the cost look lower than it is. */
+function estimate(p, skus) {
+  if (estimateGap(p, skus)) return null;
+  const lines = p.ItemsPrice.Items.filter(isObj);
+  const items = round2(lines.map((l) => amount(l.PartnerPrice)).reduce((a, b) => a + b, 0));
+  return { items, retail: amount(p.ItemsPrice.ItemsTotalPrice), shipping: amount(p.ShippingPrice.ShippingTotal), total: round2(items + amount(p.ShippingPrice.ShippingTotal)) };
+}
+
+/** Why Gooten's answer gives no estimate, in words for the row or the page,
+ *  or '' when it gives one: a change in the answer's shape (no billed price,
+ *  a line left out) must read differently from Gooten pricing nothing (code
+ *  review 2026-12-23). The shape was read live on 2026-12-23. */
+function estimateGap(p, skus) {
+  const lines = p && p.ItemsPrice && Array.isArray(p.ItemsPrice.Items) ? p.ItemsPrice.Items.filter(isObj) : [];
   const shipping = amount(p && p.ShippingPrice && p.ShippingPrice.ShippingTotal);
-  if (items === null || shipping === null || !(items > 0)) return null;
-  return { items, shipping, total: round2(items + shipping) };
+  if (!lines.length) return p && p.ItemsPrice && p.ItemsPrice.ItemsTotalPrice ? 'its answer listed no items, only a retail total' : 'its answer had no item prices';
+  if (lines.some((l) => amount(l.PartnerPrice) === null)) return 'its answer had no billed price (PartnerPrice) on a line';
+  /* "freight", not "shipping": these words end up in error messages that
+     gooten-prices.js reads for place and speed words (PLACE_NO, SPEED_NO). */
+  if (shipping === null) return 'its answer had no freight figure';
+  if (!(lines.map((l) => amount(l.PartnerPrice)).reduce((a, b) => a + b, 0) > 0)) return 'its answer priced the items at $0';
+  if (Array.isArray(skus) && skus.length) {
+    const have = new Set(lines.map((l) => String(l.SKU || l.Sku || '').trim().toLowerCase()));
+    const gone = skus.filter((x) => !have.has(String(x || '').trim().toLowerCase()));
+    if (gone.length) return `its answer left out ${gone.slice(0, 3).map((x) => text(x, 60)).join(', ')}`;
+  }
+  return '';
 }
 
 /** Business days from Gooten's shipping options answer (shipOptions):
@@ -337,7 +366,10 @@ function catalogProducts(cat) {
 }
 
 /* Gooten's docs name the variant price PriceInfo; PartnerPriceInfo was read
-   first and came back empty on all 5,377 live SKUs (2026-11-26). */
+   first and came back empty on all 5,377 live SKUs (2026-11-26). PriceInfo is
+   Gooten's suggested RETAIL (2026-12-21), not what it bills us: a variant's
+   `cost` only ranks the colours of one size against each other and is shown
+   as "Gooten retail". What we pay comes from the price call (estimate). */
 const firstAmount = (...ms) => { for (const m of ms) { const a = amount(m); if (a != null) return a; } return null; };
 
 /** The field NAMES a variant answer carries (never values), so a missing
@@ -400,6 +432,6 @@ function variantExport(product, rows, fields = []) {
 module.exports = {
   templateOptions, imageUrl, variantExport, variantFields, SKU_RE,
   CATALOG_URL, SHIP_TYPES, MAX_LINES, MAX_QTY, PRINT_EXTS, GootenError, keys, configured, live, client, errorText,
-  submitOutcome, isDuplicate, artworkChoices, parseLines, splitName, orderPayload, sourceId, estimate, billed, shipDays,
+  submitOutcome, isDuplicate, artworkChoices, parseLines, splitName, orderPayload, sourceId, estimate, estimateGap, billed, shipDays,
   standing, trackingLine, findBySource, catalogProducts, variantRows,
 };

@@ -84,9 +84,25 @@ test('the order carries one reference on every try, the uniqueness guard, and a 
 });
 
 test('a missing figure is never $0', () => {
-  const p = (i, s) => ({ ItemsPrice: { ItemsTotalPrice: i }, ShippingPrice: { ShippingTotal: s } });
-  assert.deepStrictEqual(G.estimate(p({ Price: 10.1 }, { Price: 5.2 })), { items: 10.1, shipping: 5.2, total: 15.3 });
+  const p = (i, s) => ({ ItemsPrice: { Items: [{ SKU: 'A', PartnerPrice: i }] }, ShippingPrice: { ShippingTotal: s } });
+  assert.deepStrictEqual(G.estimate(p({ Price: 10.1 }, { Price: 5.2 })), { items: 10.1, retail: null, shipping: 5.2, total: 15.3 });
   for (const bad of [null, {}, p(null, { Price: 1 }), p({ Price: 5 }, null), p({ Price: 0 }, { Price: 1 }), p({}, { Price: 1 }), p({ Price: 'x' }, { Price: 1 }), p({ Price: 10 }, { Price: null }), p({ Price: 10 }, { Price: '' }), p({ Price: 10 }, {})]) assert.strictEqual(G.estimate(bad), null);
+  assert.strictEqual(G.estimate({ ItemsPrice: { Items: [] }, ShippingPrice: { ShippingTotal: { Price: 5 } } }), null, 'no lines: no cost');
+});
+
+test('the cost is what Gooten bills us (PartnerPrice), never its suggested retail (2026-12-21)', () => {
+  const line = (SKU, partner, customer) => ({ SKU, PartnerPrice: { Price: partner }, CustomerPrice: { Price: customer } });
+  /* As Gooten answered on 2026-12-23: 1 x FleeceBlanket_50x60 + 3 x FleeceBlanket_30x40, PartnerPrice a line total. */
+  const two = { ItemsPrice: { Items: [line('FleeceBlanket_50x60', 33.9, 44.07), line('FleeceBlanket_30x40', 59.7, 73.71)], ItemsTotalPrice: { Price: 117.78 } },
+    ShippingPrice: { ShippingTotal: { Price: 26.48 } } };
+  assert.deepStrictEqual(G.estimate(two, ['FleeceBlanket_50x60', 'FleeceBlanket_30x40']), { items: 93.6, retail: 117.78, shipping: 26.48, total: 120.08 });
+  assert.deepStrictEqual(G.estimate(two), G.estimate(two, ['FleeceBlanket_50x60', 'FleeceBlanket_30x40']), 'no SKUs given: not checked');
+  assert.strictEqual(G.estimate(two, ['FleeceBlanket_50x60', 'FleeceBlanket_60x80']), null, 'a SKU asked for and missing from the answer would make the cost look lower');
+  assert.ok(G.estimate(two, ['fleeceblanket_50x60']), 'SKUs compare without case');
+  const oneMissing = { ...two, ItemsPrice: { ...two.ItemsPrice, Items: [line('FleeceBlanket_50x60', 33.9, 44.07), { SKU: 'FleeceBlanket_30x40', CustomerPrice: { Price: 73.71 } }] } };
+  assert.strictEqual(G.estimate(oneMissing), null, 'a line without what Gooten bills us is no figure, never its retail and never left out');
+  const onlyTotal = { ItemsPrice: { ItemsTotalPrice: { Price: 44.07 } }, ShippingPrice: { ShippingTotal: { Price: 13.49 } } };
+  assert.strictEqual(G.estimate(onlyTotal), null, 'the retail total alone is never read as the cost');
   assert.strictEqual(G.billed({ Result: { Total: { Price: 20 } } }), 20);
   assert.strictEqual(G.billed({ Result: {} }), null);
 });
@@ -279,7 +295,7 @@ test('size menu script: fills only usable SKUs, ignores a stale answer, and says
     assert.match(answers[0].u, /product=7&format=json$/);
     answers[0].resolve(reply(200, { variants: [{ sku: 'MUG-11', options: 'Size: 11oz', cost: 4.5 }, { sku: 'bad#sku', options: 'x' }, { sku: 'MUG-15', options: '' }] }));
     await tick(); await tick();
-    assert.deepStrictEqual(sku.options.slice(1).map((o) => [o.value, o.text]), [['MUG-11', 'Size: 11oz — $4.50'], ['MUG-15', 'MUG-15']]);
+    assert.deepStrictEqual(sku.options.slice(1).map((o) => [o.value, o.text]), [['MUG-11', 'Size: 11oz — Gooten retail $4.50'], ['MUG-15', 'MUG-15']]);
 
     prod.value = '8'; global.gootenSizes(prod);         // A then B: A's late answer must not fill B's line
     prod.value = '9'; global.gootenSizes(prod);
@@ -331,7 +347,12 @@ function studioApp({ order = studioOrder(), rows = [], price = 30, base = STUDIO
     const j = (b) => ({ status: 200, ok: true, text: async () => JSON.stringify(b), json: async () => b });
     if (/variantstatus/.test(u)) return j([]);
     if (/addressvalidation/.test(u)) return j({ IsValid: true });
-    if (/\/price/.test(u)) return j({ ItemsPrice: { ItemsTotalPrice: { Price: price } }, ShippingPrice: { ShippingTotal: { Price: 7 } } });
+    if (/\/price/.test(u)) {
+      const asked = JSON.parse(init.body || '{}').Items || [];
+      /* What Gooten bills us: all of it on the first line asked for. */
+      const Items = asked.map((it, i) => ({ SKU: it.SKU, PartnerPrice: { Price: i ? 0 : price } }));
+      return j({ ItemsPrice: { Items, ItemsTotalPrice: { Price: price * 1.3 } }, ShippingPrice: { ShippingTotal: { Price: 7 } } });
+    }
     return { status: 500, ok: false, text: async () => '{}', json: async () => ({}) };
   };
   const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');

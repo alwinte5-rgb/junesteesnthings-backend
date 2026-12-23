@@ -5,6 +5,11 @@
  * buttons are in gooten-orders.js.
  *
  *   price       = 2 x Gooten's item cost + Gooten's standard shipping, at cost
+ *
+ *   item cost   = what Gooten bills us (its PartnerPrice; gooten.js estimate),
+ *                 never its suggested retail. Until 2026-12-23 the retail was
+ *                 read here by mistake, up to 39% too high. Owner 2026-12-23:
+ *                 "all products are x2".
  *   faster adds = Gooten's expedited shipping - its standard shipping, at cost
  *   overnight adds = Gooten's overnight shipping - its standard shipping, at cost
  *
@@ -170,10 +175,13 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 
     const settled = await Promise.allSettled(jobs.slice(i, i + concurrency).map(async (j) => {
       const at = `${j.to.city}, ${j.to.state}`;
       try {
-        const est = G.estimate(await api.price([{ sku, qty: 1 }], j.to, j.speed));
+        const raw = await api.price([{ sku, qty: 1 }], j.to, j.speed);
+        const est = G.estimate(raw, [sku]);
         /* A well-formed answer without the figure: a no, but not a firm one. */
         if (!est && j.k !== 'std') return { ...j, est: null, firm: false };
-        if (!est) throw new G.GootenError(`Gooten gave no ${j.speed} price to ${at}.`, 'refused', null, true);
+        /* Why, in its words (G.estimateGap), so a change in Gooten's answer
+           reads differently from no price (code review 2026-12-23). */
+        if (!est) throw new G.GootenError(`Gooten gave no ${j.speed} price to ${at} (${G.estimateGap(raw, [sku])}).`, 'refused', null, true);
         return { ...j, est };
       } catch (e) {
         if (j.k === 'std' && j.to.remote && saidNo(e) && PLACE_NO.test(e.message)) return { ...j, est: null, skip: `${at}: ${e.message}` };
@@ -232,9 +240,13 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 
   if (!std.length) throw new G.GootenError('Gooten would not price shipping to any of the addresses.', 'refused');
   const dearest = std.reduce((a, b) => (b.est.shipping > a.est.shipping ? b : a));
   const items = [...new Set(out.filter((o) => o.est && !gone.has(o.to)).map((o) => o.est.items))];
+  /* Gooten's suggested retail beside it: only to compare with its catalog,
+     whose variant prices are retail too. Never a cost. */
+  const retails = out.filter((o) => o.est && !gone.has(o.to)).map((o) => o.est.retail);
   const F = upgrade('fast'), O = upgrade('over');
   return {
     item: Math.max(...items),
+    retail: retails.length && retails.every((n) => typeof n === 'number') ? Math.max(...retails) : null,
     std: dearest.est.shipping,
     fast: F.cost,
     fastMixed: F.mixed,
@@ -256,20 +268,28 @@ async function quoteSku(api, sku, { probes = PROBES, concurrency = 4, pauseMs = 
  *  address (the item cost does not depend on where it goes): for a colour its
  *  catalog gives no cost. A GootenError with `gone` set is Gooten's own word
  *  that the item cannot be had (itemGone). */
-async function itemCost(api, sku, { probe = PROBES[0], stopped = () => false } = {}) {
+async function itemCost(api, sku, opts) {
+  return (await itemPrices(api, sku, opts)).item;
+}
+
+/** itemCost's answer with Gooten's suggested retail beside it:
+ *  { item, retail } (retail null when Gooten did not give it). The retail is
+ *  only for comparing with a catalog price, which is retail too. */
+async function itemPrices(api, sku, { probe = PROBES[0], stopped = () => false } = {}) {
   if (stopped()) throw new G.GootenError('This check was replaced by a newer one.', 'unknown');
   const at = `${probe.city}, ${probe.state}`;
-  let est;
+  let est, raw;
   try {
-    est = G.estimate(await api.price([{ sku, qty: 1 }], probe, SPEEDS.std));
+    raw = await api.price([{ sku, qty: 1 }], probe, SPEEDS.std);
+    est = G.estimate(raw, [sku]);
   } catch (e) {
     if (!(e instanceof G.GootenError)) throw e;
     const out = new G.GootenError(`standard to ${at}: ${e.message}`, e.kind, e.status, e.said);
     out.gone = saidNo(e) && itemGone(e.message);
     throw out;
   }
-  if (!est || !(est.items > 0)) throw new G.GootenError(`Gooten gave no item price to ${at}.`, 'refused');
-  return est.items;
+  if (!est || !(est.items > 0)) throw new G.GootenError(`Gooten gave no item price to ${at} (${G.estimateGap(raw, [sku]) || 'no figure'}).`, 'refused');
+  return { item: est.items, retail: est.retail };
 }
 
 /** Gooten's delivery days for one SKU to one address: { std, fast, over, make }
@@ -468,5 +488,5 @@ function standing(row) {
   return c.price || c.fast || c.over ? 'changed' : 'ok';
 }
 
-module.exports = { PROBES, SPEEDS, LOWER_48, shipsTo, upCent, firmPrice, dearestSku, saidNo, SPEED_NO, PLACE_NO, ITEM_NO, itemGone, itemCost, quoteSku,
+module.exports = { PROBES, SPEEDS, LOWER_48, shipsTo, upCent, firmPrice, dearestSku, saidNo, SPEED_NO, PLACE_NO, ITEM_NO, itemGone, itemCost, itemPrices, quoteSku,
   shipDaysFor, fasterProven, overProven, forSale, saleTable, saleSizes, ensureTable, changes, standing };
