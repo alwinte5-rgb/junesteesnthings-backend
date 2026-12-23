@@ -166,7 +166,7 @@ test('a task for many closes when every design has moved on, not before', async 
   assert.deepEqual(add.p, [11, '["library-changes-template-7"]'], 'a design gone from the library has moved on too');
 });
 const MANYFORM = { items: '["template-9","template-7"]', note: 'The fake person goes' };
-test('Request changes on many: owner only, bounded, a note, one task for the lot', async () => {
+test('Request changes on many: owner (or designs.manage) only, bounded, a note, one task for the lot', async () => {
   const P = '/admin/design-library/changes';
   const no = lib({ owner: false }); assert.equal((await no.call(P, MANYFORM)).code, 403); assert.equal(no.sent.length, 0);
   for (const body of [{ ...MANYFORM, note: ' ' }, { ...MANYFORM, note: 'x'.repeat(2001) }, { ...MANYFORM, items: '[]' }, { ...MANYFORM, items: '["products-7"]' },
@@ -192,6 +192,8 @@ test('Request changes on many: owner only, bounded, a note, one task for the lot
   assert.equal(none.body.done.length, 0); assert.equal(none.body.message, 'Nothing was sent back.'); assert.equal(none.body.warn, true);
   assert.match((await lib({ designers: [] }).call(P, MANYFORM)).body.message, /no one was told/);
   const STAFF = require('../tools/lib/staff');
-  assert.equal(STAFF.permForRoute('POST', P), 'owner');
+  /* The owner, or a helper given the design back end (designs.manage, owner 2026-12-21). */
+  assert.equal(STAFF.permForRoute('POST', P), 'designs.manage');
   assert.equal(STAFF.mayUseRoute({ kind: 'staff', id: 4, perms: { 'art.work': 'on' } }, 'POST', P), false);
+  assert.equal(STAFF.mayUseRoute({ kind: 'staff', id: 4, perms: { 'designs.manage': 'on' } }, 'POST', P), true);
 });

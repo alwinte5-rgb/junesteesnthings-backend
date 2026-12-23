@@ -158,11 +158,12 @@ test('font requests: real names only, generic ones dropped, weights in hundreds'
   assert.equal(FIX.fontMime(Buffer.from('<html>' + ' '.repeat(20))), null);
 });
 
-test('every fix route is owner-only in the route table', () => {
+test('every fix route is the design back end\'s in the route table', () => {
   for (const k of ['GET /admin/quote/:code/art/fix/:n', 'GET /admin/quote/:code/art/fix/:n/source', 'POST /admin/quote/:code/art/fix/:n',
     'GET /admin/art-fix/font', 'GET /admin/art-fix.js']) {
-    assert.equal(STAFF.ROUTES[k], 'owner', k);
+    assert.equal(STAFF.ROUTES[k], 'designs.manage', k);
     assert.equal(STAFF.mayUseRoute({ kind: 'staff', id: 4, perms: { 'art.work': 'on', 'art.request': 'on' } }, k.split(' ')[0], k.split(' ')[1]), false, k);
+    assert.equal(STAFF.mayUseRoute({ kind: 'staff', id: 4, perms: { 'designs.manage': 'on' } }, k.split(' ')[0], k.split(' ')[1]), true, k);
   }
 });
 

@@ -4194,6 +4194,25 @@ function isOwner() {
   const a = currentActor();
   return !a || a.kind === 'owner';
 }
+/** May the signed-in person run the design back end (Design library,
+ *  Designer controls)? The owner, or a helper with designs.manage on. */
+function mayManageDesigns() {
+  return actorLevel('designs.manage') === 'on';
+}
+/** The helpers with designs.manage on, as sha256 of their lowercased email:
+ *  design.jtees.net matches its signed-in customer against them
+ *  (jt-promote.php jt_is_designs_manager). Active, not archived and the
+ *  current staff agreement signed: what a back-office sign-in needs too
+ *  (requireAdmin). */
+async function designsManagerHashes() {
+  const { rows } = await pool.query(
+    `SELECT s.email, s.perms FROM staff s
+      WHERE s.active AND s.archived_at IS NULL AND s.email IS NOT NULL
+        AND EXISTS (SELECT 1 FROM staff_agreements a WHERE a.staff_id = s.id AND a.version = $1)`, [AGREEMENT.VERSION]);
+  return [...new Set(rows
+    .filter((s) => STAFF.levelOf({ kind: 'staff', perms: s.perms }, 'designs.manage') === 'on')
+    .map((s) => crypto.createHash('sha256').update(String(s.email).trim().toLowerCase()).digest('hex')))].sort();
+}
 
 /* Every change made in the back office, and by whom. Written when the response
    finishes, so the status and where it redirected (which is how most handlers
@@ -12387,12 +12406,12 @@ const ADMIN_NAV = [
   { key: 'myschedule', href: '/admin/work-schedule', label: 'My schedule', icon: 'clock', staffOnly: true },
   { key: 'studio-controls', href: '/admin/studio-controls', label: 'Designer controls', icon: 'edit' },
   { key: 'artwork', href: '/admin/artwork', label: 'Artwork workspace', icon: 'edit' },
-  { key: 'studio-products', href: '/admin/studio-controls?tab=products', label: 'Products & print areas', icon: 'edit', ownerOnly: true },
+  { key: 'studio-products', href: '/admin/studio-controls?tab=products', label: 'Products & print areas', icon: 'edit' },
   { key: 'studio-pricing', href: '/admin/studio-controls?tab=pricing', label: 'Decoration pricing', icon: 'edit', ownerOnly: true },
-  { key: 'studio-fonts', href: '/admin/studio-controls?tab=fonts', label: 'Fonts', icon: 'edit', ownerOnly: true },
-  { key: 'studio-collections', href: '/admin/studio-controls?tab=collections', label: 'Collections & clipart', icon: 'edit', ownerOnly: true },
+  { key: 'studio-fonts', href: '/admin/studio-controls?tab=fonts', label: 'Fonts', icon: 'edit' },
+  { key: 'studio-collections', href: '/admin/studio-controls?tab=collections', label: 'Collections & clipart', icon: 'edit' },
   { key: 'studio-ai', href: '/admin/studio-controls?tab=ai', label: 'AI usage', icon: 'edit', ownerOnly: true },
-  { key: 'studio-uploads', href: '/admin/studio-controls?tab=uploads', label: 'Upload artwork', icon: 'edit', ownerOnly: true },
+  { key: 'studio-uploads', href: '/admin/studio-controls?tab=uploads', label: 'Upload artwork', icon: 'edit' },
   { key: 'design-requests', href: '/admin/design-requests', label: 'Design requests', icon: 'layers' },
   { key: 'design-library', href: '/admin/design-library', label: 'Design library', icon: 'layers' },
   { key: 'dashboard',  href: '/admin/dashboard',     label: 'Dashboard',  icon: 'grid',   badge: 'jobnotes' },
@@ -24061,8 +24080,8 @@ const studioFetch = (url, init) => fetch(url, Object.assign({}, init, {
   signal: AbortSignal.timeout((init && init.timeoutMs) || 8000),
 }));
 
-require('./tools/lib/artwork-workspace').registerArtworkWorkspace(app,{requireAdmin,isOwner,actorLevel,adminPage,pageHeader,esc:escEmail,studioFetch,rawBody:express.raw,invalidate:()=>{_shopCache.at=0;}});
-require('./tools/lib/studio-controls').registerStudioControls(app,{requireAdmin,isOwner,adminPage,pageHeader,esc:escEmail,studioFetch,rawBody:express.raw,pool,invalidate:()=>{_catCache.at=0;_shopCache.at=0;}});
+require('./tools/lib/artwork-workspace').registerArtworkWorkspace(app,{requireAdmin,isOwner,mayManageDesigns,actorLevel,adminPage,pageHeader,esc:escEmail,studioFetch,rawBody:express.raw,invalidate:()=>{_shopCache.at=0;}});
+require('./tools/lib/studio-controls').registerStudioControls(app,{requireAdmin,isOwner,mayManageDesigns,adminPage,pageHeader,esc:escEmail,studioFetch,rawBody:express.raw,pool,invalidate:()=>{_catCache.at=0;_shopCache.at=0;}});
 /* Grad packages (owner, 2026-12-07): priced by the quote form's own engine.
    /admin/grad-packages shows the owner the math now; /api/grad-packages
    answers only once the graduation page's packages block is switched on. */
@@ -24156,7 +24175,7 @@ function dealLineOf(it) {
 let HOMEPICKS = null;
 const LIBRARY = require('./tools/lib/design-library').registerDesignLibrary(app, {
   homeShelf: (items) => (HOMEPICKS ? HOMEPICKS.homeShelf(items) : null),
-  requireAdmin, isOwner, adminPage, pageHeader, esc: escEmail, studioFetch, getCatalog,
+  requireAdmin, isOwner, mayManageDesigns, designsManagerHashes, adminPage, pageHeader, esc: escEmail, studioFetch, getCatalog,
   requireInternalKey, notifyAdd, sendEmail, NOTIFY_EMAIL, pool, rawBody: express.raw,
   designChanges: { pool, designersOnRoster, isValidEmail, pinEmail, esc: escEmail, notifyNow },
   /* A design decided here leaves the owner's alert list at once, not on the
@@ -27555,7 +27574,7 @@ function kitEnhanceKick() {
 function kitEnhanceList(q, photos, base) {
   const rows = photos.map((p) => ({ p, d: KITENH.describe(p.enhance) })).filter((x) => x.d);
   if (!rows.length) return '';
-  const owner = isOwner() && base.startsWith('/admin/production/');
+  const owner = mayManageDesigns();
   return `<div style="margin-top:10px"><b style="font-size:13px">Kit photos, enhanced for the biggest item</b>
     <div class="rows">${rows.map(({ p, d }) => {
       const copy = d.url && p.enhance && KITENH.JOB_RE.test(String(p.enhance.job || '')) ? KITENH.cleanCopy(d.url, STUDIO_BASE, p.enhance.job) : '';
@@ -27570,8 +27589,8 @@ function kitEnhanceList(q, photos, base) {
 app.post('/admin/quote/:code/photo-enhance', requireAdmin, async (req, res) => {
   const code = String(req.params.code || '').toUpperCase();
   if (!QUOTE_CODE_RE.test(code)) return res.redirect('/admin/production');
-  const back = (ok, msg) => res.redirect(`/admin/production/${code}?${ok ? 'ok' : 'err'}=${encodeURIComponent(msg)}#photos`);
-  if (!isOwner()) return back(false, 'Only the owner sends a photo to the enhancer again.');
+  const back = (ok, msg) => res.redirect(`${jobPath(code)}?${ok ? 'ok' : 'err'}=${encodeURIComponent(msg)}#photos`);
+  if (!mayManageDesigns()) return back(false, 'Only the owner, or a helper with Design library and designer controls switched on, sends a photo to the enhancer again.');
   const url = String((req.body || {}).url || '').slice(0, 400);
   if (!QPHOTOS.photoUrlOk(url, QPHOTOS.cloudName())) return back(false, 'Unknown photo.');
   try {
@@ -27910,9 +27929,11 @@ async function cutFilesHtml(q, a, st, plans, owner) {
 }
 
 async function jobArtCard(q, query) {
-  const canRequest = actorLevel('art.request') === 'on';
+  /* The owner's art tools (send to a designer, approve, Fix the words, cut
+     files) also belong to a helper with the design back end (designs.manage). */
+  const owner = mayManageDesigns();
+  const canRequest = actorLevel('art.request') === 'on' || owner;
   const canWork = actorLevel('art.work') === 'on';
-  const owner = isOwner();
   const { rows: [a] } = await pool.query('SELECT * FROM art_requests WHERE quote_code = $1', [q.code]);
   if (!a && !canRequest) return '';
   const actor = currentActor();
@@ -27922,7 +27943,7 @@ async function jobArtCard(q, query) {
   const st = a ? a.status : null;
   /* Sent automatically before the customer paid: not the designer's yet. */
   const held = ART.isHeld(a);
-  const mine = canWork && a && !held && (owner || a.assigned_to == null || a.assigned_to === me);
+  const mine = canWork && a && !held && (isOwner() || a.assigned_to == null || a.assigned_to === me);
   const cloud = QPHOTOS.cloudName();
   const flashMsg = query.art_ok ? `<div class="ok">${escEmail(String(query.art_ok).slice(0, 120))}</div>`
     : query.art_err ? `<div class="warn">${escEmail(String(query.art_err).slice(0, 160))}</div>` : '';
@@ -28105,7 +28126,7 @@ app.post('/admin/quote/:code/art/decide', requireAdmin, artMoveHandler(['approve
 /* "Fix the words": the owner retypes words in the final art's Affinity SVG
    and approves her version (tools/lib/art-fix.js). */
 require('./tools/lib/art-fix').registerArtFix(app, {
-  requireAdmin, isOwner, adminPage, pageHeader, esc: escEmail, pool, studioFetch, STUDIO_BASE, ART,
+  requireAdmin, isOwner, mayManageDesigns, adminPage, pageHeader, esc: escEmail, pool, studioFetch, STUDIO_BASE, ART,
   cloudName: () => QPHOTOS.cloudName(), jobPath, notifyAdd, logActivity, actor: () => currentActor() || OWNER_ACTOR,
   QUOTE_CODE_RE, uploadFn: CLD_UPLOAD_FN, uploadMax: CLOUDINARY_UPLOAD_MAX,
   approve: (code) => artMove(code, 'approve', currentActor() || OWNER_ACTOR),
@@ -28153,13 +28174,14 @@ app.post('/admin/quote/:code/art/cut-tag', requireAdmin, async (req, res) => {
   const n = /^\d{1,2}$/.test(String(b.file || '')) ? Number(b.file) : -1;
   if (n < 0) return artBack(res, code, false, 'Unknown file.');
   const actor = currentActor();
-  const me = actor && actor.kind === 'staff' ? actor.id : null;
+  const manager = mayManageDesigns();
+  const me = actor && actor.kind === 'staff' && !manager ? actor.id : null;
   try {
     const { rows: [q] } = await pool.query('SELECT * FROM quotes WHERE code = $1 AND cancelled_at IS NULL', [code]);
     if (!q) return artBack(res, code, false, 'That job is not open.');
     const t = CUTFILES.cleanTag(b, cutItemsOf(q, await getCatalog()));
     if (t.error) return artBack(res, code, false, t.error);
-    const states = isOwner() ? [...ART.FILE_STATES, 'submitted', 'approved'] : ART.FILE_STATES;
+    const states = manager ? [...ART.FILE_STATES, 'submitted', 'approved'] : ART.FILE_STATES;
     const { rowCount } = await pool.query(
       `UPDATE art_requests SET files = jsonb_set(files, $6::text[], $3::jsonb), updated_at = NOW()
         WHERE quote_code = $1 AND status = ANY($4::text[]) AND ($5::int IS NULL OR assigned_to IS NULL OR assigned_to = $5)
@@ -28178,7 +28200,7 @@ app.post('/admin/quote/:code/art/cut-tag', requireAdmin, async (req, res) => {
 app.post('/admin/quote/:code/art/cut-make', requireAdmin, async (req, res) => {
   const code = String(req.params.code || '').toUpperCase();
   if (!QUOTE_CODE_RE.test(code)) return res.redirect('/admin/production');
-  if (!isOwner()) return artBack(res, code, false, 'Only the owner makes cut files.');
+  if (!mayManageDesigns()) return artBack(res, code, false, 'Only the owner, or a helper with Design library and designer controls switched on, makes cut files.');
   const raw = String((req.body || {}).line || '');
   const line = /^\d{1,3}$/.test(raw) ? Number(raw) : -1;
   if (line < 0) return artBack(res, code, false, 'Unknown item.');
@@ -29166,8 +29188,12 @@ const artworkZip = (kind) => async (req, res) => {
 async function designJobFor(code, actor) {
 /* A designer's own art jobs, and with the schedule (jobs.schedule) every job
    the schedule lists: accepted, sent, not delivered. Never a draft, a held
-   quote or another designer's art otherwise. The owner reaches any. */
-const me = actor && actor.kind === 'staff' ? actor.id : null;
+   quote or another designer's art otherwise. The owner reaches any, and so
+   does a helper with the design back end (designs.manage; owner, 2026-12-23:
+   every customer upload, so they can start without being told), drafts and
+   jobs waiting on payment included: this page has no money on it, and final
+   art on a held job is still refused to every helper (art/file, art/work). */
+const me = actor && actor.kind === 'staff' && STAFF.levelOf(actor, 'designs.manage') !== 'on' ? actor.id : null;
 const schedule = !!me && STAFF.levelOf(actor, 'jobs.schedule') === 'on';
 const { rows: [q] } = await pool.query(
   `SELECT q.* FROM quotes q
@@ -29200,7 +29226,8 @@ return `<div class="card" id="spec"><h2 class="card-title">What to make</h2>
 app.get('/admin/design', requireAdmin, async (req, res) => {
 try {
   const actor = currentActor() || OWNER_ACTOR;
-  const me = actor.kind === 'staff' ? actor.id : null;
+  /* The design back end (designs.manage) sees every art job, as the owner does. */
+  const me = actor.kind === 'staff' && !mayManageDesigns() ? actor.id : null;
   const { rows } = await pool.query(
     `SELECT a.quote_code, a.status, a.updated_at, q.name, q.needed_by
        FROM art_requests a JOIN quotes q ON q.code = a.quote_code
@@ -29406,7 +29433,7 @@ async function withProofLock(code, run) {
 }
 
 app.post('/admin/quote/:code/proofs/remove', requireAdmin, async (req, res) => {
-  if (!isOwner()) return res.sendStatus(403);
+  if (!mayManageDesigns()) return res.sendStatus(403);
   const code = String(req.params.code || '').toUpperCase();
   const body = req.body || {};
   const ids = [].concat(body.proof || []);
@@ -29441,7 +29468,8 @@ async function jobProofsCard(q, query) {
   const cloud = QPHOTOS.cloudName();
   const canUpload = actorLevel('proofs.upload') === 'on';
   const canMessage = actorLevel('customers.message') !== 'off';
-  const owner = isOwner();
+  /* Removing proofs: the owner, or a helper with the design back end. */
+  const owner = mayManageDesigns();
   const { rows } = await pool.query(`SELECT p.*, (p.sent_at IS NOT NULL AND q.proof_ok_at IS NOT NULL
     AND p.sent_at <= q.proof_ok_at) AS protected_proof FROM job_proofs p JOIN quotes q ON q.code = p.quote_code
     WHERE p.quote_code = $1 ORDER BY p.created_at DESC, p.id DESC LIMIT $2`,

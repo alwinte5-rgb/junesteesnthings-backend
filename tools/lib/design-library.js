@@ -243,6 +243,10 @@ function libraryPageScript() {
 function registerDesignLibrary(app, d) {
   const { requireAdmin, isOwner, adminPage, pageHeader, esc, studioFetch, getCatalog, requireInternalKey,
     notifyAdd, sendEmail, NOTIFY_EMAIL, pool, invalidate, rawBody, designChanges } = d;
+  /* The owner, or a helper the owner gave the design back end (staff.js
+     designs.manage, owner 2026-12-21). Every route below checks it. */
+  const mayManage = typeof d.mayManageDesigns === 'function' ? d.mayManageDesigns : isOwner;
+  const NOT_ON = 'The design library is not switched on for your account.';
   const endpoint = 'https://design.jtees.net/jt-library-admin.php';
   require('./artwork-handoff').queueArtworkHandoff(pool);
   let cache = null, at = 0;
@@ -265,7 +269,7 @@ function registerDesignLibrary(app, d) {
     } catch (e) { console.error('design-library feed:', e.message); res.status(503).json({ error: 'Designs could not be loaded. Please try again.' }); }
   });
   app.get('/admin/design-library', requireAdmin, async (req, res) => {
-    if (!isOwner()) return res.status(403).send('Only the owner can manage the design library.');
+    if (!mayManage()) return res.status(403).send(NOT_ON);
     res.set('Cache-Control', 'no-store');
     try {
       if (req.query.view === 'deleted') return res.send(await deletedPage());
@@ -348,7 +352,7 @@ function registerDesignLibrary(app, d) {
   }
   /* Delete or restore up to 100 at once: a whole page. The studio answers for each one. */
   const bulkRoute = (action) => async (req, res) => {
-    if (!isOwner()) return res.status(403).json({ error: 'Only the owner can do this.' });
+    if (!mayManage()) return res.status(403).json({ error: NOT_ON });
     res.set('Cache-Control', 'no-store');
     let items = null;
     try { items = JSON.parse(String((req.body || {}).items || '')); } catch { /* refused below */ }
@@ -373,7 +377,7 @@ function registerDesignLibrary(app, d) {
      selection in batches. The studio answers for each design. */
   const LIVE_KEY = /^(?:template|readymade)-[1-9]\d{0,8}$/;
   app.post('/admin/design-library/live', requireAdmin, async (req, res) => {
-    if (!isOwner()) return res.status(403).json({ error: 'Only the owner can switch designs on or off.' });
+    if (!mayManage()) return res.status(403).json({ error: NOT_ON });
     res.set('Cache-Control', 'no-store');
     const b = req.body || {};
     let items = null;
@@ -413,7 +417,7 @@ function registerDesignLibrary(app, d) {
     const json = String((req.headers || {}).accept || '').includes('application/json');
     const refuse = (code, text) => json ? res.status(code).json({ error: text })
       : res.status(code).send(adminPage('Design settings', `<div class="card"><p>${esc(text)}</p><a href="/admin/design-library">Back to library</a></div>`, 'design-library'));
-    if (!isOwner()) return json ? refuse(403, 'Only the owner can change design settings.') : res.status(403).send('Only the owner can change design settings.');
+    if (!mayManage()) return json ? refuse(403, NOT_ON) : res.status(403).send(NOT_ON);
     /* No prices: every design is charged the regular price (owner 2026-11-29). */
     const b = req.body || {}, fields = ['kind','id','action','name','product','collection','featured','note','edit_text','edit_photos','edit_recolor','mockup_order'];
     if (!KINDS.has(b.kind) || !/^\d{1,9}$/.test(String(b.id)) || !['save','publish','hide','changes','archive'].includes(b.action)
@@ -460,7 +464,7 @@ function registerDesignLibrary(app, d) {
      the shop), then each designer gets ONE task listing theirs and one email
      (design-changes.js requestChangesMany). */
   app.post('/admin/design-library/changes', requireAdmin, async (req, res) => {
-    if (!isOwner()) return res.status(403).json({ error: 'Only the owner can request changes.' });
+    if (!mayManage()) return res.status(403).json({ error: NOT_ON });
     res.set('Cache-Control', 'no-store');
     const b = req.body || {};
     let items = null;
@@ -503,7 +507,7 @@ function registerDesignLibrary(app, d) {
   const masterEndpoint = 'https://design.jtees.net/jt-library-master.php';
   const masterArgs = req => KINDS.has(req.query.kind) && /^\d{1,9}$/.test(String(req.query.id || ''));
   app.get('/admin/design-library/master',requireAdmin,async(req,res)=>{
-    if(!isOwner())return res.status(403).send('Only the owner can download master files.');
+    if(!mayManage())return res.status(403).send(NOT_ON);
     if(!masterArgs(req))return res.status(400).send('Invalid design.');
     try {const r=await studioFetch(masterEndpoint+'?'+new URLSearchParams({kind:req.query.kind,id:req.query.id}),{timeoutMs:30000});
       if(!r.ok)return res.status(r.status===404?404:503).send('Master file is unavailable.');
@@ -513,12 +517,26 @@ function registerDesignLibrary(app, d) {
     }catch(e){res.status(503).send('Could not download the master file.');}
   });
   app.post('/admin/design-library/master',requireAdmin,rawBody({type:'application/octet-stream',limit:'40mb'}),async(req,res)=>{
-    if(!isOwner())return res.status(403).json({error:'Only the owner can attach master files.'});
+    if(!mayManage())return res.status(403).json({error:NOT_ON});
     if(!masterArgs(req)||!Buffer.isBuffer(req.body)||!req.body.length||req.body.length>40*1024*1024
       ||!/^[A-Za-z0-9_. -]{1,100}\.(afdesign|afphoto|afpub|af)$/i.test(String(req.query.name||'')))return res.status(400).json({error:'Choose a valid Affinity file up to 40 MB.'});
     try {const r=await studioFetch(masterEndpoint+'?'+new URLSearchParams({kind:req.query.kind,id:req.query.id,name:req.query.name}),{method:'POST',headers:{'Content-Type':'application/octet-stream','Content-Length':String(req.body.length)},body:req.body,timeoutMs:60000});
       if(!r.ok)throw new Error('Master upload failed');res.set('Cache-Control','no-store').json(await r.json());
     }catch(e){res.status(503).json({error:'Could not upload the master. Please retry.'});}
+  });
+  /* Who the owner gave the design back end (staff.js designs.manage), for
+     design.jtees.net (jt-promote.php jt_is_designs_manager): read with the
+     internal key every 5 minutes, so the owner's tools there follow the
+     switch on /admin/staff. Hashes of the emails, never the emails: the
+     designer only needs to match its own signed-in customer. */
+  app.get('/api/designer-managers', requireInternalKey, async (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (typeof d.designsManagerHashes !== 'function') return res.status(503).json({ error: 'Could not check' });
+    try {
+      const list = await d.designsManagerHashes();
+      if (!Array.isArray(list) || list.some(h => typeof h !== 'string' || !/^[a-f0-9]{64}$/.test(h))) throw new Error('bad list');
+      res.json({ ok: true, managers: list });
+    } catch (e) { console.error('designer managers:', e.message); res.status(503).json({ error: 'Could not check' }); }
   });
   app.post('/api/library-submission', requireInternalKey, async(req,res)=>{
     const b=req.body||{};

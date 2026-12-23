@@ -22,7 +22,8 @@
    (jt-fonts.php, shared key), anything else from Google Fonts. A font in
    neither is reported missing, and the page says so before it lets her save.
 
-   Every route is owner-only (ROUTES in staff.js, and checked again here). */
+   Every route is the owner's, or a helper's with the design back end
+   (designs.manage in staff.js ROUTES, and checked again here). */
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -360,9 +361,10 @@ function registerArtFix(app, d) {
     return pageJsCache;
   };
 
+  /* The owner, or a helper with the design back end (staff.js designs.manage). */
   const ownerOnly = (req, res) => {
-    if (isOwner()) return true;
-    res.status(403).send('Only the owner can fix the final art.');
+    if (typeof d.mayManageDesigns === 'function' ? d.mayManageDesigns() : isOwner()) return true;
+    res.status(403).send('Only the owner, or a helper with Design library and designer controls switched on, can fix the final art.');
     return false;
   };
   const codeOf = (req) => {

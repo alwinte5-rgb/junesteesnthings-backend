@@ -93,7 +93,7 @@ test('the save route takes no prices and no "sell": every design is the regular 
   assert.equal(s.calls(),0);
   const src=require('fs').readFileSync(require('path').join(__dirname,'..','tools','lib','design-library.js'),'utf8');
   assert.ok(!/name="price_/.test(src)&&!/value="sell"/.test(src),'no price inputs and no individual-pricing button on the page');
-  assert.match(require('../tools/lib/staff').permForRoute('POST','/admin/design-library/live'),/^owner$/);
+  assert.match(require('../tools/lib/staff').permForRoute('POST','/admin/design-library/live'),/^designs\.manage$/);
 });
 
 /* The page's own script, run on a small fake page: "Select all that match"

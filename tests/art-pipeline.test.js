@@ -27,11 +27,13 @@ test('moves only from the states the flow allows', () => {
 });
 
 test('who makes each move: sales, the designer, the owner', () => {
-  assert.strictEqual(STAFF.ROUTES['POST /admin/quote/:code/art/request'], 'art.request');
+  assert.deepStrictEqual(STAFF.ROUTES['POST /admin/quote/:code/art/request'], ['art.request', 'designs.manage']);
   assert.strictEqual(STAFF.ROUTES['POST /admin/quote/:code/art/work'], 'art.work');
   assert.strictEqual(STAFF.ROUTES['POST /admin/quote/:code/art/file'], 'art.work');
   assert.strictEqual(STAFF.ROUTES['POST /admin/api/art-signature'], 'art.work');
-  assert.strictEqual(STAFF.ROUTES['POST /admin/quote/:code/art/decide'], 'owner');
+  /* Approving: the owner, or a helper with the design back end (owner, 2026-12-23). */
+  assert.strictEqual(STAFF.ROUTES['POST /admin/quote/:code/art/decide'], 'designs.manage');
+  assert.ok(!STAFF.mayUseRoute({ kind: 'staff', id: 4, perms: { 'art.work': 'on', 'art.request': 'on' } }, 'POST', '/admin/quote/:code/art/decide'), 'a designer without the switch never approves');
   assert.match(src, /'\/admin\/quote\/:code\/art\/request', requireAdmin, artMoveHandler\(\['request', 'answer'\]\)/);
   assert.match(src, /'\/admin\/quote\/:code\/art\/work', requireAdmin, artMoveHandler\(\['submit'\]\)/, 'the designer finishes a job only by submitting final art');
   assert.match(src, /'\/admin\/quote\/:code\/art\/decide', requireAdmin, artMoveHandler\(\['approve', 'changes'\]\)/);
