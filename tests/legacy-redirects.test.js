@@ -55,6 +55,20 @@ test('an old product that matches nothing goes to all products, never a 404', ()
   assert.strictEqual(legacyRedirect('/products/cruise-squad'), `${D}/products.php`);
 });
 
+test('old category and tag pages land on the matching category (live 404s, 2026-12-22)', () => {
+  const want = {
+    '/product-category/apparel': `${D}/products.php`,
+    '/product-category/home-goods/': cat(98),
+    '/product-category/apparel/hoodies/': cat(53),
+    '/product-category/t-shirts/page/2/': cat(52),
+    '/product-category': `${D}/products.php`,
+    '/product-tag/mugs': cat(97),
+    '/product-category/%2F%2Fevil.com': `${D}/products.php`,
+  };
+  for (const [from, to] of Object.entries(want)) assert.strictEqual(legacyRedirect(from), to, from);
+  assert.strictEqual(legacyRedirect('/product-categoryx/a'), null);
+});
+
 test('old store pages land on their equivalent', () => {
   assert.strictEqual(legacyRedirect('/pages/contact'), '/contact');
   assert.strictEqual(legacyRedirect('/pages/seller-profile'), '/#about');

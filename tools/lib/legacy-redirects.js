@@ -3,7 +3,7 @@
 /* Old store URLs → where that visitor should land now.
 
    jtees.net was a Shopify store (/products/…, /pages/…, /policies/…,
-   /blogs/…, /collections/…) and before that WooCommerce (/product/…/). Google,
+   /blogs/…, /collections/…) and before that WooCommerce (/product/…/, /product-category/…/). Google,
    old posts and old texts still send people to those addresses: GA4 counted
    hundreds of landings on the 404 page between July and October 2026, across
    ~100 different old product slugs. Every one of them was a customer who
@@ -45,7 +45,7 @@ const PRODUCT_RULES = [
   /* In-house sublimation groups (owner, 2026-10-23 and 2026-10-25), ahead of
      the catch-all below so a mug or pillow link lands where they are sold. */
   [/\bmugs?\b|tumbler/, cat(97)],
-  [/pillow/, cat(98)],
+  [/pillow|\bhome-(?:goods|decor)\b/, cat(98)],
   [/tote|\bbag\b|socks|\bmask\b|frame|koozie|ornament|blanket/, cat(58)],
   [/t-?shirt|\btees?\b|shirt|gildan|bella|3001|5000|2000|64000|jersey/, cat(52)],
 ];
@@ -90,6 +90,13 @@ function legacyRedirect(rawPath) {
     for (const [re, to] of PRODUCT_RULES) if (re.test(slug)) return to;
     return ALL_PRODUCTS;
   }
+  /* WooCommerce category and tag pages, matched on the whole address: a nested
+     one (/product-category/apparel/hoodies) names what it sells last. */
+  const c = p.match(/^\/product-(?:category|tag)(?:\/(.*))?$/);
+  if (c) {
+    for (const [re, to] of PRODUCT_RULES) if (re.test(c[1] || '')) return to;
+    return ALL_PRODUCTS;
+  }
   if (/^\/pages\//.test(p)) return '/';
   if (/^\/policies\//.test(p)) return `${DESIGN}/terms.php`;
   if (/^\/blogs\//.test(p)) return '/blog/';
@@ -99,7 +106,8 @@ function legacyRedirect(rawPath) {
 
 /** The Express paths the route listens on — every prefix legacyRedirect knows. */
 const LEGACY_PATHS = [
-  '/products', '/products/*', '/product', '/product/*', '/pages', '/pages/*', '/policies', '/policies/*',
+  '/products', '/products/*', '/product', '/product/*',
+  '/product-category', '/product-category/*', '/product-tag', '/product-tag/*', '/pages', '/pages/*', '/policies', '/policies/*',
   '/blogs', '/blogs/*', '/collections', '/collections/*', '/cart', '/account', '/account/*', '/search',
 ];
 
