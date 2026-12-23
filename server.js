@@ -130,6 +130,13 @@ const CLOUDINARY_UPLOAD_MAX = 10 * 1024 * 1024;
 const CLD_UPLOAD_FN = `function jtCldUpload(cloud, fd, name){
               var ext = (String(name || '').split('.').pop() || '').toLowerCase();
               var img = ['jpg','jpeg','png','gif','webp','heic','heif'].indexOf(ext) >= 0;
+              /* An ending storage would not keep as it is ("cut.v2 final") goes up
+                 plain; the message keeps the file's real name. */
+              var end = String(name || '').indexOf('.') < 0 ? '' : ext;
+              if (/[^a-z0-9]/.test(ext) || ext.length > 20) {
+                end = end.replace(/[^a-z0-9]/g, '').slice(0, 20);
+                fd.set('file', fd.get('file'), 'file' + (end ? '.' + end : ''));
+              }
               function go(kind){
                 /* A stalled upload must fail, not hang: a pending upload keeps
                    the form's submit disabled (Codex #34, fixed 2026-10-10). */
@@ -10549,6 +10556,11 @@ const ADDONS = [
    ADDONS by code so a quote saved before a flag existed follows it too. */
 const IN_ITEM_PRICE_CODES = ADDONS.filter((a) => a.inItemPrice).map((a) => a.code);
 const ORDER_SHARED_CODES = ADDONS.filter((a) => a.orderShared).map((a) => a.code);
+/* An add-on as the save route puts it on a line. `runShared` must come along:
+   priceLine() reads it to bill a run's screens once. Copied without it, every
+   line of a run saved its own screens while the form showed them once
+   (quote JJ8W4RNFNB, 2026-12-22: $50 too much). */
+const lineAddonOf = (a) => ({ code: a.code, label: a.label, kind: a.kind, rate: a.rate, runShared: !!a.runShared });
 /* ONE Signs365 delivery an order (owner's rule: "one delivery charge an
    order"). A sized sign takes it as its own freight (quote-signs.js), a
    cutout or a party favor as one of these add-ons; whichever comes first on
@@ -13252,10 +13264,16 @@ function productGroupOf(name) {
     const f = PARTYFAVORS.FAVORS[PARTYFAVORS.favorOfProduct(p)];
     return !f ? '' : f.pieces > 1 ? `for the set of ${f.pieces}` : 'each';
   };
+  /* The price beside a product's name. $0.00 beside a sign or a 3in button
+     reads as free: its price comes from the size, or from the decoration. */
+  const priceBeside = (p) => (ALL_IN[String(p.id)] ? `${money(allInEach(p, ALL_IN[String(p.id)]))} ${favorUnit(p) || 'for one, printing included'}`
+    : Number(p.price) > 0 || p.service ? money(p.price)
+      : sizedKindOf(p) ? 'priced by size'
+        : (p.printing_ids || []).length ? 'priced by its decoration' : money(p.price));
   const prodOpts = (sel, cutSel) => {
     const opt = (p) =>
       `<option value="${escEmail(String(p.id))}"${String(p.id) === String(sel) ? ' selected' : ''}${retiredSinalite(p) ? ' data-retired="1"' : ''}>` +
-      `${escEmail(p.name)} — ${ALL_IN[String(p.id)] ? `${money(allInEach(p, ALL_IN[String(p.id)]))} ${favorUnit(p) || 'for one, printing included'}` : money(p.price)}</option>`;
+      `${escEmail(p.name)} — ${priceBeside(p)}</option>`;
 
     const bucket = new Map(PRODUCT_GROUPS.map(([label]) => [label, []]));
     bucket.set('Everything else', []);
@@ -13268,6 +13286,10 @@ function productGroupOf(name) {
        a new pick; only an agreed quote's line still holds it. */
     for (const p of catalog.products) {
       if (retiredSinalite(p) && String(p.id) !== String(sel)) continue;
+      /* Its price is the "Full Body Cutout" under Cutouts & signs below. The
+         product is in the feed for the kit and the packages (owner,
+         2026-12-21), and picked here it has no price: the line saved at $0. */
+      if (p.name === 'Full Body Cutouts' && String(p.id) !== String(sel)) continue;
       bucket.get(p.service ? SERVICE_GROUP : PARTYFAVORS.favorOfProduct(p) ? FAVOR_GROUP : productGroupOf(p.name)).push(p);
     }
 
@@ -16382,6 +16404,13 @@ async function saveQuoteRoute(req, res) {
            and skip the minimum, typed price or not (code review, 2026-10-15). */
         signErrors.push({ line: i + 1, what: desc || prod.name,
           error: `Pick the ${SINALITE.table().families[signKind].label.toLowerCase()} size and material.` });
+      } else if (!signKind && prod && !prod.service && !(Number(prod.price) > 0) && (prod.printing_ids || []).length && !method && !priceTyped
+        && !(agreedItems || []).some((it) => it && String(it.product_id) === String(prod.id))) {
+        /* 3in Buttons: the price is in which button it is (every one
+           different, or one design repeated), so with none picked the line
+           would save free. A typed price stands, and so does a line an
+           agreed quote already holds (code review). */
+        signErrors.push({ line: i + 1, what: desc || prod.name, error: 'Pick its decoration: that is what carries its price.' });
       }
       if (priceTyped) typedPrices.push({ kind: 'unit', value: round2(Number(rawUnit)), what: desc || (prod ? prod.name : `Line ${i + 1}`) });
       /* No price typed: the sign's own price is the line's price. */
@@ -16432,7 +16461,7 @@ async function saveQuoteRoute(req, res) {
            combine them). The page unticks the other; a body that sends both
            keeps the first, so the quote never sells what cannot be ordered. */
         if (a.group) { if (groupsTaken.has(a.group)) continue; groupsTaken.add(a.group); }
-        lineAddons.push({ code: a.code, label: a.label, kind: a.kind, rate: a.rate });
+        lineAddons.push(lineAddonOf(a));
       }
       /* Screens are not a choice — a screen-print job burns them whether or not
          anyone ticked a box, and the garment color decides how many. Note the
@@ -16443,7 +16472,7 @@ async function saveQuoteRoute(req, res) {
         if (a.code === 'screens' && !SCREEN_FEES_LIVE) continue;
         /* A typed price is all-in, like the price the form shows. */
         if (a.code === 'cutout_ship' && (freightUpgraded || upgradedAt(i) || priceTyped)) continue;
-        lineAddons.push({ code: a.code, label: a.label, kind: a.kind, rate: a.rate });
+        lineAddons.push(lineAddonOf(a));
       }
 
       /* Second print location: the posted stage must be one this method really
@@ -16806,9 +16835,9 @@ async function saveQuoteRoute(req, res) {
         error: 'Sticker and label prices already include the $25 design. Remove this design line, or the customer pays for design twice.' });
     }
     if (signErrors.length) {
-      return res.status(400).send(quotePage('A sign size cannot be made', `
+      return res.status(400).send(quotePage('An item cannot be priced', `
         <div class="card">
-          <div class="warn">Nothing was saved — ${signErrors.length === 1 ? 'a sized item' : 'some sized items'} could not be priced.</div>
+          <div class="warn">Nothing was saved — ${signErrors.length === 1 ? 'one item' : 'some items'} could not be priced.</div>
           <ul class="muted" style="margin:8px 0 0;padding-left:18px">
             ${signErrors.map((o) => `<li>Line ${o.line} — ${escEmail(String(o.what))}: ${escEmail(o.error)}</li>`).join('')}
           </ul>
@@ -21291,7 +21320,7 @@ app.post('/q/:code/accept', orderRateLimit, async (req, res) => {
     let choice = null;
     const q0 = cur[0];
     if (q0 && !q0.cancelled_at && !['held', 'draft'].includes(q0.status))
-      await saveCustomerQuoteNote(code, rb.customer_note);
+      if (await saveCustomerQuoteNote(code, rb.customer_note)) emailCustomerNote(code, rb.customer_note);
     if (q0 && !q0.accepted_at && (q0.items || []).some((i) => i && i.optional)) {
       const rev = Number(q0.revision) || 1;
       if (parseInt(rb.rev, 10) !== rev) return res.redirect(`/q/${code}?e=changed#accept`);
@@ -21600,8 +21629,33 @@ async function saveCustomerQuoteNote(code, raw) {
        SELECT code, 'customer_note', $2::text FROM quotes
        WHERE code = $1 AND status NOT IN ('held', 'draft') AND cancelled_at IS NULL
        AND NOT EXISTS (SELECT 1 FROM lead_notes WHERE quote_code = $1 AND kind = 'customer_note'
-         AND body = $2::text AND created_at > NOW() - INTERVAL '5 minutes') RETURNING id`, [code, note]);
+         AND body = $2::text AND created_at > NOW() - INTERVAL '1 day') RETURNING id`, [code, note]);
   return !!rows.length;
+}
+
+/** Email the shop a note a customer just left on their quote. Until
+ *  2026-12-22 a note was only saved, so one left after accepting was found by
+ *  chance. Urgent: a customer wrote, so it never waits for the daily summary. */
+async function emailCustomerNote(code, note) {
+  try {
+    const { rows: [q] } = await pool.query('SELECT name, email, phone, accepted_at FROM quotes WHERE code = $1', [code]);
+    if (!q) return;
+    /* The page is public: past five notes in an hour the rest are on the job
+       and the dashboard, not in the inbox. */
+    const { rows: [c] } = await pool.query(
+      `SELECT COUNT(*)::int AS n FROM lead_notes WHERE quote_code = $1 AND kind = 'customer_note' AND created_at > NOW() - INTERVAL '1 hour'`, [code]);
+    if (c && c.n > 5) return;
+    const who = text(String(q.name || q.phone || 'customer').replace(/\s+/g, ' '), 60);
+    await sendEmail({ to: SHOP_EMAIL, urgent: true, replyTo: isValidEmail(q.email || '') ? q.email : undefined,
+      subject: `📝 Customer note — quote ${code} (${who})`,
+      html: `<div style="font-family:system-ui,sans-serif;max-width:560px;margin:0 auto">
+        <h2 style="color:#1848B8">They left you a note</h2>
+        <p style="color:#374151"><b>${escEmail(q.name || '')}</b> ${escEmail(q.phone || '')} ${escEmail(q.email || '')}</p>
+        ${q.accepted_at ? '<p style="color:#b45309"><b>They have already accepted this quote.</b></p>' : ''}
+        <blockquote style="border-left:3px solid #1848B8;padding-left:12px;color:#374151;white-space:pre-wrap">${escEmail(String(note).trim().slice(0, 2000))}</blockquote>
+        <p style="margin-top:16px"><a href="${PUBLIC_BASE_URL}/admin/production/${code}#customer-notes"
+           style="background:#1848B8;color:#fff;padding:12px 24px;border-radius:100px;text-decoration:none;font-weight:700">Open the job →</a></p></div>` });
+  } catch (e) { console.error(`customer note email ${code} failed:`, e.message); }
 }
 
 app.post('/q/:code/note', quoteToolRateLimit, async (req, res) => {
@@ -21613,7 +21667,7 @@ app.post('/q/:code/note', quoteToolRateLimit, async (req, res) => {
   try {
     const { rows } = await pool.query(`SELECT code FROM quotes WHERE code=$1 AND status NOT IN ('held', 'draft') AND cancelled_at IS NULL`, [code]);
     if (!rows.length) return res.status(404).send('Quote not found');
-    await saveCustomerQuoteNote(code, note);
+    if (await saveCustomerQuoteNote(code, note)) emailCustomerNote(code, note);
     return res.redirect(303, `/q/${code}?note=saved#customer-notes`);
   } catch (err) {
     console.error('customer quote note failed:', err.message);
@@ -25076,6 +25130,10 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
         WHERE p.quote_code = ANY($1) ORDER BY p.created_at DESC`,
       [h.quotes.map(r => r.code)]);
     const payTotal = round2(payHistory.reduce((a, r) => a + Number(r.amount), 0));
+    /* What they wrote on their quote pages, across all their jobs. */
+    const { rows: theirNotes } = await pool.query(
+      `SELECT quote_code, body, created_at FROM lead_notes WHERE kind = 'customer_note' AND quote_code = ANY($1)
+        ORDER BY created_at DESC, id DESC LIMIT 5`, [h.quotes.map((r) => r.code)]);
 
     /* Only a job they actually ordered (accepted or paid, not cancelled) is
        offered as a reorder; a quote that expired unanswered is not one. */
@@ -25126,6 +25184,9 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
         <a class="btn" href="/admin/quote/new?customer=${encodeURIComponent(q)}">New quote for them</a>
         ${lastOrder ? `<a class="btn btn-ghost" href="/admin/quote/new?reorder=${encodeURIComponent(lastOrder.code)}">Reorder ${escEmail(lastOrder.code)}</a>` : ''}
       </div>
+      ${theirNotes.length ? `<div class="card" id="customer-notes" style="border-color:#c7d7fb;background:#f7faff;margin-top:12px"><b>Notes from the customer</b>
+        ${theirNotes.map((n) => `<div style="margin-top:8px;white-space:pre-wrap"><span class="muted" style="font-size:12.5px">${escEmail(whenShort(n.created_at))} &middot;
+          <a href="/admin/production/${escEmail(n.quote_code)}#customer-notes">${escEmail(n.quote_code)}</a></span><br>${escEmail(n.body)}</div>`).join('')}</div>` : ''}
 
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin:14px 0">
         <div class="card" style="flex:1 1 150px;margin:0;text-align:center">
@@ -27076,6 +27137,8 @@ app.get('/admin/production/:code', requireAdmin, async (req, res) => {
     const brandCard = await jobBrandFilesCard(q).catch((e) => { console.error('brand files card failed:', e.message); return ''; });
     const teamSizesCard = await jobTeamSizesCard(q, await catalogP, { canEdit: boards }).catch((e) => { console.error('team sizes card failed:', e.message); return ''; });
     const notesCard = await jobNotesCard(q.code);
+    const custNotesCard = await customerNotesCard(q, { mayMark: may('/admin/quote/:code/replies-handled') })
+      .catch((e) => { console.error('customer notes card failed:', e.message); return ''; });
     const gootenCard = !boards ? '' : await GOOTEN.card(q, req.query).catch((e) => { console.error('gooten card failed:', e.message); return ''; });
     const creditCard = !boards ? '' : await jobCreditCard(q).catch((e) => { console.error('credit card failed:', e.message); return ''; });
     const historyCard = !boards ? '' : await jobHistoryCard(q).catch((e) => { console.error('history card failed:', e.message); return ''; });
@@ -27113,6 +27176,7 @@ app.get('/admin/production/:code', requireAdmin, async (req, res) => {
       <div class="card" style="border-color:#c7d7fb;background:#f7faff"><b>They asked for a change</b>
         <div style="margin:6px 0 10px;white-space:pre-wrap">&ldquo;${escEmail(String(q.change_request).slice(0, CHANGE_REQUEST_MAX))}&rdquo;</div>
         <a class="btn" href="/admin/quote/${escEmail(q.code)}/edit">Edit the quote &rarr;</a></div>` : ''}
+      ${custNotesCard}
       ${!q.sent_to_customer_at && (mayEmail || maySent || textButton) && !['held', 'draft'].includes(q.status) && !q.cancelled_at && !q.accepted_at ? `
       <div class="card" style="border-color:#f5d48a;background:#fffbeb"><b>Not sent to the customer yet.</b>
         <span class="muted">Saving a quote does not send it.</span>
@@ -28635,14 +28699,53 @@ async function jobNotesPinCard(actor, backTo, knownRoster) {
   const list = await openJobNotes(JOBNOTES.readerOf(actor));
   if (!list.length) return '';
   const roster = knownRoster || await staffRoster();
+  const live = await liveNoteThreads(list);
   return `<div class="card pin" id="pin-notes"><div class="pin-title">&#128172; Job messages for you (${list.length})</div>
-    <div class="muted" style="font-size:12.5px">Each stays here until you mark it addressed. A reply goes back to the sender the same way.</div>
+    <div class="muted" style="font-size:12.5px">Each stays here until you mark it addressed. A reply goes to the sender in its discussion.</div>
     ${list.map((n) => `<div class="row-i" data-clear-key="note:${Number(n.id)}:${Number(new Date(n.edited_at || n.created_at))}"><span class="row-main" style="white-space:normal">
         From <b>${escEmail(readerName(roster, n.author))}</b> about
         <a href="${escEmail(jobLinkFor(actor, n.quote_code))}#team-notes"><b>${escEmail(n.quote_code)}</b></a> ${escEmail(firstNameOf(n.name))}
         <span class="muted">&middot; ${escEmail(whenShort(n.created_at))}</span>
-        <div class="pin-body">${escEmail(n.body)}</div>${jobNoteEditedHtml(n, actor)}</span>
+        <div class="pin-body">${escEmail(JOBNOTES.splitFiles(n.body).words)}</div>${jobNoteFilesHtml(n)}${jobNoteEditedHtml(n, actor)}${jobNoteThreadLink(n, live, JOBNOTES.readerOf(actor))}</span>
         <span class="pin-acts">${addressForm(n, backTo)}</span></div>`).join('')}</div>`;
+}
+
+/** Which of these job messages' discussions can still be opened (June may
+ *  have deleted one), as a Set of conversation ids. */
+async function liveNoteThreads(notes) {
+  const ids = [...new Set(notes.map((n) => JOBNOTES.splitFiles(n.body).thread).filter(Boolean))];
+  if (!ids.length) return new Set();
+  const { rows } = await pool.query('SELECT id FROM mail_threads WHERE id = ANY($1::int[]) AND deleted_at IS NULL', [ids]);
+  return new Set(rows.map((r) => Number(r.id)));
+}
+
+/** The way into a job message's discussion, for the people in it. */
+function jobNoteThreadLink(n, live, me) {
+  const id = JOBNOTES.splitFiles(n.body).thread;
+  if (!id || !live.has(id) || !['owner', n.author, n.recipient].includes(me)) return '';
+  return `<div style="margin-top:6px"><a href="/admin/mailbox/${id}#reply">Open the discussion &rarr;</a></div>`;
+}
+
+/** Where a job message's file lives in our storage, or null if it is not ours. */
+function jobNoteFileSrc(url) {
+  const cloud = QPHOTOS.cloudName();
+  return CHATFILES.downloadSource(url, cloud) || MSGFILES.parse(url, cloud);
+}
+
+/** The pictures and files on a job message. Each opens through the server,
+ *  which checks the reader; pictures show small. */
+function jobNoteFilesHtml(n) {
+  const files = JOBNOTES.splitFiles(n.body).files;
+  if (!files.length) return '';
+  return `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">${files.map((f, i) => {
+    const src = jobNoteFileSrc(f.url);
+    if (!src) return '';
+    const pic = MSGFILES.previewUrl(f.url, src.ext);
+    const href = `/admin/job-notes/${Number(n.id)}/file/${i}`;
+    return `<div style="max-width:150px;font-size:12px">${pic
+      ? `<a href="${escEmail(pic)}" target="_blank" rel="noopener"><img src="${escEmail(pic)}" alt="${escEmail(f.name)}" loading="lazy" style="width:120px;height:120px;object-fit:cover;border:1px solid #e3e8f2;border-radius:8px;display:block"></a>` : ''}
+      <a href="${href}" style="overflow-wrap:anywhere">${pic ? 'download' : `&#128206; ${escEmail(f.name)}`}</a></div>`;
+  }).join('')}</div>`;
 }
 
 /** "edited" on a reworded job message; the owner may read the first wording. */
@@ -28650,7 +28753,7 @@ function jobNoteEditedHtml(n, actor) {
   if (!n.edited_at) return '';
   const owner = !actor || actor.kind !== 'staff';
   return owner && n.original_body != null && n.author !== 'owner'
-    ? `<details class="muted" style="font-size:12px"><summary style="cursor:pointer">edited ${escEmail(whenShort(n.edited_at))}: see the first wording</summary><div class="pin-body">${escEmail(n.original_body)}</div></details>`
+    ? `<details class="muted" style="font-size:12px"><summary style="cursor:pointer">edited ${escEmail(whenShort(n.edited_at))}: see the first wording</summary><div class="pin-body">${escEmail(JOBNOTES.splitFiles(n.original_body).words)}</div></details>`
     : `<div class="muted" style="font-size:12px;font-style:italic">edited ${escEmail(whenShort(n.edited_at))}</div>`;
 }
 
@@ -28659,9 +28762,56 @@ function jobNoteEditForm(n, backTo) {
   return `<details style="margin-top:4px"><summary class="muted" style="cursor:pointer;font-size:12.5px">Edit</summary>
     <form method="post" action="/admin/job-notes/${Number(n.id)}/edit" style="margin-top:6px">
       <input type="hidden" name="back" value="${escEmail(backTo)}">
-      <textarea name="body" maxlength="${JOBNOTES.BODY_MAX}" required style="width:100%">${escEmail(n.body)}</textarea>
+      <textarea name="body" maxlength="${JOBNOTES.BODY_MAX}"${JOBNOTES.splitFiles(n.body).files.length ? '' : ' required'} style="width:100%">${escEmail(JOBNOTES.splitFiles(n.body).words)}</textarea>
       <button type="submit" class="btn" style="margin-top:6px">Save</button></form></details>`;
 }
+
+/* The files on a new job message: ticked ones already on the job, and
+   uploads signed into the Team chat folder, which anyone signed in may use. */
+const JOB_NOTE_FORM_SCRIPT = `<script>(function(){
+  var f = document.querySelector('form[data-noteform]'); if (!f) return;
+  var MAX = ${JOBNOTES.FILES_MAX};
+  var ups = [], busy = 0, box = f.querySelector('[data-noteups]'), st = f.querySelector('[data-notestat]'), inp = f.querySelector('[data-noteup]');
+  function draw(){
+    box.textContent = '';
+    ups.forEach(function(u, i){
+      var row = document.createElement('div'); row.style.fontSize = '13px'; row.textContent = u.name + ' ';
+      var x = document.createElement('button'); x.type = 'button'; x.className = 'kbtn kbtn-sm'; x.textContent = 'remove';
+      x.addEventListener('click', function(){ ups.splice(i, 1); draw(); });
+      row.appendChild(x); box.appendChild(row);
+    });
+  }
+  inp.addEventListener('change', function(){
+    Array.prototype.forEach.call(inp.files || [], function(file){
+      if (file.size > ${CLOUDINARY_UPLOAD_MAX}) { st.textContent = file.name + ' is over 10 MB. Send a smaller copy.'; return; }
+      busy++; st.textContent = 'Uploading ' + file.name + '…';
+      fetch('/admin/api/chat-file-signature', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+        .then(function(r){ if (!r.ok) throw new Error('signature'); return r.json(); })
+        .then(function(sig){
+          var fd = new FormData();
+          fd.append('file', file); fd.append('api_key', sig.apiKey); fd.append('timestamp', sig.timestamp);
+          fd.append('folder', sig.folder); fd.append('signature', sig.signature);
+          ${CLD_UPLOAD_FN}
+          return jtCldUpload(sig.cloud, fd, file.name);
+        })
+        .then(function(r){ return r.json(); })
+        .then(function(d){ if (!d || !d.secure_url) throw new Error(d && d.error && d.error.message ? d.error.message : 'upload'); ups.push({ url: d.secure_url, name: file.name }); draw(); st.textContent = 'Added ' + file.name + '.'; })
+        .catch(function(e){ st.textContent = file.name + ' did not upload' + (e && e.message && e.message !== 'upload' && e.message !== 'signature' ? ' (' + e.message + ')' : '') + '. Try again.'; })
+        .then(function(){ busy--; });
+    });
+    inp.value = '';
+  });
+  f.addEventListener('submit', function(e){
+    var list = [];
+    f.querySelectorAll('[data-notejobfile]:checked').forEach(function(x){ list.push({ url: x.value, name: x.getAttribute('data-name') }); });
+    list = list.concat(ups);
+    if (busy > 0) { e.preventDefault(); st.textContent = 'Wait for the upload to finish, then press Send.'; return; }
+    if (list.length > MAX) { e.preventDefault(); st.textContent = 'Send at most ' + MAX + ' at a time.'; return; }
+    if (!list.length && !f.querySelector('textarea[name="body"]').value.trim()) { e.preventDefault(); st.textContent = 'Write a message or add a file first.'; return; }
+    f.querySelector('input[name="files"]').value = JSON.stringify(list);
+    var b = f.querySelector('button[type="submit"]'); setTimeout(function(){ b.disabled = true; }, 0);
+  });
+})();</script>`;
 
 /** The job's team messages, and a box to send one about it. */
 async function teamJobNotesCard(q, backTo) {
@@ -28682,51 +28832,144 @@ async function teamJobNotesCard(q, backTo) {
     .filter((p) => p.key !== me);
   const reach = await Promise.all(people.map((p) => canOpenJob(q.code, p.actor).catch(() => false)));
   const to = people.filter((_, i) => reach[i]);
+  const jobFiles = to.length ? await jobFilesFor(q) : [];
+  const live = await liveNoteThreads(rows);
   const line = (n) => `<div class="jn-line${n.addressed_at ? '' : ' open'}">
       <b>${escEmail(readerName(roster, n.author))}</b> &rarr; <b>${escEmail(readerName(roster, n.recipient))}</b>
       <span class="muted">&middot; ${escEmail(whenShort(n.created_at))}</span>
-      <div class="pin-body">${escEmail(n.body)}</div>${jobNoteEditedHtml(n, actor)}
+      <div class="pin-body">${escEmail(JOBNOTES.splitFiles(n.body).words)}</div>${jobNoteFilesHtml(n)}${jobNoteEditedHtml(n, actor)}${jobNoteThreadLink(n, live, me)}
       ${n.author === me && !n.addressed_at ? jobNoteEditForm(n, backTo) : ''}
       <div class="row-sub">${n.addressed_at
         ? `${pill('addressed', 'green')} by ${escEmail(readerName(roster, n.addressed_by))} ${escEmail(whenShort(n.addressed_at))}`
         : `${pill(`waiting on ${readerName(roster, n.recipient)}`, 'amber')}`}</div>
       ${JOBNOTES.mayAddress(n, me) ? `<div class="pin-acts" style="margin-top:6px">${addressForm(n, backTo)}</div>` : ''}</div>`;
   return `${PIN_CSS}<div class="card" id="team-notes"><h2 class="card-title">Team messages about this job</h2>
-    <div class="muted" style="font-size:12.5px">For the team only; customers never see these. Each one stays pinned for the person it is sent to until they mark it addressed.</div>
+    <div class="muted" style="font-size:12.5px">For the team only; customers never see these. Each one notifies the person it is for, starts its own discussion, and stays pinned for them until they mark it addressed.</div>
     ${rows.length ? rows.map(line).join('') : '<p class="muted">No messages about this job yet.</p>'}
-    ${to.length ? `<form method="post" action="/admin/job-notes" class="row" style="gap:6px;flex-wrap:wrap;margin-top:10px">
+    ${to.length ? `<form method="post" action="/admin/job-notes" data-noteform class="row" style="gap:6px;flex-wrap:wrap;margin-top:10px">
       <input type="hidden" name="code" value="${escEmail(q.code)}"><input type="hidden" name="back" value="${escEmail(backTo)}">
       <label style="margin:0">To <select name="to" required><option value="">Who?</option>${to.map((p) =>
         `<option value="${escEmail(p.key)}">${escEmail(p.name)}</option>`).join('')}</select></label>
-      <textarea name="body" rows="4" maxlength="${JOBNOTES.BODY_MAX}" required placeholder="What they need to know or do about ${escEmail(q.code)}" style="flex:1 1 100%"></textarea>
-      <button type="submit" class="btn" onclick="var b=this;setTimeout(function(){b.disabled=true},0)">Send about ${escEmail(q.code)}</button>
-    </form>` : '<p class="muted">Nobody else can open this job yet.</p>'}</div>`;
+      <textarea name="body" rows="4" maxlength="${JOBNOTES.BODY_MAX}" placeholder="What they need to know or do about ${escEmail(q.code)}" style="flex:1 1 100%"></textarea>
+      <div style="flex:1 1 100%;padding:8px 10px;border:1px dashed #c7d7fb;border-radius:8px;background:#fafcff">
+        <div style="font-size:13px;font-weight:600">Send pictures or files</div>
+        ${jobFiles.length ? `<div class="muted" style="font-size:12.5px">Tick any already on this job:</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;max-height:260px;overflow-y:auto">${jobFiles.map((f) => {
+          const pic = MSGFILES.previewUrl(f.url, String(f.url).split('.').pop().toLowerCase());
+          return `<label style="width:96px;margin:0;text-transform:none;letter-spacing:0;font-weight:400;font-size:12px;cursor:pointer;overflow-wrap:anywhere">
+            ${pic ? `<img src="${escEmail(pic)}" alt="" loading="lazy" style="width:96px;height:72px;object-fit:cover;border:1px solid #e3e8f2;border-radius:8px;display:block">` : ''}
+            <input type="checkbox" data-notejobfile value="${escEmail(f.url)}" data-name="${escEmail(f.name)}" style="width:auto"> ${escEmail(f.name)}</label>`;
+        }).join('')}</div>` : ''}
+        <div data-noteups style="margin-top:6px"></div>
+        <label class="btn btn-ghost" style="display:inline-block;cursor:pointer;padding:6px 12px;font-size:13px;margin-top:6px">Upload files
+          <input type="file" multiple data-noteup style="display:none"></label>
+        <span class="muted" data-notestat role="status" style="font-size:12px;margin-left:6px">Any type of file, up to ${JOBNOTES.FILES_MAX} at a time, 10 MB each.</span>
+        <input type="hidden" name="files" value="[]"></div>
+      <button type="submit" class="btn">Send about ${escEmail(q.code)}</button>
+    </form>${JOB_NOTE_FORM_SCRIPT}` : '<p class="muted">Nobody else can open this job yet.</p>'}</div>`;
 }
 
 /** Save a job message and email its reader. Returns { ok, msg }. */
-async function sendJobNote({ code, from, to, body, replyTo = null }) {
+async function sendJobNote({ code, from, to, body, replyTo = null, files = [] }) {
   const roster = await staffRoster();
   const recipient = JOBNOTES.recipientFrom(to, roster, from);
   if (!recipient) return { ok: false, msg: 'Pick who it is for.' };
   const clean = JOBNOTES.cleanBody(body);
-  if (!clean) return { ok: false, msg: 'Write the message first.' };
+  if (!clean && !files.length) return { ok: false, msg: 'Write a message or add a file first.' };
   if (clean.length > JOBNOTES.BODY_MAX) return { ok: false, msg: `Keep it under ${JOBNOTES.BODY_MAX} characters.` };
   const recipientActor = recipient === 'owner' ? OWNER_ACTOR : staffActorOf(roster.find((r) => r.id === JOBNOTES.staffIdOf(recipient)));
   if (!(await canOpenJob(code, recipientActor))) return { ok: false, msg: `${readerName(roster, recipient)} cannot open ${code}, so the message would lead nowhere.` };
-  /* A double click sends it once. */
-  const { rows: [n] } = await pool.query(
-    `INSERT INTO job_notes (quote_code, author, recipient, body, reply_to)
-     SELECT $1, $2, $3, $4, $5 WHERE NOT EXISTS (
-       SELECT 1 FROM job_notes WHERE quote_code = $1 AND author = $2 AND recipient = $3 AND body = $4
-          AND created_at > NOW() - interval '10 seconds')
-     RETURNING id`, [code, from, recipient, clean, replyTo]);
-  if (n) {
+  const stored = JOBNOTES.withFiles(clean, files);
+  let sent = false;
+  let threadId = null;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    /* A double click sends it once: one person's sends take turns. */
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`job-note:${from}`]);
+    const { rows: dup } = await client.query(
+      `SELECT 1 FROM job_notes WHERE quote_code = $1 AND author = $2 AND recipient = $3
+          AND regexp_replace(body, $5, '') = $4 AND created_at > NOW() - interval '10 seconds' LIMIT 1`,
+      [code, from, recipient, stored, '\u2063thread:[0-9]+$']);
+    if (!dup.length) {
+      if (!replyTo) threadId = await startNoteThread(client, { code, from, recipient, clean, files });
+      await client.query('INSERT INTO job_notes (quote_code, author, recipient, body, reply_to) VALUES ($1, $2, $3, $4, $5)',
+        [code, from, recipient, JOBNOTES.withThread(stored, threadId), replyTo]);
+      sent = true;
+    }
+    await client.query('COMMIT');
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally { client.release(); }
+  if (sent) {
     const name = readerName(roster, recipient);
     pinEmail(emailOfReader(roster, recipient), name, `${replyTo ? 'Reply' : 'Message'} about ${code} from ${readerName(roster, from)}`,
       `${escEmail(readerName(roster, from))} sent you ${replyTo ? 'a reply' : 'a message'} about job <b>${escEmail(code)}</b>.`,
-      `${jobLinkFor(recipientActor, code)}#team-notes`).catch((e) => console.error(`job note email ${code} failed:`, e.message));
+      threadId ? `/admin/mailbox/${threadId}` : `${jobLinkFor(recipientActor, code)}#team-notes`).catch((e) => console.error(`job note email ${code} failed:`, e.message));
+    notifyNow();
   }
-  return { ok: true, msg: `Sent to ${readerName(roster, recipient)}. It stays on their pages until they mark it addressed.` };
+  return { ok: true, msg: `Sent to ${readerName(roster, recipient)}. ${threadId ? 'They are notified, and a discussion is open for it. ' : ''}It stays on their pages until they mark it addressed.` };
+}
+
+/** The Mailbox conversation a new job message starts, its files in it, inside
+ *  the caller's transaction. It rings the bell like any Mailbox message; the
+ *  email is the job message's own, so the Mailbox one is marked as sent. */
+async function startNoteThread(client, { code, from, recipient, clean, files }) {
+  const gist = MB.clip((clean.split('\n').find((l) => l.trim()) || (files[0] && files[0].name) || '').trim(), 80);
+  const { rows: [t] } = await client.query(
+    'INSERT INTO mail_threads (subject, quote_code, created_by) VALUES ($1, $2, $3) RETURNING id',
+    [MB.cleanSubject(`Order ${code}: ${gist}`), code, from]);
+  for (const r of new Set(['owner', from, recipient])) {
+    await client.query('INSERT INTO mail_participants (thread_id, reader) VALUES ($1, $2) ON CONFLICT DO NOTHING', [t.id, r]);
+  }
+  /* A conversation's message carries one file, so more go as their own. */
+  let last = null;
+  for (let i = 0; i < Math.max(1, files.length); i++) {
+    const f = files[i];
+    const added = await addMailMessage(client, { threadId: t.id, author: from, body: i ? '' : clean,
+      fileUrl: f ? f.url : '', fileName: f ? f.name : '', checked: true });
+    if (added.error) throw new Error(`discussion: ${added.error}`);
+    last = added.id || last;
+  }
+  await client.query(
+    `INSERT INTO team_chat_reads (reader, convo, alerted_id) VALUES ($1, $2, $3)
+     ON CONFLICT (reader, convo) DO UPDATE SET alerted_id = EXCLUDED.alerted_id`, [recipient, `mb:${t.id}`, last]);
+  return t.id;
+}
+
+/** Answer a job message in its discussion. False when there is none to answer
+ *  in (an older message, or one June deleted), so the caller sends it the
+ *  old way. */
+async function replyInNoteThread(note, author, body) {
+  const threadId = JOBNOTES.splitFiles(note.body).thread;
+  if (!threadId) return false;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    /* The Mailbox reply route's lock: a Delete at the same moment is seen. */
+    const { rows: [t] } = await client.query('SELECT deleted_at FROM mail_threads WHERE id = $1 FOR UPDATE', [threadId]);
+    if (!t || t.deleted_at) { await client.query('ROLLBACK'); return false; }
+    const added = await addMailMessage(client, { threadId, author, body });
+    if (added.error) throw new Error(added.error);
+    if (added.id) {
+      await client.query(`UPDATE mail_threads SET status = 'open', done_at = NULL, done_by = NULL, last_message_at = NOW() WHERE id = $1`, [threadId]);
+      /* The sender is emailed below, so the Mailbox alert is not a second one. */
+      await client.query(
+        `INSERT INTO team_chat_reads (reader, convo, alerted_id) VALUES ($1, $2, $3)
+         ON CONFLICT (reader, convo) DO UPDATE SET alerted_id = EXCLUDED.alerted_id`, [note.author, `mb:${threadId}`, added.id]);
+    }
+    await client.query('COMMIT');
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally { client.release(); }
+  notifyNow();
+  staffRoster().then((roster) => pinEmail(emailOfReader(roster, note.author), readerName(roster, note.author),
+    `Reply about ${note.quote_code} from ${readerName(roster, author)}`,
+    `${escEmail(readerName(roster, author))} replied to your message about job <b>${escEmail(note.quote_code)}</b>.`, `/admin/mailbox/${threadId}#reply`))
+    .catch((e) => console.error(`job note reply email ${note.quote_code} failed:`, e.message));
+  return true;
 }
 
 app.post('/admin/job-notes', requireAdmin, async (req, res) => {
@@ -28737,11 +28980,41 @@ app.post('/admin/job-notes', requireAdmin, async (req, res) => {
   const backTo = safeAdminPath(b.back, `${jobLinkFor(actor, code)}#team-notes`);
   try {
     if (!(await canOpenJob(code, actor))) return back(res, backTo, 'err', 'That job is not one you can open.');
-    const r = await sendJobNote({ code, from: JOBNOTES.readerOf(actor), to: b.to, body: b.body });
+    let files = [];
+    if (String(b.files || '[]') !== '[]') {
+      const { rows: [q] } = await pool.query('SELECT * FROM quotes WHERE code = $1', [code]);
+      const picked = JOBNOTES.pickFiles(String(b.files).slice(0, 10000), q ? await jobFilesFor(q) : [],
+        (url) => CHATFILES.fileUrlOk(url, QPHOTOS.cloudName()), CHATFILES.cleanName);
+      if (picked.error) return back(res, backTo, 'err', picked.error);
+      files = picked.files;
+    }
+    const r = await sendJobNote({ code, from: JOBNOTES.readerOf(actor), to: b.to, body: b.body, files });
     return back(res, backTo, r.ok ? 'ok' : 'err', r.msg);
   } catch (err) {
     console.error(`job note ${code} failed:`, err.message);
     return back(res, backTo, 'err', 'It did not send. Try again.');
+  }
+});
+
+/* A file on a job message, for its sender, its reader, or someone who sees
+   every message on the job (teamJobNotesCard's own rule). */
+app.get('/admin/job-notes/:id/file/:n', requireAdmin, async (req, res) => {
+  const id = /^\d{1,15}$/.test(String(req.params.id)) ? req.params.id : null;
+  const n = /^\d{1,2}$/.test(String(req.params.n)) ? Number(req.params.n) : -1;
+  if (!id || n < 0) return res.status(404).send('Not found.');
+  try {
+    const actor = currentActor() || OWNER_ACTOR;
+    const me = JOBNOTES.readerOf(actor);
+    const { rows: [note] } = await pool.query('SELECT quote_code, author, recipient, body FROM job_notes WHERE id = $1', [id]);
+    const mine = note && (note.author === me || note.recipient === me || actorLevel('quotes.view') === 'on');
+    const file = mine && await canOpenJob(note.quote_code, actor) ? JOBNOTES.splitFiles(note.body).files[n] : null;
+    const src = file ? jobNoteFileSrc(file.url) : null;
+    if (!src) return res.status(404).send('That file is not in your messages.');
+    await sendChatFile(res, src, file.name, 'job message');
+  } catch (err) {
+    console.error(`job message file ${id}/${n} failed:`, err.message);
+    if (!res.headersSent) res.status(502).send('Could not fetch that file just now. Try again.');
+    else res.destroy(err);
   }
 });
 
@@ -28756,17 +29029,25 @@ app.post('/admin/job-notes/:id/edit', requireAdmin, async (req, res) => {
   if (!id) return back(res, backTo, 'err', 'No such message.');
   try {
     const body = JOBNOTES.cleanBody(req.body && req.body.body);
-    if (!body) return back(res, backTo, 'err', 'A message needs words. Leave it as it was, or write something.');
     if (body.length > JOBNOTES.BODY_MAX) return back(res, backTo, 'err', `Keep it under ${JOBNOTES.BODY_MAX} characters.`);
     const { rows: [n] } = await pool.query('SELECT id, quote_code, author, recipient, body, addressed_at FROM job_notes WHERE id = $1', [id]);
     if (!n || n.author !== me) return back(res, backTo, 'err', 'You can edit only your own messages.');
     if (n.addressed_at) return back(res, backTo, 'err', 'It has been addressed already, so it stays as it was. Send a new message instead.');
     if (!(await canOpenJob(n.quote_code, actor))) return back(res, backTo, 'err', 'That job is not one you can open.');
-    if (n.body === body) return back(res, backTo, 'ok', 'Nothing changed: the wording was the same.');
+    const was = JOBNOTES.splitFiles(n.body);
+    if (!body && !was.files.length) return back(res, backTo, 'err', 'A message needs words. Leave it as it was, or write something.');
+    if (was.words === body) return back(res, backTo, 'ok', 'Nothing changed: the wording was the same.');
     const { rowCount } = await pool.query(
       `UPDATE job_notes SET original_body = COALESCE(original_body, body), body = $3, edited_at = NOW()
-        WHERE id = $1 AND author = $2 AND addressed_at IS NULL AND body <> $3`, [id, me, body]);
+        WHERE id = $1 AND author = $2 AND addressed_at IS NULL AND body <> $3`, [id, me, JOBNOTES.withThread(JOBNOTES.withFiles(body, was.files), was.thread)]);
     if (!rowCount) return back(res, backTo, 'err', 'It was addressed just now, so it stays as it was. Send a new message instead.');
+    /* Its discussion opens with the same words. */
+    if (was.thread) {
+      await pool.query(
+        `UPDATE mail_messages SET original_body = COALESCE(original_body, body), body = $3, edited_at = NOW()
+          WHERE author = $2 AND id = (SELECT MIN(id) FROM mail_messages WHERE thread_id = $1)`, [was.thread, me, body])
+        .catch((e) => console.error(`job note ${id} discussion edit failed:`, e.message));
+    }
     /* The reader was emailed the first wording: tell them it changed. */
     const roster = await staffRoster();
     const readerActor = n.recipient === 'owner' ? OWNER_ACTOR : staffActorOf(roster.find((r) => r.id === JOBNOTES.staffIdOf(n.recipient)));
@@ -28798,7 +29079,7 @@ app.post('/admin/job-notes/:id/address', requireAdmin, async (req, res) => {
     if (!open) return back(res, backTo, 'err', 'That message is not waiting on you.');
     /* The reply goes first: one that cannot be sent leaves the message open,
        so nothing is closed on a reply nobody received. */
-    if (reply) {
+    if (reply && !(await replyInNoteThread(open, me, reply))) {
       const r = await sendJobNote({ code: open.quote_code, from: me, to: open.author, body: reply, replyTo: open.id });
       if (!r.ok) return back(res, backTo, 'err', `Your reply did not send, so the message is still open: ${r.msg}`);
     }
@@ -30098,18 +30379,31 @@ const UNANSWERED_REPLIES_SQL = `
      WHERE created_at > NOW() - interval '21 days'
     UNION ALL
     SELECT quote_code, created_at, status, template, body FROM sms_messages
-     WHERE quote_code IS NOT NULL AND created_at > NOW() - interval '21 days'),
+     WHERE quote_code IS NOT NULL AND created_at > NOW() - interval '21 days'
+    /* A note left on the quote page is the customer writing too: it waits
+       here until somebody marks it seen (owner, 2026-12-22). A message sent
+       after it does not clear it: it may have been about something else. */
+    UNION ALL
+    SELECT quote_code, created_at, 'received', 'customer_note', body FROM lead_notes
+     WHERE kind = 'customer_note' AND quote_code IS NOT NULL AND created_at > NOW() - interval '21 days'),
   t AS (
     SELECT quote_code,
-           MAX(created_at) FILTER (WHERE status = 'received') AS last_in,
+           MAX(created_at) FILTER (WHERE status = 'received' AND what IS DISTINCT FROM 'customer_note') AS last_msg,
+           MAX(created_at) FILTER (WHERE what = 'customer_note') AS last_note,
            MAX(created_at) FILTER (WHERE what = 'manual' AND status NOT IN ('failed', 'skipped', 'undelivered')) AS last_out
-      FROM m GROUP BY quote_code)
-  SELECT q.code, q.name, t.last_in,
-         (SELECT body FROM m WHERE m.quote_code = q.code AND m.status = 'received' ORDER BY created_at DESC LIMIT 1) AS body
-    FROM t JOIN quotes q ON q.code = t.quote_code
-   WHERE t.last_in IS NOT NULL AND q.cancelled_at IS NULL
-     AND t.last_in > COALESCE(t.last_out, 'epoch') AND t.last_in > COALESCE(q.replies_handled_at, 'epoch')
-   ORDER BY t.last_in LIMIT 20`;
+      FROM m GROUP BY quote_code),
+  w AS (
+    SELECT q.code, q.name,
+           CASE WHEN t.last_msg > COALESCE(t.last_out, 'epoch') AND t.last_msg > COALESCE(q.replies_handled_at, 'epoch') THEN t.last_msg END AS msg_at,
+           CASE WHEN t.last_note > COALESCE(q.replies_handled_at, 'epoch') THEN t.last_note END AS note_at
+      FROM t JOIN quotes q ON q.code = t.quote_code WHERE q.cancelled_at IS NULL)
+  SELECT w.code, w.name, GREATEST(w.msg_at, w.note_at) AS last_in,
+         (w.note_at IS NOT NULL AND w.note_at >= COALESCE(w.msg_at, 'epoch')) AS is_note,
+         (SELECT body FROM m WHERE m.quote_code = w.code AND m.status = 'received'
+             AND m.created_at = GREATEST(w.msg_at, w.note_at) LIMIT 1) AS body
+    FROM w
+   WHERE w.msg_at IS NOT NULL OR w.note_at IS NOT NULL
+   ORDER BY last_in LIMIT 20`;
 
 /* The reminder delays: the sweeps and the job page's Coming up list both
    read them here, so the page cannot say a different time from the sweep.
@@ -31658,9 +31952,9 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       href: x.href })),
     /* A customer wrote and nobody has answered (2026-10-06). */
     ...replies.map((r) => ({ tone: Date.now() - new Date(r.last_in) > 24 * 3600 * 1000 ? 'red' : 'amber', icon: 'mail',
-      title: `${escEmail(r.name || r.code)} is waiting for a reply`,
+      title: `${escEmail(r.name || r.code)} ${r.is_note ? 'left a note on their quote' : 'is waiting for a reply'}`,
       sub: `${r.body ? `&ldquo;${escEmail(String(r.body).replace(/\s+/g, ' ').slice(0, 90))}&rdquo;` : 'sent a picture'} &middot; ${escEmail(ageInWords(r.last_in))}`,
-      href: `/admin/production/${escEmail(r.code)}#messages` })),
+      href: `/admin/production/${escEmail(r.code)}#${r.is_note ? 'customer-notes' : 'messages'}` })),
     ...disputes.map((d) => ({ tone: 'red', icon: 'alert',
       title: `Chargeback: ${money(d.amount)} ${d.quote_code ? 'on quote ' + escEmail(d.quote_code)
         : d.order_ref ? 'on studio order #' + escEmail(d.order_ref) : ''}`,
@@ -39753,6 +40047,32 @@ app.post('/admin/quote/:code/note', requireAdmin, async (req, res) => {
   return res.redirect(`/admin/production/${code}#notes`);
 });
 
+/** What the customer wrote on their quote page, near the top of the job page
+ *  (owner, 2026-12-22: "the notes show in the very bottom"). Amber, with a
+ *  button, until it is marked as seen: the same rule that keeps it on
+ *  the the dashboard (UNANSWERED_REPLIES_SQL). */
+async function customerNotesCard(q, { mayMark = false } = {}) {
+  const { rows } = await pool.query(
+    `SELECT kind, body, created_at FROM lead_notes
+      WHERE quote_code = $1 AND (kind = 'customer_note' OR (kind = 'note' AND body LIKE 'Proof changes requested on the quote page:%'))
+      ORDER BY created_at DESC, id DESC LIMIT 30`, [q.code]);
+  if (!rows.length) return '';
+  const { rows: waiting } = await pool.query(
+    `SELECT 1 FROM lead_notes n WHERE n.quote_code = $1 AND n.kind = 'customer_note'
+        AND n.created_at > NOW() - interval '21 days' AND n.created_at > COALESCE($2::timestamptz, 'epoch')
+      LIMIT 1`, [q.code, q.replies_handled_at || null]);
+  const isNew = waiting.length > 0 && !q.cancelled_at;
+  const line = (n) => `<div style="margin-top:8px;white-space:pre-wrap"><span class="muted" style="font-size:12.5px">${escEmail(whenShort(n.created_at))}</span><br>${escEmail(n.body)}</div>`;
+  return `<div class="card" id="customer-notes" style="${isNew ? 'border-color:#f5d48a;background:#fffbeb' : 'border-color:#c7d7fb;background:#f7faff'}">
+    <b>${isNew ? 'New note from the customer' : 'Notes from the customer'}</b>
+    ${rows.slice(0, 3).map(line).join('')}
+    ${rows.length > 3 ? `<details style="margin-top:8px"><summary>${rows.length - 3} earlier</summary>${rows.slice(3).map(line).join('')}</details>` : ''}
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px">
+      ${isNew && mayMark ? `<form method="POST" action="/admin/quote/${escEmail(q.code)}/replies-handled" style="margin:0">
+      <button type="submit" class="btn btn-ghost" style="padding:6px 14px;font-size:13px">Mark as seen</button></form>` : ''}
+      <a class="btn btn-ghost" href="/admin/mailbox/new?code=${encodeURIComponent(q.code)}&about=note" style="padding:6px 14px;font-size:13px">Discuss with the team</a></div></div>`;
+}
+
 /** The notes card on a job page. */
 async function jobNotesCard(code) {
   const [{ rows }, roster] = await Promise.all([
@@ -40688,13 +41008,12 @@ function taskVisibleTo(t, actor) {
 function taskUploadBox(label = 'Attach files') {
   return `<div class="tu" data-taskup><input type="hidden" name="files" value="">
     <label class="btn btn-ghost" style="cursor:pointer;display:inline-block">&#128206; ${escEmail(label)}
-      <input type="file" multiple accept="${CHATFILES.ACCEPT}" data-tufile hidden></label>
+      <input type="file" multiple data-tufile hidden></label>
     <span class="muted tu-stat" data-tustat style="font-size:12.5px;margin-left:6px">Up to 10 files, 10 MB each.</span>
     <div class="tu-list" data-tulist></div></div>`;
 }
 const TASK_UPLOAD_JS = `<script>
 (function(){
-  var EXTS = ${JSON.stringify(CHATFILES.EXTS)};
   document.querySelectorAll('[data-taskup]').forEach(function(box){
     var form = box.closest('form'), inp = box.querySelector('[data-tufile]'), hid = box.querySelector('[name=files]');
     var st = box.querySelector('[data-tustat]'), list = box.querySelector('[data-tulist]');
@@ -40731,8 +41050,6 @@ const TASK_UPLOAD_JS = `<script>
     }
     inp.addEventListener('change', function(){
       [].slice.call(inp.files || []).forEach(function(file){
-        var ext = String(file.name.split('.').pop()).toLowerCase();
-        if (file.name.indexOf('.') < 0 || EXTS.indexOf(ext) < 0) { st.textContent = file.name + ' is not a file type we take.'; return; }
         if (file.size > ${CLOUDINARY_UPLOAD_MAX}) { st.textContent = file.name + ' is over 10 MB.'; return; }
         if (files.length + busy >= 10) { st.textContent = 'Ten files at most.'; return; }
         upload(file);
@@ -43506,7 +43823,7 @@ app.get('/admin/team-chat', requireAdmin, async (req, res) => {
           <label class="tc-tagin">&#127991; Tag an order <input name="quote_code" maxlength="12" list="chat-orders" placeholder="Order code (optional)" autocomplete="off"></label>
           ${orderList.length ? `<datalist id="chat-orders">${orderList.map((o) => `<option value="${escEmail(o.code)}">${escEmail(o.name || '')}</option>`).join('')}</datalist>` : ''}
           <label class="btn btn-ghost tc-attach" title="Send a file">&#128206; File
-            <input type="file" accept="${CHATFILES.ACCEPT}" data-tcfile hidden></label>
+            <input type="file" data-tcfile hidden></label>
           <textarea name="body" rows="3" maxlength="${TEAM_CHAT_MAX}" placeholder="${escEmail(placeholder)}"></textarea>
           <button type="submit" class="btn" data-tcsend>Send</button>
         </form>
@@ -43819,7 +44136,6 @@ app.post('/admin/team-chat/channels', requireAdmin, async (req, res) => {
 const CHAT_FILE_PICKER_FN = `function jtFilePicker(o){
               var fin = o.fin, fu = o.fu, fn = o.fn, fst = o.fst, send = o.send;
               var st = { uploading: false }, seq = 0;
-              var EXTS = ${JSON.stringify(CHATFILES.EXTS)};
               /* The status line, with a Remove button while a file is attached. */
               function stat(t, removable){
                 fst.textContent = t; fst.hidden = !t;
@@ -43835,8 +44151,6 @@ const CHAT_FILE_PICKER_FN = `function jtFilePicker(o){
                 var file = fin.files && fin.files[0]; if (!file) return;
                 fu.value = ''; fn.value = '';
                 var mine = ++seq;
-                if (EXTS.indexOf(String(file.name.split('.').pop()).toLowerCase()) < 0 || file.name.indexOf('.') < 0) {
-                  stat(file.name + ' is not a file type ' + o.where + ' takes. Send a PDF, a picture, a design file, an Office file or a ZIP.'); fin.value = ''; return; }
                 if (file.size > ${CLOUDINARY_UPLOAD_MAX}) { stat(file.name + ' is over 10 MB, the most our file storage takes. Send a smaller copy.'); fin.value = ''; return; }
                 st.uploading = true; send.disabled = true; stat('Uploading ' + file.name + '…', true);
                 fetch('/admin/api/chat-file-signature', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' })
@@ -44080,8 +44394,9 @@ async function mailUnreadCount(actor) {
  *  conversation within 10 seconds is a double-click and is dropped. A file must
  *  be one this shop's chat storage holds, or the message is refused rather
  *  than sent without it. Returns { error } or { id }. */
-async function addMailMessage(db, { threadId, author, body, fileUrl, fileName }) {
-  if (fileUrl && !CHATFILES.fileUrlOk(fileUrl, QPHOTOS.cloudName())) return { error: 'That file could not be sent. Pick it again.' };
+/* `checked`: a job message's files, already checked against that job. */
+async function addMailMessage(db, { threadId, author, body, fileUrl, fileName, checked = false }) {
+  if (fileUrl && !checked && !CHATFILES.fileUrlOk(fileUrl, QPHOTOS.cloudName())) return { error: 'That file could not be sent. Pick it again.' };
   if (!body && !fileUrl) return { error: 'Write something or pick a file first.' };
   if (body.length > TEAM_CHAT_MAX) return { error: `That is too long. Keep it under ${TEAM_CHAT_MAX} characters.` };
   const { rows } = await db.query(
@@ -44757,6 +45072,13 @@ async function mailNewPage(res, actor, v, status = 200) {
   /* Who it is for, ticked already: the task's helper, else the project's. */
   const picked = new Set(v.to && v.to.length ? v.to : task && task.assigned_to ? [task.assigned_to]
     : project && project.assigned_to ? [project.assigned_to] : []);
+  /* "Discuss with the team" on a customer's note: their newest note, quoted,
+     for whoever may open the job page it is on (not a designer's own page). */
+  const { rows: [cn] } = code && v.about === 'note' && v.body == null
+    && (!staff || STAFF.levelOf(actor, 'quotes.view') === 'on' || await ownerTaggedFor(code, actor)) ? await pool.query(
+    `SELECT body FROM lead_notes WHERE quote_code = $1 AND (kind = 'customer_note' OR (kind = 'note' AND body LIKE 'Proof changes requested on the quote page:%'))
+      ORDER BY created_at DESC, id DESC LIMIT 1`, [code]) : { rows: [] };
+  const body = v.body != null ? v.body : cn ? `The customer wrote:\n"${String(cn.body).slice(0, 2000)}"\n\n` : '';
   const fileUrl = v.fileUrl && CHATFILES.fileUrlOk(v.fileUrl, QPHOTOS.cloudName()) ? v.fileUrl : '';
   res.status(status).set('Cache-Control', 'no-store');
   res.send(adminPage('New conversation', `${MAIL_CSS}
@@ -44778,9 +45100,9 @@ async function mailNewPage(res, actor, v, status = 200) {
       ${mailProjectSelect(projects, project ? project.id : null)}` : ''}
       ${task ? `<input type="hidden" name="task_id" value="${task.id}"><p class="muted" style="margin:8px 0 0">About the task <b>${escEmail(task.title)}</b></p>` : ''}
       <label for="mb-body">Message</label>
-      <textarea id="mb-body" name="body" rows="6" maxlength="${TEAM_CHAT_MAX}" placeholder="What do you need?">${escEmail(v.body || '')}</textarea>
+      <textarea id="mb-body" name="body" rows="6" maxlength="${TEAM_CHAT_MAX}" placeholder="What do you need?">${escEmail(body)}</textarea>
       <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
-        <input type="file" data-file accept="${CHATFILES.ACCEPT}" style="width:auto;max-width:100%;box-sizing:border-box" aria-label="Attach a file">
+        <input type="file" data-file style="width:auto;max-width:100%;box-sizing:border-box" aria-label="Attach a file">
         <input type="hidden" name="file_url" value="${escEmail(fileUrl)}"><input type="hidden" name="file_name" value="${escEmail(fileUrl ? v.fileName || 'File' : '')}">
         <span class="muted" data-fstat hidden></span></div>
       <button type="submit" style="margin-top:12px">Send</button>
@@ -44792,7 +45114,7 @@ app.get('/admin/mailbox/new', requireAdmin, async (req, res) => {
   const actor = currentActor() || OWNER_ACTOR;
   try {
     const to = intIn(req.query.to);
-    await mailNewPage(res, actor, { code: req.query.code, task: req.query.task, project: req.query.project, to: to ? [to] : [], err: text(req.query.err, 200) });
+    await mailNewPage(res, actor, { code: req.query.code, task: req.query.task, project: req.query.project, about: req.query.about, to: to ? [to] : [], err: text(req.query.err, 200) });
   } catch (err) {
     console.error('mailbox new failed:', err.message);
     res.status(500).send(adminPage('New conversation', '<div class="card"><div class="warn">Could not open the form. Refresh to try again.</div></div>', 'mailbox'));
@@ -44971,7 +45293,7 @@ app.get('/admin/mailbox/:id', requireAdmin, async (req, res) => {
         <label for="mb-reply">Reply</label>
         <textarea id="mb-reply" name="body" rows="4" maxlength="${TEAM_CHAT_MAX}"></textarea>
         <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
-          <input type="file" data-file accept="${CHATFILES.ACCEPT}" style="width:auto;max-width:100%;box-sizing:border-box" aria-label="Attach a file">
+          <input type="file" data-file style="width:auto;max-width:100%;box-sizing:border-box" aria-label="Attach a file">
           <input type="hidden" name="file_url"><input type="hidden" name="file_name">
           <span class="muted" data-fstat hidden></span></div>
         <button type="submit" style="margin-top:10px">Send reply</button>
@@ -45132,7 +45454,8 @@ app.get('/admin/mailbox/file/:id', requireAdmin, async (req, res) => {
     const { rows: [m] } = await pool.query('SELECT thread_id, file_url, file_name FROM mail_messages WHERE id = $1', [id]);
     /* The owner can still open a deleted conversation's files until it is erased. */
     const ok = m && await mailThreadFor(m.thread_id, actor, { withDeleted: true });
-    const src = ok && m.file_url ? CHATFILES.downloadSource(m.file_url, QPHOTOS.cloudName()) : null;
+    /* A job message's discussion may hold the job's own files too. */
+    const src = ok && m.file_url ? jobNoteFileSrc(m.file_url) : null;
     if (!src) return res.status(404).send('That file is not in your mailbox.');
     await sendChatFile(res, src, m.file_name, 'mailbox');
   } catch (err) {
@@ -45623,13 +45946,11 @@ async function readOwnerAlerts() {
     pool.query(`SELECT code, name, proof_ok_at FROM quotes WHERE proof_ok_at > $1 AND cancelled_at IS NULL`, [new Date(since)]),
     pool.query(`SELECT n.id, n.quote_code, n.body, q.name FROM lead_notes n JOIN quotes q ON q.code = n.quote_code
                  WHERE n.kind = 'note' AND n.body LIKE 'Proof changes requested on the quote page:%' AND n.created_at > $1`, [new Date(since)]),
-    pool.query(`SELECT n.id, n.quote_code, n.body, q.name FROM lead_notes n JOIN quotes q ON q.code = n.quote_code
-                 WHERE n.kind = 'customer_note' AND n.created_at > $1`, [new Date(since)]),
     pool.query(`SELECT code, name, change_request FROM quotes
                  WHERE NULLIF(btrim(change_request), '') IS NOT NULL AND cancelled_at IS NULL AND COALESCE(paid_amount,0) = 0`),
     pool.query(`SELECT id, quote_code FROM stripe_disputes WHERE status = ANY($1::text[])`, [[...DISPUTE_OPEN]]),
-  ]).then(([replies, proofOk, proofChanges, notes, changes, disputes]) => OWNER_ALERTS.customerAlerts({
-    replies: replies.rows, proofOk: proofOk.rows, proofChanges: proofChanges.rows, notes: notes.rows,
+  ]).then(([replies, proofOk, proofChanges, changes, disputes]) => OWNER_ALERTS.customerAlerts({
+    replies: replies.rows, proofOk: proofOk.rows, proofChanges: proofChanges.rows,
     changes: changes.rows, disputes: disputes.rows }))
     .then(async (list) => [...list, ...await GOOTEN.alerts()]);
 
@@ -45707,6 +46028,8 @@ async function ownerNotices(roster, leads) {
         WHERE recipient = 'owner' AND kind = 'library' AND ref NOT LIKE 'poll:%'`).catch(() => ({ rows: [] }));
     const told = new Set(hooked.map((h) => h.key));
     for (const r of alerts.rows) {
+      /* A job message with a discussion rings as that Mailbox message. */
+      if (r.threaded) continue;
       if (r.kind === 'library' && told.has(r.ref.replace(/^poll:/, ''))) continue;
       out.push({ recipient: 'owner', kind: r.kind, ref: r.ref, link: r.href, title: r.title });
     }

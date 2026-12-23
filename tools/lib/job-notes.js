@@ -56,7 +56,59 @@ function staffIdOf(key) {
 
 /** A message body: trimmed, newlines kept, control characters gone. */
 function cleanBody(b) {
-  return String(b || '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim();
+  return String(b || '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u2063]/g, '').trim();
+}
+
+/* Pictures and files on a job message (owner, 2026-12-22: "I can't send my
+   helper images"). They ride at the end of the stored body, behind a mark
+   cleanBody() takes out of anything typed, so a message keeps its files
+   without a column of its own. Everything that shows or rewords a message
+   reads it through splitFiles(). */
+const FILES_MARK = '\u2063files:';
+const FILES_MAX = 10;
+
+/* The Mailbox discussion a message started (owner, 2026-12-22: "start a new
+   message thread for discussions"), kept the same way, after the files. */
+const THREAD_RE = /\u2063thread:(\d{1,9})$/;
+
+function withThread(stored, threadId) {
+  return threadId ? `${stored}\u2063thread:${Number(threadId)}` : stored;
+}
+
+function withFiles(words, files) {
+  return files && files.length ? `${words}${FILES_MARK}${JSON.stringify(files.map((f) => ({ url: f.url, name: f.name })))}` : words;
+}
+
+/** { words, files, thread } of a stored body; thread is null when it started
+ *  no discussion. */
+function splitFiles(stored) {
+  const t = THREAD_RE.exec(String(stored || ''));
+  const thread = t ? Number(t[1]) : null;
+  const raw = String(stored || '').replace(THREAD_RE, '');
+  const at = raw.indexOf(FILES_MARK);
+  if (at < 0) return { words: raw, files: [], thread };
+  let files = [];
+  try { files = JSON.parse(raw.slice(at + FILES_MARK.length)); } catch { files = []; }
+  return { words: raw.slice(0, at), files: Array.isArray(files) ? files.filter((f) => f && typeof f.url === 'string') : [], thread };
+}
+
+/** The files a form posted: ones already on THIS job, or uploads `uploadOk`
+ *  accepts. Anything else refuses the message, so nobody thinks it went. */
+function pickFiles(posted, jobFiles, uploadOk, cleanName) {
+  let list;
+  try { list = JSON.parse(String(posted || '[]')); } catch { return { files: [], error: 'That file could not be sent. Pick it again.' }; }
+  if (!Array.isArray(list)) return { files: [], error: 'That file could not be sent. Pick it again.' };
+  if (list.length > FILES_MAX) return { files: [], error: `Send at most ${FILES_MAX} files at a time.` };
+  const onJob = new Map((jobFiles || []).map((f) => [f.url, f]));
+  const files = [];
+  for (const it of list) {
+    const url = String((it && it.url) || '');
+    if (files.some((f) => f.url === url)) continue;
+    if (onJob.has(url)) files.push({ url, name: cleanName(onJob.get(url).name) || 'File' });
+    else if (uploadOk(url)) files.push({ url, name: cleanName(it.name) || 'File' });
+    else return { files: [], error: 'That file could not be sent. Pick it again.' };
+  }
+  return { files, error: null };
 }
 
 /** May this reader mark the note addressed? Only the person it was sent to. */
@@ -64,4 +116,4 @@ function mayAddress(note, reader) {
   return !!note && !note.addressed_at && note.recipient === reader;
 }
 
-module.exports = { BODY_MAX, ART_TO_DESIGNER, ART_BY_DESIGNER, ART_NEWS, artAckEffect, readerOf, recipientFrom, staffIdOf, cleanBody, mayAddress };
+module.exports = { BODY_MAX, FILES_MAX, withFiles, withThread, splitFiles, pickFiles, ART_TO_DESIGNER, ART_BY_DESIGNER, ART_NEWS, artAckEffect, readerOf, recipientFrom, staffIdOf, cleanBody, mayAddress };

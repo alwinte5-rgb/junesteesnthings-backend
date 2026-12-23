@@ -515,7 +515,8 @@ test('a refused start shows the form again with everything typed and attached', 
   assert.doesNotMatch(start, /return back\(res, again/, 'no redirect to an empty form');
   assert.match(start, /mailNewPage\(res, actor, \{ code, task: taskId, project: projectSent \? \(projectAsked \|\| ''\) : undefined, to: ids \|\| \[\], subject: [^}]*body, fileUrl, fileName, err \}, 400\)/);
   const page = fn('async function mailNewPage(');
-  assert.match(page, /\$\{escEmail\(v\.body \|\| ''\)\}<\/textarea>/);
+  assert.match(page, /const body = v\.body != null \? v\.body :/, 'what was typed wins over the quoted note');
+  assert.match(page, /\$\{escEmail\(body\)\}<\/textarea>/);
   assert.match(page, /picked\.has\(r\.id\) \? ' checked'/);
   assert.match(page, /CHATFILES\.fileUrlOk\(v\.fileUrl/, 'a carried-over file is checked again before it is put back');
   assert.match(page, /data-mailform\$\{staff \? '' : ' data-needto'\}/, 'the owner must tick a helper before it posts');
