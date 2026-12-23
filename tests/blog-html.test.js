@@ -55,7 +55,7 @@ test('the example page is read into a post: its head gives the title, descriptio
   assert.strictEqual(r.slug, 'meaningful-holiday-gift-ideas', 'from its own address');
   assert.strictEqual(r.category, 'Holidays', '"Holidays & Celebrations" names our Holidays');
   assert.ok(r.hasTitle);
-  assert.deepStrictEqual(r.left, { scripts: 0, pictures: 0, frames: 0, forms: 0, other: 0 }, 'structured data is not counted as a script left out');
+  assert.deepStrictEqual(r.left, { scripts: 0, pictures: 0, frames: 0, forms: 0, other: 0, styles: 0 }, 'structured data is not counted as a script left out');
 });
 
 test("the page's own header, menu and footer are left out; its hero, words and design blocks stay", () => {
@@ -85,7 +85,7 @@ test('nothing that runs survives the cleaning, however it is spelled', () => {
   const { html, left } = PAGE.sanitizeBody(evil, { ourImage });
   assert.doesNotMatch(html, /alert|on\w+=|javascript|vbscript|evil\.example|<script|<iframe|<object|<svg|<form|<input|<button|<math|<base|<meta|<style|expression/i);
   assert.match(html, /<p style="color:red">hi<\/p>/, 'the safe part of a style is kept');
-  for (const ok of ['href="/services/screen-printing.html"', 'href="#top"', 'href="tel:+17739004592"']) assert.ok(html.includes(ok), ok);
+  for (const ok of ['href="/services/screen-printing.html"', 'href="#bp-top"', 'href="tel:+17739004592"']) assert.ok(html.includes(ok), ok);
   assert.match(html, /<p>after<\/p>/, 'what follows is still there');
   assert.strictEqual(left.pictures, 2, 'a picture from another website is left out, and counted');
   assert.ok(left.scripts >= 1 && left.frames >= 2 && left.forms >= 1);
@@ -127,7 +127,37 @@ test('the styles keep to the post: classes renamed, the page itself is the post,
   assert.match(css, /\.post-html \.bp-e\{background:url\(data:image\/png;base64,/);
   assert.match(css, /@keyframes spin\{from\{opacity:0\}to\{opacity:1\}\}/);
   assert.doesNotMatch(css, /evil|@import|@font-face|expression|<\/style|<script|alert/i);
-  assert.doesNotMatch(css, /</, 'nothing could end the <style> it goes in');
+  assert.doesNotMatch(css, /<\//, 'nothing could end the <style> it goes in');
+});
+
+test('styles cannot fetch from elsewhere, cover the page, or reach the site\'s own ids; phone rules are kept', () => {
+  const css = PAGE.scopeCss(`.a{background-image:image-set("https://t.example/p.gif" 1x)} .b{background:-webkit-image-set(url(https://t.example/p.gif) 1x)}
+    .c{content:src("https://t.example/x")} .d{position:fixed;inset:0;z-index:9} .e{position:sticky;top:0} #quote-form .f{color:red}
+    @media (width <= 600px){.g{padding:1px}} .h{content:"</style><script>alert(1)</script>"}`);
+  assert.doesNotMatch(css, /t\.example|fixed|alert/);
+  assert.match(css, /\.post-html \.bp-d\{inset:0;z-index:9\}/, 'only the pinning is left out');
+  assert.match(css, /\.post-html \.bp-e\{position:sticky;top:0\}/);
+  assert.match(css, /\.post-html #bp-quote-form \.bp-f\{color:red\}/);
+  assert.match(css, /@media \(width <= 600px\)\{\.post-html \.bp-g\{padding:1px\}\}/);
+  const { html } = PAGE.sanitizeBody('<h2 id="faq">Q</h2><a href="#faq">to it</a><div id="quote-form" style="position:fixed;inset:0">x</div>', { ourImage });
+  assert.strictEqual(html, '<h2 id="bp-faq">Q</h2><a href="#bp-faq">to it</a><div id="bp-quote-form" style="inset:0">x</div>');
+});
+
+test('styles over the limit lose whole rules from the end, and the upload says so', () => {
+  const info = {};
+  const big = Array.from({ length: 6000 }, (_, i) => `.r${i}{margin:${i}px;padding:${i}px;color:#123456}`).join('\n');
+  const css = PAGE.cleanCss(big, info);
+  assert.ok(info.trimmed && css.length <= PAGE.MAX_CSS && /\}$/.test(css));
+  const r = PAGE.readUpload(`<style>${big}</style><h1>T</h1><p>words</p>`, { ourImage });
+  assert.match(PAGE.leftOutNote(r.left), /the last of the page's styles \(over 200 KB of them\)/);
+});
+
+test('a cover is read from the page only when the blog can show it as one', () => {
+  const head = (img) => `<meta property="og:image" content="${img}"><h1>T</h1><p>w</p>`;
+  const coverOk = (u) => BLOG.imageOk(u, CLOUD);
+  assert.strictEqual(PAGE.readUpload(head(OURS), { ourImage, coverOk }).image, OURS);
+  assert.strictEqual(PAGE.readUpload(head('https://www.jtees.net/assets/images/x.jpg'), { ourImage, coverOk }).image, '', 'a site picture is not a cover');
+  assert.strictEqual(PAGE.readUpload(head(OURS), { ourImage }).image, '', 'nothing is a cover unless the caller says what is');
 });
 
 test('cleaning twice changes nothing, so the cleaning on every page view keeps the page as uploaded', () => {

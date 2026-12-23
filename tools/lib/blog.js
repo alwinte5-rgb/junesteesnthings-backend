@@ -20,6 +20,7 @@
 
 const { escHtml: esc } = require('./html-escape');
 const PAGE = require('./blog-html');
+const crypto = require('node:crypto');
 
 const BASE = 'https://www.jtees.net';
 const SHELL = 'blog/group-event-shirt-ideas.html';
@@ -175,8 +176,21 @@ const headingsOf = (p) => (isPage(p) ? PAGE.headings(p.body) : headings(p && p.b
 const linksOf = (p) => (isPage(p) ? PAGE.links(p.body) : linksIn(p && p.body));
 /** Every photo: { url, alt }. */
 const photosOf = (p) => (isPage(p) ? PAGE.photos(p.body) : photosIn(p && p.body));
+/* An uploaded page is cleaned, scoped and counted once per version, not on
+   every view of the post or the blog list: the newest results, by content. */
+const memo = new Map();
+function remember(parts, make) {
+  const key = crypto.createHash('sha1').update(JSON.stringify(parts)).digest('hex');
+  if (memo.has(key)) return memo.get(key);
+  const v = make();
+  memo.set(key, v);
+  if (memo.size > 200) memo.delete(memo.keys().next().value);
+  return v;
+}
 /** Minutes to read it. */
-const minutesOf = (p) => Math.max(1, Math.round(words(textOf(p)) / 220));
+const minutesOf = (p) => (isPage(p)
+  ? remember(['minutes', p.body], () => Math.max(1, Math.round(words(textOf(p)) / 220)))
+  : Math.max(1, Math.round(words(textOf(p)) / 220)));
 /** A picture a post may show: one in our blog photo folder, or the site's own. */
 const ourPhoto = (url, cloud) => imageOk(url, cloud) || PAGE.isSiteAsset(url);
 
@@ -365,17 +379,20 @@ function pageHtml(frame, p, { cloud, related = [], preview = false } = {}) {
     /* An uploaded page: its own top and words in place of the frame's, cleaned
        again here so nothing stored can carry what the upload would refuse; its
        styles under .post-html, after the site's, so they win inside it only. */
-    const content = PAGE.sanitizeBody(p.body, {
-      ourImage: (u) => ourPhoto(u, cloud),
-      imageUrl: (u) => (imageOk(u, cloud) ? imgSrc(u, 1600) : u),
-      from: 'blog_' + String(p.slug || '').replace(/[^a-z0-9]+/gi, '_'),
-    }).html;
+    const { content, css } = remember(['page', cloud || '', p.slug || '', p.body, p.css || ''], () => ({
+      content: PAGE.sanitizeBody(p.body, {
+        ourImage: (u) => ourPhoto(u, cloud),
+        imageUrl: (u) => (imageOk(u, cloud) ? imgSrc(u, 1600) : u),
+        from: 'blog_' + String(p.slug || '').replace(/[^a-z0-9]+/gi, '_'),
+      }).html,
+      css: PAGE.scopeCss(p.css || ''),
+    }));
     const own = /<h1[\s>]/i.test(content);
     const block = `${own ? '' : hero}<div class="post-html">
     ${/<main[\s>]/i.test(content) ? content : `<main>${content}</main>`}
   </div>`;
     html = swapBetween(html, '<div class="blog-hero">', '</main>', block);
-    html = swap(html, /<\/head>/, `<style>\n${PAGE.BASE_CSS}\n${PAGE.scopeCss(p.css || '')}\n</style>\n</head>`);
+    html = swap(html, /<\/head>/, `<style>\n${PAGE.BASE_CSS}\n${css}\n</style>\n</head>`);
   } else {
     html = swapBetween(html, '<div class="blog-hero">', '<main>', hero, { keepEnd: true });
     const main = `<main>

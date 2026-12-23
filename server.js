@@ -5541,10 +5541,11 @@ async function addCustomerFile(code, url, name) {
 
 /** Upload bytes into one Cloudinary folder: a picture as an image, anything
  *  else as a raw file under a random name that keeps its extension. */
-function uploadBuffer(buf, { folder, image, ext, format }) {
+function uploadBuffer(buf, { folder, image, ext, format, publicId }) {
   return new Promise((resolve, reject) => cloudinary.uploader.upload_stream(
     { folder, resource_type: image ? 'image' : 'raw',
-      ...(image ? (format ? { format } : {}) : { public_id: crypto.randomBytes(10).toString('hex') + '.' + ext }) },
+      ...(image ? { ...(format ? { format } : {}), ...(publicId ? { public_id: publicId, overwrite: false, unique_filename: false } : {}) }
+        : { public_id: crypto.randomBytes(10).toString('hex') + '.' + ext }) },
     (err, res) => (err ? reject(new Error(err.message || 'upload failed')) : resolve(res))).end(buf));
 }
 
@@ -49894,7 +49895,7 @@ function blogEditor(p, ask, query) {
           .then(function(r){ return r.json(); })
           .then(function(d){
             if (!d || !d.secure_url || d.secure_url.indexOf('/image/upload/') < 0) throw new Error(d && d.error && d.error.message ? d.error.message : 'upload');
-            st.textContent = 'Uploaded.'; dirty = true; done(d.secure_url);
+            st.textContent = 'Uploaded.'; dirty = true; f.setAttribute('data-dirty', '1'); done(d.secure_url);
           })
           .catch(function(e){ st.textContent = 'The photo did not upload' + (e && e.message && e.message !== 'upload' && e.message !== 'signature' ? ' (' + e.message + ')' : '') + '. Try again.'; });
       }
@@ -50083,18 +50084,26 @@ async function blogSave(req, res, id, upload = null) {
     client.release();
   }
 }
-/** Is the request from a signed-in member of staff (Cloudflare Access)? Only
- *  that, cheaply, before a large body is read; requireAdmin does the rest. */
+/** May this request upload a blog page: the owner, or a member of staff
+ *  with the agreement signed and "Write blog posts"? Checked before a large
+ *  body is read; requireAdmin then checks it all again on the route. */
 async function staffSignedInFirst(req, res, next) {
   if (req.method !== 'POST') return next();
   if (fromAnotherSite(req)) return res.status(403).json({ error: 'Forbidden' });
   if (!cfAccess) return res.status(503).json({ error: 'Staff sign-in is not set up yet.' });
   let email = null;
-  try { email = await CF_ACCESS.verifyAccessToken(req.get('cf-access-jwt-assertion'), cfAccess, cfKeyFor); } catch (err) {
-    console.error('Cloudflare Access check failed:', err.message);
+  let staff = null;
+  try {
+    email = await CF_ACCESS.verifyAccessToken(req.get('cf-access-jwt-assertion'), cfAccess, cfKeyFor);
+    if (email && !cfAccess.owners.includes(email)) staff = await staffByEmail(email);
+  } catch (err) {
+    console.error('blog upload sign-in check failed:', err.message);
     return res.status(503).json({ error: 'Please try again in a moment.' });
   }
   if (!email) return res.status(401).json({ error: 'Sign in again, then upload the page.' });
+  if (cfAccess.owners.includes(email)) return next();
+  const route = /^\/admin\/blog\/upload(?:[?#]|$)/.test(req.originalUrl) ? '/admin/blog/upload' : '/admin/blog/:id/upload';
+  if (!staff || !staff.agreementSigned || !STAFF.mayUseRoute(staff, 'POST', route)) return res.status(403).json({ error: 'You cannot upload blog posts.' });
   return next();
 }
 
@@ -50114,7 +50123,7 @@ async function blogUpload(req, res, id) {
   const cloud = QPHOTOS.cloudName();
   const ourImage = (u) => BLOG.ourPhoto(u, cloud);
   let page;
-  try { page = BLOGPAGE.readUpload(html, { categories: BLOG.CATEGORIES, ourImage }); } catch (err) {
+  try { page = BLOGPAGE.readUpload(html, { categories: BLOG.CATEGORIES, ourImage, coverOk: (u) => BLOG.imageOk(u, cloud) }); } catch (err) {
     console.error('blog upload: could not read the page:', err.message);
     return fail(400, 'That file could not be read as a web page. Upload the .html file of the post.');
   }
@@ -50134,12 +50143,18 @@ async function blogUpload(req, res, id) {
     const img = BLOGPAGE.imageBytes(u);
     if (img && img.buf.length > BLOGPAGE.MAX_IMAGE_BYTES) return fail(400, 'A picture in that page is over 10 MB. Make it smaller and try again.');
   }
+  /* Everything that could still refuse it, before any picture is moved: the
+     page's size once its pictures are addresses (about 120 characters each). */
+  const inline = pics.reduce((n, u) => n + u.length * (page.body.split(u).length - 1), 0);
+  if (page.body.length - inline + pics.length * 120 > BLOGPAGE.MAX_BODY) return fail(413, 'That page is too long for one post.');
   try {
     for (const u of pics) {
       const img = BLOGPAGE.imageBytes(u);
       if (!img) continue;
-      /* Saved in a format the blog's addresses take (BLOG.imageOk). */
-      const up = await uploadBuffer(img.buf, { folder: BLOG.FOLDER, image: true, format: img.type === 'png' ? 'png' : img.type === 'jpeg' ? 'jpg' : 'webp' });
+      /* Saved in a format the blog's addresses take (BLOG.imageOk), named by
+         its content: the same picture uploaded again is the one already there. */
+      const up = await uploadBuffer(img.buf, { folder: BLOG.FOLDER, image: true, format: img.type === 'png' ? 'png' : img.type === 'jpeg' ? 'jpg' : 'webp',
+        publicId: 'p' + crypto.createHash('sha256').update(img.buf).digest('hex').slice(0, 32) });
       if (!up || !BLOG.imageOk(up.secure_url, cloud)) throw new Error('the photo storage gave back an address the blog does not take');
       moved.set(u, up.secure_url);
     }

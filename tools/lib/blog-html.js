@@ -149,7 +149,9 @@ function splitTop(s, sep) {
   return out;
 }
 
-const BAD_VALUE = /expression\s*\(|javascript\s*:|vbscript\s*:|-moz-binding|behaviou?r\s*:|@import|\\/i;
+/* Anything that runs, or fetches from an address other than through url()
+   (which is checked below): image-set() and the like take a bare string. */
+const BAD_VALUE = /expression\s*\(|javascript\s*:|vbscript\s*:|-moz-binding|behaviou?r\s*:|@import|\\|image-set\s*\(|(?:^|[^-\w])(?:src|image|element|cross-fade)\s*\(/i;
 /** One `property: value` kept, or '' when it is not one we keep. A url() only
  *  for a picture in the file or our own. */
 function cleanDecl(d) {
@@ -159,6 +161,8 @@ function cleanDecl(d) {
   const value = d.slice(at + 1).trim();
   if (!/^(?:--[a-z0-9_-]{1,60}|-?[a-z][a-z-]{0,60})$/.test(prop) || !value || value.length > 20000) return '';
   if (prop === 'behavior' || prop === 'behaviour' || prop === '-moz-binding') return '';
+  /* Pinned over the page, a box could cover the site's own menu and quote form. */
+  if (prop === 'position' && /fixed/i.test(value)) return '';
   if (BAD_VALUE.test(value) || /[<>{}]/.test(value)) return '';
   const urls = [...value.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/gi)].map((m) => m[2]);
   if (/url\(/i.test(value) && (!urls.length || urls.some((u) => !(isDataImage(u) || /^https:\/\/res\.cloudinary\.com\//.test(u) || isSiteAsset(u))))) return '';
@@ -166,7 +170,8 @@ function cleanDecl(d) {
 }
 const cleanDecls = (body) => splitTop(body, ';').map(cleanDecl).filter(Boolean).join(';');
 
-/** A selector with every class renamed into the post's own (`.x` → `.bp-x`). */
+/** A selector with every class and id renamed into the post's own
+ *  (`.x` → `.bp-x`, `#x` → `#bp-x`). */
 function prefixClasses(sel) {
   let out = '', quote = '', bracket = 0;
   for (let i = 0; i < sel.length; i += 1) {
@@ -175,9 +180,9 @@ function prefixClasses(sel) {
     if (c === '"' || c === "'") { quote = c; out += c; continue; }
     if (c === '[') bracket += 1;
     if (c === ']' && bracket) bracket -= 1;
-    if (c === '.' && !bracket && /[-_a-zA-Z]/.test(sel[i + 1] || '') && !/[0-9]/.test(sel[i - 1] || '')) {
+    if ((c === '.' || c === '#') && !bracket && /[-_a-zA-Z]/.test(sel[i + 1] || '') && !/[0-9]/.test(sel[i - 1] || '')) {
       const m = /^-?[_a-zA-Z][\w-]*/.exec(sel.slice(i + 1));
-      out += '.' + (m[0].startsWith(PREFIX) ? '' : PREFIX) + m[0];
+      out += c + (m[0].startsWith(PREFIX) ? '' : PREFIX) + m[0];
       i += m[0].length;
       continue;
     }
@@ -240,9 +245,10 @@ function parseCss(css) {
 
 /** A style sheet from the file made safe to keep: its classes renamed into
  *  the post's own, no @import, fonts or outside addresses, nothing that runs.
- *  Not yet scoped to the post: scopeCss does that when the page is shown. */
-function cleanCss(css) {
-  const src = String(css || '').replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '').slice(0, MAX_CSS * 2);
+ *  Not yet scoped to the post: scopeCss does that when the page is shown.
+ *  Over MAX_CSS, whole rules are left out from the end (`info.trimmed`). */
+function cleanCss(css, info = {}) {
+  const src = String(css || '').replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '').slice(0, MAX_CSS * 5);
   const write = (rules) => rules.map((r) => {
     if (r.at === 'keyframes') {
       const name = /^@(?:-webkit-)?keyframes\s+([A-Za-z_][\w-]{0,60})\s*$/.exec(r.prelude);
@@ -251,16 +257,24 @@ function cleanCss(css) {
       return `@keyframes ${name[1]}{${frames}}`;
     }
     if (r.at) {
-      if (/[<>{};]|url\(|\\/i.test(r.prelude)) return '';
-      const inner = write(r.rules);
+      /* (width <= 600px) is a media query; nothing here may open a block or fetch. */
+      if (/[{};]|url\(|\\|<\//i.test(r.prelude)) return '';
+      const inner = write(r.rules).join('\n');
       return inner ? `${r.prelude.replace(/\s+/g, ' ')}{${inner}}` : '';
     }
     const sel = r.sel.replace(/\s+/g, ' ').trim();
     if (!sel || sel.length > 1000 || /[<{};@\\]/.test(sel.replace(/(['"])(?:(?!\1).)*\1/g, '""'))) return '';
     const body = cleanDecls(r.body);
     return body ? `${prefixClasses(sel)}{${body}}` : '';
-  }).filter(Boolean).join('\n');
-  return write(parseCss(src)).slice(0, MAX_CSS);
+  }).filter(Boolean);
+  const out = [];
+  let size = 0;
+  for (const rule of write(parseCss(src))) {
+    if (size + rule.length + 1 > MAX_CSS) { info.trimmed = true; break; }
+    out.push(rule);
+    size += rule.length + 1;
+  }
+  return out.join('\n');
 }
 
 /* A selector put under the post: `body`, `html` and `:root` become the post
@@ -288,8 +302,8 @@ function scopeCss(css, scope = SCOPE) {
     const sel = splitTop(r.sel, ',').map((x) => scopeSelector(x, scope)).join(',');
     return `${sel}{${r.body}}`;
   }).filter(Boolean).join('\n');
-  /* Never anything that could end the <style> it is put in. */
-  return write(parseCss(cleanCss(css))).replace(/</g, '\\3c ');
+  /* Never anything that could end the <style> it is put in: only "</" can. */
+  return write(parseCss(cleanCss(css))).replace(/<\//g, '<\\/');
 }
 
 /* What every post's content starts from. The site's own page styles every
@@ -350,12 +364,12 @@ function cleanAttr(tag, name, value, opts) {
         .map((c) => (c.startsWith(PREFIX) ? c : PREFIX + c));
       return names.length ? names.join(' ') : null;
     }
-    case 'id': return /^[A-Za-z][\w-]{0,60}$/.test(v) ? v : null;
+    case 'id': return /^[A-Za-z][\w-]{0,60}$/.test(v) ? (v.startsWith(PREFIX) ? v : PREFIX + v) : null;
     case 'style': { const s = cleanDecls(v); return s || null; }
     case 'role': return /^[a-z]{2,30}$/.test(v) ? v : null;
     case 'lang': return /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/.test(v) ? v : null;
     case 'dir': return ['ltr', 'rtl', 'auto'].includes(v) ? v : null;
-    case 'href': return safeHref(v) || null;
+    case 'href': { const h = safeHref(v); return h ? h.replace(/^#(?!bp-)(?=[A-Za-z])/, `#${PREFIX}`) : null; }
     case 'cite': return safeHref(v) || null;
     case 'target': return v === '_blank' ? v : null;
     case 'rel': return null; // set from the address below
@@ -512,6 +526,7 @@ function readUpload(src, opts = {}) {
     }
   }
   const { html: body, left } = sanitizeBody(src, { ...opts, allowData: true });
+  const cssInfo = {};
   const h1 = (/<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(body) || [])[1];
   const clean = (s, n) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, n);
   const name = clean(title.replace(/\s*[|–—-]\s*June['’]s\s+Tees.*$/i, '') || meta['og:title'] || strip(h1), 90);
@@ -530,11 +545,12 @@ function readUpload(src, opts = {}) {
     keyword: clean(String(meta.keywords || '').split(',')[0], 60),
     slug: addr ? addr[1].slice(0, 80) : '',
     category,
-    image: typeof opts.ourImage === 'function' && opts.ourImage(image) ? image : '',
+    /* A cover is only one the blog can show as a cover (BLOG.imageOk). */
+    image: typeof opts.coverOk === 'function' && opts.coverOk(image) ? image : '',
     imageAlt: clean(meta['og:image:alt'] || '', 150),
     body,
-    css: cleanCss(styles.join('\n')),
-    left,
+    css: cleanCss(styles.join('\n'), cssInfo),
+    left: { ...left, styles: cssInfo.trimmed ? 1 : 0 },
     text: textOf(body),
     hasTitle: Boolean(h1),
   };
@@ -548,6 +564,7 @@ function leftOutNote(left) {
   if (left.frames) bits.push(`${left.frames} embedded video${left.frames === 1 ? '' : 's'} or frame${left.frames === 1 ? '' : 's'}`);
   if (left.forms) bits.push(`${left.forms} form part${left.forms === 1 ? '' : 's'} (the site has its own quote form)`);
   if (left.other) bits.push(`${left.other} other element${left.other === 1 ? '' : 's'} (drawings or similar)`);
+  if (left.styles) bits.push(`the last of the page's styles (over ${Math.round(MAX_CSS / 1000)} KB of them)`);
   return bits.length ? ` Left out: ${bits.join('; ')}.` : '';
 }
 
