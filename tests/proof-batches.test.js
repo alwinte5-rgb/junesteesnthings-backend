@@ -12,7 +12,7 @@ function fixture(owner, rows) {
     return { rows, rowCount: q.includes('ANY(') ? rows.length : 1 };
   }};
   const ctx = {
-    PROOFS, pool:{ ...db, connect:async () => db }, isOwner:()=>owner,
+    PROOFS, pool:{ ...db, connect:async () => db }, isOwner:()=>owner, mayManageDesigns:()=>owner,
     QPHOTOS:{cloudName:()=> 'shop'}, currentActor:()=>({kind:'owner'}),
     actorLevel:()=> 'on', logActivity(){}, QUOTE_CODE_RE:/^JOB$/,
     jobPath:()=>'/job', escEmail:String, pill:String, whenShort:()=>'', requireAdmin(){},

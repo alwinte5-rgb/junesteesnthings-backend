@@ -251,9 +251,10 @@ test('the server: started as a paid kit reaches the designer, photos from our fo
   assert.ok(!/studioFetch\(url/.test(kick), 'the studio key never goes to Cloudinary');
   const route = SERVER.slice(SERVER.indexOf("app.post('/admin/quote/:code/photo-enhance'"), SERVER.indexOf('function jobPhotosCard('));
   assert.match(route, /requireAdmin/);
-  assert.match(route, /if \(!isOwner\(\)\) return back\(false/);
+  assert.match(route, /if \(!mayManageDesigns\(\)\) return back\(false/, 'the owner, or a helper with the design back end');
+  assert.match(route, /res\.redirect\(`\$\{jobPath\(code\)\}\?/, 'back to the job page this person can open');
   assert.match(route, /if \(!QPHOTOS\.photoUrlOk\(url, QPHOTOS\.cloudName\(\)\)\) return back\(false, 'Unknown photo\.'\);/);
-  assert.strictEqual(STAFF.ROUTES['POST /admin/quote/:code/photo-enhance'], 'owner');
+  assert.strictEqual(STAFF.ROUTES['POST /admin/quote/:code/photo-enhance'], 'designs.manage');
   const list = SERVER.slice(SERVER.indexOf('function kitEnhanceList('), SERVER.indexOf("app.post('/admin/quote/:code/photo-enhance'"));
   assert.match(list, /KITENH\.cleanCopy\(d\.url, STUDIO_BASE, p\.enhance\.job\)/, 'a copy shown only from its own folder on the designer');
   assert.match(list, /escEmail\(p\.name \|\| 'photo'\)/);

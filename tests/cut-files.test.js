@@ -251,11 +251,12 @@ test('the server: made on approval, files fetched from our folder only, the rout
   assert.match(deps, /await fetch\(url, \{ redirect: 'error'/, 'a plain fetch: the studio key never goes to Cloudinary');
   assert.ok(!/studioFetch\(url/.test(deps));
   assert.match(SERVER, /app\.post\('\/admin\/quote\/:code\/art\/cut-tag', requireAdmin,/);
-  assert.match(SERVER, /app\.post\('\/admin\/quote\/:code\/art\/cut-make', requireAdmin,[^]{0,300}if \(!isOwner\(\)\) return artBack/);
+  assert.match(SERVER, /app\.post\('\/admin\/quote\/:code\/art\/cut-make', requireAdmin,[^]{0,300}if \(!mayManageDesigns\(\)\) return artBack/);
   assert.strictEqual(STAFF.ROUTES['POST /admin/quote/:code/art/cut-tag'], 'art.work');
-  assert.strictEqual(STAFF.ROUTES['POST /admin/quote/:code/art/cut-make'], 'owner');
+  assert.strictEqual(STAFF.ROUTES['POST /admin/quote/:code/art/cut-make'], 'designs.manage');
   const tag = SERVER.slice(SERVER.indexOf("app.post('/admin/quote/:code/art/cut-tag'"), SERVER.indexOf("app.post('/admin/quote/:code/art/cut-make'"));
-  assert.match(tag, /const states = isOwner\(\) \? \[\.\.\.ART\.FILE_STATES, 'submitted', 'approved'\] : ART\.FILE_STATES;/, 'a designer marks only while the art is with them');
+  assert.match(tag, /const manager = mayManageDesigns\(\);\n\s+const me = actor && actor\.kind === 'staff' && !manager \? actor\.id : null;/, 'the design back end marks on any job');
+  assert.match(tag, /const states = manager \? \[\.\.\.ART\.FILE_STATES, 'submitted', 'approved'\] : ART\.FILE_STATES;/, 'a designer marks only while the art is with them');
   assert.match(tag, /assigned_to IS NULL OR assigned_to = \$5/, 'and only their own job');
   assert.match(tag, /~\* '\[\.\]\(png\|webp\)\$'/, 'only a picture');
   assert.match(tag, /\[code, n, JSON\.stringify\(t\.tag\), states, me, \[String\(n\), 'cut'\], String\(b\.url \|\| ''\)\.slice\(0, 400\)\]/);

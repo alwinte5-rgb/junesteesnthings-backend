@@ -90,11 +90,16 @@ const PERMISSIONS = {
      2026-12-21: given by a switch here). The Design library (Live switch,
      rename, delete, request changes, master files), Designer controls (print
      areas, fonts, collections, clipart, uploads) and, in the designer itself,
-     the owner's tools (design.jtees.net reads /api/designer-managers). Never
+     the owner's tools (design.jtees.net reads /api/designer-managers), the
+     Artwork workspace as the owner has it, every design request and the art
+     tools on a job: send it to a designer, approve or send back the final
+     art, Fix the words, cut files, Enhance again, remove proofs (owner,
+     2026-12-23: "full access to the design and studio and artwork tools
+     that I do"; "Ely can approve too"). Never
      prices: a product's details and prices, decoration pricing and the AI
      allowance stay the owner's (tools/lib/studio-controls.js OWNER_ACTIONS).
      In no preset: it is given on purpose, one person at a time. */
-  'designs.manage':        { group: 'Designs',    label: 'Design library and designer controls: everything you can do with designs (never prices)', levels: ['off', 'on'] },
+  'designs.manage':        { group: 'Designs',    label: 'Design library, designer controls and artwork tools: everything you can do with designs, approving art included (never prices or payments)', levels: ['off', 'on'] },
 };
 
 /* What no helper can ever be given, at any level, by preset or by toggle
@@ -415,14 +420,14 @@ const ROUTES = {
 
   /* A designer's own board, and the job page with no money on it. The
      schedule opens the same job page for any open job (designJobFor). */
-  'GET /admin/design': 'jobs.design',
+  'GET /admin/design': ['jobs.design', 'designs.manage'],
   'GET /admin/schedule': 'jobs.schedule',
-  'GET /admin/design/:code': ['jobs.design', 'jobs.schedule'],
-  'GET /admin/design/:code/artwork/:n': ['jobs.design', 'jobs.schedule'],
-  'GET /admin/design/:code/artwork.zip': ['jobs.design', 'jobs.schedule'],
-  'GET /admin/design/:code/sent-file/:id/:n': ['jobs.design', 'jobs.schedule'],
-  'GET /admin/design/:code/reply-file/:id/:n': ['jobs.design', 'jobs.schedule'],
-  'POST /admin/design/:code/note': ['jobs.design', 'jobs.schedule'],
+  'GET /admin/design/:code': ['jobs.design', 'jobs.schedule', 'designs.manage'],
+  'GET /admin/design/:code/artwork/:n': ['jobs.design', 'jobs.schedule', 'designs.manage'],
+  'GET /admin/design/:code/artwork.zip': ['jobs.design', 'jobs.schedule', 'designs.manage'],
+  'GET /admin/design/:code/sent-file/:id/:n': ['jobs.design', 'jobs.schedule', 'designs.manage'],
+  'GET /admin/design/:code/reply-file/:id/:n': ['jobs.design', 'jobs.schedule', 'designs.manage'],
+  'POST /admin/design/:code/note': ['jobs.design', 'jobs.schedule', 'designs.manage'],
 
   'GET /admin/discounts': 'discounts.manage',
   'POST /admin/discounts': 'discounts.manage',
@@ -583,8 +588,8 @@ const ROUTES = {
   'GET /admin/training/quiz/:key/result/:id': 'any',
   'POST /admin/api/proof-signature': 'proofs.upload',
   'POST /admin/quote/:code/proofs': 'proofs.upload',
-  'POST /admin/quote/:code/proofs/remove': 'owner',
-  'POST /admin/quote/:code/art/request': 'art.request',
+  'POST /admin/quote/:code/proofs/remove': 'designs.manage',
+  'POST /admin/quote/:code/art/request': ['art.request', 'designs.manage'],
   'POST /admin/quote/:code/art/work': 'art.work',
   'POST /admin/quote/:code/art/file': 'art.work',
   'POST /admin/api/art-signature': 'art.work',
@@ -596,17 +601,19 @@ const ROUTES = {
   'POST /admin/api/lead/:id/call-script': 'customers.message',
   /* Claude reads a message for accuracy and tone before it is sent. */
   'POST /admin/api/quote/:code/review-message': 'customers.message',
-  'POST /admin/quote/:code/art/decide': 'owner',
-  /* Fix the words in the final art (tools/lib/art-fix.js): the owner's own fix. */
-  'GET /admin/quote/:code/art/fix/:n': 'owner',
-  'GET /admin/quote/:code/art/fix/:n/source': 'owner',
-  'POST /admin/quote/:code/art/fix/:n': 'owner',
-  'GET /admin/art-fix/font': 'owner',
-  'GET /admin/art-fix.js': 'owner',
+  /* Approving final art and the owner's art tools: also a helper with the
+     design back end (designs.manage; owner, 2026-12-23: "Ely can approve too"). */
+  'POST /admin/quote/:code/art/decide': 'designs.manage',
+  /* Fix the words in the final art (tools/lib/art-fix.js). */
+  'GET /admin/quote/:code/art/fix/:n': 'designs.manage',
+  'GET /admin/quote/:code/art/fix/:n/source': 'designs.manage',
+  'POST /admin/quote/:code/art/fix/:n': 'designs.manage',
+  'GET /admin/art-fix/font': 'designs.manage',
+  'GET /admin/art-fix.js': 'designs.manage',
   'POST /admin/quote/:code/art/ack': 'art.work',
-  'POST /admin/quote/:code/photo-enhance': 'owner',
+  'POST /admin/quote/:code/photo-enhance': 'designs.manage',
   'POST /admin/quote/:code/art/cut-tag': 'art.work',
-  'POST /admin/quote/:code/art/cut-make': 'owner',
+  'POST /admin/quote/:code/art/cut-make': 'designs.manage',
   'POST /admin/job-notes': 'any',
   'POST /admin/job-notes/:id/address': 'any',
   'POST /admin/job-notes/:id/edit': 'any',
@@ -658,14 +665,15 @@ const ROUTES = {
   /* The design back end (designs.manage). Inside Designer controls the
      saves that change a price stay the owner's: the handler refuses them
      (tools/lib/studio-controls.js OWNER_ACTIONS). Design requests are
-     customer jobs and payments, not designs: the owner's. */
+     customer jobs: a helper with the switch sees every one, with no
+     payments (owner, 2026-12-23), so they can start without being told. */
   'GET /admin/studio-controls/stock': 'designs.manage',
   'POST /admin/studio-controls/stock': 'designs.manage',
   'GET /admin/studio-controls': 'designs.manage',
   'GET /admin/studio-controls/data': 'designs.manage',
   'POST /admin/studio-controls/data': 'designs.manage',
   'POST /admin/studio-controls/upload': 'designs.manage',
-  'GET /admin/design-requests': 'owner',
+  'GET /admin/design-requests': 'designs.manage',
   'GET /admin/design-library/master': 'designs.manage',
   'POST /admin/design-library/master': 'designs.manage',
   'GET /admin/design-library': 'designs.manage',
