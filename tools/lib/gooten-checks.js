@@ -148,9 +148,10 @@ function registerChecks(app, d) {
    *  a replaced photo never changes),
    *  or null when the designer's database cannot be read. Two rows for one
    *  Gooten id: neither (the on-sale button refuses it too). */
-  async function designerRows() {
+  async function designerRows({ front = false } = {}) {
     if (!designer || !designer.ready() || typeof designer.query !== 'function') return null;
-    const rows = await designer.query("SELECT id, supplier_style_id AS gid, active, thumbnail_url AS thumb, stages FROM lumise_products WHERE supplier='gooten' ORDER BY id;", { rows: true });
+    /* The stages (a few KB a product) only where the front picture is used. */
+    const rows = await designer.query(`SELECT id, supplier_style_id AS gid, active, thumbnail_url AS thumb${front ? ', stages' : ''} FROM lumise_products WHERE supplier='gooten' ORDER BY id;`, { rows: true });
     const out = new Map();
     for (const r of rows || []) {
       if (!/^\d{1,9}$/.test(String(r.id)) || !/^\d{1,9}$/.test(String(r.gid))) continue;
@@ -174,7 +175,7 @@ function registerChecks(app, d) {
     try {
       const [checks, rows, table] = await Promise.all([
         readChecks(pool),
-        designerRows().catch((e) => { console.error('gooten check: designer read failed:', e.message); return null; }),
+        designerRows({ front: true }).catch((e) => { console.error('gooten check: designer read failed:', e.message); return null; }),
         P.saleTable(pool).catch((e) => { console.error('gooten check: sale table failed:', e.message); return null; }),
       ]);
       const base = String(studioBase()).replace(/\/+$/, '');
@@ -232,7 +233,7 @@ function registerChecks(app, d) {
           <div>${now ? '<b>Product photo replaced</b> <span class="muted">(our logo on it)</span><br>' : ''}
           <form class="jt-photo" data-gid="${esc(k)}" data-show="${esc(show)}" style="margin:4px 0"><input type="file" accept="image/png,image/jpeg,image/webp" aria-label="New product photo for ${esc(c.name)}">
             <button type="submit">${now ? 'Replace it again' : 'Replace the product photo'}</button></form>
-          <span class="muted">PNG, JPEG or WebP, up to 10 MB: the front picture with our logo. It becomes the photo on the product page and its card.</span>
+          <span class="muted">PNG, JPEG or WebP, up to 10 MB: the front picture with our logo. It becomes the picture the product page opens on, and its card (a color the customer picks still shows that color’s own picture).</span>
           ${now ? `<form method="post" action="${PATH}/photo/reset" style="margin-top:4px"><input type="hidden" name="gid" value="${esc(k)}"><input type="hidden" name="show" value="${esc(show)}">
             <button type="submit" class="secondary">Use the original picture again</button></form>` : ''}</div></div>`;
         return front + photo;
@@ -272,10 +273,12 @@ function registerChecks(app, d) {
       const script = `<script>(function(){document.querySelectorAll('form.jt-photo').forEach(function(f){f.addEventListener('submit',function(e){e.preventDefault();
         var inp=f.querySelector('input[type=file]'),b=f.querySelector('button'),file=inp.files&&inp.files[0],say=function(t){var p=f.querySelector('.jt-photo-msg');if(!p){p=document.createElement('div');p.className='warn jt-photo-msg';f.appendChild(p);}p.textContent=t;};
         if(!file){say('Pick the finished picture first.');return;}
-        if(!/^image\\/(png|jpeg|webp)$/.test(file.type)){say('Pick a PNG, JPEG or WebP picture.');return;}
+        var ext={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp'}[(String(file.name).split('.').pop()||'').toLowerCase()];
+        var type=file.type==='image/jpg'?'image/jpeg':(file.type||ext||'');
+        if(!/^image\\/(png|jpeg|webp)$/.test(type)){say('Pick a PNG, JPEG or WebP picture.');return;}
         if(file.size>${PHOTO_MAX}){say('That picture is over 10 MB. Save it smaller (a JPEG, or under 4000 pixels wide) and try again.');return;}
         var was=b.textContent;b.disabled=true;b.textContent='Uploading…';
-        fetch('${PATH}/photo?gid='+encodeURIComponent(f.dataset.gid)+'&show='+encodeURIComponent(f.dataset.show),{method:'POST',headers:{'Content-Type':file.type},body:file,credentials:'same-origin'})
+        fetch('${PATH}/photo?gid='+encodeURIComponent(f.dataset.gid)+'&show='+encodeURIComponent(f.dataset.show),{method:'POST',headers:{'Content-Type':type},body:file,credentials:'same-origin'})
           .then(function(r){return r.json().catch(function(){return {ok:false,error:'The photo was not saved. Try again in a minute.'};});})
           .then(function(j){if(j&&j.ok&&j.to){location.href=j.to;return;}say((j&&j.error)||'The photo was not saved. Try again in a minute.');b.disabled=false;b.textContent=was;})
           .catch(function(){say('The photo was not sent (no connection?). Try again.');b.disabled=false;b.textContent=was;});});});})();</script>`;
@@ -334,6 +337,11 @@ function registerChecks(app, d) {
     const s = ['all', 'approved', 'back', 'pictures'].includes(show) ? show : 'todo';
     return `${PATH}?show=${s}&open=${gid}&${key}=${encodeURIComponent(msg)}#${s === 'pictures' ? 'p' : 'g'}-${gid}`;
   };
+  /** Take back an upload the designer did not keep (a failure here is only logged). */
+  async function dropUnused(url) {
+    if (typeof designer.dropPhoto !== 'function') return;
+    await designer.dropPhoto(url).catch((e) => console.error('gooten photo: could not take back', url, e.message));
+  }
   /** The designer's card picture for one product, written and read back. */
   async function setCardPicture(row, gid, url) {
     await designer.query(`UPDATE lumise_products SET thumbnail_url=${sq(url)}, updated=NOW() WHERE supplier='gooten' AND supplier_style_id=${Number(gid)} AND id=${Number(row.id)};`);
@@ -343,7 +351,17 @@ function registerChecks(app, d) {
 
   /* Replace the product photo. Sent as the file itself (fetch), so the
      answer is JSON: { ok, to } or { ok: false, error }. */
-  const photoBody = typeof rawBody === 'function' ? rawBody({ type: Object.values(PHOTO_TYPES), limit: PHOTO_MAX + 1024 }) : (req, res, next) => next();
+  if (typeof rawBody !== 'function') throw new Error('registerChecks needs rawBody (express.raw) for the photo upload');
+  const parse = rawBody({ type: Object.values(PHOTO_TYPES), limit: PHOTO_MAX + 1024 });
+  /* A body the parser refuses is answered here, in the page's words, never
+     as the site's generic error. */
+  const photoBody = (req, res, next) => parse(req, res, (err) => {
+    if (!err) return next();
+    res.set('Cache-Control', 'no-store');
+    return err.type === 'entity.too.large' || err.status === 413
+      ? res.status(413).json({ ok: false, error: 'That picture is over 10 MB. Save it smaller and try again.' })
+      : res.status(400).json({ ok: false, error: 'The picture did not arrive whole. Try again.' });
+  });
   app.post('/admin/gooten/check/photo', requireAdmin, photoBody, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const fail = (code, error) => res.status(code).json({ ok: false, error });
@@ -355,17 +373,24 @@ function registerChecks(app, d) {
     const kind = photoKind(buf);
     if (!kind) return fail(400, 'That file is not a PNG, JPEG or WebP picture.');
     const item = chosen.find((c) => String(c.id) === gid);
+    let url = '';
     try {
-      const rows = await designerRows().catch(() => null);
+      const rows = await designerRows({ front: true }).catch(() => null);
       if (!rows || typeof designer.photo !== 'function') return fail(503, 'The designer could not be reached just now, so the photo was not changed. Try again in a minute.');
       const row = rows.get(gid);
       if (!row) return fail(409, 'That product is not in the designer (or is there twice), so its photo cannot be changed yet.');
-      const url = await designer.photo(gid, buf, PHOTO_TYPES[kind]);
-      if (!isReplacedPhoto(url)) throw new Error('unexpected picture address');
-      if (!(await setCardPicture(row, gid, url))) return fail(502, 'The photo was uploaded but the designer did not keep it. Try again in a minute.');
-      return res.json({ ok: true, to: photoBack((req.query || {}).show, gid, 'ok', `${item.name}: product photo replaced. It shows on the product page and its card.`) });
+      const got = await designer.photo(gid, buf, PHOTO_TYPES[kind]);
+      if (!isReplacedPhoto(got)) throw new Error('unexpected picture address');
+      url = got;
+      if (!(await setCardPicture(row, gid, url))) {
+        await dropUnused(url);
+        return fail(502, 'The photo was uploaded but the designer did not keep it, so it was taken back. Try again in a minute.');
+      }
+      return res.json({ ok: true, to: photoBack((req.query || {}).show, gid, 'ok', `${item.name}: product photo replaced. The product page opens on it, and its card shows it.`) });
     } catch (e) {
       if (e instanceof PictureTooBig) return fail(413, 'That picture is too big for our picture host (over 25 megapixels or 10 MB). Save it smaller, under 4000 pixels wide, and try again.');
+      /* Uploaded, then the designer write failed: take the upload back. */
+      if (url) await dropUnused(url);
       console.error('gooten photo:', e.message);
       return fail(500, 'The photo was not saved. Try again in a minute.');
     }
@@ -379,7 +404,7 @@ function registerChecks(app, d) {
     const go = (key, msg) => res.redirect(photoBack(b.show, gid, key, msg));
     const item = chosen.find((c) => String(c.id) === gid);
     try {
-      const rows = await designerRows().catch(() => null);
+      const rows = await designerRows({ front: true }).catch(() => null);
       if (!rows) return go('err', 'The designer could not be reached just now, so nothing was changed. Try again in a minute.');
       const row = rows.get(gid);
       if (!row) return go('err', 'That product is not in the designer (or is there twice).');

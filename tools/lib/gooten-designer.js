@@ -552,7 +552,16 @@ function designerStore({ cloudinary, mysql, url, cloudReady, client = true, fetc
     if (!/^https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\/v\d+\//.test(out) || !out.includes(`/${PHOTO_FOLDER}/`)) throw new Error('Cloudinary gave no picture address');
     return out.replace('/image/upload/', '/image/upload/c_limit,w_1600/');
   }
-  return { ready, picture, save, query, photo };
+  /** Take back a photo this store put up (its card address) when the designer
+   *  did not keep it, so a failed replace leaves nothing behind. Only ever in
+   *  PHOTO_FOLDER. True when Cloudinary says it is gone. */
+  async function dropPhoto(url) {
+    const m = new RegExp(`/image/upload/(?:[^/]+/)*?v\\d+/(${PHOTO_FOLDER}/g\\d{1,9}-[0-9a-f]{16})\\.(?:png|jpe?g|webp)$`).exec(String(url || ''));
+    if (!m) return false;
+    const r = await cloudinary.uploader.destroy(m[1], { resource_type: 'image', invalidate: true });
+    return !!(r && r.result === 'ok');
+  }
+  return { ready, picture, save, query, photo, dropPhoto };
 }
 
 module.exports = { gootenPicture, designerStore, PictureTooBig, SUPPLIER, PHOTO_FOLDER, MAX_TEMPLATES, FALLBACKS, MAX_COLOURS, MAX_READS, READ_BUDGET_MS, ADD_BUDGET_MS, shareReads, isMask, PRODUCT_WIDTH, optionPairs, pickSkus,

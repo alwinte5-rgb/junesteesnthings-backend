@@ -63,7 +63,7 @@ function setup({ who = { kind: 'staff', id: 7, name: 'Ely' }, designerRows = [{ 
   helpers = [{ id: 7, name: 'Ely' }], failWrite = false, mayUse = (m, r) => r !== '/admin/gooten/check/ask' || who.kind === 'owner',
   photo = async (gid) => `https://res.cloudinary.com/dhjtzewsx/image/upload/c_limit,w_1600/v1798330000/jtees/gooten-photos/g${gid}-0123456789abcdef.png`,
   keepsWrite = true } = {}) {
-  const uploads = [], updates = [];
+  const uploads = [], updates = [], dropped = [], reads = [];
   const routes = {}, checks = new Map(), messages = [];
   const app = { get: (p, ...h) => { routes[`GET ${p}`] = h[h.length - 1]; }, post: (p, ...h) => { routes[`POST ${p}`] = h[h.length - 1]; } };
   const pool = { query: async (sql, params = []) => {
@@ -91,12 +91,15 @@ function setup({ who = { kind: 'staff', id: 7, name: 'Ely' }, designerRows = [{ 
       if (up) { updates.push(up[1]); if (keepsWrite) for (const r of designerRows) if (String(r.id) === up[3] && String(r.gid) === up[2]) r.thumb = up[1]; return []; }
       const back = /^SELECT thumbnail_url AS thumb FROM lumise_products WHERE id=(\d+);$/.exec(sql);
       if (back) return designerRows.filter((r) => String(r.id) === back[1]).map((r) => ({ thumb: r.thumb }));
+      reads.push(sql);
       return designerRows;
     },
-    photo: async (gid, bytes, mime) => { uploads.push({ gid, bytes: bytes.length, mime }); return photo(gid, bytes, mime); } };
+    photo: async (gid, bytes, mime) => { uploads.push({ gid, bytes: bytes.length, mime }); return photo(gid, bytes, mime); },
+    dropPhoto: async (url) => { dropped.push(url); return true; } };
   C.registerChecks(app, { pool, requireAdmin: () => {}, adminPage: (t, b) => b, pageHeader: (t) => `<h1>${t}</h1>`,
     back: (res, path, key, msg) => res.redirect(`${path}|${key}=${msg}`), esc: (s) => String(s).replace(/</g, '&lt;'),
-    mayUse, designer, chosen: pick, actor: () => who, designHelpers: async () => helpers, studioBase: () => 'https://design.example' });
+    mayUse, designer, chosen: pick, actor: () => who, designHelpers: async () => helpers, studioBase: () => 'https://design.example',
+    rawBody: () => (req, res, next) => next() });
   const call = async (key, { body = {}, query = {} } = {}) => {
     const out = {};
     const res = { status(c) { out.status = c; return res; }, set() { return res; }, send(b) { out.html = b; return res; }, redirect(u) { out.to = u; return res; },
@@ -104,7 +107,7 @@ function setup({ who = { kind: 'staff', id: 7, name: 'Ely' }, designerRows = [{ 
     await routes[key]({ body, query, params: {} }, res);
     return out;
   };
-  return { call, checks, messages, uploads, updates, rows: designerRows };
+  return { call, checks, messages, uploads, updates, dropped, reads, rows: designerRows };
 }
 
 test('page: each product opens in the designer, names its sizes, shows no price or cost', async () => {
@@ -283,12 +286,20 @@ test('designerStore.photo: its own name in the photo folder, never over another;
   await assert.rejects(store(cloud({ secure_url: 'https://res.cloudinary.com/dhjtzewsx/image/upload/v1/other/a.png' })).photo('43', PNG, 'image/png'), /no picture address/);
   await assert.rejects(ok.photo('0', PNG, 'image/png'), /bad Gooten product id/);
   await assert.rejects(ok.photo('43/../x', PNG, 'image/png'), /bad Gooten product id/);
+  /* Taking an upload back: only one of ours, by its own name. */
+  const gone = [];
+  const dropper = store({ uploader: { destroy: async (id, o) => { gone.push({ id, o }); return { result: 'ok' }; } } });
+  assert.strictEqual(await dropper.dropPhoto(NEW), true);
+  assert.deepStrictEqual(gone, [{ id: 'jtees/gooten-photos/g43-0123456789abcdef', o: { resource_type: 'image', invalidate: true } }]);
+  for (const bad of [PIC, 'https://res.cloudinary.com/dhjtzewsx/image/upload/v1/jtees/gooten-photos/../gooten/g43-ab12.png',
+    'https://res.cloudinary.com/dhjtzewsx/image/upload/v1/jtees/gooten-photos/g43-ab.png', '', null]) assert.strictEqual(await dropper.dropPhoto(bad), false);
+  assert.strictEqual(gone.length, 1);
 });
 
 test('replace the photo: uploaded, written to the designer, read back; the page shows it and the front picture stays the blank one', async () => {
   const t = setup({ designerRows: withFront() });
   const r = await t.call('POST /admin/gooten/check/photo', { body: PNG, query: { gid: '43', show: 'pictures' } });
-  assert.deepStrictEqual(r.json, { ok: true, to: '/admin/gooten/check?show=pictures&open=43&ok=' + encodeURIComponent('Canvas Wraps: product photo replaced. It shows on the product page and its card.') + '#p-43' });
+  assert.deepStrictEqual(r.json, { ok: true, to: '/admin/gooten/check?show=pictures&open=43&ok=' + encodeURIComponent('Canvas Wraps: product photo replaced. The product page opens on it, and its card shows it.') + '#p-43' });
   assert.deepStrictEqual(t.uploads, [{ gid: '43', bytes: PNG.length, mime: 'image/png' }]);
   assert.strictEqual(t.rows[0].thumb, NEW);
   assert.deepStrictEqual(t.messages, [], 'no chat message for a photo: June asked for messages on send-backs');
@@ -329,10 +340,26 @@ test('replace the photo: refused, and said, for a wrong product, a file that is 
   const lost = setup({ designerRows: withFront(), keepsWrite: false });
   const l = await lost.call('POST /admin/gooten/check/photo', { body: PNG, query: { gid: '43' } });
   assert.strictEqual(l.status, 502, 'a write the designer did not keep is never reported as saved');
-  assert.match(l.json.error, /did not keep it/);
+  assert.match(l.json.error, /did not keep it, so it was taken back/);
+  assert.deepStrictEqual(lost.dropped, [NEW], 'the upload is taken back');
+  assert.deepStrictEqual(t.dropped, []);
   const odd = setup({ designerRows: withFront(), photo: async () => 'https://res.cloudinary.com/dhjtzewsx/image/upload/v1/elsewhere/x.png' });
   assert.strictEqual((await odd.call('POST /admin/gooten/check/photo', { body: PNG, query: { gid: '43' } })).status, 500);
   assert.deepStrictEqual(odd.updates, [], 'an address outside the photo folder is never written');
+});
+
+test('the stages are read only where the front picture is used, never on an approval', async () => {
+  const t = setup({ designerRows: withFront() });
+  await t.call('POST /admin/gooten/check', { body: { gid: '43', decision: 'approve', ...all } });
+  assert.doesNotMatch(t.reads.pop(), /stages/);
+  await t.call('GET /admin/gooten/check');
+  assert.match(t.reads.pop(), /thumbnail_url AS thumb, stages FROM/);
+  await t.call('POST /admin/gooten/check/photo', { body: PNG, query: { gid: '43' } });
+  assert.match(t.reads.pop(), /, stages FROM/);
+});
+
+test('registerChecks refuses to start without the raw body parser the upload needs', () => {
+  assert.throws(() => C.registerChecks({ get() {}, post() {} }, { pool: {}, requireAdmin() {}, chosen: pick }), /needs rawBody/);
 });
 
 test('use the original picture again: back to the front side’s own picture', async () => {
@@ -364,6 +391,8 @@ test('the page script compiles and only sends pictures; server.js gives the rout
   const js = /<script>([\s\S]*?)<\/script>/.exec(html)[1];
   assert.doesNotThrow(() => new Function(js));
   assert.ok(js.includes("/^image\\/(png|jpeg|webp)$/"));
+  assert.ok(js.includes("webp:'image/webp'"), 'a file the browser gives no type is told by its name');
+  assert.ok(js.includes("headers:{'Content-Type':type}"));
   assert.ok(js.includes(`file.size>${C.PHOTO_MAX}`));
   assert.ok(js.includes("credentials:'same-origin'"));
   assert.match(html, /<form class="jt-photo" data-gid="43" data-show="pictures"/);
@@ -371,34 +400,43 @@ test('the page script compiles and only sends pictures; server.js gives the rout
   assert.match(src, /registerChecks\(app, \{\s*pool, requireAdmin, adminPage, pageHeader, esc: escEmail, rawBody: express\.raw,/);
 });
 
-test('a real upload through express: the raw body reaches the route; a form post or a big file is refused', async () => {
+test('the real express.raw parser: a picture reaches the route; a lie about the type, a form post or a big file is refused', async () => {
+  /* No server is opened: a request stream is pushed through the route's own
+     handlers (requireAdmin, the parser, the route), as express would. */
   const express = require('express');
-  const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  const { Readable } = require('stream');
+  const handlers = {};
   const rows = withFront();
   const uploads = [];
-  C.registerChecks(app, { pool: { query: async () => ({ rows: [] }) }, requireAdmin: (req, res, next) => next(), adminPage: (t, b) => b, pageHeader: (t) => t,
+  C.registerChecks({ get() {}, post: (p, ...h) => { handlers[p] = h; } }, { pool: { query: async () => ({ rows: [] }) },
+    requireAdmin: (req, res, next) => next(), adminPage: (t, b) => b, pageHeader: (t) => t,
     back: (res, p, k, m) => res.redirect(`${p}?${k}=${encodeURIComponent(m)}`), esc: String, mayUse: () => true, chosen: pick, rawBody: express.raw,
     designer: { ready: () => true,
       query: async (sql) => { const m = /SET thumbnail_url='([^']*)'.*id=(\d+);$/.exec(sql); if (m) { rows.find((r) => r.id === m[2]).thumb = m[1]; return []; }
         const b = /WHERE id=(\d+);$/.exec(sql); if (b) return rows.filter((r) => r.id === b[1]).map((r) => ({ thumb: r.thumb })); return rows; },
       photo: async (gid, bytes, mime) => { uploads.push({ gid, n: bytes.length, mime }); return NEW; } } });
-  const server = await new Promise((ok) => { const s = app.listen(0, '127.0.0.1', () => ok(s)); });
-  try {
-    const url = `http://127.0.0.1:${server.address().port}/admin/gooten/check/photo?gid=43&show=pictures`;
-    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: PNG });
-    assert.strictEqual(r.status, 200);
-    assert.strictEqual(r.headers.get('cache-control'), 'no-store');
-    assert.strictEqual((await r.json()).ok, true);
-    assert.deepStrictEqual(uploads, [{ gid: '43', n: PNG.length, mime: 'image/png' }]);
-    assert.strictEqual(rows[0].thumb, NEW);
-    /* A browser saying image/png for an HTML file: told by its bytes. */
-    const lie = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: Buffer.from('<html><body>hello there, not a picture</body></html>') });
-    assert.strictEqual(lie.status, 400);
-    const form = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'a=1' });
-    assert.strictEqual(form.status, 400);
-    const huge = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: Buffer.concat([JPG, Buffer.alloc(C.PHOTO_MAX + 2048)]) });
-    assert.strictEqual(huge.status, 413);
-    assert.strictEqual(uploads.length, 1);
-  } finally { await new Promise((ok) => server.close(ok)); }
+  const send = (type, body) => new Promise((resolve, reject) => {
+    const req = Object.assign(Readable.from([body]), { method: 'POST', url: '/admin/gooten/check/photo?gid=43&show=pictures',
+      query: { gid: '43', show: 'pictures' }, headers: { 'content-type': type, 'content-length': String(body.length) } });
+    const out = { headers: {} };
+    const res = { status(c) { out.status = c; return res; }, set(k, v) { out.headers[k.toLowerCase()] = v; return res; },
+      json(b) { out.json = b; out.status = out.status || 200; resolve(out); return res; } };
+    const chain = handlers['/admin/gooten/check/photo'];
+    const run = (i) => (err) => { if (err) return reject(err); const h = chain[i]; if (!h) return resolve(out); try { const r = h(req, res, run(i + 1)); if (r && r.catch) r.catch(reject); } catch (e) { reject(e); } };
+    run(0)();
+  });
+  const r = await send('image/png', PNG);
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(r.headers['cache-control'], 'no-store');
+  assert.strictEqual(r.json.ok, true);
+  assert.deepStrictEqual(uploads, [{ gid: '43', n: PNG.length, mime: 'image/png' }]);
+  assert.strictEqual(rows[0].thumb, NEW);
+  /* A browser saying image/png for an HTML file: told by its bytes. */
+  assert.strictEqual((await send('image/png', Buffer.from('<html><body>hello there, not a picture</body></html>'))).status, 400);
+  /* A form post is not read by this parser: nothing arrives. */
+  assert.match((await send('application/x-www-form-urlencoded', Buffer.from('a=1'))).json.error, /Pick a PNG/);
+  const huge = await send('image/jpeg', Buffer.concat([JPG, Buffer.alloc(C.PHOTO_MAX + 2048)]));
+  assert.strictEqual(huge.status, 413);
+  assert.match(huge.json.error, /over 10 MB/);
+  assert.strictEqual(uploads.length, 1);
 });
