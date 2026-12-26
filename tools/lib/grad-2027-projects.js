@@ -69,6 +69,25 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
   const MERGED_8_QUESTIONS = 'The 8 questions for every grad lead';
   const EMAIL_PICTURES_ON = '2027-03-15';   // was Apr 1: prom emails start about Mar 20
 
+  /* No schools (owner, 2026-12-26: "schools require different documentation
+     that I dont have ... remove schools"): a school buying from us needs vendor
+     paperwork the shop does not have, so Myra sells to families and parent-run
+     groups instead: booster clubs, teams, churches, parent groups. The grad's
+     school colors, mascot and ceremony date stay: they are the family's. Five
+     steps renamed; NO_SCHOOLS_REVISION below carries the change to the projects
+     made before it. */
+  const OLD_FLYER_ELY = 'Together with Myra: school and group flyer';
+  const FLYER_ELY = 'Together with Myra: parent group flyer';
+  const OLD_FEB_POSTS = 'February posts: schools and early families';
+  const FEB_POSTS = 'February posts: parent groups and early families';
+  const OLD_FLYER_MYRA = 'Together with Ely: words for the school and group flyer';
+  const FLYER_MYRA = 'Together with Ely: words for the parent group flyer';
+  const OLD_GROUP_AB = 'Challenge: a second school email, to test which gets more replies';
+  const GROUP_AB = 'Challenge: a second group email, to test which gets more replies';
+  const OLD_LAUNCH = 'Launch: email the first 20 schools and groups';
+  const LAUNCH = 'Launch: email the first 20 parent groups';
+  const NO_SCHOOLS = 'Not schools: a school buying from us needs vendor paperwork the shop does not have.';
+
   /* ── Ely: lead and designer ─────────────────────────────────────────────── */
 
   const E_FIRST = KICKOFF;
@@ -175,7 +194,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
         }),
       e('2027-01-19', 'Yard sign, banner and backdrop layouts',
         'Layouts for the signs families put outside and the banners and backdrops for the party, ready for when they switch on in the designer.',
-        '1. Three yard signs (24 x 18): "Congratulations [Name], Class of 2027", a photo sign, and a school-colors sign.\n2. Two banners (2 x 6 ft): a party banner with the name and photo, and a "Congrats Grad" banner with no name for schools.\n3. One photo backdrop (8 x 8 ft): a repeating pattern of the name and year, for photos at the party.\n4. Names, years, photos and school colors as their own layers.\n5. Attach Affinity files plus PDF.',
+        '1. Three yard signs (24 x 18): "Congratulations [Name], Class of 2027", a photo sign, and a school-colors sign.\n2. Two banners (2 x 6 ft): a party banner with the name and photo, and a "Congrats Grad" banner with no name, for a team or group party.\n3. One photo backdrop (8 x 8 ft): a repeating pattern of the name and year, for photos at the party.\n4. Names, years, photos and school colors as their own layers.\n5. Attach Affinity files plus PDF.',
         {
           why: 'A yard sign and a banner turn a $30 shirt order into a $150 family order. June switches banners and backdrops on before the season.',
           gives: ['June\'s yes and the sizes we sell'],
@@ -186,11 +205,11 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           time: twoHours,
           resources: [res('Banners and signs page', 'https://www.jtees.net/services/banners-signs.html')],
         }),
-      e(FLYER, 'Together with Myra: school and group flyer',
-        'Myra writes what schools and groups need to know; you turn it into a one-page flyer and an email picture.',
-        '1. Get Myra\'s words from your Team chat thread (she writes them on her step today).\n2. Design a one-page flyer (8.5 x 11) and a 1200 x 1500 picture for emails.\n3. Show: class shirts, senior shirts, stoles, banners, big heads; "No minimum"; how to order, in this order: "Text GRAD to (773) 900-4592" (the grad questions come back by text at once), jtees.net/graduation, or call (773) 900-4592.\n4. Put a QR code to jtees.net/graduation on the flyer, for the copies schools print and hand out.\n5. No prices unless June gives them to you.\n6. Send both to Myra and June.',
+      e(FLYER, FLYER_ELY,
+        'Myra writes what parent groups (booster clubs, teams, churches) need to know; you turn it into a one-page flyer and an email picture.',
+        '1. Get Myra\'s words from your Team chat thread (she writes them on her step today).\n2. Design a one-page flyer (8.5 x 11) and a 1200 x 1500 picture for emails.\n3. Show: family and team shirts with names, stoles, yard signs, big heads; "No minimum"; how to order, in this order: "Text GRAD to (773) 900-4592" (the grad questions come back by text at once), jtees.net/graduation, or call (773) 900-4592.\n4. Put a QR code to jtees.net/graduation on the flyer, for the copies groups print and hand out.\n5. No prices unless June gives them to you.\n6. Send both to Myra and June.',
         {
-          why: 'Schools, booster clubs and churches decide in January and February. Myra needs something to send them on Feb 1, and "Text GRAD" is the one way to order that answers them at once, any time of day.',
+          why: `Booster clubs, teams and churches plan in January and February. Myra needs something to send them on Feb 1, and "Text GRAD" is the one way to order that answers them at once, any time of day. ${NO_SCHOOLS}`,
           gives: ['Myra\'s words', 'June\'s yes'],
           done: withRules(['A one-page PDF flyer and a 1200 x 1500 email picture', '"Text GRAD to (773) 900-4592" and a QR code to jtees.net/graduation on it', 'Sent to Myra and June']),
           proof: 'The flyer PDF and the picture.',
@@ -240,7 +259,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
         }),
       e('2027-01-28', 'Eight flat product mockups',
         'One clean product picture for each thing we sell this season, 1080 x 1350.',
-        '1. Family shirt set (adult, kid, toddler).\n2. Stole.\n3. Big heads.\n4. Yard sign.\n5. Banner.\n6. Prom squad set.\n7. Class-of skirt.\n8. A class shirt for a school order.\nPlain background, print easy to read, logo small in a corner. Use June\'s photos where they exist.',
+        '1. Family shirt set (adult, kid, toddler).\n2. Stole.\n3. Big heads.\n4. Yard sign.\n5. Banner.\n6. Prom squad set.\n7. Class-of skirt.\n8. A team shirt with a name on the back, for a group order.\nPlain background, print easy to read, logo small in a corner. Use June\'s photos where they exist.',
         {
           why: 'Lifestyle pictures stop the scroll; flat mockups show exactly what people get. Posts, emails and the page use these.',
           gives: ['June\'s product photos'],
@@ -251,16 +270,16 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           time: twoHours,
           resources: [page, stole],
         }),
-      e('2027-02-01', 'February posts: schools and early families',
+      e('2027-02-01', FEB_POSTS,
         'Eight feed posts and four stories for February, saved as drafts in COS for June to approve.',
-        '1. Two posts a week: one lifestyle, one product.\n2. February is for schools, teams, churches and early planners: class shirts, senior night, stoles.\n3. Caption: what it is, one detail, one call to action ("Text GRAD to (773) 900-4592" or "Get your grad quote at jtees.net/graduation"), 3 to 5 local hashtags.\n4. Four stories: two finished orders, one "how it works", one "order early".\n5. Save all as drafts in COS. June approves and posts.\n6. Pick your best post of the month and size it 1200 x 900 for the shop\'s Google profile, with "Order online" to jtees.net/graduation. Attach it; June posts it there.',
+        '1. Two posts a week: one lifestyle, one product.\n2. February is for booster clubs, teams, churches and early planners: family and team shirts, senior night, stoles.\n3. Caption: what it is, one detail, one call to action ("Text GRAD to (773) 900-4592" or "Get your grad quote at jtees.net/graduation"), 3 to 5 local hashtags.\n4. Four stories: two finished orders, one "how it works", one "order early".\n5. Save all as drafts in COS. June approves and posts.\n6. Pick your best post of the month and size it 1200 x 900 for the shop\'s Google profile, with "Order online" to jtees.net/graduation. Attach it; June posts it there.',
         {
           why: 'Posting starts with the launch on Feb 1 and keeps the page in front of families before they start shopping in March. The Google post reaches people searching "graduation shirts near me".',
           gives: ['Your COS login'],
           done: withRules(['8 posts and 4 stories with captions', 'Saved as drafts in COS', 'One post sized for the Google profile']),
           proof: 'The pictures and a screenshot of the drafts.',
           proof_required: true,
-          example: '"Their moment. Your pride. Class shirts, stoles and banners for the Class of 2027, printed in our Lakeview shop. Get your grad quote at jtees.net/graduation #chicagograd #classof2027 #chicagosmallbusiness"',
+          example: '"Their moment. Your pride. Family shirts, stoles and yard signs for the Class of 2027, printed in our Lakeview shop. Get your grad quote at jtees.net/graduation #chicagograd #classof2027 #chicagosmallbusiness"',
           time: twoHours,
           resources: [R.cos, page],
         }),
@@ -279,14 +298,14 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
         }),
       e(FEB_REVIEW, 'Together with Myra: February review (30 minutes)',
         'Look at February\'s numbers with Myra and change one thing for March.',
-        '1. Before the call, ask Myra for her numbers: schools contacted, replies, quotes, orders.\n2. Bring yours: which posts got the most likes, saves and shares.\n3. Agree one change for March (a different photo, a different offer to ask June about, a different group to contact).\n4. Write it in your note and in your Team chat thread.',
+        '1. Before the call, ask Myra for her numbers: groups contacted, replies, quotes, orders.\n2. Bring yours: which posts got the most likes, saves and shares.\n3. Agree one change for March (a different photo, a different offer to ask June about, a different group to contact).\n4. Write it in your note and in your Team chat thread.',
         {
           why: 'A campaign improves only if someone looks at what worked. One change a month is enough.',
           gives: ['Myra\'s numbers', 'The post numbers from COS'],
           done: ['Review held', 'One change for March written down'],
           proof: 'The note with the numbers and the change.',
           proof_required: false,
-          example: '"Feb: 40 schools contacted, 6 replies, 3 quotes, 1 order. Best post: the stole close-up. March: more stole posts; Myra follows up the 3 quotes."',
+          example: '"Feb: 40 groups contacted, 6 replies, 3 quotes, 1 order. Best post: the stole close-up. March: more stole posts; Myra follows up the 3 quotes."',
           time: '30 minutes',
           resources: [chat],
         }),
@@ -351,7 +370,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           done: ['One-page "next time" list', 'Where the files are'],
           proof: 'The one-page list.',
           proof_required: true,
-          example: '"Next time: start school outreach in January, not February. Stoles and big heads sold best. Skip TikTok posts; Instagram brought the leads."',
+          example: '"Next time: start group outreach in January, not February. Stoles and big heads sold best. Skip TikTok posts; Instagram brought the leads."',
           time: '1 hour',
           resources: [chat],
         }),
@@ -365,7 +384,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
   const SALES = {
     key: 'graduation-2027-sales',
     title: 'Grad Era 2027: sales (Myra)',
-    summary: 'Myra sells the graduation and prom season: schools and groups from February, families from March, order-by reminders in May and June. December is research and practice. Ely leads the campaign and makes the designs; steps marked "Together" are in Ely\'s project on the same day. The last day to order for a June 30 ceremony is Wednesday, June 16.',
+    summary: 'Myra sells the graduation and prom season: parent groups (booster clubs, teams, churches) from February, families from March, order-by reminders in May and June. December is research and practice. Ely leads the campaign and makes the designs; steps marked "Together" are in Ely\'s project on the same day. The last day to order for a June 30 ceremony is Wednesday, June 16.',
     first: M_FIRST,
     key_date: '2027-02-01',
     key_label: 'Campaign launch',
@@ -424,12 +443,12 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           resources: [quotes],
         }),
       m('2026-12-16', 'Forty schools and groups to contact',
-        'A list of 40 schools, booster clubs, churches and groups that order graduation shirts, each with a way to reach them that is allowed.',
-        '1. Start from your school dates sheet: for each school, add its PTO or senior class sponsor where the school\'s site lists one.\n2. Then add groups that are not schools, with the Leads page\'s Find button ("Schools and booster clubs", "Churches and faith groups") or your own web search: booster clubs, churches that hold a graduate Sunday, fraternities and sororities at the colleges. Dance studios wait for prom in March.\n3. For each: name, who to contact (role), their email or website contact form, and why they would order.\n4. Rule: never call or text a phone number you found online. Email and contact forms only.\n5. Put each one on Leads: Add a lead, choose "I found this customer", and give their email or contact page. That makes it your lead, and the system never sends a lead you found its automatic "following up on your request" message, because they never asked us for anything. You follow these up yourself.\n6. Attach the list.',
+        'A list of 40 booster clubs, teams, churches and parent groups that order graduation shirts, each with a way to reach them that is allowed.',
+        `1. ${NO_SCHOOLS}\n2. Find groups with the Leads page\'s Find button ("Schools and booster clubs" finds booster clubs too, "Churches and faith groups") or your own web search: booster clubs, sports teams, parent groups, churches that hold a graduate Sunday, fraternities and sororities at the colleges. Dance studios wait for prom in March.\n3. For each: name, who to contact (role), their email or website contact form, and why they would order.\n4. Rule: never call or text a phone number you found online. Email and contact forms only.\n5. Put each one on Leads: Add a lead, choose "I found this customer", and give their email or contact page. That makes it your lead, and the system never sends a lead you found its automatic "following up on your request" message, because they never asked us for anything. You follow these up yourself.\n6. Attach the list.`,
         {
           why: 'One group order can be 50 to 200 shirts. Groups decide in January and February, so the list must be ready before the Feb 1 launch.',
           gives: ['Nothing'],
-          done: ['40 schools and groups with a contact role and an email or contact form', 'Each added on Leads as "I found this customer"', 'No phone numbers from the web used'],
+          done: ['40 groups with a contact role and an email or contact form', 'No schools', 'Each added on Leads as "I found this customer"', 'No phone numbers from the web used'],
           proof: 'The list.',
           proof_required: true,
           example: '"St. Andrew Parish | youth minister | email from the parish site | holds Graduate Sunday in June, could order shirts for all grads | added on Leads as found"',
@@ -438,7 +457,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
         }),
       m('2026-12-18', 'Your grad message scripts',
         'Four short messages you will use all season, written in your words from the examples in the guide, with June\'s yes.',
-        '1. Read the four examples in the campaign guide: the DM and chat reply, the quote follow-up, the school email, and the phone call guide.\n2. Rewrite each in your own words. Keep it short and friendly; always end with one clear next step.\n3. Your DM and chat reply also answers families who texted GRAD: they already got the grad questions by text, so thank them and ask only for what they left out.\n4. Your quote follow-up goes 2 work days after the system\'s own reminder (it sends one 3 days after a quote), so it must not repeat it: make it personal and name their last day to order.\n5. Check each against the rules: turnaround 5 to 10 business days for small orders and 7 to 14 for larger ones, pickup by appointment in Lakeview, no free shipping, never promise a date before checking.\n6. Attach them and send June the link in Team chat for her yes.',
+        '1. Read the four examples in the campaign guide: the DM and chat reply, the quote follow-up, the parent group email, and the phone call guide.\n2. Rewrite each in your own words. Keep it short and friendly; always end with one clear next step.\n3. Your DM and chat reply also answers families who texted GRAD: they already got the grad questions by text, so thank them and ask only for what they left out.\n4. Your quote follow-up goes 2 work days after the system\'s own reminder (it sends one 3 days after a quote), so it must not repeat it: make it personal and name their last day to order.\n5. Check each against the rules: turnaround 5 to 10 business days for small orders and 7 to 14 for larger ones, pickup by appointment in Lakeview, no free shipping, never promise a date before checking.\n6. Attach them and send June the link in Team chat for her yes.',
         {
           why: 'Good replies sent fast win most grad orders. Scripts let you answer in a minute without forgetting the important questions.',
           gives: ['June\'s yes or changes'],
@@ -471,7 +490,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           done: ['Kickoff held with Ely', 'School date list sent to Ely', 'Agreed dates in your note'],
           proof: 'A screenshot of the Team chat thread, or the dates in your note.',
           proof_required: false,
-          example: '"Kickoff done. Flyer from Ely Jan 21. I start school emails Feb 1. Monday check-ins in our thread."',
+          example: '"Kickoff done. Flyer from Ely Jan 21. I start group emails Feb 1. Monday check-ins in our thread."',
           time: '30 minutes',
           resources: [chat],
         }),
@@ -490,7 +509,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
         }),
       m('2027-01-11', 'Challenge: three grad packages for June to price',
         'Put together three ready-made grad packages from what we sell. You choose what goes in each; June sets the prices.',
-        `1. Use your cheat sheet and your past grad customers list: what did families buy together?\n2. Write three packages: one for a family (for example, matching shirts and a stole), one for a grad party (shirts, a yard sign, big heads), and one for a school or group (class shirts with names, bagged by name).\n3. For each: a name, what is in it, who it is for, and one sentence on why it is a good choice.\n4. No prices. Leave a blank for June.\n5. Send them to June in Team chat.\n6. Once June has priced them, build each as a DRAFT quote with the extras as optional items (customer "Package: Family" and so on, no email or phone, so nothing is sent). Then you know exactly how to quote each one.`,
+        `1. Use your cheat sheet and your past grad customers list: what did families buy together?\n2. Write three packages: one for a family (for example, matching shirts and a stole), one for a grad party (shirts, a yard sign, big heads), and one for a parent group or team (shirts with names, bagged by name).\n3. For each: a name, what is in it, who it is for, and one sentence on why it is a good choice.\n4. No prices. Leave a blank for June.\n5. Send them to June in Team chat.\n6. Once June has priced them, build each as a DRAFT quote with the extras as optional items (customer "Package: Family" and so on, no email or phone, so nothing is sent). Then you know exactly how to quote each one.`,
         {
           why: 'Families decide faster when they can pick a package than when they build an order from nothing, and a package brings in the extras they would not have thought of.',
           gives: ["June's prices for each package"],
@@ -503,7 +522,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
         }),
       m('2027-01-13', 'Challenge: your season target, agreed with June',
         'Propose your own numbers for the season from your December research, and agree them with June. Every review after this compares against them.',
-        `1. Count what you have: schools and groups on your list, past grad customers, and how many grad orders we had last season (from your past customers list).\n2. Propose five numbers for February to June: groups contacted, replies, grad quotes sent, paid grad orders, and group orders of 20 or more shirts.\n3. For each, one line on how you got it ("40 groups, about 1 in 5 answer, so 8 replies").\n4. Book 15 minutes with June and agree the numbers. She may change them.\n5. Write the agreed numbers in your note and pin them in your Team chat thread.\n6. Every Monday from Feb 1, post your numbers so far beside the target in the thread. Count them the same way every week: your found leads on Leads, the leads with a "You texted:" note (GRAD texts), and Quotes searched for grad, prom, stole and big head.`,
+        `1. Count what you have: groups on your list, past grad customers, and how many grad orders we had last season (from your past customers list).\n2. Propose five numbers for February to June: groups contacted, replies, grad quotes sent, paid grad orders, and group orders of 20 or more shirts.\n3. For each, one line on how you got it ("40 groups, about 1 in 5 answer, so 8 replies").\n4. Book 15 minutes with June and agree the numbers. She may change them.\n5. Write the agreed numbers in your note and pin them in your Team chat thread.\n6. Every Monday from Feb 1, post your numbers so far beside the target in the thread. Count them the same way every week: your found leads on Leads, the leads with a "You texted:" note (GRAD texts), and Quotes searched for grad, prom, stole and big head.`,
         {
           why: 'A target you set and June agreed is yours to beat. It turns the season from a list of tasks into a goal, and shows early when something is not working.',
           gives: ["June's yes or changes to your numbers"],
@@ -514,29 +533,29 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           time: '1 hour',
           resources: [chat, leads],
         }),
-      m(FLYER, 'Together with Ely: words for the school and group flyer',
-        'Write the words for the flyer Ely designs today: what schools and groups need to know to order.',
-        '1. Write a headline, 4 products with one line each (class shirts, senior shirts, stoles, banners and big heads), "No minimum", and how to order: "Text GRAD to (773) 900-4592" first (they get the grad questions back by text at once), then jtees.net/graduation, then call (773) 900-4592.\n2. Add 3 short lines answering what schools ask most: can you do our colors, can each shirt have a name, can you bag them by name.\n3. No prices unless June gives them.\n4. Post it in your Team chat thread for Ely by 10am Central.',
+      m(FLYER, FLYER_MYRA,
+        'Write the words for the flyer Ely designs today: what parent groups need to know to order.',
+        '1. Write a headline, 4 products with one line each (family and team shirts, stoles, yard signs, big heads), "No minimum", and how to order: "Text GRAD to (773) 900-4592" first (they get the grad questions back by text at once), then jtees.net/graduation, then call (773) 900-4592.\n2. Add 3 short lines answering what groups ask most: can you do our colors, can each shirt have a name, can you bag them by name.\n3. No prices unless June gives them.\n4. Post it in your Team chat thread for Ely by 10am Central.',
         {
-          why: 'You talk to the schools; you know what they ask. Ely makes it look good. Together it becomes the piece you send on Feb 1, and every GRAD text it brings in is answered even when you are off shift.',
+          why: 'You talk to the groups; you know what they ask. Ely makes it look good. Together it becomes the piece you send on Feb 1, and every GRAD text it brings in is answered even when you are off shift.',
           gives: ['Ely\'s finished flyer'],
           done: withRules(['Flyer words posted for Ely', '"Text GRAD to (773) 900-4592" as the first way to order', 'No invented prices']),
           proof: 'The words you sent.',
           proof_required: true,
-          example: '"Celebrate the Class of 2027. Class shirts in your school colors, each with a name if you like. Bagged by name for easy hand-out. No minimum."',
+          example: '"Celebrate the Class of 2027. Shirts in your school colors, each with a name if you like. Bagged by name for easy hand-out. No minimum."',
           time: '1 hour',
           resources: [chat],
         }),
-      m('2027-01-26', 'Challenge: a second school email, to test which gets more replies',
-        'Write a second version of the school email that tries one different idea. The first 20 groups get version A and the next 20 get version B.',
-        `1. Version A is your school email script.\n2. Version B changes ONE thing: a different subject line, a shorter email, or leading with stoles instead of class shirts.\n3. Write both subject lines and both emails.\n4. Send both to June in Team chat for her yes by Jan 28.\n5. On Feb 1 send A to the first 20; on Feb 8 send B to the next 20. Log which version each group got.\n6. At the Feb 25 review, compare the replies to A and to B. The winner is the email for March.`,
+      m('2027-01-26', GROUP_AB,
+        'Write a second version of the parent group email that tries one different idea. The first 20 groups get version A and the next 20 get version B.',
+        `1. Version A is your parent group email script.\n2. Version B changes ONE thing: a different subject line, a shorter email, or leading with stoles instead of shirts.\n3. Write both subject lines and both emails.\n4. Send both to June in Team chat for her yes by Jan 28.\n5. On Feb 1 send A to the first 20; on Feb 8 send B to the next 20. Log which version each group got.\n6. At the Feb 25 review, compare the replies to A and to B. The winner is the email for March.`,
         {
-          why: 'Changing one thing at a time shows what schools actually answer. The better email then works for the rest of the season.',
+          why: 'Changing one thing at a time shows what groups actually answer. The better email then works for the rest of the season.',
           gives: ["June's yes on both versions"],
           done: withRules(['Version B changes one thing only', "June's yes on both", 'Which group got which version, logged']),
           proof: 'Both versions.',
           proof_required: true,
-          example: `A subject: "Class of 2027 shirts for [school]". B subject: "Stoles and class shirts for [school]'s grads, no minimum".`,
+          example: `A subject: "Class of 2027 shirts for [group]". B subject: "Stoles and shirts for [group]'s grads, no minimum".`,
           time: '1 hour',
           resources: [chat, leads],
         }),
@@ -553,21 +572,21 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           time: '1 hour',
           resources: [page, leads, chat],
         }),
-      m('2027-02-01', 'Launch: email the first 20 schools and groups',
-        'Send the school email with Ely\'s flyer to the first 20 groups on your list, and log each one.',
-        '1. Use your school email script and attach Ely\'s flyer picture.\n2. Personalize the first line for each group (their school name, their event).\n3. Send from the email address June gives you, or through their website contact form.\n4. Right after you send it, open that group\'s lead (you added it in December as "I found this customer") and log what you did: Email. Then Leads shows when you last wrote, and your Monday numbers count it.\n5. Write the count and any replies in your note.',
+      m('2027-02-01', LAUNCH,
+        'Send the parent group email with Ely\'s flyer to the first 20 groups on your list, and log each one.',
+        '1. Use your parent group email script and attach Ely\'s flyer picture.\n2. Personalize the first line for each group (their name, their event).\n3. Send from the email address June gives you, or through their website contact form.\n4. Right after you send it, open that group\'s lead (you added it in December as "I found this customer") and log what you did: Email. Then Leads shows when you last wrote, and your Monday numbers count it.\n5. Write the count and any replies in your note.',
         {
           why: 'Feb 1 is the launch. Groups that hear from us first usually order from us.',
           gives: ['The email address to send from'],
           done: ['20 groups contacted, each personalized', 'All 20 logged on their leads'],
           proof: 'The count and a screenshot of the logged leads.',
           proof_required: true,
-          example: '"Hi, I\'m Myra from June\'s Tees in Lakeview. Congratulations to Lake View\'s Class of 2027! We print class shirts, stoles and banners in your colors, with no minimum..."',
+          example: '"Hi, I\'m Myra from June\'s Tees in Lakeview. Congratulations to your Class of 2027 grads! We print family and team shirts, stoles and yard signs in your colors, with no minimum..."',
           time: twoHours,
           resources: [leads],
         }),
       m('2027-02-08', 'Follow up the first 20 and email the next 20',
-        'A short follow-up to anyone who has not answered, and the school email to the other 20 groups.',
+        'A short follow-up to anyone who has not answered, and the parent group email to the other 20 groups.',
         '1. For each of the first 20 with no reply: one short follow-up ("Just checking you got this. Happy to send ideas or a quote."). The system never follows up a lead you found, so this one is yours.\n2. Email the other 20 groups with the flyer.\n3. Log every email on its lead.\n4. Anyone who answers: ask the 8 questions and start a quote.\n5. Write the counts in your note: contacted, replied, quotes started.',
         {
           why: 'Most replies come after the second message. One polite follow-up doubles the answers.',
@@ -594,14 +613,14 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
         }),
       m('2027-02-18', 'Challenge: close your first group order',
         'From the groups that answered, take the three warmest and turn one into a paid order of 20 or more shirts. June backs you up.',
-        `1. Pick the three groups that answered with the most interest.\n2. Ask each the 8 questions, plus: how many students or members, names on the backs or not, and who pays (the school, the parents or a booster club).\n3. If they give you a phone number and ask for a call, call them. Never call a number you found online.\n4. Build the quote. Offer one of the packages and add extras as optional items.\n5. Before a group quote goes out, post it in your Team chat thread for June to check.\n6. The system sends one reminder 3 days after a quote. After that, follow up yourself every 3 to 4 work days until they say yes or no.\n7. When one says yes and the deposit is paid, tell June and Ely in the thread.\n8. In your note, for each of the three: where it stands and what they said.`,
+        `1. Pick the three groups that answered with the most interest.\n2. Ask each the 8 questions, plus: how many members, names on the backs or not, and who pays (the parents or the group).\n3. If they give you a phone number and ask for a call, call them. Never call a number you found online.\n4. Build the quote. Offer one of the packages and add extras as optional items.\n5. Before a group quote goes out, post it in your Team chat thread for June to check.\n6. The system sends one reminder 3 days after a quote. After that, follow up yourself every 3 to 4 work days until they say yes or no.\n7. When one says yes and the deposit is paid, tell June and Ely in the thread.\n8. In your note, for each of the three: where it stands and what they said.`,
         {
           why: 'One group order can be worth more than ten family orders. Closing one yourself is the biggest step from answering leads to selling.',
           gives: ['June checks each group quote before it goes', 'June joins a call if you ask'],
           done: withRules(['Three group quotes sent, each checked by June first', 'One accepted with its deposit paid, or each group\'s answer written down']),
           proof: 'The three quote codes and where each stands.',
           proof_required: true,
-          example: '"Lake View PTO: 64 class shirts with names, accepted Feb 26, deposit paid. St. Andrew: waiting on the pastor. Booster club: no, they already have a shop."',
+          example: '"Lake View boosters: 64 shirts with names, accepted Feb 26, deposit paid. St. Andrew: waiting on the pastor. Soccer club: no, they already have a shop."',
           time: 'About 3 hours over two weeks',
           resources: [quotes, leads, chat],
         }),
@@ -646,11 +665,11 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
         }),
       m('2027-03-15', 'Prom send-off outreach',
         'Contact prom committees and the dance studios and salons families use before prom, about send-off shirts, signs and big heads.',
-        '1. Use the prom dates on your December school sheet (fill in any still missing) and find each school\'s prom committee or student council contact (email or contact form only).\n2. Add 10 dance studios and hair or nail salons near Lakeview that families use before prom; email them.\n3. Put each new contact on Leads as "I found this customer" and log the email on it.\n4. Past prom customers already heard from you on Feb 15: do not email them again now.\n5. Use the prom photos and Ely\'s prom designs.',
+        `1. Email the groups on your list that answered before about prom send-offs: Prom Squad shirts, signs, big heads of the couple. Time it by the prom dates on your December sheet (fill in any still missing). Not schools, and not their prom committees: a school buying from us needs vendor paperwork the shop does not have.\n2. Add 10 dance studios and hair or nail salons near Lakeview that families use before prom; email them.\n3. Put each new contact on Leads as "I found this customer" and log the email on it.\n4. Past prom customers already heard from you on Feb 15: do not email them again now.\n5. Use the prom photos and Ely\'s prom designs.`,
         {
           why: 'Prom comes first in the spring; a family happy with prom comes back for graduation.',
           gives: ['Ely\'s prom designs'],
-          done: ['Every school with a prom date contacted', '10 studios or salons contacted', 'Each on Leads as found, with the email logged', 'No past customer emailed twice'],
+          done: ['Groups that answered before told about prom send-offs', 'No schools or prom committees', '10 studios or salons contacted', 'Each on Leads as found, with the email logged', 'No past customer emailed twice'],
           proof: 'The counts.',
           proof_required: true,
           example: '"Hi! Prom send-offs are getting big. We print Prom Squad and Prom Mom shirts and send-off signs in your colors..."',
@@ -692,7 +711,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           done: withRules(['Names and sizes sheet complete and checked', 'Proof approved in writing', 'Paid, packed by name and picked up', 'A photo asked for, with permission']),
           proof: 'The completed sheet and the approved proof.',
           proof_required: true,
-          example: '"Lake View PTO: 64 names and sizes back Apr 26, proof OK Apr 28, balance paid May 3, picked up May 10. Photo promised for Monday."',
+          example: '"Lake View boosters: 64 names and sizes back Apr 26, proof OK Apr 28, balance paid May 3, picked up May 10. Photo promised for Monday."',
           time: 'About 3 hours over three weeks',
           resources: [quotes, chat],
         }),
@@ -718,7 +737,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           done: ['Review held', 'Plan for the last weeks in your note'],
           proof: 'The note.',
           proof_required: false,
-          example: '"Open: 12 quotes. Paid: 31. Stoles sold most. I contact the 6 schools with June ceremonies this week."',
+          example: '"Open: 12 quotes. Paid: 31. Stoles sold most. I message the 6 families and groups with June ceremonies this week."',
           time: '30 minutes',
           resources: [chat],
         }),
@@ -767,5 +786,17 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
     sales: { added: [FUNNEL_TEST], removed: [MERGED_8_QUESTIONS], moved: {} },
   };
 
-  return { GRAD_2027_DESIGN: DESIGN, GRAD_2027_SALES: SALES, GRAD_2027_REVISION: FUNNEL_REVISION };
+  /* No schools (owner, 2026-12-26): the five renamed steps swap in, the
+     schools steps go (only if nobody has touched them), every other untouched
+     step gets its new words. `guides`: the guide the funnel pass wrote. */
+  const NO_SCHOOLS_REVISION = {
+    name: 'grad2027-no-schools',
+    guides: ['3bc2f6622e93607d5c72a107ee54bcca9c11f1af453c920fcda7fd3fb9ec804a'],
+    design: { added: [FLYER_ELY, FEB_POSTS], removed: [OLD_FLYER_ELY, OLD_FEB_POSTS], moved: {} },
+    sales: { added: [FLYER_MYRA, GROUP_AB, LAUNCH], removed: [OLD_FLYER_MYRA, OLD_GROUP_AB, OLD_LAUNCH], moved: {} },
+  };
+
+  return { GRAD_2027_DESIGN: DESIGN, GRAD_2027_SALES: SALES, GRAD_2027_REVISION: FUNNEL_REVISION,
+    /* In order, each once per project (server.js syncGradFunnel). */
+    GRAD_2027_REVISIONS: [FUNNEL_REVISION, NO_SCHOOLS_REVISION] };
 };

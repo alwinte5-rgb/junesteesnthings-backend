@@ -114,7 +114,7 @@ test('every step matches what the shop does by itself', () => {
   // GRAD texters already have the grad questions: nobody asks them again.
   assert.match(find(MYRA, 'Families season: your daily grad routine for one week').how_to, /"You texted:" already got the grad questions/);
   // "Text GRAD" leads every printed piece and the posts; DM GRAD is gone from captions.
-  for (const s of [find(ELY, 'Together with Myra: school and group flyer'), find(MYRA, 'Together with Ely: words for the school and group flyer')]) {
+  for (const s of [find(ELY, 'Together with Myra: parent group flyer'), find(MYRA, 'Together with Ely: words for the parent group flyer')]) {
     assert.match(s.how_to, /Text GRAD to \(773\) 900-4592/, s.title);
   }
   assert.doesNotMatch(say, /DM us GRAD/);
@@ -129,7 +129,7 @@ test('nothing is done twice: one step tests the doors, one checks the look', () 
   // Past prom customers hear from Myra once in the spring, not twice.
   assert.match(find(MYRA, 'Prom send-off outreach').how_to, /do not email them again/);
   // The prom dates come from her December sheet, not a second search.
-  assert.match(find(MYRA, 'Prom send-off outreach').how_to, /prom dates on your December school sheet/);
+  assert.match(find(MYRA, 'Prom send-off outreach').how_to, /prom dates on your December sheet/);
 });
 
 test('the launch kit never posts, spends or prices anything, and the guide has the Instagram GRAD answer', () => {
@@ -223,7 +223,8 @@ test('a project made from the new steps is not stale and gets nothing added or t
 const OLD_GUIDE = 'The guide the projects were made with.\n';
 function run({ projects = { 'mcal:graduation:2027': { id: 4, assigned_to: 7, created_by: null, guide: OLD_GUIDE },
   'mcal:graduation:2027:sales': { id: 5, assigned_to: 9, created_by: null, guide: OLD_GUIDE } },
-steps = { 4: rows(ELY_OLD), 5: rows(MYRA_OLD).map((r) => ({ ...r, id: r.id + 100 })) }, claimed = [], today = '2026-12-02', failAt = null } = {}) {
+steps = { 4: rows(ELY_OLD), 5: rows(MYRA_OLD).map((r) => ({ ...r, id: r.id + 100 })) }, claimed = [], today = '2026-12-02', failAt = null,
+revisions = [{ ...REV, guides: [P.guideHash(OLD_GUIDE)] }] } = {}) {
   const sql = [];
   let nextId = 1000;
   /* The project's steps as the database holds them, so the order is worked
@@ -258,7 +259,7 @@ steps = { 4: rows(ELY_OLD), 5: rows(MYRA_OLD).map((r) => ({ ...r, id: r.id + 100
   };
   const errors = [];
   const sandbox = {
-    PROJECTS: { ...P, GRAD_2027_REVISION: { ...REV, guides: [P.guideHash(OLD_GUIDE)] } },
+    PROJECTS: { ...P, GRAD_2027_REVISION: revisions[0], GRAD_2027_REVISIONS: revisions },
     FLOW, JSON, String, Set, Map, Error, console: { log() {}, error() {} },
     shopToday: () => today,
     pool: { connect: async () => client },
@@ -284,7 +285,8 @@ test('both old projects get the pass once: claimed, reworded, merged step out, n
   const upd = r.sql.filter(([s]) => /UPDATE staff_tasks t SET description/.test(s));
   const untouched = /t\.started_at IS NULL AND t\.done_at IS NULL AND t\.files = '\[\]'::jsonb AND NOT EXISTS \(SELECT 1 FROM mail_threads m WHERE m\.task_id = t\.id\)/;
   assert.ok(upd.every(([s]) => /WHERE t\.id = \$1 AND t\.project_id = \$2 AND /.test(s) && untouched.test(s)), 'each write re-checks untouched');
-  assert.strictEqual(upd.filter(([, a]) => a[1] === 4).length, 20);
+  // 20 less the two school steps the funnel pass does not know by their old titles (the no-schools pass renames them).
+  assert.strictEqual(upd.filter(([, a]) => a[1] === 4).length, 18);
   assert.strictEqual(upd.filter(([, a]) => a[1] === 5).length, 28);
   assert.ok(upd.every(([, a]) => JSON.parse(a[4]).why), 'with the full brief');
   const moved = upd.filter(([, a]) => a[5]);
@@ -308,7 +310,10 @@ test('both old projects get the pass once: claimed, reworded, merged step out, n
   };
   for (const [pid, preset] of [[4, ELY], [5, MYRA]]) {
     const [, [ids, nums, p]] = order.find(([, a]) => a[2] === pid);
-    assert.strictEqual(JSON.stringify(ids.map((id) => titleOf(pid).get(id))), JSON.stringify(preset.steps.map((s) => s.title)), preset.key);
+    /* Ely's old project still has the two school titles: the no-schools pass (next) renames them. */
+    const NS = P.GRAD_2027_REVISIONS[1].design;
+    const was = (t) => (pid === 4 && NS.added.includes(t) ? NS.removed[NS.added.indexOf(t)] : t);
+    assert.strictEqual(JSON.stringify(ids.map((id) => titleOf(pid).get(id))), JSON.stringify(preset.steps.map((s) => was(s.title))), preset.key);
     assert.strictEqual(JSON.stringify(nums), JSON.stringify(preset.steps.map((_, i) => i + 1)));
     assert.strictEqual(p, pid);
   }
@@ -354,7 +359,7 @@ test('no room: its steps are kept and it is reported once (claimed); a failure r
   assert.ok(!r.sql.some(([s]) => /UPDATE staff|DELETE|INSERT INTO staff_tasks/.test(s)));
   assert.ok(r.sql.some(([s]) => /UPDATE task_projects SET guide/.test(s)));
   assert.strictEqual(r.errors.length, 1);
-  assert.match(r.errors[0][1].message, /project 5 would have 31 steps after the funnel pass \(30 at most\): its steps are left as they are/);
+  assert.match(r.errors[0][1].message, /project 5 would have 31 steps after grad2027-funnel \(30 at most\): its steps are left as they are/);
   assert.strictEqual(r.sql[r.sql.length - 1][0], 'COMMIT', 'claimed, so the report comes once, not at every boot');
 
   const broken = run({ failAt: 'DELETE FROM staff_tasks' });
@@ -384,4 +389,67 @@ test('it runs at boot after the Challenge sync, and a failure is reported, not f
   // once_fixes is made in initStaffTables, which runs first.
   const staff = lift('initStaffTables');
   assert.ok(staff.includes('once_fixes (name TEXT PRIMARY KEY'), 'once_fixes is there before the sync runs');
+});
+
+/* ── No schools (owner, 2026-12-26: "schools require different documentation
+   that I dont have ... remove schools") ─────────────────────────────────── */
+
+const NOSCH = P.GRAD_2027_REVISIONS[1];
+
+test('no schools: nobody is sent to sell to a school, and the family\'s school details stay', () => {
+  assert.deepStrictEqual(P.GRAD_2027_REVISIONS.map((r) => r.name), ['grad2027-funnel', 'grad2027-no-schools'], 'the funnel pass first, each once');
+  assert.strictEqual(P.GRAD_2027_REVISIONS[0], REV);
+  assert.ok(NOSCH.guides.every((h) => /^[0-9a-f]{64}$/.test(h)));
+  assert.ok(!NOSCH.guides.includes(P.guideHash(guide)), 'the new guide must not read as the old one');
+  /* Words, not titles: "Forty schools and groups to contact" (Dec 16) keeps its title, so a project
+     where Myra already did it does not get it again as new work; its words say "Not schools". */
+  const say = [...ELY.steps, ...MYRA.steps].map((st) => words({ ...st, title: '' })).join(' ') + guide;
+  for (const re of [/school (or group )?email/i, /schools and groups/i, /class shirts for schools/i, /\bPTO\b/, /prom committee or student council contact/,
+    /schools contacted/, /school outreach/, /who pays \(the school/, /for the copies schools print/, /schools, teams, churches/i]) {
+    assert.doesNotMatch(say, re);
+  }
+  assert.match(guide, /Not schools/);
+  assert.match(find(MYRA, 'Forty schools and groups to contact').how_to, /^1\. Not schools: a school buying from us needs vendor paperwork/);
+  assert.match(find(MYRA, 'Prom send-off outreach').how_to, /Not schools, and not their prom committees/);
+  // The grad's own school stays: colors, mascot, ceremony dates.
+  assert.match(guide, /the grad's name; school and colors; ceremony date/);
+  assert.match(find(MYRA, 'Last-day-to-order list for every school').how_to, /ceremony date minus 14 days/);
+  for (const t of [...NOSCH.design.added, ...NOSCH.sales.added]) assert.ok(find(ELY, t) || find(MYRA, t), t);
+  for (const t of [...NOSCH.design.removed, ...NOSCH.sales.removed]) assert.ok(!find(ELY, t) && !find(MYRA, t), t);
+});
+
+test('no schools: a project made before it swaps the school steps for the group steps, once, and gets the new guide', async () => {
+  const back = Object.fromEntries([...NOSCH.design.added.map((t, i) => [t, NOSCH.design.removed[i]]), ...NOSCH.sales.added.map((t, i) => [t, NOSCH.sales.removed[i]])]);
+  const before = (preset) => preset.steps.map((st) => [back[st.title] || st.title, st.on]);
+  const ely = rows(before(ELY)), myra = rows(before(MYRA)).map((r) => ({ ...r, id: r.id + 100 }));
+  const r = run({ steps: { 4: ely, 5: myra }, claimed: ['grad2027-funnel:4', 'grad2027-funnel:5'], today: '2026-12-28',
+    revisions: [REV, { ...NOSCH, guides: [P.guideHash(OLD_GUIDE)] }] });
+  assert.strictEqual(await r.f(), 2);
+  const claims = r.sql.filter(([s]) => /INSERT INTO once_fixes/.test(s)).map(([, a]) => a[0]);
+  assert.deepStrictEqual(claims, ['grad2027-funnel:4', 'grad2027-funnel:5', 'grad2027-no-schools:4', 'grad2027-no-schools:5']);
+  const dels = r.sql.filter(([s]) => /DELETE FROM staff_tasks/.test(s)).map(([, a]) => [a[1], a[0]]);
+  const idOf = (list, t) => list.find((x) => x.title === t).id;
+  assert.deepStrictEqual(dels, [[4, NOSCH.design.removed.map((t) => idOf(ely, t))], [5, NOSCH.sales.removed.map((t) => idOf(myra, t))]]);
+  const ins = r.sql.filter(([s]) => /INSERT INTO staff_tasks/.test(s)).map(([, a]) => [a[0], a[5], a[7]]);
+  assert.deepStrictEqual(ins, [
+    ['Together with Myra: parent group flyer', 4, '2027-01-21'], ['February posts: parent groups and early families', 4, '2027-02-01'],
+    ['Together with Ely: words for the parent group flyer', 5, '2027-01-21'], ['Challenge: a second group email, to test which gets more replies', 5, '2027-01-26'],
+    ['Launch: email the first 20 parent groups', 5, '2027-02-01'],
+  ], 'on their own days');
+  const g = r.sql.filter(([s]) => /UPDATE task_projects SET guide/.test(s)).map(([, a]) => [a[0], a[1] === guide]);
+  assert.deepStrictEqual(g, [[4, true], [5, true]]);
+  const reworded = r.sql.filter(([s]) => /UPDATE staff_tasks t SET description/.test(s));
+  assert.ok(reworded.some(([, a]) => a[0] === idOf(myra, 'Prom send-off outreach') && /Not schools/.test(a[3])), 'untouched steps get the new words');
+});
+
+test('no schools: a started school step is kept, never deleted', async () => {
+  const back = Object.fromEntries(NOSCH.sales.added.map((t, i) => [t, NOSCH.sales.removed[i]]));
+  const myra = rows(MYRA.steps.map((st) => [back[st.title] || st.title, st.on]), { [NOSCH.sales.removed[2]]: { touched: true, started: true } })
+    .map((x) => ({ ...x, id: x.id + 100 }));
+  const r = run({ projects: { 'mcal:graduation:2027:sales': { id: 5, assigned_to: 9, created_by: null, guide: 'June wrote her own.' } },
+    steps: { 5: myra }, claimed: ['grad2027-funnel:5'], today: '2026-12-28', revisions: [REV, { ...NOSCH, guides: [P.guideHash(OLD_GUIDE)] }] });
+  await r.f();
+  const del = r.sql.find(([s]) => /DELETE FROM staff_tasks/.test(s));
+  assert.ok(!del[1][0].includes(myra.find((x) => x.title === NOSCH.sales.removed[2]).id), 'the started launch step stays');
+  assert.ok(!r.sql.some(([s]) => /UPDATE task_projects SET guide/.test(s)), 'her own guide is kept');
 });

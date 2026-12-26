@@ -224,7 +224,7 @@ const CHRISTMAS_2026 = {
 
 /* Grad Era 2027 (owner, 2026-11-28): one project for the designer, who leads
    it, and one for the sales helper, with shared steps on the same days. */
-const { GRAD_2027_DESIGN, GRAD_2027_SALES, GRAD_2027_REVISION } = require('./grad-2027-projects')({ step, res, R, RULES_DONE, workDaysBetween });
+const { GRAD_2027_DESIGN, GRAD_2027_SALES, GRAD_2027_REVISION, GRAD_2027_REVISIONS } = require('./grad-2027-projects')({ step, res, R, RULES_DONE, workDaysBetween });
 
 /* The hand-written projects that stand in for a season's generic steps: the
    designer's (the calendar makes it from the season's prep date, ahead of
@@ -591,6 +591,6 @@ function ymdOf(v) {
 }
 
 module.exports = {
-  RULES, RULES_DONE, CHRISTMAS_2026, GRAD_2027_DESIGN, GRAD_2027_SALES, GRAD_2027_REVISION, SEASON_PRESETS, SALES_PRESETS, BLOG_PROJECT, blogProject, STEP_MAX, TITLE_MAX, GUIDE_MAX, guideHtml,
+  RULES, RULES_DONE, CHRISTMAS_2026, GRAD_2027_DESIGN, GRAD_2027_SALES, GRAD_2027_REVISION, GRAD_2027_REVISIONS, SEASON_PRESETS, SALES_PRESETS, BLOG_PROJECT, blogProject, STEP_MAX, TITLE_MAX, GUIDE_MAX, guideHtml,
   addWorkDays, workDaysBetween, workdayOnOrAfter, validDate, seasonSteps, seasonProject, dateSteps, placeSteps, reviseSteps, guideHash, stepStates, canStart, shapeStepEdit, timelineSvg, ymdOf, withDay,
 };
