@@ -266,6 +266,10 @@ function stageOf(side, image) {
     /* The print file is drawn at Gooten's print size (printSize), upright:
        without these it took the print panel's last size and orientation. */
     size: { ...printSize(side), unit: 'px' }, orientation: 'portrait',
+    /* Gooten's own print box, never capped: `size` is cut to what a phone can
+       draw, so the designer's photo check measures against this instead (a
+       60x80 blanket read as an 11 inch print and was never warned). */
+    gooten_px: [Math.round(x2 - x1), Math.round(y2 - y1)],
   };
 }
 

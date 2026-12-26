@@ -374,7 +374,7 @@ test('studio order: Gooten lines become items, every side in order, from the stu
   const { api } = studioApp();
   const S = api.studio;
   assert.deepStrictEqual(S.items(studioOrder()), { items: [{ sku: 'Blanket-50x60', qty: 2,
-    images: [pf(1), `${STUDIO}/data/orders/upscaled/501/print-back.png`], names: ['Side 1', 'Side 2 (full size)'], unchecked: [1] }] });
+    images: [pf(1), `${STUDIO}/data/orders/upscaled/501/print-back.png`], names: ['Side 1', 'Side 2 (full size)'], unchecked: [1], small: [] }] });
   const one = (prints) => S.items(studioOrder({ items: [{ ...studioOrder().items[1], prints }] }));
   assert.match(one([{ side: 2, url: pf(2) }]).error, /side’s print file is missing/, 'a back alone would print on the front');
   assert.match(one([{ side: 1, url: pf(1) }, { side: 3, url: pf(3) }]).error, /missing/);
@@ -442,6 +442,12 @@ test('studio order page: the order, the speed paid for, and what the customer pa
   assert.strictEqual((await run('GET /admin/studio/:id/gooten', { id: '0x1' })).redirect, '/admin/production');
   const down = studioApp({ order: () => { throw new Error('feed answered 500'); } });
   assert.match((await down.run('GET /admin/studio/:id/gooten', { id: '501' })).html, /studio could not be reached/);
+  /* Checked, but no full-size file could be made: said as that, not "not reached yet". */
+  const soft = studioOrder();
+  soft.items[1].prints[0] = { side: 1, url: pf(1), full: false, checked: true, soft: true };
+  const sr = await studioApp({ order: soft }).run('GET /admin/studio/:id/gooten', { id: '501' });
+  assert.match(sr.html, /Blanket-50x60 side 1 could not be made at Gooten’s full print size/);
+  assert.ok(!/print check has not reached/.test(sr.html));
 });
 
 test('studio prepare: built from the order alone, at the speed paid for; refused orders keep nothing', async () => {
