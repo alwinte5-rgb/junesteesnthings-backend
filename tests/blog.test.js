@@ -26,7 +26,7 @@ const indexHtml = fs.readFileSync(path.join(root, 'public', 'blog', 'index.html'
 const CLOUD = 'jtees-test';
 const photo = (name = 'abc123') => `https://res.cloudinary.com/${CLOUD}/image/upload/v1700000000/${BLOG.FOLDER}/${name}.jpg`;
 
-/** A post that is ready to publish. */
+/** A post that is ready to publish: an uploaded page. */
 function goodPost(over = {}) {
   const para = 'Families order graduation stoles with a photo and the grad name, and we print them here in Chicago for the whole class. ';
   return {
@@ -37,15 +37,19 @@ function goodPost(over = {}) {
     category: 'Graduation',
     hero_url: photo(),
     hero_alt: 'Black graduation stole with a gold name and photo',
-    body: `Custom graduation stoles are the easiest keepsake to order. ${para.repeat(4)}\n\n`
-      + `## What can go on custom graduation stoles?\n\n${para.repeat(12)}\n\n`
-      + `![A stole with a photo](${photo('second')})\n\n`
-      + `## How long do they take?\n\n${para.repeat(12)} See [our grad page](/occasions/graduation-prom-chicago.html) and [custom shirts](/services/custom-tshirts-chicago.html).\n\n`
-      + `## Can the whole class order together?\n\n${para.repeat(10)} [Design yours](https://design.jtees.net/product.php?product_id=539).`,
+    format: 'html',
+    css: '',
+    body: `<p>Custom graduation stoles are the easiest keepsake to order. ${para.repeat(4)}</p>`
+      + `<h2>What can go on custom graduation stoles?</h2><p>${para.repeat(6)}</p><p>${para.repeat(6)}</p>`
+      + `<figure><img src="${photo('second')}" alt="A stole with a photo"></figure>`
+      + `<h2>How long do they take?</h2><p>${para.repeat(6)}</p><p>${para.repeat(6)} See <a href="/occasions/graduation-prom-chicago.html">our grad page</a> and <a href="/services/custom-tshirts-chicago.html">custom shirts</a>.</p>`
+      + `<h2>Can the whole class order together?</h2><p>${para.repeat(5)}</p><ul><li>One</li><li>Two</li></ul><p>${para.repeat(5)} <a href="https://design.jtees.net/product.php?product_id=539">Design a stole</a> or <a href="https://design.jtees.net/collection.php?c=graduation">see grad designs</a>.</p>`,
     status: 'draft',
     ...over,
   };
 }
+/** A row typed the first way (format 'marks', before 2026-12-23). */
+const typedRow = (over = {}) => goodPost({ format: 'marks', css: '', body: '## What can go on custom graduation stoles?\n\nWords with **bold** and [a link](/services/embroidery.html).\n\n![A stole](' + photo('x') + ')', ...over });
 
 /* ── The words ────────────────────────────────────────────────────────────── */
 
@@ -74,12 +78,12 @@ test('a post shows only photos from our own blog folder on Cloudinary', () => {
 
 test('the form is trimmed to its limits; a foreign cover or a made-up category is dropped', () => {
   const f = BLOG.fromForm({ title: `  ${'T'.repeat(200)}  `, category: 'Hacking', hero_url: 'https://evil.example/x.jpg',
-    description: 'a\nb', body: 'x'.repeat(BLOG.MAX.body + 50) }, { cloud: CLOUD });
+    description: 'a\nb', body: '## typed words' }, { cloud: CLOUD });
   assert.strictEqual(f.title.length, BLOG.MAX.title);
   assert.strictEqual(f.category, '');
   assert.strictEqual(f.hero_url, '');
   assert.strictEqual(f.description, 'a b', 'one line');
-  assert.strictEqual(f.body.length, BLOG.MAX.body);
+  assert.ok(!('body' in f) && !('format' in f) && !('css' in f), 'the form never carries the post\'s words: only an upload does');
   assert.strictEqual(BLOG.fromForm({ category: 'Graduation', hero_url: photo() }, { cloud: CLOUD }).hero_url, photo());
 });
 
@@ -100,62 +104,63 @@ test('a stand-in draft address gives way to the title\'s, and can never go live'
   assert.ok(BLOG.readyErrors(goodPost({ slug: 'draft-lk3j9x' }), { cloud: CLOUD }).some((e) => /stand-in draft/.test(e)));
 });
 
-test('every photo in the post must be ours and described before it can go live', () => {
-  const add = (line) => goodPost({ body: goodPost().body + `\n\n${line}\n` });
-  const errs = (p) => BLOG.readyErrors(p, { cloud: CLOUD });
-  assert.ok(errs(add(`![${BLOG.PHOTO_PLACEHOLDER}](${photo('x')})`)).some((e) => /replace "Describe the photo"/.test(e)), 'the button\'s stand-in words are not a description');
-  assert.ok(errs(add(`![](${photo('x')})`)).some((e) => /Describe every photo/.test(e)));
-  assert.ok(errs(add('![A stole](https://example.com/a.jpg)')).some((e) => /not one of ours/.test(e)), 'a photo that would silently vanish is caught');
-  assert.ok(!BLOG.seoChecks(add(`![${BLOG.PHOTO_PLACEHOLDER}](${photo('x')})`)).find((c) => /each described/.test(c.label)).ok);
-});
-
-test('Before it can go live: an empty post lists what it needs; a finished one is ready', () => {
+test('Before it can go live: the editor\'s fields alone list what they need; a finished page is ready', () => {
   const empty = BLOG.readyErrors(BLOG.fromForm({ title: 'Hi' }, { cloud: CLOUD }), { cloud: CLOUD });
-  for (const want of [/20 to 65/, /short description/, /category/, /cover photo/, /at least 400/, /two sections/]) {
+  for (const want of [/20 to 65/, /category/, /^Upload the page \(\.html\)\.$/]) {
     assert.ok(empty.some((e) => want.test(e)), `${want} in ${empty.join(' | ')}`);
   }
   assert.deepStrictEqual(BLOG.readyErrors(goodPost(), { cloud: CLOUD }), []);
   assert.ok(BLOG.readyErrors(goodPost({ hero_alt: '' }), { cloud: CLOUD }).some((e) => /Describe the cover/.test(e)));
-  assert.ok(BLOG.readyErrors(goodPost(), { cloud: 'another' }).some((e) => /cover photo/.test(e)), 'a cover from another account is not a cover');
+  assert.ok(BLOG.readyErrors(goodPost({ format: 'html', body: '   ' }), { cloud: CLOUD }).includes('Upload the page (.html).'), 'an empty page is no page');
 });
 
-test('the SEO list ticks what a good post does, and flags a missing keyword', () => {
-  const ok = BLOG.seoChecks(goodPost());
-  const failed = ok.filter((c) => !c.ok).map((c) => c.label);
-  assert.deepStrictEqual(failed, [], failed.join(' | '));
-  const none = BLOG.seoChecks(goodPost({ keyword: '' }));
-  assert.ok(!none.find((c) => /keyword is set/.test(c.label)).ok);
-  assert.ok(!none.find((c) => /in the title/.test(c.label)).ok, 'no keyword never counts as found');
-  for (const c of ok) assert.ok(c.label && typeof c.tip === 'string');
+/* ── The older way of writing is gone (owner, 2026-12-26) ─────────────────── */
+
+test('a post typed the first way can never be sent or published: it only asks for the page', () => {
+  /* "remove the older way of writing only completely the html I dont want to confuse them" */
+  const errs = BLOG.readyErrors(typedRow(), { cloud: CLOUD });
+  assert.ok(errs.includes('Upload the page (.html).'), errs.join(' | '));
+  assert.ok(!errs.some((e) => /##|marks|Add a photo here|Describe the photo/.test(e)), 'nothing speaks of the typed way');
+  assert.ok(!BLOG.hasPage(typedRow()) && BLOG.hasPage(goodPost()));
+  for (const gone of ['bodyHtml', 'seoChecks', 'plainText', 'readMinutes', 'PHOTO_PLACEHOLDER', 'MIN_WORDS']) {
+    assert.strictEqual(BLOG[gone], undefined, `${gone} is gone`);
+  }
+  assert.strictEqual(BLOG.MAX.body, undefined, 'no typed-words limit');
 });
 
-test('the post\'s words become HTML with nothing a writer can sneak in', () => {
-  const md = [
-    '# Big title becomes h2', '### Smaller', '<script>alert(1)</script>', '- one', '- **two**', '1. first', '> a quote',
-    '[bad](javascript:alert(1))', '[own](/services/embroidery.html)', '[studio](https://design.jtees.net/product.php?product_id=1)',
-    '[out](https://example.org/page)', '[break](https://a.com/"onmouseover=alert(1))', '[x](//evil.example)',
-    `![our photo](${photo()})`, '![foreign](https://evil.example/x.jpg)', '<img src=x onerror=alert(1)>',
-  ].join('\n');
-  const html = BLOG.bodyHtml(md, { cloud: CLOUD, slug: 'my-post' });
-  assert.match(html, /<h2>Big title becomes h2<\/h2>/);
-  assert.match(html, /<h3>Smaller<\/h3>/);
-  assert.doesNotMatch(html, /<h1/, 'the title is the page\'s only h1');
-  assert.doesNotMatch(html, /<script|<img src=x|<[^>]*\son(error|mouseover)=/, 'no tag a writer typed, and no event handler in one');
-  assert.match(html, /&lt;script&gt;/);
-  assert.doesNotMatch(html, /href="javascript:/);
-  assert.doesNotMatch(html, /href="\/\/evil/);
-  assert.match(BLOG.bodyHtml('[a](/\\evil.com) [b](https://a.com/x\\y)', {}), /^<p>\[a\]\(\/\\evil\.com\) \[b\]\(https:\/\/a\.com\/x\\y\)<\/p>$/, '/\\ reads as another site in a browser: never a link');
-  assert.ok(!BLOG.seoChecks(goodPost({ body: '[a](/\\evil.com) [b](/\\x.com)' })).find((c) => /our own pages/.test(c.label)).ok);
-  assert.match(html, /<ul class="content-list"><li>one<\/li><li><strong>two<\/strong><\/li><\/ul>/);
-  assert.match(html, /<ol class="content-list"><li>first<\/li><\/ol>/);
-  assert.match(html, /<blockquote><p>a quote<\/p><\/blockquote>/);
-  assert.match(html, /<a href="\/services\/embroidery\.html">own<\/a>/);
-  assert.match(html, /<a href="https:\/\/design\.jtees\.net\/product\.php\?product_id=1" data-from="blog_my_post">studio<\/a>/);
-  assert.match(html, /<a href="https:\/\/example\.org\/page" target="_blank" rel="noopener">out<\/a>/);
-  assert.match(html, /\[break\]\(https:\/\/a\.com\/&quot;onmouseover=alert\(1\)\)/, 'a link with a quote and brackets stays plain text');
-  assert.match(BLOG.bodyHtml('[q](https://a.com/x"y)', {}), /<a href="https:\/\/a\.com\/x&quot;y" target="_blank" rel="noopener">q<\/a>/, 'a quote in a link stays inside its href');
-  assert.match(html, /<figure class="post-photo"><img src="https:\/\/res\.cloudinary\.com\/jtees-test\/image\/upload\/c_limit,w_1200,f_auto,q_auto\/v1700000000\/jtees_blog\/abc123\.jpg" alt="our photo"/);
-  assert.doesNotMatch(html, /evil\.example\/x\.jpg/, 'a photo from elsewhere is left out');
+test('a row typed the first way shows as an empty page: its marks are never read or shown', () => {
+  const row = typedRow();
+  assert.strictEqual(BLOG.textOf(row), '');
+  assert.deepStrictEqual(BLOG.headingsOf(row), []);
+  assert.deepStrictEqual(BLOG.linksOf(row), []);
+  assert.deepStrictEqual(BLOG.photosOf(row), []);
+  const html = BLOG.pageHtml(frame, row, { cloud: CLOUD, preview: true });
+  const post = html.slice(html.indexOf('<div class="post-html">'), html.indexOf('</main>', html.indexOf('<div class="post-html">')));
+  assert.match(post, /^<div class="post-html">\s*<main>$/, 'an empty page, nothing typed in it');
+  assert.doesNotMatch(html, /What can go on custom graduation stoles\?|\*\*bold\*\*|<strong>bold/);
+  assert.strictEqual((html.match(/<h1[\s>]/g) || []).length, 1, 'the blog\'s own top, with the title');
+});
+
+test('the editor has only the upload: no typed words, no marks, no SEO list, no photo button', () => {
+  const editor = src.slice(src.indexOf('function blogEditor('), src.indexOf("app.get('/admin/blog/:id', requireAdmin"));
+  for (const gone of ['name="body"', 'Marks you can type', 'Add a photo here', 'SEO list', 'bl-photo', 'BLOG.seoChecks', 'BLOG.MIN_WORDS']) {
+    assert.ok(!editor.includes(gone), `${gone} is gone from the editor`);
+  }
+  assert.match(editor, /uploadBox\(page \? 'Upload a new version of the page' : 'Upload the page \(\.html\)'\)/);
+  assert.match(editor, /No page uploaded yet\. Upload the \.html file of the post\./);
+  const list = src.slice(src.indexOf("app.get('/admin/blog', requireAdmin"), src.indexOf('function blogQualityCard('));
+  assert.doesNotMatch(list, /SEO list|Write and save a draft|written here/);
+  assert.match(list, /1\. Upload the page \(\.html\)\./);
+});
+
+test('a post starts only from an upload, and saving the form keeps the page it has', () => {
+  assert.ok(!src.includes("app.post('/admin/blog', requireAdmin"), 'no route makes a post from the form');
+  assert.ok(!Object.prototype.hasOwnProperty.call(STAFF.ROUTES, 'POST /admin/blog'));
+  const save = src.slice(src.indexOf('async function blogSave('), src.indexOf('async function staffSignedInFirst('));
+  assert.match(save, /if \(!id && !upload\) return back\(res, '\/admin\/blog\/new', 'err', 'Upload the page \(\.html\) to start a post\.'\);/);
+  assert.match(save, /typed = \{ \.\.\.BLOG\.fromForm\(b, \{ cloud \}\), format: w\.format, body: w\.body, css: w\.css \|\| '' \};/);
+  const publish = src.slice(src.indexOf('async function blogPublishLocked('), src.indexOf('async function blogPublish('));
+  assert.match(publish, /'html', String\(w\.css \|\| ''\)\]\);/, 'only a page goes live (readyErrors refuses a post with none)');
 });
 
 test('a live post\'s changes wait beside it until they are published', () => {
@@ -183,7 +188,6 @@ test('a published post is a whole blog page built from a real one, with its own 
   assert.match(html, /"@type":"BlogPosting","headline":"Stoles \\u003c\/script>\\u003cscript>alert\(1\)\\u003c\/script> & \\"More\\""/);
   assert.match(html, /"datePublished":"2027-01-06","dateModified":"2027-01-07"/);
   assert.match(html, /📅 January 2027/);
-  assert.match(html, /<figure class="post-cover"><img src="[^"]*c_fill,g_auto,w_1200,h_675[^"]*" alt="Black graduation stole/);
   assert.match(html, /<meta property="og:image" content="[^"]*w_1200,h_630/);
   assert.doesNotMatch(html, /noindex/, 'the live page is for Google');
   assert.match(html, /More From the Blog/);
@@ -285,7 +289,7 @@ test('a helper writes and sends posts with "Write blog posts"; only the owner pu
   }
   const myra = { kind: 'staff', id: 2, perms: { 'blog.write': 'approval' } };
   const other = { kind: 'staff', id: 3, perms: {} };
-  for (const [m, r] of [['GET', '/admin/blog'], ['POST', '/admin/blog'], ['GET', '/admin/blog/:id'], ['POST', '/admin/blog/:id'],
+  for (const [m, r] of [['GET', '/admin/blog'], ['GET', '/admin/blog/:id'], ['POST', '/admin/blog/:id'], ['POST', '/admin/blog/upload'],
     ['GET', '/admin/blog/:id/preview'], ['POST', '/admin/api/blog-photo-signature']]) {
     assert.ok(STAFF.mayUseRoute(myra, m, r), `${m} ${r} with the permission`);
     assert.ok(!STAFF.mayUseRoute(other, m, r), `${m} ${r} without it`);
