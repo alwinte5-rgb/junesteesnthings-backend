@@ -50792,7 +50792,7 @@ const KB_ADDED = [
     tags: 'prospecting, new leads, find customers, outreach, quiet time, sales',
     body: `When no leads are waiting, find new ones. The aim is a few good prospects, not a long list.\n\n` +
 `**Who needs shirts soon**\n\n` +
-`- Schools, PTOs and booster clubs (spirit wear, field day, graduation)\n` +
+`- Booster clubs and parent groups (spirit wear, team events, graduation parties)\n` +
 `- Youth and adult sports leagues before a season starts\n` +
 `- Churches, camps and charity runs or walks\n` +
 `- Small businesses (staff shirts, uniforms, opening events)\n` +
@@ -51241,6 +51241,8 @@ for (const [title, was, now] of [
 /* 2026-12-26: no schools (owner: "if have too become vendor then I dont have
    the paperwork right now"). Unedited live copies of every older wording update. */
 for (const [title, was, now] of [
+  ['Finding new leads in quiet time', '- Schools, PTOs and booster clubs (spirit wear, field day, graduation)\n',
+    '- Booster clubs and parent groups (spirit wear, team events, graduation parties)\n'],
   ['Finding new leads in quiet time', '- Google Maps and league or school websites near us\n',
     '- Google Maps and league or club websites near us. Never a school, a district or school staff: we are not set up as a school vendor right now\n'],
   ['Customer situations: what to do', '- A business, school or team asking about one order often needs more: staff polos, embroidered jackets, new-hire kits, event shirts, reorders. Ask about them once, without pushing (/business)',
