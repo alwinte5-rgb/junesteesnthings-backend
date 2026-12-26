@@ -6,18 +6,21 @@
    place faster. When they can just use the quote page and I dont have to
    answer 30 text messages.").
 
-   Who gets it: the FIRST text from a number the shop has not heard from (it
-   made a new lead: server.js textToLead), once in REPEAT_DAYS, and only when
-   nobody has texted them since and they have not reached us another way in
-   that time (the quote form, a call logged on Leads, a kit). A text from
-   someone with a job on the go never gets it: a person answers them. GRAD has
-   its own reply (grad-keyword.js). server.js sends it (sendQuoteLinkReplies),
-   in texting hours from the webhook, else from the hourly sweep from 9am.
+   Who gets it: the FIRST text from a number new to the shop (it made a new
+   lead: server.js textToLead), once in REPEAT_DAYS, and only when nobody has
+   texted them since. Never to a number the shop knows: any other enquiry from
+   it however old (a form, a call logged on Leads, an earlier text), any job
+   ever, or any text the shop ever sent it; a person answers those. Never
+   after a STOP. GRAD has its own reply (grad-keyword.js). server.js sends it
+   (sendQuoteLinkReplies), in texting hours from the webhook, else from the
+   hourly sweep from 9am; a night text it then cannot answer goes to the
+   owner's phone at that point (forwardHeldText).
 
    It is an automatic note on their lead, as the GRAD reply is: the lead still
    waits on Leads for a person, and the lead follow-ups (which ask them to
    "reply here with any details") are not started by it. When the same phone
-   sends the quote form, the text lead closes itself (CLOSED_REASON). */
+   sends the quote form, the text lead closes itself (CLOSED_REASON), and what
+   they texted is copied onto the form's lead. */
 
 const TEMPLATE = 'quote-link';
 const REPEAT_DAYS = 30;

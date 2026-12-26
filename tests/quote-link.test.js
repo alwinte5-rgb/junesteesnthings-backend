@@ -57,7 +57,6 @@ test('the reply sends them to the quote form in plain words, with the grad page 
   assert.doesNotMatch(Q.reply(OCT), /graduation/);
   assert.ok(Q.inGradSeason(new Date('2027-07-01T04:30:00Z')), 'still June 30 in Chicago');
   assert.ok(!Q.inGradSeason(new Date('2027-07-01T18:00:00Z')));
-  assert.strictEqual(Q.reply(JAN).slice(0, 40), Q.reply(OCT).slice(0, 40), 'the close-the-lead match reads the same start all year');
 });
 
 test('one a day per phone at most, in Chicago\'s day', () => {
@@ -69,8 +68,9 @@ function run({ inbound = [{ phone: '+13125550199', lead_id: 42 }], status = 'sen
   const sql = [];
   const sends = [];
   const errors = [];
+  const held = [];
   const sandbox = {
-    GRADKW: G, QLINK: Q,
+    GRADKW: G, QLINK: Q, forwardHeldText: async (...a) => { held.push(a); return true; },
     pool: { query: async (q, args) => {
       sql.push([q, args]);
       if (/FROM sms_messages m/.test(q)) return { rows: inbound };
@@ -83,7 +83,7 @@ function run({ inbound = [{ phone: '+13125550199', lead_id: 42 }], status = 'sen
   };
   vm.createContext(sandbox);
   vm.runInContext(lift('sendQuoteLinkReplies') + ';this.f = sendQuoteLinkReplies;', sandbox);
-  return { f: sandbox.f, sql, sends, errors };
+  return { f: sandbox.f, sql, sends, errors, held };
 }
 
 test('the link goes under the lead rule and is noted on the lead without answering it', async () => {
@@ -111,7 +111,8 @@ test('who gets it: only the text that made a new lead, from a number new to the 
   assert.match(pick, /<> ALL\(\$1::text\[\]\)/, 'not a GRAD text: that has its own reply');
   assert.match(pick, /o\.template = ANY\(\$3::text\[\]\) AND o\.status <> 'failed'\s+AND o\.created_at > m\.created_at/, 'nobody has texted them since');
   assert.match(pick, /q\.template = \$4::text AND q\.status <> 'failed'\s+AND q\.created_at > NOW\(\) - make_interval\(days => \$5::int\)/, 'once in 30 days');
-  assert.match(pick, /FROM submissions o\s+WHERE o\.id <> s\.id AND o\.created_at > NOW\(\) - make_interval\(days => \$5::int\)/, 'they reached us another way lately');
+  assert.match(pick, /FROM submissions o\s+WHERE o\.id <> s\.id\s+AND right\(regexp_replace\(COALESCE\(o\.phone/, 'any other enquiry from them, however old');
+  assert.doesNotMatch(pick, /FROM submissions o\s+WHERE o\.id <> s\.id AND o\.created_at/, 'not only the last 30 days (code review)');
   assert.match(pick, /FROM quotes j\s+WHERE right\(regexp_replace\(COALESCE\(j\.phone/, 'a customer, however long ago');
   assert.match(pick, /FROM sms_messages p\s+WHERE p\.phone = m\.phone AND p\.kind <> 'inbound' AND p\.template <> \$4::text\s+AND p\.created_at < m\.created_at/,
     'a number the shop has texted before');
@@ -137,6 +138,21 @@ test('nothing sent is neither counted nor noted; only a refusal or texting being
   const off = run({ inbound: [{ phone: '+1', lead_id: 1 }, { phone: '+2', lead_id: 2 }], status: 'unconfigured' });
   await off.f();
   assert.strictEqual(off.sends.length, 1, 'texting off stops the sweep at the first phone');
+});
+
+test('the sweep forwards a held night text the link could not answer; the webhook forwards its own', async () => {
+  for (const [status, forwarded] of [['no-consent', 1], ['failed', 1], ['no-phone', 1], ['duplicate', 0], ['unconfigured', 0], ['sent', 0]]) {
+    const sweep = run({ status });
+    await sweep.f();
+    assert.strictEqual(sweep.held.length, forwarded, status);
+    if (forwarded) assert.deepStrictEqual(sweep.held[0], ['+13125550199', 42]);
+    const hook = run({ status });
+    await hook.f({ phone: '+13125550199' });
+    assert.strictEqual(hook.held.length, 0, `${status}: the webhook forwards it itself`);
+  }
+  const held = lift('forwardHeldText');
+  assert.match(held, /s\.dismissed_at IS NULL\s+AND NOT EXISTS \(SELECT 1 FROM owner_text_forwards f WHERE f\.lead_id = s\.id\)/, 'once per lead, never twice');
+  assert.match(held, /INSERT INTO owner_text_forwards/, 'so her reply goes back to them');
 });
 
 test('a note that cannot be written is reported, and the link still counts', async () => {
@@ -170,12 +186,13 @@ test('the form closes only a text lead that got the link and nothing from a pers
   const [up, args] = r.sql[0];
   assert.match(up, /s\.source = 'text' AND s\.dismissed_at IS NULL AND s\.outcome IS NULL AND s\.id <> \$3/);
   assert.match(up, /NOT EXISTS \(SELECT 1 FROM quotes q WHERE q\.from_submission_id = s\.id\)/, 'never one with a quote');
-  assert.match(up, /n\.auto AND n\.body LIKE \$5/, 'only one the link went to');
+  assert.match(up, /FROM sms_messages q WHERE q\.template = \$5 AND q\.kind <> 'inbound' AND q\.status <> 'failed'\s+AND right\(regexp_replace\(q\.phone, '\\D', '', 'g'\), 10\) = \$1 AND q\.created_at >= s\.created_at/,
+    'only one the link went to, read from the text itself (a lost note does not keep it open)');
   assert.match(up, /NOT n\.auto AND n\.kind <> 'text_in'/, 'never one a person has worked');
   assert.strictEqual(args[0], '3125550199');
   assert.strictEqual(args[1], Q.CLOSED_REASON);
   assert.strictEqual(args[2], 99);
-  assert.strictEqual(args[4], 'You texted: ' + Q.reply().slice(0, 40) + '%');
+  assert.strictEqual(args[4], Q.TEMPLATE);
   const notes = r.sql.filter(([q]) => /INSERT INTO lead_notes/.test(q)).map(([, a]) => [...a]);
   assert.deepStrictEqual(notes, [[7, `${Q.CLOSED_REASON}: lead L99.`], [99, 'They texted first (lead L7): how much for 40 shirts?']]);
 });
@@ -203,7 +220,8 @@ test('the webhook: a new enquiry gets the link at once in texting hours, the swe
   const body = hook.slice(0, hook.indexOf('\napp.', 10));
   assert.match(body, /const newEnquiry = lead\.created && !GRADKW\.isKeyword\(text\);/);
   assert.match(body, /newEnquiry && inTextingHours\(\)\s+\? await sendQuoteLinkReplies\(\{ phone: from \}\)/);
-  assert.match(body, /!linkSent && newEnquiry && !inTextingHours\(\)\s+&& await sendQuoteLinkReplies\(\{ phone: from, dryRun: true \}\)/);
+  assert.match(body, /!linkSent && newEnquiry && !inTextingHours\(\)\s+&& !\(await saidStop\(from\)\.catch\(\(\) => true\)\)\s+&& await sendQuoteLinkReplies\(\{ phone: from, dryRun: true \}\)/,
+    'a STOP number\'s night text is forwarded at once, not held for a link that cannot go');
   assert.match(body, /owner && from\.replace\(\/\\D\/g, ''\)\.slice\(-10\) !== owner && !linkSent && !linkLater/);
   assert.match(lift('textToLead'), /return rows\.length \? \{ lead: rows\[0\]\.id, created: true \} : \{\};/, 'only a brand-new lead is a new enquiry');
   const sweep = src.slice(src.indexOf('const runSweep = async () => {'), src.indexOf('setTimeout(runSweep, 60 * 60 * 1000);'));

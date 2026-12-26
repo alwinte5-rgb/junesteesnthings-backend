@@ -5531,8 +5531,9 @@ async function sendQuoteLinkReplies({ phone = null, dryRun = false } = {}) {
         AND NOT EXISTS (SELECT 1 FROM sms_messages q
                          WHERE q.phone = m.phone AND q.template = $4::text AND q.status <> 'failed'
                            AND q.created_at > NOW() - make_interval(days => $5::int))
+        -- any other enquiry from this number, however old (a form, a call logged on Leads, an earlier text): a person answers them
         AND NOT EXISTS (SELECT 1 FROM submissions o
-                         WHERE o.id <> s.id AND o.created_at > NOW() - make_interval(days => $5::int)
+                         WHERE o.id <> s.id
                            AND right(regexp_replace(COALESCE(o.phone, ''), '\\D', '', 'g'), 10) = right(regexp_replace(m.phone, '\\D', '', 'g'), 10))
         -- a customer, however long ago: a person answers them (textToLead only looks back 120 days)
         AND NOT EXISTS (SELECT 1 FROM quotes j
@@ -5555,6 +5556,11 @@ async function sendQuoteLinkReplies({ phone = null, dryRun = false } = {}) {
     if (status !== 'sent') {
       /* 'no-consent' (a STOP) and 'duplicate' (already sent today) are the rule working. */
       if (status === 'failed') reportError('quote-link', new Error('the quote link text was not accepted by Twilio'), to).catch(() => {});
+      /* The sweep: the webhook held their text back from the owner's phone at
+         night for this link. It did not go, so the text goes to her now. */
+      if (!phone && status !== 'duplicate' && status !== 'unconfigured') {
+        await forwardHeldText(to, leadId).catch((e) => { reportError('quote-link', e, `forward for ${to}`).catch(() => {}); });
+      }
       if (status === 'unconfigured') {
         reportError('quote-link', new Error('the quote link was not sent: texting is not set up'), to).catch(() => {});
         break;
@@ -5567,6 +5573,24 @@ async function sendQuoteLinkReplies({ phone = null, dryRun = false } = {}) {
       .catch((e) => { reportError('quote-link', e, `note for ${to}`).catch(() => {}); });
   }
   return sent ? `${sent} sent` : '';
+}
+
+/* A night text held back from the owner's phone for the quote link, which
+   then could not go (a STOP, Twilio refusing the number): forwarded to her as
+   the webhook would have, once per lead, while the lead is still open. */
+async function forwardHeldText(phone, leadId) {
+  const { rows: [l] } = await pool.query(
+    `SELECT s.id, s.description FROM submissions s
+      WHERE s.id = $1 AND s.dismissed_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM owner_text_forwards f WHERE f.lead_id = s.id)`, [leadId]);
+  if (!l) return false;
+  const sent = await sendOwnerSms(`Text from ${phone} (new enquiry L${Number(l.id)}): "${smsPlain(l.description || '', 400)}" `
+    + `The quote link could not go to them. Reply here to answer them. ${PUBLIC_BASE_URL}/admin/leads#lead-${Number(l.id)}`);
+  if (sent) {
+    await pool.query(`INSERT INTO owner_text_forwards (phone, quote_code, lead_id, name) VALUES ($1, NULL, $2, NULL)`, [phone, l.id])
+      .catch((e) => console.error('forward not recorded:', e.message));
+  }
+  return sent;
 }
 
 /* The quote form came in from a phone that was texted the quote link: the
@@ -5583,10 +5607,12 @@ async function closeQuoteLinkLead(phone, formLeadId) {
           AND right(regexp_replace(COALESCE(s.phone, ''), '\\D', '', 'g'), 10) = $1
           AND s.created_at > NOW() - make_interval(days => $4::int)
           AND NOT EXISTS (SELECT 1 FROM quotes q WHERE q.from_submission_id = s.id)
-          AND EXISTS (SELECT 1 FROM lead_notes n WHERE n.submission_id = s.id AND n.auto AND n.body LIKE $5)
+          -- the link went to this phone after the text: read from the text itself, not its note
+          AND EXISTS (SELECT 1 FROM sms_messages q WHERE q.template = $5 AND q.kind <> 'inbound' AND q.status <> 'failed'
+                        AND right(regexp_replace(q.phone, '\\D', '', 'g'), 10) = $1 AND q.created_at >= s.created_at)
           AND NOT EXISTS (SELECT 1 FROM lead_notes n WHERE n.submission_id = s.id AND NOT n.auto AND n.kind <> 'text_in')
         RETURNING s.id, s.description`,
-      [digits, QLINK.CLOSED_REASON, formLeadId, QLINK.CLOSE_WITHIN_DAYS, 'You texted: ' + QLINK.reply().slice(0, 40).replace(/[%_\\]/g, '\\$&') + '%']);
+      [digits, QLINK.CLOSED_REASON, formLeadId, QLINK.CLOSE_WITHIN_DAYS, QLINK.TEMPLATE]);
     for (const r of rows) {
       await pool.query(`INSERT INTO lead_notes (submission_id, kind, body, auto) VALUES ($1, 'note', $2, TRUE)`,
         [r.id, `${QLINK.CLOSED_REASON}: lead L${Number(formLeadId)}.`]).catch(() => {});
@@ -5924,7 +5950,9 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
         ? await sendQuoteLinkReplies({ phone: from })
           .catch((e) => { reportError('quote-link', e, from).catch(() => {}); return ''; })
         : '';
+      /* A number that texted STOP never gets it: their text reaches the owner now. */
       const linkLater = !linkSent && newEnquiry && !inTextingHours()
+        && !(await saidStop(from).catch(() => true))
         && await sendQuoteLinkReplies({ phone: from, dryRun: true }).catch(() => false);
       /* And to the owner's phone as a text (owner, 2026-10-06), with who it is
          and a link to their job or lead. Not when the owner's own phone wrote,
