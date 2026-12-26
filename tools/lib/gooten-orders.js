@@ -15,9 +15,11 @@
  *      reference, never just sent again.
  * Every order is a TEST until the owner sets GOOTEN_LIVE=1. */
 
+const crypto = require('crypto');
 const G = require('./gooten');
 const GD = require('./gooten-designer');
 const P = require('./gooten-prices');
+const CHOSEN = require('../data/gooten-chosen');
 
 /* Sizes priced per "Work out firm prices" press. A size's full quote costs
    2 x P.PROBES.length Gooten calls (20 now), so 800 a press when every colour
@@ -134,7 +136,7 @@ function registerGooten(app, d) {
   const { pool, requireAdmin, adminPage, pageHeader, back, esc, money, quoteCodeRe, SHIP, ART, PHOTOS, shop,
           mayUse, staffId, quoteTotals, balanceOf, moveToShipped, inTextingHours, reportError, env = process.env, fetcher, designer,
           studioOrder, studioBase: studioBaseOf = 'https://design.jtees.net',   // a string, or a function giving one
-          pricePauseMs = 200 } = d;   // the pause between batches of Gooten price calls (tests: 0)
+          pricePauseMs = 200, allWaitMs = 30000, chosen = CHOSEN } = d;   // chosen: the owner's list (tests: a short one)   // the pause between batches of Gooten price calls (tests: 0)
   const api = () => G.client({ env, ...(fetcher ? { fetcher } : {}) });
   const studioBase = () => String(typeof studioBaseOf === 'function' ? studioBaseOf() : studioBaseOf);
   const jobPath = (code) => `/admin/production/${code}#gooten`;
@@ -912,7 +914,11 @@ function registerGooten(app, d) {
       }
       const list = await products();
       const shown = list.filter((p) => hit(`${p.name} ${p.groups.join(' ')}`));
-      return res.send(adminPage('Gooten', `${head}${search}<div class="card"><p class="muted">${shown.length} products. Open one for its SKUs and exact costs.</p>
+      const chosen = await chosenCard(req.query).catch((e) => {
+        console.error('gooten chosen card:', e.message);
+        return '<div class="card" id="chosen"><div class="warn">The chosen products could not be loaded. Reload the page to try again.</div></div>';
+      });
+      return res.send(adminPage('Gooten', `${head}${chosen}${search}<div class="card"><p class="muted">${shown.length} products. Open one for its SKUs and exact costs.</p>
         <div style="overflow-x:auto"><table style="width:100%"><thead><tr><th align="left">Product</th><th align="left">Kind</th><th align="left">Costs from</th><th align="left">Ships from</th></tr></thead><tbody>${
           shown.map((p) => `<tr><td style="padding:6px"><a href="/admin/gooten?product=${p.id}">${esc(p.name)}</a>${p.out ? ' <span class="muted">(out of stock)</span>' : ''}</td><td style="padding:6px">${esc(p.groups.join(', '))}</td><td style="padding:6px">${esc(p.cost)}</td><td style="padding:6px">${esc(p.ship)}</td></tr>`).join('')}</tbody></table></div></div>`, 'gooten'));
     } catch (e) {
@@ -947,6 +953,7 @@ function registerGooten(app, d) {
   const DAY = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', year: 'numeric' });
   const DAY_TIME = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   const when = (t, withTime = false) => { const d = new Date(t); return Number.isNaN(d.getTime()) ? 'unknown' : (withTime ? DAY_TIME : DAY).format(d); };
+  const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
   async function workOutPrices(pid, state) {
     /* A run that a newer press has replaced (it hung past STALE_MS) stops at
@@ -1495,9 +1502,162 @@ function registerGooten(app, d) {
     }
   });
 
+  /* ── Every worked-out price of the chosen products, approved at once
+     (owner, 2026-12-23: "all products are x2"). The page lists each size's
+     math first; what is approved is what it listed: a price checked again
+     after the page loaded is never approved unseen. A colour left out of
+     Gooten's list (missing_since) is not on it: it neither sells nor stops
+     its size. */
+  const PENDING_SQL = `SELECT product_id, sku, product_name, label, item_cost, ship_std, price, fast_adds, over_adds, approved_price
+       FROM gooten_prices WHERE product_id = ANY($1::int[]) AND missing_since IS NULL
+        AND (approved_price IS DISTINCT FROM price OR approved_fast IS DISTINCT FROM fast_adds OR approved_over IS DISTINCT FROM over_adds)
+      ORDER BY product_name, label, sku`;
+  const chosenIds = chosen.map((c) => c.id);
+  const seenOf = (rows) => crypto.createHash('sha256')
+    .update(rows.map((r) => [r.product_id, r.sku, r.price, r.fast_adds, r.over_adds].map((v) => (v == null ? '' : String(Number(v) || v))).join('|')).join('\n'))
+    .digest('hex');
+
+  app.get('/admin/gooten/prices/all', requireAdmin, async (req, res) => {
+    const head = pageHeader('Gooten', 'Print-on-demand products, with what they cost the shop before your price.');
+    const q = req.query || {};
+    const said = q.approve_ok ? `<div class="ok">${esc(String(q.approve_ok).slice(0, 300))}</div>`
+      : q.approve_err ? `<div class="warn">${esc(String(q.approve_err).slice(0, 300))}</div>` : '';
+    try {
+      const { rows } = await pool.query(PENDING_SQL, [chosenIds]);
+      const { rows: [t] } = await pool.query('SELECT NOW() AS asof');
+      const asof = new Date(t.asof).toISOString();
+      const products = new Set(rows.map((r) => r.product_id)).size;
+      const n = (v) => (v == null ? '' : money(Number(v)));
+      const body = rows.length
+        ? `<p>${plural(rows.length, 'size-and-color price')} across ${plural(products, 'product')}, each at the rule: 2 × what Gooten bills us + standard shipping at cost. Faster and Fastest add only their own shipping difference, at cost.</p>
+          ${mayUse('POST', '/admin/gooten/prices/approve-all') ? `<form method="post" action="/admin/gooten/prices/approve-all" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Approving…'">
+            <input type="hidden" name="seen" value="${seenOf(rows)}"><input type="hidden" name="asof" value="${esc(asof)}">
+            <button type="submit">Approve all ${rows.length} at these prices</button></form>` : ''}
+          <div style="overflow-x:auto"><table style="width:100%"><thead><tr><th align="left">Product</th><th align="left">Size and color</th><th align="right">Gooten bills us</th><th align="right">Shipping</th><th align="right">Price</th><th align="right">Faster adds</th><th align="right">Fastest adds</th><th align="right">Approved now</th></tr></thead><tbody>${
+            rows.map((r) => `<tr><td style="padding:6px"><a href="/admin/gooten?product=${Number(r.product_id)}#prices">${esc(r.product_name)}</a></td><td style="padding:6px">${esc(r.label)} <span class="muted">${esc(r.sku)}</span></td>
+              <td style="padding:6px" align="right">${n(r.item_cost)}</td><td style="padding:6px" align="right">${n(r.ship_std)}</td><td style="padding:6px" align="right"><strong>${n(r.price)}</strong></td>
+              <td style="padding:6px" align="right">${n(r.fast_adds)}</td><td style="padding:6px" align="right">${n(r.over_adds)}</td><td style="padding:6px" align="right">${r.approved_price == null ? '<span class="muted">none</span>' : n(r.approved_price)}</td></tr>`).join('')}</tbody></table></div>`
+        : '<p class="muted">Every worked-out price of your chosen products is approved. A product not worked out yet is not listed: “Add every chosen product” on the Gooten page works them out.</p>';
+      return res.send(adminPage('Gooten', `${head}<p><a href="/admin/gooten#chosen">Back to the Gooten page</a></p><div class="card"><h2 class="card-title">Approve every price</h2>${said}${body}</div>`, 'gooten'));
+    } catch (e) {
+      console.error('gooten prices all:', e.message);
+      return res.status(500).send(adminPage('Gooten', `${head}<div class="warn">The prices could not be loaded. Reload the page to try again.</div>`, 'gooten'));
+    }
+  });
+
+  app.post('/admin/gooten/prices/approve-all', requireAdmin, async (req, res) => {
+    const say = (ok, msg) => back(res, '/admin/gooten/prices/all', ok ? 'approve_ok' : 'approve_err', msg);
+    const b = req.body || {};
+    const seen = /^[0-9a-f]{64}$/.test(String(b.seen || '')) ? String(b.seen) : null;
+    const asof = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,3})?Z$/.test(String(b.asof || '')) ? new Date(String(b.asof)) : null;
+    if (!seen || !asof || Number.isNaN(asof.getTime())) return say(false, 'That page could not be read. Nothing was approved: open it again.');
+    try {
+      const { rows } = await pool.query(PENDING_SQL, [chosenIds]);
+      if (!rows.length) return say(true, 'There was nothing left to approve.');
+      if (seenOf(rows) !== seen) return say(false, 'Prices changed since the page loaded (a check ran, or one was approved by hand). Nothing was approved: read them again.');
+      const { rowCount } = await pool.query(
+        `UPDATE gooten_prices SET approved_price = price, approved_fast = fast_adds, approved_over = over_adds, approved_at = NOW(), notes = ${withoutRemoved(3)}
+          WHERE product_id = ANY($1::int[]) AND missing_since IS NULL
+            AND (approved_price IS DISTINCT FROM price OR approved_fast IS DISTINCT FROM fast_adds OR approved_over IS DISTINCT FROM over_adds)
+            AND checked_at <= $2::timestamptz AND COALESCE(fast_checked_at, checked_at) <= $2::timestamptz AND COALESCE(over_checked_at, checked_at) <= $2::timestamptz`,
+        [chosenIds, asof.toISOString(), REMOVED]);
+      const missed = rows.length - rowCount;
+      return say(!missed, `Approved ${plural(rowCount, 'price')}.${missed ? ` ${plural(missed, 'price was', 'prices were')} checked again while you read the page and not approved: they are listed below.` : ''}`);
+    } catch (e) {
+      console.error('gooten prices approve all:', e.message);
+      return say(false, 'That did not save. Nothing may have been approved: open the page again.');
+    }
+  });
+
   /* ── Gooten blanks in the designer (gooten-designer.js) ───────────── */
 
   const adding = new Set();
+  /** One Gooten product into the designer, hidden: every colour of every size,
+   *  each read for its own picture. Answers { ok: false, status, why, skipped }
+   *  when nothing was written, else { ok: true, id, ... }. Throws on a Gooten
+   *  error or a failure after which the product may be half written
+   *  (e.maybeWritten). The caller holds `adding` for `pid`. */
+  async function addBlank(pid, t0 = Date.now()) {
+    /* The catalog only names it; when it cannot be read, an existing row keeps its name. */
+    const list = await products().catch(() => null);
+    const p = list && list.find((x) => x.id === pid);
+    const { total, picked } = GD.pickSkus(G.variantRows(await api().variants(pid)));
+    if (!picked.length) return { ok: false, status: 404, why: 'Gooten lists no SKUs for this product.', skipped: [] };
+    /* Every colour of every size, each read for its own picture. The reads
+       are capped (GD.MAX_READS, shared out a size at a time) and timed
+       (GD.READ_BUDGET_MS, GD.ADD_BUDGET_MS), so one Add stays well inside
+       Cloudflare's 100 seconds; what the cap or the clock left out is said.
+       A colour whose template cannot be read is named, never quietly left
+       out; a size with none readable is left out. */
+    const all = picked.map((g) => GD.coloursOf(g, GD.MAX_COLOURS));
+    const take = GD.shareReads(all.map((a) => a.colours.length), GD.MAX_READS);
+    const plan = picked.map((g, i) => ({ g, colours: all[i].colours.slice(0, take[i]), more: all[i].colours.length - take[i] + all[i].more }));
+    const jobs = plan.flatMap((pl, si) => pl.colours.map((c) => ({ si, c })));
+    const read = [];
+    let late = 0;
+    for (let i = 0; i < jobs.length; i += 4) {
+      if (Date.now() - t0 > GD.READ_BUDGET_MS) { late += jobs.length - i; break; }
+      read.push(...await Promise.all(jobs.slice(i, i + 4).map(async (j) => {
+        try {
+          const sides = GD.sidesOf(G.templateOptions(await api().templates(j.c.sku)) || []);
+          return sides.length ? { ...j, sides } : { ...j, error: 'no blank picture or print area' };
+        } catch (e) { return { ...j, error: e instanceof G.GootenError ? e.message : 'could not be read' }; }
+      })));
+    }
+    /* A colour whose Gooten picture cannot show it is left out and said
+       (GD.pictureMismatches; owner, 2026-12-07: leave them out). `read` is
+       in each size's colour order, white first. */
+    plan.forEach((pl, si) => {
+      const mine = read.filter((r) => r.si === si && !r.error);
+      GD.pictureMismatches(mine.map((r) => ({ label: r.c.label, sides: r.sides }))).forEach((why, i) => { if (why) Object.assign(mine[i], { error: why, mismatch: true }); });
+    });
+    const skipped = read.filter((r) => r.error).map((r) => `${plan[r.si].g.label}, ${r.c.label} (${r.c.sku}): ${r.error}`);
+    const ok = read.filter((r) => !r.error);
+    /* Said as it happened: a Gooten outage that read nothing is not a picture problem. */
+    if (!ok.length) return { ok: false, status: 422, skipped, why: read.some((r) => r.mismatch)
+      ? 'None of this product’s colors has a Gooten picture that shows it (a blank picture and a print area, in its own color), so nothing was added.'
+      : 'None of this product’s templates had a blank picture and a print area, so nothing was added.' };
+    /* The pictures: each side's blank with its colour overlays flattened on,
+       copied to Cloudinary once (a stable name, so re-adding reuses it; the
+       plain blank is shared by the colours of a size). */
+    const pics = new Map(), blanks = new Map();
+    const picture = async (side) => {
+      const id = GD.pictureId(pid, side.bg, side.overlays);
+      if (!pics.has(id)) pics.set(id, designer.picture(id, side, blanks, t0 + GD.ADD_BUDGET_MS));
+      return pics.get(id);
+    };
+    /* A colour whose Gooten picture is too big for Cloudinary and cannot be
+       shrunk (GD.PictureTooBig) is left out and named, like a template that
+       cannot be read (owner, 2026-12-14: one too-big picture stopped the
+       whole Add). Any other failure still stops the Add with nothing
+       written: a passing Cloudinary hiccup must not take a size that is on
+       sale off a product being re-added. */
+    for (let i = 0; i < ok.length; i += 6) {
+      if (i && Date.now() - t0 > GD.ADD_BUDGET_MS) { late += ok.length - i; break; }
+      await Promise.all(ok.slice(i, i + 6).map(async (r) => {
+        try { r.stages = GD.stagesOf(r.sides, await Promise.all(r.sides.map(picture))); } catch (e) {
+          if (!(e instanceof GD.PictureTooBig)) throw e;
+          r.error = e.message;
+        }
+      }));
+    }
+    skipped.push(...ok.filter((r) => r.error).map((r) => `${plan[r.si].g.label}, ${r.c.label} (${r.c.sku}): ${r.error}`));
+    const sizes = plan.map((pl, si) => ({ label: pl.g.label, key: pl.g.key,
+      colours: pl.colours.map((c) => ({ ...c, stages: (ok.find((r) => r.si === si && r.c.sku === c.sku) || {}).stages })) }));
+    /* The first size's first colour, as the designer opens it. */
+    const first = sizes.flatMap((sz) => sz.colours).find((c) => c.stages);
+    if (!first) return { ok: false, status: 422, skipped, why: 'No picture of this product could be copied to our picture storage, so nothing was added.' };
+    const name = p ? p.name : `Gooten product ${pid}`;
+    const cols = GD.productColumns({ name, sizes });
+    const keepName = !p;
+    const thumb = first.stages.front.image;
+    const description = 'Made to order by our print partner. Pick the size and color, then design it.';
+    const id = await designer.save(pid, cols, { thumb, description, keepName });
+    const editor = `https://design.jtees.net/editor.php?product_base=${id}`;
+    const capped = plan.reduce((n, pl) => n + pl.more, 0) + late;
+    return { ok: true, id, editor, capped, late, keepName, cols, total, picked: picked.length, skipped };
+  }
+
   app.post('/admin/gooten/designer', requireAdmin, async (req, res) => {
     const head = pageHeader('Gooten', 'Print-on-demand products, with what they cost the shop before your price.');
     const page = (html, status = 200) => res.status(status).send(adminPage('Gooten', `${head}${html}`, 'gooten'));
@@ -1510,87 +1670,13 @@ function registerGooten(app, d) {
     adding.add(pid);
     const t0 = Date.now();
     try {
-      /* The catalog only names it; when it cannot be read, an existing row keeps its name. */
-      const list = await products().catch(() => null);
-      const p = list && list.find((x) => x.id === pid);
-      const { total, picked } = GD.pickSkus(G.variantRows(await api().variants(pid)));
-      if (!picked.length) return page(`${backLink}<div class="warn">Gooten lists no SKUs for this product.</div>`, 404);
-      /* Every colour of every size, each read for its own picture. The reads
-         are capped (GD.MAX_READS, shared out a size at a time) and timed
-         (GD.READ_BUDGET_MS, GD.ADD_BUDGET_MS), so one Add stays well inside
-         Cloudflare's 100 seconds; what the cap or the clock left out is said.
-         A colour whose template cannot be read is named, never quietly left
-         out; a size with none readable is left out. */
-      const all = picked.map((g) => GD.coloursOf(g, GD.MAX_COLOURS));
-      const take = GD.shareReads(all.map((a) => a.colours.length), GD.MAX_READS);
-      const plan = picked.map((g, i) => ({ g, colours: all[i].colours.slice(0, take[i]), more: all[i].colours.length - take[i] + all[i].more }));
-      const jobs = plan.flatMap((pl, si) => pl.colours.map((c) => ({ si, c })));
-      const read = [];
-      let late = 0;
-      for (let i = 0; i < jobs.length; i += 4) {
-        if (Date.now() - t0 > GD.READ_BUDGET_MS) { late += jobs.length - i; break; }
-        read.push(...await Promise.all(jobs.slice(i, i + 4).map(async (j) => {
-          try {
-            const sides = GD.sidesOf(G.templateOptions(await api().templates(j.c.sku)) || []);
-            return sides.length ? { ...j, sides } : { ...j, error: 'no blank picture or print area' };
-          } catch (e) { return { ...j, error: e instanceof G.GootenError ? e.message : 'could not be read' }; }
-        })));
-      }
-      /* A colour whose Gooten picture cannot show it is left out and said
-         (GD.pictureMismatches; owner, 2026-12-07: leave them out). `read` is
-         in each size's colour order, white first. */
-      plan.forEach((pl, si) => {
-        const mine = read.filter((r) => r.si === si && !r.error);
-        GD.pictureMismatches(mine.map((r) => ({ label: r.c.label, sides: r.sides }))).forEach((why, i) => { if (why) Object.assign(mine[i], { error: why, mismatch: true }); });
-      });
-      const skipped = read.filter((r) => r.error).map((r) => `${plan[r.si].g.label}, ${r.c.label} (${r.c.sku}): ${r.error}`);
-      const ok = read.filter((r) => !r.error);
-      /* Said as it happened: a Gooten outage that read nothing is not a picture problem. */
-      if (!ok.length) return page(`${backLink}<div class="warn">${read.some((r) => r.mismatch)
-        ? 'None of this product’s colors has a Gooten picture that shows it (a blank picture and a print area, in its own color), so nothing was added.'
-        : 'None of this product’s templates had a blank picture and a print area, so nothing was added.'}</div><ul>${skipped.slice(0, 20).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`, 422);
-      /* The pictures: each side's blank with its colour overlays flattened on,
-         copied to Cloudinary once (a stable name, so re-adding reuses it; the
-         plain blank is shared by the colours of a size). */
-      const pics = new Map(), blanks = new Map();
-      const picture = async (side) => {
-        const id = GD.pictureId(pid, side.bg, side.overlays);
-        if (!pics.has(id)) pics.set(id, designer.picture(id, side, blanks, t0 + GD.ADD_BUDGET_MS));
-        return pics.get(id);
-      };
-      /* A colour whose Gooten picture is too big for Cloudinary and cannot be
-         shrunk (GD.PictureTooBig) is left out and named, like a template that
-         cannot be read (owner, 2026-12-14: one too-big picture stopped the
-         whole Add). Any other failure still stops the Add with nothing
-         written: a passing Cloudinary hiccup must not take a size that is on
-         sale off a product being re-added. */
-      for (let i = 0; i < ok.length; i += 6) {
-        if (i && Date.now() - t0 > GD.ADD_BUDGET_MS) { late += ok.length - i; break; }
-        await Promise.all(ok.slice(i, i + 6).map(async (r) => {
-          try { r.stages = GD.stagesOf(r.sides, await Promise.all(r.sides.map(picture))); } catch (e) {
-            if (!(e instanceof GD.PictureTooBig)) throw e;
-            r.error = e.message;
-          }
-        }));
-      }
-      skipped.push(...ok.filter((r) => r.error).map((r) => `${plan[r.si].g.label}, ${r.c.label} (${r.c.sku}): ${r.error}`));
-      const sizes = plan.map((pl, si) => ({ label: pl.g.label, key: pl.g.key,
-        colours: pl.colours.map((c) => ({ ...c, stages: (ok.find((r) => r.si === si && r.c.sku === c.sku) || {}).stages })) }));
-      /* The first size's first colour, as the designer opens it. */
-      const first = sizes.flatMap((sz) => sz.colours).find((c) => c.stages);
-      if (!first) return page(`${backLink}<div class="warn">No picture of this product could be copied to our picture storage, so nothing was added.</div><ul>${skipped.slice(0, 20).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`, 422);
-      const name = p ? p.name : `Gooten product ${pid}`;
-      const cols = GD.productColumns({ name, sizes });
-      const keepName = !p;
-      const thumb = first.stages.front.image;
-      const description = 'Made to order by our print partner. Pick the size and color, then design it.';
-      const id = await designer.save(pid, cols, { thumb, description, keepName });
-      const editor = `https://design.jtees.net/editor.php?product_base=${id}`;
-      const capped = plan.reduce((n, pl) => n + pl.more, 0) + late;
+      const r = await addBlank(pid, t0);
+      if (!r.ok) return page(`${backLink}<div class="warn">${esc(r.why)}</div>${r.skipped.length ? `<ul>${r.skipped.slice(0, 20).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}`, r.status);
+      const { id, editor, capped, late, keepName, cols, total, picked, skipped } = r;
       return page(`${backLink}<div class="card"><h2 class="card-title">${esc(keepName ? `Gooten product ${pid}` : cols.name)} is in the designer</h2>
         <p>Designer product #${id}, hidden from the shop and the quote form: ${cols.sizes} size${cols.sizes === 1 ? '' : 's'} and ${cols.colours} size-and-color choice${cols.colours === 1 ? '' : 's'}, each with its own picture. Sizes with an approved price (the product’s Firm prices card) can be ordered there.</p>
         <p><a href="${esc(editor)}" target="_blank" rel="noopener noreferrer">Open it in the designer</a></p>
-        ${total > picked.length ? `<p class="muted">Gooten has ${total} sizes/shapes for this product; the first ${picked.length} were read.</p>` : ''}
+        ${total > picked ? `<p class="muted">Gooten has ${total} sizes/shapes for this product; the first ${picked} were read.</p>` : ''}
         ${capped ? `<p class="muted">${capped} more color${capped === 1 ? ' was' : 's were'} left out to keep this under a minute${late ? '; press Add again to read more (pictures already made are reused)' : ''}.</p>` : ''}
         ${skipped.length ? `<p class="muted">Left out:</p><ul>${skipped.slice(0, 20).map((x) => `<li>${esc(x)}</li>`).join('')}${skipped.length > 20 ? `<li>…and ${skipped.length - 20} more</li>` : ''}</ul>` : ''}</div>`);
       /* Failures below answer 500, never 502: Cloudflare puts its own "Bad
@@ -1602,6 +1688,134 @@ function registerGooten(app, d) {
         : 'The designer product was not written. Try again in a minute.'}</div>`, 500);
     } finally { adding.delete(pid); }
   });
+
+  /* ── Every chosen product into the designer (owner, 2026-12-26: "make sure
+     that all products are available in the designer not just the blankets").
+     One press adds the owner's list (tools/data/gooten-chosen.js) one product
+     at a time after the page answers, exactly as its own Add button does
+     (hidden: nothing sells until a price is approved and it is switched on),
+     then works out each added product's firm prices. Progress is kept in
+     shop_settings, so a press after a restart carries on from where the last
+     run stopped; a product added in that run is not added again. */
+  const ALL_KEY = 'gooten-add-all';
+  const ALL_FRESH_MS = 48 * 60 * 60 * 1000;
+  let allRun = null;   // the run in this process: { at, phase, i, total, stop }
+  async function allRecord() {
+    const { rows: [r] } = await pool.query('SELECT value FROM shop_settings WHERE key = $1', [ALL_KEY]);
+    return r && r.value && typeof r.value === 'object' ? r.value : null;
+  }
+  const saveAll = (rec) => pool.query(`INSERT INTO shop_settings (key, value) VALUES ($1, $2::jsonb)
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, [ALL_KEY, JSON.stringify(rec)]);
+
+  async function addEveryChosen(rec, run) {
+    const save = () => saveAll(rec).catch((e) => console.error('gooten add all: progress not saved:', e.message));
+    for (const c of chosen) {
+      if (run.stop) return;
+      const had = rec.added[c.id];
+      run.i += 1;
+      if (had && had.ok) continue;
+      if (adding.has(c.id)) { rec.added[c.id] = { ok: false, why: 'It was being added by hand at the same time. Press again to add it.' }; await save(); continue; }
+      adding.add(c.id);
+      try {
+        const r = await addBlank(c.id);
+        rec.added[c.id] = r.ok
+          ? { ok: true, designer: r.id, sizes: r.cols.sizes, colours: r.cols.colours, left: r.skipped.length + r.capped,
+            note: r.late ? 'Some colors were left out for time: press again to read them.' : '' }
+          : { ok: false, why: r.why, left: r.skipped.length };
+      } catch (e) {
+        if (!(e instanceof G.GootenError)) console.error(`gooten add all ${c.id}:`, e.message);
+        rec.added[c.id] = { ok: false, why: `${e instanceof G.GootenError ? e.message : 'It could not be added.'}${e && e.maybeWritten ? ' It may be half written: press again to finish it.' : ''}` };
+      } finally { adding.delete(c.id); }
+      await save();
+    }
+    /* Then the firm prices of every product now in the designer, one at a
+       time through the same run as its Work out button (so a press on any
+       product's button waits for this, and this never runs beside one). */
+    run.phase = 'prices';
+    run.i = 0;
+    for (const c of chosen) {
+      if (run.stop) return;
+      run.i += 1;
+      if (!(rec.added[c.id] && rec.added[c.id].ok) || (rec.priced[c.id] && rec.priced[c.id].done)) continue;
+      while ([...pricing.values()].some(running)) {
+        if (run.stop) return;
+        await new Promise((r) => setTimeout(r, allWaitMs));
+      }
+      const state = { at: Date.now(), done: false, completed: false, total: 0, tried: 0, priced: 0, more: false, failed: [], notes: [] };
+      pricing.set(c.id, state);
+      current = state;
+      await workOutPrices(c.id, state).catch((e) => {
+        if (!(e instanceof G.GootenError)) console.error(`gooten add all prices ${c.id}:`, e.message);
+        state.failed.push(e instanceof G.GootenError ? e.message : 'The prices could not be worked out.');
+      });
+      if (current !== state && !state.completed) state.failed.push('This check was stopped by a newer one before it finished.');
+      state.done = true;
+      rec.priced[c.id] = { done: !!state.completed && !state.failed.length && !state.more, priced: state.priced, total: state.total, more: !!state.more,
+        failed: state.failed.length, first: state.failed[0] ? String(state.failed[0]).slice(0, 300) : '' };
+      await save();
+    }
+    rec.finished = new Date().toISOString();
+  }
+
+  app.post('/admin/gooten/designer/all', requireAdmin, async (req, res) => {
+    const say = (ok, msg) => back(res, '/admin/gooten#chosen', ok ? 'all_ok' : 'all_err', msg);
+    if (!G.configured(env)) return say(false, 'Gooten is not set up on the server.');
+    if (!designer || !designer.ready()) return say(false, 'The designer’s database or picture storage is not reachable from here, so nothing was added.');
+    if (allRun) return say(false, 'Every chosen product is already being added. This page shows how far it got.');
+    let rec;
+    try { rec = await allRecord(); } catch (e) {
+      console.error('gooten add all: progress not read:', e.message);
+      return say(false, 'The last run’s progress could not be read, so nothing was started. Try again in a minute.');
+    }
+    const fresh = rec && !rec.finished && Date.now() - new Date(rec.started).getTime() < ALL_FRESH_MS;
+    if (!fresh) rec = { started: new Date().toISOString(), added: {}, priced: {} };
+    rec.added = rec.added || {};
+    rec.priced = rec.priced || {};
+    try { await saveAll(rec); } catch (e) {
+      console.error('gooten add all: progress not saved:', e.message);
+      return say(false, 'The run could not be started (its progress could not be saved). Try again in a minute.');
+    }
+    const run = { at: Date.now(), phase: 'add', i: 0, total: chosen.length, stop: false };
+    allRun = run;
+    addEveryChosen(rec, run)
+      .catch((e) => console.error('gooten add all:', e.message))
+      .finally(() => {
+        if (allRun === run) allRun = null;
+        saveAll(rec).catch((e) => console.error('gooten add all: progress not saved:', e.message));
+      });
+    return say(true, fresh ? 'Carrying on from where the last run stopped.' : 'Started.');
+  });
+
+  /** The Every chosen product card on the Gooten page. */
+  async function chosenCard(query = {}) {
+    const rec = await allRecord().catch(() => undefined);
+    const msg = query.all_ok ? `<div class="ok">${esc(String(query.all_ok).slice(0, 200))}</div>`
+      : query.all_err ? `<div class="warn">${esc(String(query.all_err).slice(0, 300))}</div>` : '';
+    const added = rec ? chosen.filter((c) => rec.added && rec.added[c.id] && rec.added[c.id].ok) : [];
+    const failed = rec ? chosen.filter((c) => rec.added && rec.added[c.id] && !rec.added[c.id].ok) : [];
+    const priced = rec ? chosen.filter((c) => rec.priced && rec.priced[c.id]) : [];
+    const now = allRun ? `<p><strong>Working: ${allRun.phase === 'add' ? 'adding' : 'pricing'} ${allRun.i} of ${allRun.total}.</strong> Reload this page to see it move.</p>` : '';
+    const status = rec === undefined ? '<div class="warn">The last run’s progress could not be read just now.</div>'
+      : !rec ? '<p class="muted">Not run yet.</p>'
+        : `<p>Run started ${esc(when(rec.started, true))}${rec.finished ? `, finished ${esc(when(rec.finished, true))}` : allRun ? '' : ', stopped before the end (a restart): press again to carry on'}.
+          ${plural(added.length, 'product')} of ${chosen.length} in the designer, ${plural(failed.length, 'product')} not added, ${priced.length} priced.</p>`;
+    const row = (c) => {
+      const a = rec && rec.added && rec.added[c.id], pr = rec && rec.priced && rec.priced[c.id];
+      const what = !a ? '<span class="muted">not reached yet</span>'
+        : a.ok ? `designer #${Number(a.designer)}: ${plural(Number(a.sizes) || 0, 'size')}, ${plural(Number(a.colours) || 0, 'choice')}${a.left ? `, ${Number(a.left)} left out` : ''}${a.note ? ` <span class="muted">${esc(a.note)}</span>` : ''}`
+          : `<span style="color:#b42318">not added: ${esc(a.why || '')}</span>`;
+      const money_ = !pr ? '' : `${Number(pr.priced) || 0} of ${Number(pr.total) || 0} sizes priced${pr.more ? ' (more to check: press again)' : ''}${pr.failed ? ` <span class="muted">${esc(pr.first)}</span>` : ''}`;
+      return `<tr><td style="padding:6px"><a href="/admin/gooten?product=${c.id}">${esc(c.name)}</a></td><td style="padding:6px">${what}</td><td style="padding:6px">${money_}</td></tr>`;
+    };
+    const button = mayUse('POST', '/admin/gooten/designer/all') && !allRun
+      ? `<form method="post" action="/admin/gooten/designer/all" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Starting…'"><button type="submit">${rec && !rec.finished ? 'Carry on adding every chosen product' : 'Add every chosen product to the designer'}</button></form>`
+      : '';
+    return `<div class="card" id="chosen"><h2 class="card-title">Your ${chosen.length} chosen products</h2>${msg}
+      <p class="muted">Adds each one to the designer the way its own Add button does (hidden until its prices are approved and it is switched on), then works out its firm prices at the rule: 2 × what Gooten bills us + standard shipping at cost. One product at a time; the whole list takes a few hours.</p>
+      ${now}${status}${button}
+      ${mayUse('GET', '/admin/gooten/prices/all') ? '<p><a href="/admin/gooten/prices/all">Approve every worked-out price at once</a></p>' : ''}
+      ${rec ? `<details${allRun ? ' open' : ''}><summary>Each product</summary><div style="overflow-x:auto"><table style="width:100%"><thead><tr><th align="left">Product</th><th align="left">Designer</th><th align="left">Prices</th></tr></thead><tbody>${chosen.map(row).join('')}</tbody></table></div></details>` : ''}</div>`;
+  }
 
   /** For the production board: studio order id -> a word on where its newest
    *  Gooten order stands (a draft, being sent, sent, ...). Never throws: the

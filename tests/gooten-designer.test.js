@@ -324,8 +324,15 @@ test('pictures that match: a colour Gooten gives another colour’s picture is l
   const white = side('product-metallicmugs/Backgrounds/MetallicMugs_White_Background.png', 'product-metallicmugs/Overlays/MetallicMugs_White_Overlay.png');
   assert.match(GD.wrongColour('Gold', white), /the white one, so it would not show Gold/, 'metallic gold on the white mug');
   const coral = side('product-velveteenblankets/Backgrounds/Velveteen_Coral_Background_50x60.png', 'product-fleecesherpablankets/Overlays/50x60_Medium_Fleece_Throw_Sherpa_Overlay_copy_newOverlay.png');
-  assert.match(GD.wrongColour('Tan', coral), /coral one/, 'a sherpa blanket on Gooten’s coral velveteen picture');
-  assert.match(GD.wrongColour('White', coral), /coral one/);
+  /* Measured 2026-12-26: that "coral" background is plain white, so the
+     sherpa's white SKUs keep it and its tan SKUs (same file) are left out. */
+  assert.strictEqual(GD.wrongColour('White', coral), null, 'the sherpa’s white blanket on Gooten’s misnamed white picture');
+  assert.match(GD.wrongColour('Tan', coral), /the white one, so it would not show Tan/, 'tan has no picture of its own');
+  const coral6080 = side('product-velveteenblankets/Backgrounds/Velveteen_Coral_Background_60x80.png', 'product-fleecesherpablankets/Overlays/60x80_Large_Medium_Fleece_Throw_Sherpa_Overlay_newOverlay.png');
+  assert.strictEqual(GD.wrongColour('White', coral6080), null);
+  assert.strictEqual(GD.wrongColour('Coral', side('product-velveteenblankets/Backgrounds/Velveteen_Coral_Background_40x50.png')), null, 'another coral file still reads as coral');
+  assert.deepStrictEqual(GD.pictureMismatches([{ label: 'White', sides: coral }, { label: 'Tan', sides: coral }]),
+    [null, 'Gooten’s picture for it is the white one, so it would not show Tan'], 'the sherpa 50x60: white kept, tan left out');
   const blue = side('product-accentmugs/Backgrounds/Accent-Mug_Background.png', 'product-accentmugs/Overlays/New/Accent-Mugs_Overlay_CambridgeBlue.png');
   assert.strictEqual(GD.wrongColour('White With Blue Accents', blue), null, 'an accent mug shows its own rim');
   assert.strictEqual(GD.wrongColour('Standard', white), null, 'a label naming no colour decides nothing');
