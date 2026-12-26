@@ -74,8 +74,8 @@ function parseDecision(body, ids) {
 }
 
 /** The chat line the owner gets when a helper sends a product back. */
-function sentBackMessage(name, note) {
-  return `Gooten product check: I sent back ${name}.\n${note}\n(Open "Gooten product check" in the menu to see it.)`;
+function sentBackMessage(name, note, live = false) {
+  return `Gooten product check: I sent back ${name}.\n${note}\n${live ? 'It is still on sale: switch it off in the designer admin if it should not sell.\n' : ''}(Open "Gooten product check" in the menu to see it.)`;
 }
 
 /** The chat line that asks a helper to check them (the owner's button). */
@@ -187,6 +187,7 @@ function registerChecks(app, d) {
         return `<details class="card" id="g-${esc(k)}"${req.query.open === k ? ' open' : ''}><summary><b>${esc(c.name)}</b> · ${chip}</summary>
           ${ck && ck.status === 'rejected' && ck.note ? `<div class="warn" style="white-space:pre-wrap">${esc(ck.note)}</div>` : ''}
           ${row === undefined && rows ? '<p class="muted">Not in the designer yet.</p>' : ''}
+          ${rows ? '' : '<p class="muted">The designer could not be read just now: reload in a minute to check this one.</p>'}
           ${links}<p class="muted">${sizesOf(k)}</p>${form}</details>`;
       };
       const list = shown.length ? shown.map(card).join('') : '<div class="card muted">Nothing here.</div>';
@@ -210,7 +211,9 @@ function registerChecks(app, d) {
     try {
       /* Only a product in the designer is checked: it is what was tried. */
       const rows = await designerRows().catch(() => null);
-      if (rows && !rows.get(got.gid)) return back(res, at(got.gid), 'err', 'That product is not in the designer (or is there twice), so it cannot be checked yet.');
+      if (!rows) return back(res, at(got.gid), 'err', 'The designer’s database could not be read just now, so nothing was saved. Try again in a minute.');
+      const row = rows.get(got.gid);
+      if (!row) return back(res, at(got.gid), 'err', 'That product is not in the designer (or is there twice), so it cannot be checked yet.');
       await pool.query(
         `INSERT INTO gooten_checks (gid, status, note, ticks, staff_id, by_name, checked_at)
          VALUES ($1, $2, $3, $4::jsonb, $5, $6, NOW())
@@ -225,10 +228,13 @@ function registerChecks(app, d) {
           `INSERT INTO team_messages (staff_id, from_owner, body)
            SELECT $1, false, $2 WHERE NOT EXISTS (
              SELECT 1 FROM team_messages WHERE staff_id = $1 AND from_owner = false AND body = $2 AND created_at > NOW() - interval '10 seconds')`,
-          [staff, sentBackMessage(item.name, got.note)]);
+          [staff, sentBackMessage(item.name, got.note, row.active)]);
       }
+      /* Sending back never takes a product off sale: that is the owner's call. */
+      const live = got.decision === 'rejected' && row.active
+        ? (staff ? ' It is still on sale until June switches it off.' : ' It is still on sale: switch it off in the designer admin if it should not sell.') : '';
       return back(res, at(got.gid), 'ok', got.decision === 'approved' ? `${item.name} approved.`
-        : `${item.name} sent back${staff ? '; June has your note as a message' : ''}.`);
+        : `${item.name} sent back${staff ? '; June has your note as a message' : ''}.${live}`);
     } catch (e) {
       console.error('gooten check save:', e.message);
       return back(res, at(got.gid), 'err', 'That was not saved. Try again in a minute.');

@@ -137,7 +137,10 @@ async function readState(query) {
  *  made, unproven, nowOn } where unproven names what the read-back did not
  *  find and nowOn every designer id on sale now (the caller keeps it as the
  *  next run's wasOn). */
-async function putOnSale(query, chosen, sellable, wasOn = new Set(), checked = null) {
+async function putOnSale(query, chosen, sellable, wasOn = new Set(), checked) {
+  /* Never without the product check: a caller that forgot it would put every
+     priced product on sale untried. */
+  if (!(checked instanceof Map)) throw new Error('putOnSale needs the product check');
   const todo = plan({ ...await readState(query), chosen, sellable, wasOn, checked });
   if (todo.create.length || todo.file.length || todo.on.length) await query(planSql(todo));
   const state = await readState(query);

@@ -128,13 +128,13 @@ function fakeDesigner({ products, cats = [], refs = [], deaf = false }) {
 test('putOnSale: switches on and shelves, proves it by reading back, and a second press changes nothing', async () => {
   const d = fakeDesigner({ products: [{ id: 901, gid: 43, active: 0 }, { id: 904, gid: 81, active: 0 }], cats: [{ id: 9, slug: 'custom-pillows-home-decor' }] });
   const pick = chosen.filter((c) => [43, 81].includes(c.id));
-  const r = await S.putOnSale(d.query, pick, new Set(['43']));
+  const r = await S.putOnSale(d.query, pick, new Set(['43']), new Set(), new Map([['43', 'approved']]));
   assert.deepStrictEqual(r, { ready: ['Canvas Wraps'], skipped: [{ name: 'Duvet Covers', why: 'no size has an approved price yet' }],
     switchedOn: 1, filed: 1, made: ['Wall Art'], unproven: [], nowOn: ['901'] });
   assert.strictEqual(d.st.products.find((p) => p.id === 901).active, 1);
   assert.strictEqual(d.st.products.find((p) => p.id === 904).active, 0, 'no approved price: stays off');
   assert.ok(d.st.refs.some((x) => x.item === 901));
-  const again = await S.putOnSale(d.query, pick, new Set(['43']));
+  const again = await S.putOnSale(d.query, pick, new Set(['43']), new Set(), new Map([['43', 'approved']]));
   assert.strictEqual(d.st.writes.length, 1, 'nothing left to write');
   assert.deepStrictEqual([again.switchedOn, again.filed, again.made, again.unproven], [0, 0, [], []]);
 });
@@ -156,7 +156,7 @@ test('plan: one the owner switched off after this switched it on stays off; a sh
 
 test('putOnSale: a write the designer did not keep is named, never called done', async () => {
   const d = fakeDesigner({ deaf: true, products: [{ id: 901, gid: 43, active: 0 }] });
-  const r = await S.putOnSale(d.query, chosen.slice(0, 1), new Set(['43']));
+  const r = await S.putOnSale(d.query, chosen.slice(0, 1), new Set(['43']), new Set(), new Map([['43', 'approved']]));
   assert.deepStrictEqual(r.unproven, [901]);
 });
 
@@ -267,4 +267,10 @@ test('plan: with no check map (the shelving alone) nothing is held back; with on
   assert.deepStrictEqual(S.plan({ ...base, chosen: pick }).on, [901]);
   assert.deepStrictEqual(S.plan({ ...base, chosen: pick, checked: new Map() }).skipped, [{ name: 'Canvas Wraps', why: S.NOT_CHECKED }]);
   assert.deepStrictEqual(S.plan({ ...base, chosen: pick, checked: new Map([['43', 'approved']]) }).on, [901]);
+});
+
+test('putOnSale never runs without the product check', async () => {
+  for (const missing of [undefined, null, {}, new Set(['43'])]) {
+    await assert.rejects(S.putOnSale(async () => { throw new Error('no query expected'); }, [], new Set(['43']), new Set(), missing), /needs the product check/);
+  }
 });
