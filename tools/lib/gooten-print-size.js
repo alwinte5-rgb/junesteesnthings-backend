@@ -14,8 +14,10 @@
  * GET /api/gooten/print-size?sku=... (the designer's internal key):
  *   200 { ok: true, sides: [[width, height], ...] } in Gooten's side order
  *       (the designer's front, back, side3...: gooten-designer.js stagesOf)
- *   404 Gooten's template has no print area for it; 400 not a SKU; 503 Gooten
- *       could not be read (asked again after a minute).
+ *   404 Gooten's template has no sides at all; 400 not a SKU; 503 Gooten
+ *       could not be read, or a side's print box could not (asked again
+ *       after a minute: the designer tries again rather than settle for the
+ *       small file).
  */
 const G = require('./gooten');
 const GD = require('./gooten-designer');
@@ -49,7 +51,13 @@ function printSizeService({ client = null, env = process.env, now = Date.now } =
     try {
       const opts = G.templateOptions(await api.templates(sku));
       if (!opts) throw new Error('product template unreadable');
-      return sidePx(GD.sidesOf(opts));
+      /* No option with a side: nothing Gooten prints, said as such. Sides
+         without a readable print box: a failure, never "no size". */
+      const o = opts.find((x) => x.isDefault) || opts[0];
+      if (!o || !o.spaces.length) return [];
+      const px = sidePx(GD.sidesOf(opts));
+      if (!px.length) throw new Error('no readable print box');
+      return px;
     } catch (e) {
       console.error('gooten print size:', sku, e instanceof G.GootenError ? e.message : 'could not be read');
       return null;

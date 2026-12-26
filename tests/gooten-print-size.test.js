@@ -61,9 +61,13 @@ test('Gooten down: 503, and not asked again for a minute', async () => {
   assert.strictEqual(calls.length, 1);
   down = false; t += S.FAIL_TTL_MS + 1;
   assert.deepStrictEqual(await svc.sides('Blanket_Sherpa_60x80'), [[9300, 12300]]);
-  /* An answer without options is unreadable, a failure too. */
+  /* An answer without options is unreadable, a failure too; and so is a side
+     whose print box cannot be read (never "no print area": the designer would
+     settle for the small file). */
   const odd = rig({ answer: () => ({}) });
   await assert.rejects(odd.svc.sides('Blanket_Sherpa_60x80'), (e) => e.status === 503);
+  const noBox = rig({ answer: () => ({ Options: [{ Name: 'x', IsDefault: true, Spaces: [{ Id: 'F', Description: 'Front', Layers: [] }] }] }) });
+  await assert.rejects(noBox.svc.sides('Blanket_Sherpa_60x80'), (e) => e.status === 503);
 });
 
 test('not a SKU: 400, Gooten never asked', async () => {
