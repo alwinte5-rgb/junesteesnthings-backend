@@ -205,7 +205,7 @@ test('review fixes: a caption with $ signs is copied as words; curly apostrophes
   const body = GOOD_BODY.replace('alt="A family in matching red holiday shirts"', 'alt=""').replace('<figcaption>Our work</figcaption>', () => '<figcaption>Shirts $$ and $&amp; more $` $\'</figcaption>');
   const f = Q.autoFix({ ...page(body), descriptionFull: '', ogDescription: '' }, {});
   const img = (/<img\b[^>]*>/.exec(f.body) || [''])[0];
-  assert.strictEqual(img, '<img src="/assets/images/blog/family.webp" alt="Shirts $$ and $&amp; more $` $'">');
+  assert.strictEqual(img, '<img src="/assets/images/blog/family.webp" alt="Shirts $$ and $&amp; more $` $\'">');
   assert.ok(Q.hasPhrase('June’s Tees custom shirts guide', "june's tees"), 'curly in the text, straight in the keyword');
   assert.ok(Q.hasPhrase("June's Tees custom shirts guide", 'june’s tees'), 'and the other way round');
   assert.ok(!Q.hasPhrase('Junes Tees', "june's tees"));
