@@ -20,6 +20,7 @@ const G = require('./gooten');
 const GD = require('./gooten-designer');
 const P = require('./gooten-prices');
 const CHOSEN = require('../data/gooten-chosen');
+const SHELVES = require('./gooten-shelves');
 
 /* Sizes priced per "Work out firm prices" press. A size's full quote costs
    2 x P.PROBES.length Gooten calls (20 now), so 800 a press when every colour
@@ -1818,11 +1819,49 @@ function registerGooten(app, d) {
     return say(true, fresh ? 'Carrying on from where the last run stopped.' : 'Started.');
   });
 
+  /* ── On sale (owner, 2026-12-15: "I want all the products that I chose to
+     be on and in the designer and active and ready to go"). Switches on
+     every chosen product with a size on sale and files it on its shelf
+     (gooten-shelves.js); one with no approved price stays off. */
+  let shelving = false;
+  app.post('/admin/gooten/on-sale', requireAdmin, async (req, res) => {
+    const say = (ok, msg) => back(res, '/admin/gooten#chosen', ok ? 'sale_ok' : 'sale_err', msg);
+    if (!designer || !designer.ready() || typeof designer.query !== 'function') return say(false, 'The designer’s database is not reachable from here, so nothing was switched on.');
+    if (shelving) return say(false, 'They are being switched on already. Reload this page in a minute.');
+    shelving = true;
+    try {
+      /* The same table the designer sells from: a product is switched on
+         only when a customer can buy at least one of its sizes. */
+      const table = await P.saleTable(pool);
+      const sellable = new Set(Object.keys(table.products).filter((k) => Object.keys(table.products[k] || {}).length));
+      const r = await SHELVES.putOnSale(designer.query, chosen, sellable);
+      const waiting = r.skipped.filter((x) => x.why === 'no size has an approved price yet').length;
+      const other = r.skipped.filter((x) => x.why !== 'no size has an approved price yet');
+      const msg = [
+        r.switchedOn || r.filed ? `Switched on ${plural(r.switchedOn, 'product')}${r.filed ? `, ${plural(r.filed, 'shelf filing')} made` : ''}${r.made.length ? ` (new shelves: ${r.made.join(', ')})` : ''}.`
+          : 'Nothing new to switch on.',
+        `${plural(r.ready.length, 'product')} on sale.`,
+        waiting ? `${plural(waiting, 'product')} wait for an approved price.` : '',
+        other.length ? `Not switched on: ${other.slice(0, 4).map((x) => `${x.name} (${x.why})`).join('; ')}${other.length > 4 ? ` and ${other.length - 4} more` : ''}.` : '',
+      ].filter(Boolean).join(' ');
+      if (r.unproven.length) {
+        console.error('gooten on sale: not found after the write:', r.unproven.join(','));
+        return say(false, `${plural(r.unproven.length, 'product')} did not read back as switched on and shelved. Press again; if it stays, the designer admin shows them. ${msg}`);
+      }
+      return say(true, msg);
+    } catch (e) {
+      console.error('gooten on sale:', e.message);
+      return say(false, 'That did not finish. Some products may have been switched on: press again to finish it.');
+    } finally { shelving = false; }
+  });
+
   /** The Every chosen product card on the Gooten page. */
   async function chosenCard(query = {}) {
     const rec = await allRecord().catch(() => undefined);
     const msg = query.all_ok ? `<div class="ok">${esc(String(query.all_ok).slice(0, 200))}</div>`
-      : query.all_err ? `<div class="warn">${esc(String(query.all_err).slice(0, 300))}</div>` : '';
+      : query.all_err ? `<div class="warn">${esc(String(query.all_err).slice(0, 300))}</div>`
+        : query.sale_ok ? `<div class="ok">${esc(String(query.sale_ok).slice(0, 600))}</div>`
+          : query.sale_err ? `<div class="warn">${esc(String(query.sale_err).slice(0, 600))}</div>` : '';
     const added = rec ? chosen.filter((c) => rec.added && rec.added[c.id] && rec.added[c.id].ok) : [];
     const failed = rec ? chosen.filter((c) => rec.added && rec.added[c.id] && !rec.added[c.id].ok) : [];
     const priced = rec ? chosen.filter((c) => rec.priced && rec.priced[c.id]) : [];
@@ -1848,6 +1887,9 @@ function registerGooten(app, d) {
       <p class="muted">Adds each one to the designer the way its own Add button does (hidden until its prices are approved and it is switched on), then works out its firm prices at the rule: 2 × what Gooten bills us + standard shipping at cost. One product at a time; the whole list takes a few hours.</p>
       ${now}${status}${button}
       ${mayUse('GET', '/admin/gooten/prices/all') ? '<p><a href="/admin/gooten/prices/all">Approve every worked-out price at once</a></p>' : ''}
+      ${mayUse('POST', '/admin/gooten/on-sale') ? `<form method="post" action="/admin/gooten/on-sale" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Switching on…'">
+        <p class="muted">Then put them in the shop: every chosen product with at least one approved size is switched on and put on its shelf (Wall Art, Gifts &amp; Accessories, Stickers and Pets are made the first time a product goes on them). Products still waiting for a price stay off. Press again after approving more.</p>
+        <button type="submit">Put every product with an approved price on sale</button></form>` : ''}
       ${rec ? `<details${allRun ? ' open' : ''}><summary>Each product</summary><div style="overflow-x:auto"><table style="width:100%"><thead><tr><th align="left">Product</th><th align="left">Designer</th><th align="left">Prices</th></tr></thead><tbody>${chosen.map(row).join('')}</tbody></table></div></details>` : ''}</div>`;
   }
 

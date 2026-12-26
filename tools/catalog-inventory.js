@@ -198,7 +198,7 @@ function localChecks(p, { roleIds = {}, cats = null, treeSlugs = null, subId = n
     : 'drawing (no real photo)';
   /* category: filed exactly where the tree says. */
   if (cats && treeSlugs) {
-    const want = new Set(treeSlugs(p.name)), have = new Set(cats);
+    const want = new Set(treeSlugs(p.name, p.supplier === 'gooten' ? p.sid : null)), have = new Set(cats);
     const missing = [...want].filter((x) => !have.has(x)), extra = [...have].filter((x) => x.startsWith('custom-') && !want.has(x) && x !== 'custom-sustainable-apparel' && !/banners|signs|graphics|panels|cutouts|displays/.test(x));
     out.category = !want.size && !have.size ? 'in no category'
       : missing.length || extra.length ? (missing.length ? 'missing ' + missing.join(', ').replace(/custom-/g, '') : '') + (extra.length ? ' extra ' + extra.join(', ').replace(/custom-/g, '') : '') : 'ok';
