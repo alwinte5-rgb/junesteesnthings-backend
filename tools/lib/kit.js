@@ -44,9 +44,12 @@ const GRADPKG = require('./grad-packages');
 const FEEDS = require('./feed-cache');
 const SPOTS = require('./spots');
 
-/* The public toolkit is off until the owner switches it on. Not before step 4
-   (the kit becomes a quote to pay): until then the page only prices. */
-const KIT_ON = false;
+/* The public toolkit: /kit, /api/kit and the "Build your kit" buttons on the
+   event pages. ON (owner, 2026-12-21: on once every price was checked on the
+   live catalogue and she had seen it). To take it down, set false, run
+   node tools/occasion-pages.js --write and take /kit out of sitemap.xml: the
+   tests hold all three together. */
+const KIT_ON = true;
 
 const KIT_PCT = 10;          // 10% off the items...
 const KIT_MIN_PRODUCTS = 3;  // ...at 3 or more different products
