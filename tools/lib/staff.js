@@ -339,6 +339,12 @@ const ROUTES = {
   'POST /admin/gooten/designer': 'owner',
   'POST /admin/gooten/designer/all': 'owner',
   'POST /admin/gooten/on-sale': 'owner',
+  /* The product check (owner, 2026-12-26: Ely checks every Gooten product,
+     approves it or sends it back): the design back end. Asking a helper to
+     do it is the owner's. No price or cost is on the page. */
+  'GET /admin/gooten/check': 'designs.manage',
+  'POST /admin/gooten/check': 'designs.manage',
+  'POST /admin/gooten/check/ask': 'owner',
   'GET /admin/cost-review': 'owner',
   'POST /admin/cost-review': 'owner',
   /* Prices are the owner's (2026-10-08 price lock): working them out and approving them. */

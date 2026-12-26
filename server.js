@@ -12807,6 +12807,7 @@ const ADMIN_NAV = [
   { key: 'studio-uploads', href: '/admin/studio-controls?tab=uploads', label: 'Upload artwork', icon: 'edit' },
   { key: 'design-requests', href: '/admin/design-requests', label: 'Design requests', icon: 'layers' },
   { key: 'design-library', href: '/admin/design-library', label: 'Design library', icon: 'layers' },
+  { key: 'gooten-check', href: '/admin/gooten/check', label: 'Gooten product check', icon: 'check' },
   { key: 'dashboard',  href: '/admin/dashboard',     label: 'Dashboard',  icon: 'grid',   badge: 'jobnotes' },
   { key: 'tasks',      href: '/admin/tasks',         label: 'Tasks',      icon: 'check' },
   { key: 'leads',      href: '/admin/leads',         label: 'Leads',      icon: 'inbox',  badge: 'leads' },
@@ -12861,7 +12862,7 @@ const ADMIN_SECTIONS = [
   { key: 'mine',      label: 'My work',   icon: 'check',  items: ['myday', 'design', 'schedule', 'earnings', 'mystats', 'clock', 'myschedule'] },
   { key: 'today',     label: 'Today',     icon: 'grid',   items: ['dashboard', 'notifications', 'tasks', 'shiftreports', 'mailbox', 'chat'] },
   { key: 'sales',     label: 'Sales',     icon: 'inbox',  items: ['leads', 'quotes', 'customers', 'softleads'] },
-  { key: 'jobs',      label: 'Jobs',      icon: 'layers', items: ['production','orders','shipping','gooten','delivery','deliveryset'] },
+  { key: 'jobs',      label: 'Jobs',      icon: 'layers', items: ['production','orders','shipping','gooten','gooten-check','delivery','deliveryset'] },
   { key: 'designs', label: 'Designs & studio', icon: 'edit', items: ['artwork','design-library','design-requests','studio-controls','studio-products','studio-pricing','studio-fonts','studio-collections','studio-ai','studio-uploads'] },
   { key: 'marketing', label: 'Marketing', icon: 'star',   items: ['reviews', 'discounts', 'partners', 'calendar', 'campaign', 'blog'] },
   { key: 'money',     label: 'Money',     icon: 'dollar', items: ['money', 'costs', 'certificates', 'exports', 'pay'] },
@@ -25318,6 +25319,17 @@ const wholesaleDeps = {
 WHOLESALE.mount(app, wholesaleDeps);
 
 /* Send to Gooten (owner, 2026-11-25): tools/lib/gooten-orders.js. */
+/* Gooten blanks into the designer (tools/lib/gooten-designer.js): pictures to
+   Cloudinary, the product straight into the designer's MySQL, as the stock
+   check (supplier-stock.js) already does. */
+const GOOTEN_DESIGNER = (() => {
+  const DB = require('./tools/lib/db');
+  return require('./tools/lib/gooten-designer').designerStore({
+    cloudinary, mysql: DB.mysqlAsync, url: DB.mysqlUrlFrom(process.env), client: !!DB.MYSQL,
+    cloudReady: !!((process.env.CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_NAME) && process.env.CLOUDINARY_API_KEY
+      && (process.env.CLOUDINARY_API_SECRET || process.env.CLUDINARY_API_SECRET)),
+  });
+})();
 const GOOTEN = require('./tools/lib/gooten-orders').registerGooten(app, {
   pool, requireAdmin, adminPage, pageHeader, esc: escEmail, quoteCodeRe: QUOTE_CODE_RE,
   SHIP, ART, PHOTOS: QPHOTOS, quoteTotals, balanceOf, inTextingHours, reportError,
@@ -25328,21 +25340,30 @@ const GOOTEN = require('./tools/lib/gooten-orders').registerGooten(app, {
   mayUse: (method, route) => STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, method, route),
   staffId: attributedStaffId,
   moveToShipped: (code) => moveJobToStage(code, JOB_STAGES.findIndex((x) => x.key === 'out'), { keepLater: true, awaitNotify: true }),
-  /* Gooten blanks into the designer (tools/lib/gooten-designer.js): pictures to
-     Cloudinary, the product straight into the designer's MySQL, as the stock
-     check (supplier-stock.js) already does. */
-  designer: (() => {
-    const DB = require('./tools/lib/db');
-    return require('./tools/lib/gooten-designer').designerStore({
-      cloudinary, mysql: DB.mysqlAsync, url: DB.mysqlUrlFrom(process.env), client: !!DB.MYSQL,
-      cloudReady: !!((process.env.CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_NAME) && process.env.CLOUDINARY_API_KEY
-        && (process.env.CLOUDINARY_API_SECRET || process.env.CLUDINARY_API_SECRET)),
-    });
-  })(),
+  designer: GOOTEN_DESIGNER,
   /* A paid designer order, read fresh for its Send to Gooten page (plan step
      3). Both defined further down the file. */
   studioOrder: (id) => fetchStudioOrder(id),
   studioBase: () => STUDIO_BASE,
+});
+
+/* The Gooten product check (owner, 2026-12-26: "I want Ely to check all the
+   gooten products in the designer. give him access to approve and send me a
+   message for rejection"): tools/lib/gooten-checks.js. "Put every product
+   with an approved price on sale" switches on only what passed it. */
+require('./tools/lib/gooten-checks').registerChecks(app, {
+  pool, requireAdmin, adminPage, pageHeader, esc: escEmail,
+  back: (...a) => back(...a),
+  mayUse: (method, route) => STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, method, route),
+  designer: GOOTEN_DESIGNER,
+  chosen: require('./tools/data/gooten-chosen'),
+  studioBase: () => STUDIO_BASE,
+  /* Who decided, and the helpers who may be asked to check: the design back
+     end, as designsManagerHashes. */
+  actor: () => currentActor() || OWNER_ACTOR,
+  designHelpers: async () => (await staffRoster({ activeOnly: true }))
+    .filter((s) => !s.archived_at && STAFF.levelOf({ kind: 'staff', perms: s.perms }, 'designs.manage') === 'on')
+    .map((s) => ({ id: s.id, name: s.name })),
 });
 
 /* "See it in place" in the designer (owner, 2026-12-12): Gooten's photo of the

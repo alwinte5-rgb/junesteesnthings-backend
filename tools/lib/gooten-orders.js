@@ -21,6 +21,7 @@ const GD = require('./gooten-designer');
 const P = require('./gooten-prices');
 const CHOSEN = require('../data/gooten-chosen');
 const SHELVES = require('./gooten-shelves');
+const CHECKS = require('./gooten-checks');
 
 /* Sizes priced per "Work out firm prices" press. A size's full quote costs
    2 x P.PROBES.length Gooten calls (20 now), so 800 a press when every colour
@@ -117,6 +118,7 @@ async function ensureTables(pool) {
   await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS gooten_orders_one_open ON gooten_orders (quote_code)
     WHERE status IN ('draft', 'sending', 'unknown')`);
   await P.ensureTable(pool);
+  await CHECKS.ensureTable(pool);
 }
 
 /** Why a job cannot go to Gooten, or ''. Refunded and cancelled jobs never. */
@@ -1841,18 +1843,23 @@ function registerGooten(app, d) {
          back on a product the owner switched off. */
       const { rows: [kept] } = await pool.query('SELECT value FROM shop_settings WHERE key = $1', [ON_KEY]);
       const wasOn = new Set(kept && kept.value && Array.isArray(kept.value.on) ? kept.value.on.map(String) : []);
-      const r = await SHELVES.putOnSale(designer.query, chosen, sellable, wasOn);
+      /* Only what passed the product check (gooten-checks.js): unreadable,
+         nothing is switched on, so nothing untried goes on sale. */
+      const checked = CHECKS.statusOf(await CHECKS.readChecks(pool));
+      const r = await SHELVES.putOnSale(designer.query, chosen, sellable, wasOn, checked);
       const on = [...new Set([...wasOn, ...r.nowOn])];
       await pool.query(`INSERT INTO shop_settings (key, value) VALUES ($1, $2::jsonb)
         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, [ON_KEY, JSON.stringify({ on })])
         .catch((e) => console.error('gooten on sale: the switched-on list was not saved:', e.message));
       const waiting = r.skipped.filter((x) => x.why === 'no size has an approved price yet').length;
-      const other = r.skipped.filter((x) => x.why !== 'no size has an approved price yet');
+      const unchecked = r.skipped.filter((x) => x.why === SHELVES.NOT_CHECKED).length;
+      const other = r.skipped.filter((x) => x.why !== 'no size has an approved price yet' && x.why !== SHELVES.NOT_CHECKED);
       const msg = [
         r.switchedOn || r.filed ? `Switched on ${plural(r.switchedOn, 'product')}${r.filed ? `, ${plural(r.filed, 'shelf filing')} made` : ''}${r.made.length ? ` (new shelves: ${r.made.join(', ')})` : ''}.`
           : 'Nothing new to switch on.',
         `${plural(r.ready.length, 'product')} on sale.`,
         waiting ? `${plural(waiting, 'product')} wait for an approved price.` : '',
+        unchecked ? `${plural(unchecked, 'product')} wait for the product check.` : '',
         other.length ? `Not switched on: ${other.slice(0, 4).map((x) => `${x.name} (${x.why})`).join('; ')}${other.length > 4 ? ` and ${other.length - 4} more` : ''}.` : '',
       ].filter(Boolean).join(' ');
       if (r.unproven.length) {
@@ -1899,7 +1906,7 @@ function registerGooten(app, d) {
       ${now}${status}${button}
       ${mayUse('GET', '/admin/gooten/prices/all') ? '<p><a href="/admin/gooten/prices/all">Approve every worked-out price at once</a></p>' : ''}
       ${mayUse('POST', '/admin/gooten/on-sale') ? `<form method="post" action="/admin/gooten/on-sale" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Switching on…'">
-        <p class="muted">Then put them in the shop: every chosen product with at least one approved size is switched on and put on its shelf (Wall Art, Gifts &amp; Accessories, Stickers and Pets are made the first time a product goes on them). Products still waiting for a price stay off. Press again after approving more.</p>
+        <p class="muted">Then put them in the shop: every chosen product with at least one approved size that has also passed the <a href="/admin/gooten/check">product check</a> is switched on and put on its shelf (Wall Art, Gifts &amp; Accessories, Stickers and Pets are made the first time a product goes on them). Products still waiting for a price or the check stay off. Press again after approving more.</p>
         <button type="submit">Put every product with an approved price on sale</button></form>` : ''}
       ${rec ? `<details${allRun ? ' open' : ''}><summary>Each product</summary><div style="overflow-x:auto"><table style="width:100%"><thead><tr><th align="left">Product</th><th align="left">Designer</th><th align="left">Prices</th></tr></thead><tbody>${chosen.map(row).join('')}</tbody></table></div></details>` : ''}</div>`;
   }

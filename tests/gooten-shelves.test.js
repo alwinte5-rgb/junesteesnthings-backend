@@ -161,13 +161,15 @@ test('putOnSale: a write the designer did not keep is named, never called done',
 });
 
 /* The route, through registerGooten. */
-function setup({ designer, rows = [], mayUse = () => true, store = new Map() } = {}) {
+function setup({ designer, rows = [], mayUse = () => true, store = new Map(),
+  checks = [{ gid: 43, status: 'approved' }, { gid: 81, status: 'approved' }] } = {}) {
   const routes = {};
   const app = { get: (p, ...h) => { routes[`GET ${p}`] = h[h.length - 1]; }, post: (p, ...h) => { routes[`POST ${p}`] = h[h.length - 1]; } };
   const pool = { store, query: async (sql, params = []) => {
     if (/FROM gooten_prices WHERE size_key <> ''/.test(sql)) return { rows };
     if (/FROM shop_settings WHERE key = \$1/.test(sql)) return { rows: store.has(params[0]) ? [{ value: JSON.parse(store.get(params[0])) }] : [] };
     if (/INSERT INTO shop_settings/.test(sql)) { store.set(params[0], params[1]); return { rowCount: 1, rows: [] }; }
+    if (/FROM gooten_checks/.test(sql)) { if (!checks) throw new Error('pg down'); return { rows: checks }; }
     return { rows: [], rowCount: 0 };
   } };
   O.registerGooten(app, { pool, requireAdmin: () => {}, adminPage: (t, b) => b, pageHeader: () => '', esc: (s) => String(s), money: (n) => `$${Number(n).toFixed(2)}`,
@@ -235,4 +237,34 @@ test('the button shows only to whoever may press it, under the chosen card', asy
   assert.match(owner, /action="\/admin\/gooten\/on-sale"/);
   assert.match(owner, /Switched on <b>1<\/b>/, 'the page escapes with its own esc (here the identity)');
   assert.doesNotMatch(await html((m, r) => r !== '/admin/gooten/on-sale'), /action="\/admin\/gooten\/on-sale"/);
+});
+
+test('route: only a product approved in the product check goes on sale; a sent-back or unchecked one stays off and is named', async () => {
+  const d = fakeDesigner({ products: [{ id: 901, gid: 43, active: 0 }, { id: 904, gid: 81, active: 0 }] });
+  const both = [approved(43, '8x10'), approved(81, 'Q')];
+  const none = setup({ designer: { ready: () => true, query: d.query }, rows: both, checks: [] });
+  const r = await none.call('POST /admin/gooten/on-sale');
+  assert.strictEqual(r.to, '/admin/gooten#chosen|sale_ok=Nothing new to switch on. 0 products on sale. 2 products wait for the product check.');
+  assert.deepStrictEqual(d.st.writes, [], 'nothing written');
+  const one = setup({ designer: { ready: () => true, query: d.query }, rows: both,
+    checks: [{ gid: 43, status: 'approved' }, { gid: 81, status: 'rejected' }] });
+  const r2 = await one.call('POST /admin/gooten/on-sale');
+  assert.match(r2.to, /sale_ok=Switched on 1 product/);
+  assert.match(r2.to, /Not switched on: Duvet Covers \(sent back in the product check\)/);
+  assert.strictEqual(d.st.products.find((p) => p.id === 901).active, 1);
+  assert.strictEqual(d.st.products.find((p) => p.id === 904).active, 0);
+  /* The checks cannot be read: nothing is switched on. */
+  const d2 = fakeDesigner({ products: [{ id: 905, gid: 43, active: 0 }] });
+  const failing = setup({ designer: { ready: () => true, query: d2.query }, rows: both, checks: null });
+  const r3 = await failing.call('POST /admin/gooten/on-sale');
+  assert.match(r3.to, /sale_err=That did not finish/);
+  assert.strictEqual(d2.st.products[0].active, 0);
+});
+
+test('plan: with no check map (the shelving alone) nothing is held back; with one, only approved', () => {
+  const base = { cats: new Map([['custom-wall-art', '11']]), refs: new Set(), sellable: new Set(['43']), products: [{ id: 901, gid: '43', active: '0' }] };
+  const pick = chosen.filter((c) => c.id === 43);
+  assert.deepStrictEqual(S.plan({ ...base, chosen: pick }).on, [901]);
+  assert.deepStrictEqual(S.plan({ ...base, chosen: pick, checked: new Map() }).skipped, [{ name: 'Canvas Wraps', why: S.NOT_CHECKED }]);
+  assert.deepStrictEqual(S.plan({ ...base, chosen: pick, checked: new Map([['43', 'approved']]) }).on, [901]);
 });
