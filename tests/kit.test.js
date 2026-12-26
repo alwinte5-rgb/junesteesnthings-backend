@@ -1053,6 +1053,24 @@ test('packages a kit can start from: every item a kit product, priced as the kit
   }
 });
 
+test('the school packages stay at the school occasions, even where every product is offered', () => {
+  /* The live feed has a Christmas card (the designer's Christmas designs), an
+     occasion with no product list of its own, so it offers every product. */
+  const pay = KIT.payload({ designs: [{ id: 1, occasion: 'christmas', kind: 'apparel' }], names: {} }, env());
+  const occ = (k) => pay.occasions.find((o) => o.key === k);
+  const groups = new Set(GP.block().list.map((pk) => pk.group));
+  for (const g of ['Family', 'Prom and senior night']) assert.ok(groups.has(g), `the page still names its "${g}" packages so`);
+  const school = pay.packages.filter((pk) => pk.group === 'Family' || pk.group === 'Prom and senior night').map((pk) => pk.id);
+  assert.ok(school.includes('thats-my-grad') && school.includes('senior-night') && school.includes('prom-send-off'));
+  assert.ok(occ('christmas'), 'the feed\'s occasion has its card');
+  for (const k of ['christmas', 'birthday', 'family-reunion', 'wedding', 'memorial']) {
+    for (const id of school) assert.ok(!occ(k).packages.includes(id), `${k} does not offer ${id}`);
+  }
+  assert.ok(occ('christmas').packages.includes('snack-table') && occ('birthday').packages.includes('show-out'), 'the party packages stay');
+  assert.ok(occ('graduation').packages.includes('thats-my-grad') && occ('graduation').packages.includes('senior-night'));
+  assert.ok(occ('prom').packages.includes('prom-send-off') && occ('senior-night').packages.includes('senior-night'));
+});
+
 test('foam board welcome signs: 18 x 24 and 20 x 30, mounted in the shop, the order\'s one Signs365 delivery', () => {
   /* Owner, 2026-12-15: "Foam board okay. Make a 18x24 version and a 20x30
      version". A Rigid Signs line the quote form prices (quote-signs.js), so
@@ -1118,4 +1136,19 @@ test('the page says what another occasion\'s kit held that this one does not off
   const js = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'js', 'kit.js'), 'utf8');
   assert.match(js, /if \(p\) S\.dropped\.push\(p\.label\);/);
   assert.match(js, /'Not in the ' \+ S\.occ\.name \+ ' kit, so taken out: ' \+ S\.dropped\.join\(', '\) \+ '\.'/);
+});
+
+/* Owner, 2026-12-26: "a preview link to show ely and myra". */
+test('helpers may open the kit preview and price a kit; only the owner sends one from it', () => {
+  const STAFF = require('../tools/lib/staff');
+  const helper = { kind: 'staff', perms: {} };
+  for (const [m, p] of [['GET', '/admin/kit'], ['GET', '/admin/kit/page/:slug'], ['GET', '/admin/api/kit'], ['POST', '/admin/api/kit/price']]) {
+    assert.ok(STAFF.mayUseRoute(helper, m, p), `${m} ${p} opens to a helper`);
+  }
+  assert.ok(!STAFF.mayUseRoute(helper, 'POST', '/admin/api/kit/order'), 'a helper cannot send a real order from the preview');
+  assert.ok(STAFF.mayUseRoute({ kind: 'owner' }, 'POST', '/admin/api/kit/order'), 'the owner can');
+  assert.match(require('../tools/lib/kit-page').pageHtml(true), /Helpers can build and price a kit here; only the owner can send one\./);
+  /* Pressing send anyway: the preview says why, not "try again" (a 403 only means this on the staff routes). */
+  const js = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'js', 'kit.js'), 'utf8');
+  assert.match(js, /x\.status === 403 && \/\^\\\/admin\\\/\/\.test\(API\) \? 'Only the owner can send a kit from the staff preview\./);
 });
