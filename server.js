@@ -90,6 +90,7 @@ const { verifyTwilioSignature, classifyInbound } = require('./tools/lib/twilio-w
 const GRADKW = require('./tools/lib/grad-keyword');
 const BLOG = require('./tools/lib/blog');
 const BLOGPAGE = require('./tools/lib/blog-html');
+const BLOGQ = require('./tools/lib/blog-quality');
 const VOICE = require('./tools/lib/voice');
 const TAXCERT = require('./tools/lib/tax-certificates');
 const QPRINT = require('./tools/lib/quote-print');
@@ -1448,6 +1449,8 @@ async function initDB() {
      its styles in css; 'marks' is a post typed here. */
   await pool.query(`ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS format TEXT NOT NULL DEFAULT 'marks'`);
   await pool.query(`ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS css TEXT NOT NULL DEFAULT ''`);
+  /* What the quality check fixed on the latest upload, in words (blog-quality.js autoFix). */
+  await pool.query(`ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS upload_fixes JSONB NOT NULL DEFAULT '[]'::jsonb`);
 
   console.log('Database ready.');
 }
@@ -37838,6 +37841,8 @@ function approvalBody(a, q) {
       &middot; <a href="/admin/blog/${id}/preview" target="_blank" rel="noopener">Read it as it will look</a>
       &middot; <a href="/admin/blog/${id}">Open the editor</a></div>
       <div class="muted" style="margin-top:4px">Approve puts it on jtees.net/blog/${escEmail(p.slug || '')}.html. Send back with a note to tell her what to change.</div>
+      ${p.quality ? `<div style="margin-top:6px"><b>${escEmail(String(p.quality))}</b>${Array.isArray(p.tips) && p.tips.length
+        ? `<div class="muted">Not done yet (advice only): ${p.tips.map((t) => escEmail(String(t))).join(' &middot; ')}</div>` : ''}</div>` : ''}
       <div class="msg" style="white-space:pre-wrap;margin-top:6px">${escEmail(String(p.excerpt || '').slice(0, 1200))}</div>`;
   }
   if (a.kind === 'review_reply') {
@@ -49684,11 +49689,12 @@ async function blogFreeSlug(db, slug, id) {
 }
 
 /** Puts post `id`'s working words on the website, inside the caller's
- *  transaction with the post row locked. { errors } when it is not ready. */
-async function blogPublishLocked(client, post) {
+ *  transaction with the post row locked. { errors } when it is not ready.
+ *  `facts`: blogQualityFacts, gathered before the row was locked. */
+async function blogPublishLocked(client, post, facts = {}) {
   const cloud = QPHOTOS.cloudName();
   const w = BLOG.working(post);
-  const errors = BLOG.readyErrors(w, { cloud });
+  const errors = BLOG.readyErrors(w, { cloud, facts });
   if (!post.published_at && !(await blogSlugFree(client, post.slug, post.id))) errors.push('Another page already uses this web address: change it, save, then publish.');
   if (errors.length) return { errors };
   await client.query(
@@ -49706,12 +49712,15 @@ async function blogPublishLocked(client, post) {
 
 /** Publish post `id` in its own transaction (Approvals). { gone } / { errors } / { title, slug }. */
 async function blogPublish(id) {
+  /* The quality check's facts first: the designer may take a few seconds, and no row is locked yet. */
+  const { rows: [before] } = id ? await pool.query('SELECT * FROM blog_posts WHERE id = $1', [id]) : { rows: [] };
+  const facts = before ? await blogQualityFacts(BLOG.working(before)).catch(() => ({})) : {};
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const { rows: [post] } = id ? await client.query('SELECT * FROM blog_posts WHERE id = $1 FOR UPDATE', [id]) : { rows: [] };
     if (!post) { await client.query('ROLLBACK'); return { gone: true }; }
-    const out = await blogPublishLocked(client, post);
+    const out = await blogPublishLocked(client, post, facts);
     await client.query(out.errors ? 'ROLLBACK' : 'COMMIT');
     return out;
   } catch (err) {
@@ -49734,6 +49743,96 @@ async function blogLive() {
   return rows;
 }
 function blogForget() { blogCache = { at: 0, rows: null }; }
+
+/* ── The blog's quality check (tools/lib/blog-quality.js): what only the
+   server knows. Owner, 2026-12-26: every uploaded page "go through a process
+   that confirms seo, backlinks, links to products, and more quality blog
+   qualifications ... Flag issues automatically or make the changes". */
+
+/* The sitemap's addresses, read once: the named pages (/contact,
+   /shop-designs, /clipart) are routes, not files. */
+const BLOG_SITEMAP = (() => {
+  try {
+    const xml = require('node:fs').readFileSync(path.join(__dirname, 'public', 'sitemap.xml'), 'utf8');
+    return new Set([...xml.matchAll(/<loc>https:\/\/www\.jtees\.net(\/[^<\s]*)<\/loc>/g)].map((m) => m[1]));
+  } catch (err) {
+    console.error('blog quality: sitemap.xml could not be read:', err.message);
+    return new Set();
+  }
+})();
+const BLOG_PUBLIC = path.join(__dirname, 'public');
+
+/** Is `p`, a decoded path, a page on www.jtees.net? `slugs`: the live posts'
+ *  addresses, or null when they could not be read (then any post counts). */
+function blogSitePage(p, slugs) {
+  const s = String(p || '');
+  if (!s.startsWith('/') || s.length > 300 || /\.\.|\\|\0/.test(s)) return false;
+  if (PARTNERS.isGatedPath(s) && !PARTNERS.on()) return false;
+  if (BLOG_SITEMAP.has(s)) return true;
+  const post = /^\/blog\/([a-z0-9]+(?:-[a-z0-9]+)*)\.html$/.exec(s);
+  if (post && (!slugs || slugs.has(post[1]))) return true;
+  const file = path.join(BLOG_PUBLIC, s.endsWith('/') ? `${s}index.html` : s);
+  if (!file.startsWith(BLOG_PUBLIC + path.sep)) return false;
+  try { return require('node:fs').statSync(file).isFile(); } catch (_) { return false; }
+}
+
+/** Which of our pages exist, and the other live posts (for "another post
+ *  aims at this keyword"). */
+async function blogSiteFacts() {
+  const live = await blogLive().catch((err) => { console.error('blog quality: live posts not read:', err.message); return null; });
+  const slugs = live ? new Set(live.map((r) => r.slug)) : null;
+  return {
+    pageExists: (p) => blogSitePage(p, slugs),
+    others: (live || []).map((r) => ({ slug: r.slug, title: r.title, keyword: r.keyword })),
+  };
+}
+
+/* What the designer said about each product link: 6 hours, or 1 minute when
+   it did not answer. Asked at DESIGNER_BASE, with only the number or slug
+   blog-quality.js read from the link: never the link itself. */
+const blogDesigner = new Map();
+async function blogDesignerSays(c) {
+  const hit = blogDesigner.get(c.key);
+  if (hit && Date.now() - hit.at < (hit.state === 'unknown' ? 60 * 1000 : 6 * 3600 * 1000)) return hit.state;
+  const ask = c.check === 'product' ? `product.php?product_id=${Number(c.id)}`
+    : c.check === 'category' ? `products.php?category_id=${Number(c.id)}`
+      : `collection.php?c=${encodeURIComponent(c.id)}`;
+  let state = 'unknown';
+  try {
+    const r = await fetch(`${DESIGNER_BASE}/${ask}`, { redirect: 'manual', signal: AbortSignal.timeout(5000), headers: { Accept: 'text/html' } });
+    if (r.status === 404) state = 'missing';
+    else if (r.status === 200 && c.check === 'category') {
+      /* A category that is not there shows the whole shop, titled "Products — June's Tees". */
+      const title = (/<title>([^<]*)<\/title>/i.exec(await r.text()) || [])[1] || '';
+      state = !title ? 'unknown' : /^\s*Products\s*[—–-]/i.test(title) ? 'missing' : 'ok';
+    } else if (r.status === 200) state = 'ok';
+    if (!r.bodyUsed && r.body) await r.body.cancel().catch(() => {});
+  } catch (err) {
+    console.error('blog quality: the designer did not answer for', c.key, err.message);
+  }
+  blogDesigner.set(c.key, { state, at: Date.now() });
+  if (blogDesigner.size > 500) blogDesigner.delete(blogDesigner.keys().next().value);
+  return state;
+}
+
+/** Everything the quality check needs for post `p`: blogSiteFacts (or
+ *  `site`), plus what the designer said about its product links. Back within
+ *  about 6 seconds: a link not answered by then shows as not checked. */
+async function blogQualityFacts(p, site = null) {
+  const facts = site || await blogSiteFacts();
+  if (!p || !BLOG.isPage(p)) return facts;
+  const work = BLOGQ.productChecks(BLOG.linksOf(p)).slice(0, 40);
+  const designer = new Map();
+  const worker = async () => { while (work.length) { const c = work.shift(); designer.set(c.key, await blogDesignerSays(c)); } };
+  let timer;
+  const late = new Promise((r) => { timer = setTimeout(r, 6000); });
+  try {
+    await Promise.race([Promise.all([worker(), worker(), worker(), worker()]), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+  return { ...facts, designer: new Map(designer) };
+}
 
 /** A page file under public/, dressed for today like every other page. */
 const blogFiles = new Map();
@@ -49815,7 +49914,7 @@ app.get('/admin/blog', requireAdmin, async (req, res) => {
       ${flash(req.query)}
       <div class="card"><b>This month:</b> ${Number(month.n)} of ${BLOG_GOAL} posts published.
         ${waiting.length ? ` &middot; ${waiting.length} waiting for June${isOwner() ? ': <a href="/admin/approvals">open Approvals</a>' : ''}.` : ''}
-        <div class="muted" style="margin-top:6px">How a post goes live: 1. Write and save a draft. 2. Work through "Before it can go live" and the SEO list. 3. Preview it. 4. Send it to June. 5. June publishes it, or sends it back with a note.</div></div>
+        <div class="muted" style="margin-top:6px">How a post goes live: 1. Write and save a draft. 2. Work through "Before it can go live" and the quality check (uploaded pages) or the SEO list. 3. Preview it. 4. Send it to June. 5. June publishes it, or sends it back with a note.</div></div>
       <div class="card" style="overflow-x:auto">${posts.length ? `<table class="dt" style="width:100%"><thead><tr><th>Post</th><th>Where it is</th><th>Written by</th><th></th><th></th></tr></thead>
         <tbody>${posts.map(row).join('')}</tbody></table>`
         : emptyState('No posts written here yet. The 13 older posts on jtees.net/blog are page files; new ones are written here.',
@@ -49826,8 +49925,18 @@ app.get('/admin/blog', requireAdmin, async (req, res) => {
   }
 });
 
-/** The editor for post `p` (null: a new one). `ask`: its latest request to June. */
-function blogEditor(p, ask, query) {
+/** The quality check of an uploaded page, as the card beside the editor. */
+function blogQualityCard(q) {
+  const mark = (i) => (i.unchecked ? '⚪' : i.ok ? '✅' : i.must ? '❌' : '⬜');
+  return `<div class="card"><b>Quality check</b> <span class="muted">${q.ok} of ${q.total} passed</span>
+    <div class="muted" style="margin-top:4px">Checked again every time this page is opened (each product answer from the designer is kept up to 6 hours). ❌ must be fixed before it can go live; ⬜ is advice; ⚪ could not be checked just now.</div>
+    ${BLOGQ.groups(q).map((g) => `<div style="margin-top:10px;font-weight:600">${escEmail(g.name)}</div>
+      <ul class="bl-ck">${g.items.map((i) => `<li>${mark(i)} ${escEmail(i.label)}${i.must && !i.ok ? ' <b style="color:#b91c1c">must fix</b>' : ''}${i.tip ? `<div class="t">${escEmail(i.tip)}</div>` : ''}</li>`).join('')}</ul>`).join('')}</div>`;
+}
+
+/** The editor for post `p` (null: a new one). `ask`: its latest request to
+ *  June. `facts`: blogQualityFacts for an uploaded page. */
+function blogEditor(p, ask, query, facts = {}) {
   const owner = isOwner();
   const cloud = QPHOTOS.cloudName();
   const w = p ? BLOG.working(p) : { title: '', slug: '', description: '', keyword: '', category: '', body: '', hero_url: '', hero_alt: '' };
@@ -49845,6 +49954,8 @@ function blogEditor(p, ask, query) {
           <li>Pictures saved inside the page are moved to our photo storage. Pictures linked from other websites, scripts, embedded videos and forms are left out.</li>
           <li>The page's own styles are kept, for the post only: they never change the rest of the website.</li>
           <li>Give every section a heading (h2) and every picture alt text that says what it shows.</li>
+          <li>Every upload goes through the quality check beside the post: the main keyword in the title, short description, first 100 words and a heading; at least ${BLOGQ.RULES.minWords} words in ${BLOGQ.RULES.minSections} sections; links to ${BLOGQ.RULES.minPageLinks} of our other pages and ${BLOGQ.RULES.minProductLinks} of our products, every one of them a real page.</li>
+          <li>What has one right answer is fixed on upload, and the note at the top says what changed: a short description cut to fit, extra main headings, pictures described by their captions, links to our pages that moved.</li>
         </ul></div>`;
   /* Reads the chosen file and sends it; the saved post's page opens after. */
   const uploadScript = `<script>
@@ -49889,9 +50000,10 @@ function blogEditor(p, ask, query) {
   const slugFixed = Boolean(p && p.published_at);
   const action = p ? `/admin/blog/${Number(p.id)}` : '/admin/blog';
   const ro = locked ? ' readonly' : '';
-  const ready = BLOG.readyErrors(w, { cloud });
+  const ready = BLOG.readyErrors(w, { cloud, facts });
   const checks = BLOG.seoChecks(w);
   const okN = checks.filter((c) => c.ok).length;
+  const q = page ? BLOG.quality(w, facts) : null;
   const small = (attrs) => `<form method="post" action="${action}" style="display:inline" onsubmit="this.querySelector('button').disabled=true">${attrs}</form>`;
   const notice = !p ? '' : waiting
     ? `<div class="ok">Sent to June ${escEmail(whenShort(ask.created_at))}. ${owner ? 'Read the preview, then Publish below, or send it back with a note from <a href="/admin/approvals">Approvals</a>.' : 'It is locked while she reads it. To change something, take it back first.'}</div>`
@@ -49949,8 +50061,11 @@ function blogEditor(p, ask, query) {
           ? `<ul style="margin:8px 0 0 18px">${ready.map((e) => `<li>${escEmail(e)}</li>`).join('')}</ul>`
           : '<div class="ok" style="margin-top:8px">Ready to send.</div>'}
           ${p ? '<div class="muted" style="margin-top:6px">Checked on the last save.</div>' : ''}</div>
-        <div class="card"><b>SEO list</b> <span class="muted">${okN} of ${checks.length}</span>
-          <ul class="bl-ck">${checks.map((c) => `<li>${c.ok ? '✅' : '⬜'} ${escEmail(c.label)}${c.tip ? `<div class="t">${escEmail(c.tip)}</div>` : ''}</li>`).join('')}</ul></div>
+        ${q && Array.isArray(p.upload_fixes) && p.upload_fixes.length ? `<div class="card"><b>Fixed for you on the last upload</b>
+          <ul style="margin:8px 0 0 18px">${p.upload_fixes.map((f) => `<li>${escEmail(String(f))}</li>`).join('')}</ul>
+          <div class="muted" style="margin-top:6px">Change them in the page and upload it again if any of them is not right.</div></div>` : ''}
+        ${q ? blogQualityCard(q) : `<div class="card"><b>SEO list</b> <span class="muted">${okN} of ${checks.length}</span>
+          <ul class="bl-ck">${checks.map((c) => `<li>${c.ok ? '✅' : '⬜'} ${escEmail(c.label)}${c.tip ? `<div class="t">${escEmail(c.tip)}</div>` : ''}</li>`).join('')}</ul></div>`}
         ${page ? `<div class="card">${pageHelp}</div>` : `<div class="card bl-help"><b>Marks you can type</b><br>
           <code>## Heading</code> a section &middot; <code>### Smaller heading</code><br>
           <code>- item</code> a list &middot; <code>1. item</code> numbered<br>
@@ -50050,7 +50165,10 @@ app.get('/admin/blog/:id', requireAdmin, async (req, res) => {
       if (!post) return back(res, '/admin/blog', 'err', 'That post no longer exists.');
       ask = (await blogLastAsks(pool, [id])).get(String(id)) || null;
     }
-    res.send(adminPage('Blog', blogEditor(post, ask, req.query), 'blog'));
+    /* An uploaded page is checked again every time it is opened: links can break after it was uploaded. */
+    const w = post ? BLOG.working(post) : null;
+    const facts = w && BLOG.isPage(w) ? await blogQualityFacts(w).catch(() => ({})) : {};
+    res.send(adminPage('Blog', blogEditor(post, ask, req.query, facts), 'blog'));
   } catch (err) {
     console.error('blog editor failed:', err.message);
     res.status(500).send(adminPage('Blog', '<div class="card"><div class="warn">Could not open the post.</div></div>', 'blog'));
@@ -50073,7 +50191,8 @@ app.get('/admin/blog/:id/preview', requireAdmin, async (req, res) => {
 
 /* Save, send to June, publish, and the smaller actions, for a new post (id
    null) or post `id`. Publishing, taking down and deleting are the owner's.
-   `upload`: an uploaded page, already cleaned (blogUpload): { form, note }. */
+   `upload`: an uploaded page, already cleaned (blogUpload): { form, note,
+   fixes } (fixes: what the quality check changed in it). */
 async function blogSave(req, res, id, upload = null) {
   const b = req.body || {};
   const ACTIONS = ['save', 'send', 'publish', 'takeback', 'discard', 'unpublish', 'delete'];
@@ -50084,6 +50203,15 @@ async function blogSave(req, res, id, upload = null) {
   const here = id ? `/admin/blog/${id}` : '/admin/blog/new';
   if (['publish', 'unpublish', 'delete'].includes(action) && !owner) return back(res, here, 'err', 'Only June can do that.');
   if (!id && !['save', 'send', 'publish'].includes(action)) return back(res, '/admin/blog', 'err', 'Save the post first.');
+  /* The quality check's facts before any row is locked: the designer may take
+     a few seconds. A page's words only change by an upload, so the stored
+     ones are the ones checked. */
+  let facts = {};
+  if (action === 'send' || action === 'publish') {
+    const { rows: [before] } = upload || !id ? { rows: [] } : await pool.query('SELECT * FROM blog_posts WHERE id = $1', [id]);
+    const pre = upload ? upload.form : before ? BLOG.working(before) : null;
+    facts = await blogQualityFacts(pre).catch(() => ({}));
+  }
   const client = await pool.connect();
   let done = false;
   const finish = async (path, key, msg) => { await client.query(key === 'err' ? 'ROLLBACK' : 'COMMIT'); done = true; return back(res, path, key, msg); };
@@ -50163,23 +50291,27 @@ async function blogSave(req, res, id, upload = null) {
         [id, slug, form.title, form.description, form.keyword, form.category, form.body, form.hero_url || null, form.hero_alt || null, fmt, css]));
     }
     const at = `/admin/blog/${post.id}`;
+    /* An upload: what the quality check changed in it, shown beside the post until the next upload. */
+    if (upload) await client.query('UPDATE blog_posts SET upload_fixes = $2::jsonb WHERE id = $1', [post.id, JSON.stringify((upload.fixes || []).slice(0, 20))]);
 
     if (action === 'publish' && owner) {
       if (post.status === 'published' && !post.pending) return await finish(at, 'ok', `Saved. Nothing has changed since it went live.${note}`);
-      const out = await blogPublishLocked(client, post);
-      if (out.errors) return await finish(at, 'ok', `Saved, but not published yet: ${out.errors.slice(0, 3).join(' ')}${note}`);
+      const out = await blogPublishLocked(client, post, facts);
+      if (out.errors) return await finish(at, 'ok', `Saved, but not published yet: ${out.errors.slice(0, 3).join(' ')}${out.errors.length > 3 ? ` (and ${out.errors.length - 3} more, listed beside the post)` : ''}${note}`);
       logActivity(actor, 'blog post published', { type: 'blog', id: post.id }, { slug: post.slug });
       return await finish(at, 'ok', `Published: jtees.net/blog/${post.slug}.html${note}`);
     }
     if (action === 'send' && !owner) {
       const w = BLOG.working(post);
-      const errors = BLOG.readyErrors(w, { cloud });
-      if (errors.length) return await finish(at, 'ok', `Saved, but not sent yet: ${errors.slice(0, 3).join(' ')}${note}`);
+      const errors = BLOG.readyErrors(w, { cloud, facts });
+      if (errors.length) return await finish(at, 'ok', `Saved, but not sent yet: ${errors.slice(0, 3).join(' ')}${errors.length > 3 ? ` (and ${errors.length - 3} more, listed beside the post)` : ''}${note}`);
       if (post.status === 'published' && !post.pending) return await finish(at, 'ok', `Saved. Nothing has changed since it went live, so there is nothing to send.${note}`);
       await client.query(
         `INSERT INTO staff_approvals (kind, subject_id, payload, reasons, requested_by) VALUES ('blog', $1, $2, $3, $4)`,
         [String(post.id), JSON.stringify({ title: w.title, slug: post.slug, live: post.status === 'published',
-          words: BLOG.words(BLOG.textOf(w)), excerpt: BLOG.textOf(w).slice(0, 1200) }),
+          words: BLOG.words(BLOG.textOf(w)), excerpt: BLOG.textOf(w).slice(0, 1200),
+          /* What June sees of its quality check: the tips still not done (the required ones all pass, or it was not sent). */
+          ...(BLOG.isPage(w) ? (() => { const q = BLOG.quality(w, facts); return { quality: BLOGQ.summary(q), tips: q.items.filter((i) => !i.ok).map((i) => i.label).slice(0, 8) }; })() : {}) }),
         JSON.stringify(['Blog posts go to June before they are on the website.']), staffId]);
       logActivity(actor, 'blog post sent to June', { type: 'blog', id: post.id }, { slug: post.slug });
       /* After the commit, so the notice sweep can see the request. */
@@ -50241,6 +50373,12 @@ async function blogUpload(req, res, id) {
     return fail(400, 'That file could not be read as a web page. Upload the .html file of the post.');
   }
   if (!page.text) return fail(400, 'There are no words in that page. Upload the .html file of the post.');
+  /* What has one right answer is fixed now (blog-quality.js autoFix); the
+     rest of the quality check is flagged beside the post. */
+  const site = await blogSiteFacts();
+  const fixed = BLOGQ.autoFix(page, { pageExists: site.pageExists, redirect: legacyRedirect });
+  page.body = fixed.body;
+  page.description = fixed.description;
   const pics = BLOGPAGE.dataImages(page.body);
   if (pics.length > BLOGPAGE.MAX_IMAGES) return fail(400, `That page has ${pics.length} pictures in it; ${BLOGPAGE.MAX_IMAGES} is the most one post takes.`);
   if (pics.length && !cloud) return fail(503, 'Picture uploads are not set up, so a page with pictures in it cannot be saved yet.');
@@ -50290,9 +50428,12 @@ async function blogUpload(req, res, id) {
   };
   const n = BLOG.words(BLOGPAGE.textOf(body));
   const pictures = BLOGPAGE.photos(body).length;
-  const note = ` Page uploaded: ${n} words, ${pictures} picture${pictures === 1 ? '' : 's'}${moved.size ? ` (${moved.size} moved to our photo storage)` : ''}.${BLOGPAGE.leftOutNote(page.left)}`;
+  /* Kept short (the note shows 200 characters): the fixes and the quality check are listed beside the post. */
+  const nFix = fixed.changes.length;
+  const note = ` Page uploaded: ${n} words, ${pictures} picture${pictures === 1 ? '' : 's'}${moved.size ? ` (${moved.size} moved to our photo storage)` : ''}.${
+    nFix ? ` ${nFix} thing${nFix === 1 ? '' : 's'} fixed for you, listed beside it.` : ''}${BLOGPAGE.leftOutNote(page.left)}`;
   req.body = { action: 'save' };
-  return blogSave(req, res, id, { form, note });
+  return blogSave(req, res, id, { form, note, fixes: fixed.changes });
 }
 app.post('/admin/blog/upload', requireAdmin, (req, res) => blogUpload(req, res, null));
 app.post('/admin/blog/:id/upload', requireAdmin, (req, res) => {
