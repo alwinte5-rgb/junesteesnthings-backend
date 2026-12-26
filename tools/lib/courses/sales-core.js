@@ -58,8 +58,8 @@ const GLOSSARY = {
   'turnaround': 'How many business days an order takes after the proof is approved and the deposit is paid.',
   'proof': 'The picture of the design on the garment that the customer approves in writing before anything is printed.',
   'lead': 'Anyone who has asked about an order, on any channel. Every lead lives on the Leads page.',
-  'rep lead': 'A customer you found through your own outreach and registered with "I found this customer" before quoting. It earns your commission.',
-  'shop lead': 'A customer who came to the shop (website, chat, ads, calls, walk-ins) or that the shop already knew. Your wage covers it.',
+  'rep lead': 'A customer you found through your own outreach ("I found this customer"), or whose DM or comment on the shop\'s pages you answered ("A conversation I\'m having"), registered before quoting. It earns your commission.',
+  'shop lead': 'A customer who came to the shop on their own (the website form or chat, ads, calls, emails, texts, walk-ins) or that the shop already knew. Your wage covers it.',
   'follow-up date': 'The day a lead comes back on My Day for your next message. Every lead you touch gets one.',
   'prospect': 'A group or business that probably needs shirts soon but has not asked yet.',
   'upsell': 'Offering something that makes the order better for the customer: more pieces at a lower price each, a second print place, a pack.',
@@ -1033,7 +1033,7 @@ Review requests are sent automatically after an order. Never offer anything in r
 
 **The social inbox, twice a day**
 
-Morning and afternoon, check comments and DMs on the shop's accounts. Answer with Playbook replies. Anyone asking about an order or price goes on Leads (Add a lead, pick the platform, paste their profile link). Nothing negative gets a reply without June seeing it first.
+Morning and afternoon, check comments and DMs on the shop's accounts. Answer with Playbook replies. Anyone asking about an order or price goes on Leads: Add a lead, choose **A conversation I'm having**, pick the platform and paste their profile link. Ask for their email or phone in the conversation. A conversation you log is your lead if the shop has not heard from them before. Nothing negative gets a reply without June seeing it first.
 
 **AI tools**
 
@@ -1047,7 +1047,8 @@ Before you sign off, post it in Team chat, as in Team basics: leads answered, qu
 
 - **Hourly wage** for every hour you work, tracked in TimeProof
 - **Commission** on your own **rep leads** only: your % of the price **before sales tax**, plus their reorders for 12 months. Example at 3%: a $1,082.50 quote with $82.50 tax is $1,000 before tax, so $30
-- **Shop leads** (website, chat, ads, calls, walk-ins, customers the shop knew) are covered by your wage, even when you close them
+- A DM or comment on the shop's pages that you answer and log as **A conversation I'm having** is your rep lead too, if the shop has not heard from them before
+- **Shop leads** (the website form or chat, ads, calls, emails, texts, walk-ins, customers the shop knew) are covered by your wage, even when you close them
 - Commission is payable once the customer has paid in full and 14 days have passed, never while a card dispute is open. A refund lowers it by the same share
 - Commission starts once June signs off your training
 - My earnings shows every figure and its status. The full guide is "How the platform works and how you are paid" in the Playbook`,

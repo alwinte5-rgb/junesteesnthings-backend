@@ -39820,10 +39820,10 @@ app.get('/admin/my-earnings', requireAdmin, async (req, res) => {
     const [e, incentives, guide] = await Promise.all([earningsFor(me), incentivesFor(me.id), payGuideHref()]);
     const tone = COMMISSION_TONE;
     res.send(adminPage('My earnings', `
-      ${pageHeader('My earnings', `${money(e.wages.rate)} an hour for every hour worked. On customers you found and registered as your leads (and their reorders for 12 months), ${e.pct}% of the price as well: the job's total before sales tax, less any refund, payable ${TEAM.HOLD_DAYS} days after the customer has paid in full. Shop leads you close are covered by your hourly wage.`)}
+      ${pageHeader('My earnings', `${money(e.wages.rate)} an hour for every hour worked. On your own leads (customers you found, or whose message on the shop's pages you answered and logged) and their reorders for 12 months, ${e.pct}% of the price as well: the job's total before sales tax, less any refund, payable ${TEAM.HOLD_DAYS} days after the customer has paid in full. Shop leads you close are covered by your hourly wage.`)}
       <div class="card"><b>How pay works.</b> <span class="muted">Wages, commission, when each is paid and what every status means, with examples.</span>
         <a class="btn btn-ghost" href="${guide}" style="float:right">Read the pay guide</a></div>
-      <div class="card"><b>How a sale becomes yours.</b> <span class="muted">Add the customer on Leads with "I found this customer" before you quote them. If the shop has already heard from them, it stays a shop lead. A customer who says you sent them waits for the owner's OK.</span></div>
+      <div class="card"><b>How a sale becomes yours.</b> <span class="muted">Add the customer on Leads before you quote them: "I found this customer" for your own outreach, or "A conversation I'm having" for a DM or comment on the shop's pages that you are answering. If the shop has already heard from them, it stays a shop lead. A customer who says you sent them waits for the owner's OK.</span></div>
       ${commissionStartNote(e, false)}
       ${earningsTiles(e)}
       <div class="card"><b>Wages</b>${wageRows(e)}</div>
@@ -40493,16 +40493,25 @@ app.post('/admin/leads/add', requireAdmin, (req, res) => finderAdd(res, '/admin/
     /* A helper says where it came from; the shop's records decide whether a
        "found" lead really is theirs (tools/lib/sales-credit.js). */
     const origin = found ? 'found' : String(b.origin || '');
-    if (isStaff && !['shop', 'found'].includes(origin)) {
-      return () => back(res, '/admin/leads', 'err', 'Say where the lead came from: they contacted the shop, or you found them.');
+    if (isStaff && !['shop', 'conversation', 'found'].includes(origin)) {
+      return () => back(res, '/admin/leads', 'err', 'Say where the lead came from: they contacted the shop, a conversation you are having, or you found them.');
     }
     const foundIt = isStaff && origin === 'found';
+    /* A DM or comment on the shop's pages that the helper is answering is
+       theirs, on the same checks as a find (owner, 2026-12-26: "If myra lists
+       it as a conversation myra gets credit"). Someone who wrote in another
+       way is on file already (the form, chat, a text or an email), so the
+       check below keeps them the shop's. */
+    const conversation = isStaff && origin === 'conversation';
     /* A website alone is enough only for a finder lead: its domain is checked
        below, and the owner confirms it like a profile-only lead. */
     if (foundIt && !email && !FRAUD.phoneKey(phone) && !profileId && !(found && websiteKey)) {
       return () => back(res, '/admin/leads', 'err', `A lead you found needs their email, phone or profile link (${CREDIT.PROFILE_HOSTS.slice(0, 3).join(', ')} and the like), so it can be checked against the shop’s leads.`);
     }
-    const known = foundIt ? (CREDIT.knownReason(await seenCustomer({ email, phone: checkPhone }), fmtDate)
+    if (conversation && !email && !FRAUD.phoneKey(phone) && !profileId) {
+      return () => back(res, '/admin/leads', 'err', `A conversation you log needs their email, phone or profile link (${CREDIT.PROFILE_HOSTS.slice(0, 3).join(', ')} and the like), so it can be checked against the shop’s leads.`);
+    }
+    const known = foundIt || conversation ? (CREDIT.knownReason(await seenCustomer({ email, phone: checkPhone }), fmtDate)
       || CREDIT.knownReason({ lead: await seenProfile(profileId) }, fmtDate)
       || CREDIT.knownReason({ lead: await seenWebsite(websiteKey) }, fmtDate)) : '';
     const savedName = name || (profileUrl ? 'Social lead' : 'Lead');
@@ -40513,12 +40522,15 @@ app.post('/admin/leads/add', requireAdmin, (req, res) => finderAdd(res, '/admin/
        send them to that lead, never refuse it. */
     const savedBefore = known && found ? await finderSavedLead(pool, found.run, found.idx) : null;
     if (savedBefore) return () => back(res, `/admin/leads#lead-${savedBefore.id}`, 'ok', 'That one is already on Leads.');
-    if (known) {
+    /* A conversation is real even with someone the shop knows: it is saved,
+       as a shop lead, like "They contacted the shop". */
+    if (known && !conversation) {
       logActivity(actor, 'found lead refused: already known', { type: 'lead', id: null }, { reason: known, name });
       return () => back(res, found ? `/admin/leads/find?run=${found.run}` : '/admin/leads', 'err', `Not added: ${known}. The shop already has them.`);
     }
-    const profileOnly = foundIt && !email && !FRAUD.phoneKey(phone) && !!(profileId || websiteKey);
-    const label = CREDIT.classifyLead({ by: isStaff ? 'staff' : 'owner', staffId: isStaff ? actor.id : null, foundIt, known, profileOnly });
+    const profileOnly = (foundIt && !email && !FRAUD.phoneKey(phone) && !!(profileId || websiteKey))
+      || (conversation && !email && !FRAUD.phoneKey(phone) && !!profileId);
+    const label = CREDIT.classifyLead({ by: isStaff ? 'staff' : 'owner', staffId: isStaff ? actor.id : null, foundIt, conversation, known, profileOnly });
     if (label.sale_type === 'pending' && websiteKey && !profileId) {
       label.reason = 'Found by the salesperson with the AI finder, known only by a website; waiting for the owner to check the shop does not already know them';
     }
@@ -40568,6 +40580,16 @@ app.post('/admin/leads/add', requireAdmin, (req, res) => finderAdd(res, '/admin/
         label.sale_type === 'rep' ? 'Registered as your lead. It counts once you contact them and log it.'
           : label.sale_type === 'pending' ? `Saved as your lead, waiting for June to confirm: with only a ${websiteKey && !profileId ? 'website' : 'profile'}, the shop cannot check its customers. Add their email or phone when you have it.`
           : `Saved as a shop lead: ${label.reason}.`);
+    }
+    if (conversation) {
+      logActivity(actor, label.sale_type === 'shop' ? 'conversation lead was already known' : 'lead registered as theirs',
+        { type: 'lead', id: l.id }, { reason: label.reason, origin: 'conversation' });
+      /* Always saved, so never shown as an error: a red banner reads as "not
+         saved" and gets the same conversation added twice (code review). */
+      return () => back(res, `/admin/leads#lead-${l.id}`, 'ok',
+        label.sale_type === 'rep' ? 'Saved as your lead: a conversation you are having. Log each message on the lead.'
+          : label.sale_type === 'pending' ? 'Saved as your lead, waiting for June to confirm: with only a profile, the shop cannot check its customers. Ask for their email or phone and add it on the lead, so June can check it.'
+          : `Saved, as a shop lead: ${label.reason}. The shop had heard from them before.`);
     }
     return () => res.redirect(`/admin/leads#lead-${l.id}`);
   } catch (err) {
@@ -40810,7 +40832,10 @@ function addLeadForm() {
         <legend style="font-size:13px;font-weight:600;padding:0 4px">Where did this lead come from?</legend>
         <label style="display:flex;gap:8px;align-items:flex-start;margin:4px 0;text-transform:none;letter-spacing:0;font-weight:400">
           <input type="radio" name="origin" value="shop" required style="width:auto;margin-top:3px">
-          <span><b>They contacted the shop</b> — a DM, call, email or walk-in to June's Tees. A shop lead.</span></label>
+          <span><b>They contacted the shop</b> — a call, email, text or walk-in, or a message someone else is answering. A shop lead.</span></label>
+        <label style="display:flex;gap:8px;align-items:flex-start;margin:4px 0;text-transform:none;letter-spacing:0;font-weight:400">
+          <input type="radio" name="origin" value="conversation" required style="width:auto;margin-top:3px">
+          <span><b>A conversation I'm having</b> — a DM or comment on the shop's pages that I am answering. Your lead, if the shop has not heard from them before. Give their email, phone or profile link so it can be checked.</span></label>
         <label style="display:flex;gap:8px;align-items:flex-start;margin:4px 0;text-transform:none;letter-spacing:0;font-weight:400">
           <input type="radio" name="origin" value="found" required style="width:auto;margin-top:3px">
           <span><b>I found this customer</b> — my own outreach. Your lead, if the shop has not heard from them before. Give their email, phone or social profile so it can be checked.</span></label>
@@ -51162,7 +51187,7 @@ const PAY_GUIDE_BODY_EASYPAY = `Everything you do for June's Tees happens here, 
 /* Owner, 2026-10-13: helpers clock in on the platform (the timeclock), keep
    TimeProof running alongside it, and are paid by Wise. The menu gained
    Schedule and My hours. The earlier text stays in `was`. */
-const PAY_GUIDE_BODY = PAY_GUIDE_BODY_EASYPAY
+const PAY_GUIDE_BODY_WISE = PAY_GUIDE_BODY_EASYPAY
   .replace("- **Design jobs** (designers): the jobs assigned to you, proofs and final art\n",
     "- **Design jobs** (designers): the jobs assigned to you, proofs and final art\n" +
     "- **Schedule**: every job in production, with its dates, files and messages. No prices\n" +
@@ -51173,11 +51198,21 @@ const PAY_GUIDE_BODY = PAY_GUIDE_BODY_EASYPAY
     "- 30 minutes with nothing happening on the site shows to the owner as a gap. The page asks at 25 minutes if you are still there. Working away from the screen (Photoshop, a call)? Say so in your clock-out note\n" +
     "- Each week the owner checks your clock hours against TimeProof and approves them. Approved hours are the hours you are paid\n")
   .replace("together through EasyPay, then records it here.", "together by **Wise**, then records it here. Wise sends it to your bank or Wise account in your own currency; set up a free Wise account and send the owner the email or details it asks for.");
+/* A conversation on the shop's pages is the helper's (owner, 2026-12-26: "If
+   myra lists it as a conversation myra gets credit. If they come from facebook
+   without an interaction with myra no credit"). */
+const PAY_GUIDE_BODY = PAY_GUIDE_BODY_WISE
+  .replace("They earn your commission, and so do their reorders for 12 months after your first sale to them\n",
+    "They earn your commission, and so do their reorders for 12 months after your first sale to them\n" +
+    "- **A conversation you log** (also yours): someone messages or comments on the shop's Facebook, Instagram or TikTok and you are the one answering. Add them on **Leads** and choose **\"A conversation I'm having\"**, with their email, phone or profile link, *before* you quote them. It is a rep lead, just like a customer you found. Ask for their email or phone in the conversation: known only by a profile, it waits for the owner's OK\n")
+  .replace("- **Shop lead**: anyone who came to the shop (the website, chat, ads, calls, messages, walk-ins) or that the shop already knew.",
+    "- **Shop lead**: anyone who came to the shop on their own, with no conversation with you (the website form or chat, ads, calls, emails, texts, walk-ins, someone who saw a post and filled in the form), or that the shop already knew.")
+  .replace("- If the shop has already heard from a customer you \"found\" (a quote", "- If the shop has already heard from a customer you \"found\" or log as a conversation (a quote");
 // tests/sales-credit.test.js checks every line replaced above is in the old text.
 KB_ADDED.push({ kind: 'sop', title: PAY_GUIDE_TITLE,
   tags: 'pay, wage, hourly, hours, commission, earnings, my earnings, how pay works, payday, timeproof, clock in, clock out, timeclock, my hours, wise, own lead, shop lead, reorder, platform, menu, getting started, rules',
   body: PAY_GUIDE_BODY,
-  was: [PAY_GUIDE_BODY_10PCT, PAY_GUIDE_BODY_EASYPAY], });
+  was: [PAY_GUIDE_BODY_10PCT, PAY_GUIDE_BODY_EASYPAY, PAY_GUIDE_BODY_WISE], });
 
 /* Every course lesson (tools/lib/courses), added once by title like the rest,
    so the owner's edits are kept. */
