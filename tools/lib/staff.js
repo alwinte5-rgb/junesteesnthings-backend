@@ -345,6 +345,8 @@ const ROUTES = {
   'GET /admin/gooten/check': 'designs.manage',
   'POST /admin/gooten/check': 'designs.manage',
   'POST /admin/gooten/check/ask': 'owner',
+  'POST /admin/gooten/check/photo': 'designs.manage',
+  'POST /admin/gooten/check/photo/reset': 'designs.manage',
   'GET /admin/cost-review': 'owner',
   'POST /admin/cost-review': 'owner',
   /* Prices are the owner's (2026-10-08 price lock): working them out and approving them. */
