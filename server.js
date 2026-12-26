@@ -9349,9 +9349,22 @@ app.get('/api/pricing-rules', requireInternalKey, gootenForSale, (req, res) => {
        the date SinaLite's (sale) prices were read. */
     sinalite: SINALITE.table(),
     gooten: req.gootenForSale,
+    /* "Have us design it" in the designer (owner, 2026-12-26: "designing it
+       themselves is free, and a 'Have us design it' button carries the $30
+       or $60 fee ... this is how all designing should be priced that [is]
+       not embroidery"): the two fees it names, from the add-ons staff put on
+       the quote, so the button and the quote cannot disagree. */
+    design_fees: designFeeRates(),
     generated: new Date().toISOString(),
   });
 });
+
+/** The design fees the designer names: the quote form's setup fee and new
+ *  design (ADDONS design_setup, design_commission), each null if gone. */
+function designFeeRates() {
+  const rate = (code) => { const a = ADDONS.find((x) => x.code === code); return a && Number(a.rate) > 0 ? Number(a.rate) : null; };
+  return { setup: rate('design_setup'), commission: rate('design_commission') };
+}
 
 app.post('/api/abandoned-cart-email', requireInternalKey, capPerRecipient('abandoned-cart-email', 5), async (req, res) => {
   try {
