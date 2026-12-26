@@ -1148,4 +1148,7 @@ test('helpers may open the kit preview and price a kit; only the owner sends one
   assert.ok(!STAFF.mayUseRoute(helper, 'POST', '/admin/api/kit/order'), 'a helper cannot send a real order from the preview');
   assert.ok(STAFF.mayUseRoute({ kind: 'owner' }, 'POST', '/admin/api/kit/order'), 'the owner can');
   assert.match(require('../tools/lib/kit-page').pageHtml(true), /Helpers can build and price a kit here; only the owner can send one\./);
+  /* Pressing send anyway: the preview says why, not "try again" (a 403 only means this on the staff routes). */
+  const js = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'js', 'kit.js'), 'utf8');
+  assert.match(js, /x\.status === 403 && \/\^\\\/admin\\\/\/\.test\(API\) \? 'Only the owner can send a kit from the staff preview\./);
 });
