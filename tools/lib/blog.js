@@ -20,6 +20,7 @@
 
 const { escHtml: esc } = require('./html-escape');
 const PAGE = require('./blog-html');
+const QUALITY = require('./blog-quality');
 const crypto = require('node:crypto');
 
 const BASE = 'https://www.jtees.net';
@@ -35,7 +36,7 @@ const MAX = { title: 90, description: 200, keyword: 60, body: 30000, alt: 150, s
 /* What a post needs before it can be sent or published. */
 const MIN_WORDS = 400;
 
-const words = (s) => (String(s || '').match(/[A-Za-z0-9À-ɏ'’-]+/g) || []).length;
+const words = QUALITY.countWords;
 const clean = (v, max) => String(v == null ? '' : v).replace(/\r\n?/g, '\n').trim().slice(0, max);
 const line = (v, max) => clean(v, max).replace(/\s+/g, ' ');
 
@@ -128,11 +129,11 @@ function saveErrors(p) {
 }
 
 /** What a post still needs before June can publish it. */
-function readyErrors(p, { cloud } = {}) {
+function readyErrors(p, { cloud, facts } = {}) {
   const out = [...saveErrors(p)];
   const page = isPage(p);
   if (p.title && (p.title.length < 20 || p.title.length > 65)) out.push('The title should be 20 to 65 characters.');
-  if (p.description.length < 70 || p.description.length > 160) out.push('The short description should be 70 to 160 characters.');
+  if (!page && (p.description.length < 70 || p.description.length > 160)) out.push('The short description should be 70 to 160 characters.');
   if (!p.category) out.push('Pick a category.');
   /* An uploaded page has its own top of the page; a cover photo is then only
      for the blog list and for sharing, so it is advice (the SEO list). */
@@ -140,17 +141,24 @@ function readyErrors(p, { cloud } = {}) {
   if (p.hero_url && !p.hero_alt) out.push('Describe the cover photo (what it shows), for Google and screen readers.');
   if (page && !String(p.body || '').trim()) out.push('Upload the page.');
   const n = words(textOf(p));
-  if (n < MIN_WORDS) out.push(`The post has ${n} words; it needs at least ${MIN_WORDS}.`);
-  if (headingsOf(p).length < 2) out.push(page ? 'Break the page into at least two sections with headings (h2).' : 'Break it into at least two sections with ## headings.');
+  if (!page && n < MIN_WORDS) out.push(`The post has ${n} words; it needs at least ${MIN_WORDS}.`);
+  if (!page && headingsOf(p).length < 2) out.push('Break it into at least two sections with ## headings.');
   if (isDraftSlug(p.slug)) out.push('Give the post a real web address: it still has the stand-in draft one.');
   const photos = photosOf(p);
   if (photos.some((ph) => !ourPhoto(ph.url, cloud))) out.push(page
     ? 'A picture in the page is not one of ours: upload the page again so its pictures are moved to our photo storage.'
     : 'A photo in the post is not one of ours: add photos with "Add a photo here", never a link from another site.');
-  if (photos.some((ph) => !ph.alt || ph.alt === PHOTO_PLACEHOLDER)) out.push(page
-    ? 'Describe every picture in the page: give each one alt text that says what it shows, then upload it again.'
-    : `Describe every photo in the post: replace "${PHOTO_PLACEHOLDER}" with what it shows.`);
+  if (!page && photos.some((ph) => !ph.alt || ph.alt === PHOTO_PLACEHOLDER)) out.push(`Describe every photo in the post: replace "${PHOTO_PLACEHOLDER}" with what it shows.`);
+  /* An uploaded page: everything its quality check requires (blog-quality.js),
+     including the words, sections and picture descriptions. */
+  if (page && String(p.body || '').trim()) for (const it of quality(p, facts).mustFix) out.push(it.fix);
   return out;
+}
+
+/** The quality check of an uploaded page (tools/lib/blog-quality.js report):
+ *  { items, ok, total, mustFix }. `facts` as report() takes them. */
+function quality(p, facts = {}) {
+  return QUALITY.report(p, facts || {});
 }
 
 const headings = (md) => String(md || '').split('\n').filter((l) => /^#{1,3}\s+\S/.test(l.trim())).map((l) => l.trim().replace(/^#{1,3}\s+/, ''));
@@ -469,7 +477,7 @@ function withSitemap(xml, posts) {
 
 module.exports = {
   BASE, SHELL, FOLDER, SUFFIX, CATEGORIES, MAX, MIN_WORDS, FIELDS, PHOTO_PLACEHOLDER, isDraftSlug,
-  slugify, validSlug, imageOk, imgSrc, fromForm, saveErrors, readyErrors, seoChecks, plainText, readMinutes, words,
+  slugify, validSlug, imageOk, imgSrc, fromForm, saveErrors, readyErrors, quality, seoChecks, plainText, readMinutes, words,
   isPage, textOf, headingsOf, linksOf, photosOf, minutesOf, ourPhoto,
   savable, working, changesFor, related, bodyHtml, pageHtml, indexCards, withIndexCards, fileCards, withSitemap, monthYear,
 };

@@ -506,7 +506,8 @@ function imageBytes(dataUrl) {
 /** An uploaded page read into a post. `opts.categories` the blog's
  *  categories, `opts.ourImage` as for sanitizeBody. Returns { title,
  *  description, keyword, slug (from its own address, or ''), category,
- *  image, imageAlt, body, css, left, text, hasTitle }. */
+ *  descriptionFull, ogDescription, image, imageAlt, body, css, left, text,
+ *  hasTitle }. */
 function readUpload(src, opts = {}) {
   const toks = tokenize(src);
   const meta = {};
@@ -542,6 +543,9 @@ function readUpload(src, opts = {}) {
     title: name,
     /* Cut at a whole word, never in the middle of one. */
     description: clean(meta.description || meta['og:description'], 400).replace(/^(.{0,200})(?:\s.*)?$/, '$1').trim(),
+    /* Whole, for the quality check's fix (blog-quality.js autoFix). */
+    descriptionFull: clean(meta.description || meta['og:description'], 400),
+    ogDescription: clean(meta['og:description'], 400),
     keyword: clean(String(meta.keywords || '').split(',')[0], 60),
     slug: addr ? addr[1].slice(0, 80) : '',
     category,
@@ -570,6 +574,6 @@ function leftOutNote(left) {
 
 module.exports = {
   PREFIX, SCOPE, BASE_CSS, MAX_FILE, MAX_BODY, MAX_CSS, MAX_IMAGES, MAX_IMAGE_BYTES,
-  tokenize, decode, safeHref, isDataImage, isSiteAsset, cleanCss, scopeCss, prefixClasses, sanitizeBody,
+  tokenize, decode, escAttr, safeHref, isDataImage, isSiteAsset, cleanCss, scopeCss, prefixClasses, sanitizeBody,
   textOf, headings, links, photos, dataImages, replaceImages, imageBytes, readUpload, leftOutNote,
 };

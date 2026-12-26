@@ -214,14 +214,25 @@ test('a stored page is cleaned again when shown: nothing put into the table dire
 });
 
 test('Before it can go live, for an uploaded page: no cover photo needed, its pictures ours and described', () => {
-  assert.deepStrictEqual(BLOG.readyErrors(uploaded(), { cloud: CLOUD }), []);
+  /* The example's shape passes everything but the quality check's links and keyword placement (blog-quality.js). */
+  assert.deepStrictEqual(BLOG.readyErrors(uploaded(), { cloud: CLOUD }), [
+    'Use the main keyword in the first 100 words.',
+    'Use the main keyword in the main heading or a section heading.',
+    'Link to at least 2 of our other pages inside the post (a service, occasion or blog page); it has 0.',
+    'Link to at least 2 of our products inside the post (designer products, categories or collections); it has 1.',
+  ]);
+  const better = uploaded({ body: uploaded().body
+    .replace('<p>word0 ', '<p>Meaningful holiday gift ideas start here. word0 ')
+    .replace('<h2>The Meaning Behind Giving</h2>', '<h2>Meaningful holiday gift ideas</h2>')
+    .replace('Start designing</a>', 'Start designing</a> or see <a href="/services/custom-hoodies-chicago.html">custom hoodies</a>, <a href="/occasions/christmas-shirts-chicago.html">Christmas shirts</a> and <a href="https://design.jtees.net/collection.php?c=family-reunion">family reunion designs</a>') });
+  assert.deepStrictEqual(BLOG.readyErrors(better, { cloud: CLOUD }), []);
   const foreign = uploaded({ body: uploaded().body.replace(OURS, 'https://evil.example/x.png') });
   assert.ok(BLOG.readyErrors(foreign, { cloud: CLOUD }).some((e) => /not one of ours/.test(e)));
   const bare = uploaded({ body: uploaded().body.replace('alt="Matching family holiday shirts"', 'alt=""') });
   assert.ok(BLOG.readyErrors(bare, { cloud: CLOUD }).some((e) => /alt text/.test(e)));
   const short = uploaded({ body: '<h1>T</h1><h2>a</h2><p>Too short.</p>' });
-  assert.ok(BLOG.readyErrors(short, { cloud: CLOUD }).some((e) => /needs at least 400/.test(e)));
-  assert.ok(BLOG.readyErrors(short, { cloud: CLOUD }).some((e) => /headings \(h2\)/.test(e)));
+  assert.ok(BLOG.readyErrors(short, { cloud: CLOUD }).some((e) => /needs at least 600/.test(e)), 'an uploaded page needs 600 words (blog-quality.js)');
+  assert.ok(BLOG.readyErrors(short, { cloud: CLOUD }).some((e) => /3 sections with headings \(h2\)/.test(e)));
   const checks = BLOG.seoChecks(uploaded());
   assert.ok(checks.find((c) => /keyword is in the title/.test(c.label)).ok);
   assert.ok(checks.find((c) => /link to the online designer/.test(c.label)).ok);

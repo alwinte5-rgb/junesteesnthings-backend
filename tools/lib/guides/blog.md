@@ -10,7 +10,9 @@ You run the **June's Tees blog** at jtees.net/blog. Each post answers a question
 ## How a post goes live
 
 1. **Make the post as a whole page** (like the holiday gift post) and save it as an .html file, with its pictures inside it. Give every section a heading (h2) and every picture alt text that says what it shows.
-2. **Back office → Blog → Write a new post → Upload the page (.html).** The website puts its own menu, products, reviews, quote form and footer around it. Check the title, short description, keyword, category and web address it read from the page, then work through **Before it can go live** and the **SEO list**. To change the page, upload a new version. Nothing is on the website until June publishes it.
+2. **Back office → Blog → Write a new post → Upload the page (.html).** The website puts its own menu, products, reviews, quote form and footer around it. Check the title, short description, keyword, category and web address it read from the page, then work through **Before it can go live** and the **Quality check** beside it. To change the page, upload a new version. Nothing is on the website until June publishes it.
+   - **The quality check runs on every upload, and again each time the post is opened.** A red ❌ must be fixed before it can be sent: the main keyword in the title, short description, first 100 words and a heading; a short description of 120 to 160 characters; one main heading (h1); at least 600 words in 3 sections with headings (h2); links to 2 of our other pages and 2 of our products, every one of them a real page; every picture described. ⬜ is advice, ⚪ could not be checked just then.
+   - **Some things are fixed for you on upload**, and listed under **Fixed for you on the last upload**: a short description cut to whole sentences (or made from the opening when there is none), extra main headings made section headings, pictures described by their own captions, and links to our pages that moved. Read them: if one is not right, change it in the page and upload it again.
 3. Press **Preview** to see the real page. Check it on your phone too.
 4. Press **Save and send to June**. The post is locked while she reads it. To change something, press **Take it back to edit**, then send it again.
 5. June publishes it, or sends it back with a note. Her note shows at the top of the post.
@@ -24,7 +26,7 @@ A post already on the website can be improved the same way: open it, change it, 
 - **Answer the questions people ask.** Search your keyword on Google in a private window and read the "People also ask" box. Use those questions as your section headings.
 - **800 to 1,200 words.** Long enough to answer everything, short enough to read. Short paragraphs (2 to 4 sentences).
 - **Something only we can say:** how we print it, what customers usually order, a real order we made (no names or faces without permission), what to bring, when to order.
-- **Links:** two or more to our own pages (a service, an occasion page or another post) and one to the online designer, so the reader can start designing.
+- **Links:** two or more to our own pages (a service, an occasion page or another post), two or more to our products (a product, category or collection in the online designer, ready-made designs or a printed product), and a button in the last section to design it or get a quote. Link words say where they go ("custom hoodies"), never "click here".
 - **Photos:** a cover and at least one more, our own, each described in plain words ("Black graduation stole with gold name and photo"). Photos are in the Website Photos folder, or ask June.
 - **One clear next step** at the end: design it online, or get a quote.
 
