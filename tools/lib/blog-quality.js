@@ -271,7 +271,8 @@ function report(p, facts = {}) {
    needs words a person writes (the keyword in the opening, product links) is
    flagged by report() instead. */
 
-const escAttr = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+/* Attributes written the way the cleaner writes them (blog-html.js). */
+const escAttr = PAGE.escAttr;
 
 /* Whole sentences from the start of `text`, as many as fit in `max`. */
 function sentencesUpTo(text, max) {

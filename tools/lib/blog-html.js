@@ -574,6 +574,6 @@ function leftOutNote(left) {
 
 module.exports = {
   PREFIX, SCOPE, BASE_CSS, MAX_FILE, MAX_BODY, MAX_CSS, MAX_IMAGES, MAX_IMAGE_BYTES,
-  tokenize, decode, safeHref, isDataImage, isSiteAsset, cleanCss, scopeCss, prefixClasses, sanitizeBody,
+  tokenize, decode, escAttr, safeHref, isDataImage, isSiteAsset, cleanCss, scopeCss, prefixClasses, sanitizeBody,
   textOf, headings, links, photos, dataImages, replaceImages, imageBytes, readUpload, leftOutNote,
 };
