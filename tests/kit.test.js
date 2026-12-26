@@ -63,8 +63,7 @@ const env = (extra = {}) => ({ catalog: CATALOG, priceLine: W.priceLine, addonsF
 const picks = (raw) => { const r = KIT.cleanPicks(raw, CATALOG); assert.ok(!r.error, r.error); return r.picks; };
 const line = (r, key) => r.lines.find((l) => l.key === key);
 
-test('the public toolkit is off, and the owner preview is owner-only', () => {
-  assert.strictEqual(KIT.KIT_ON, false);
+test('the public toolkit follows its switch, rate limited, and the owner preview is owner-only', async () => {
   const routes = [];
   const app = { get: (p, ...h) => routes.push(['GET', p, h]), post: (p, ...h) => routes.push(['POST', p, h]) };
   const requireAdmin = () => {}, rateLimit = () => {};
@@ -73,18 +72,21 @@ test('the public toolkit is off, and the owner preview is owner-only', () => {
   for (const [m, p] of [['GET', '/api/kit'], ['POST', '/api/kit/price']]) {
     const r = find(m, p);
     assert.ok(r && r[2][0] === rateLimit, `${m} ${p} is rate limited`);
-    let code = 0;
-    r[2][1]({}, { status(c) { code = c; return this; }, json() {} });
-    assert.strictEqual(code, 404, `${m} ${p} is a 404 while the toolkit is off`);
+    let code = 200, body = null;
+    await r[2][1]({ body: {} }, { set() { return this; }, status(c) { code = c; return this; }, json(o) { body = o; } });
+    if (!KIT.KIT_ON) assert.strictEqual(code, 404, `${m} ${p} is a 404 while the toolkit is off`);
+    else if (m === 'GET') assert.ok(code === 200 && body && body.ok === true && Array.isArray(body.products), `${m} ${p} serves the kit: ${code} ${JSON.stringify(body).slice(0, 120)}`);
+    else assert.ok(code === 400 && body && body.error === 'Pick at least one product.', `${m} ${p} prices (no picks: asked for one): ${code} ${JSON.stringify(body).slice(0, 120)}`);
   }
   for (const [m, p] of [['GET', '/admin/api/kit'], ['POST', '/admin/api/kit/price'], ['GET', '/admin/kit']]) {
     assert.ok(find(m, p) && find(m, p)[2][0] === requireAdmin, `${m} ${p} needs an admin`);
   }
-  /* The page: while off, /kit passes on to the site's 404 (no file in public/ to reach). */
+  /* The page: while off, /kit passes on to the site's 404 (no file in public/ to reach); on, it is served. */
   const kitPage = find('GET', '/kit');
   let passed = false, sent = false;
   kitPage[2][0]({}, { set() { sent = true; return this; }, type() { return this; }, send() { sent = true; } }, () => { passed = true; });
-  assert.ok(passed && !sent, '/kit is not served while the toolkit is off');
+  if (!KIT.KIT_ON) assert.ok(passed && !sent, '/kit is not served while the toolkit is off');
+  else assert.ok(sent && !passed, '/kit is served while the toolkit is on');
   assert.ok(!fs.existsSync(path.join(ROOT, 'public', 'kit.html')) && !fs.existsSync(path.join(ROOT, 'public', 'kit')),
     'no static copy of the page that express.static would serve');
   /* Short anchors (AGENTS.md): what is checked is the wiring, not its spelling. */
@@ -353,7 +355,8 @@ test('the page: the site\'s own menu and footer, the right data for each, no pop
   }
   assert.match(staff, /data-api="\/admin\/api\/kit"/);
   assert.match(staff, /name="robots" content="noindex, nofollow"/);
-  assert.match(staff, /Staff preview: customers cannot open the kit builder yet\./, 'the banner follows KIT_ON');
+  assert.match(staff, KIT.KIT_ON ? /Staff preview: this is the kit builder customers see at \/kit\./
+    : /Staff preview: customers cannot open the kit builder yet\./, 'the banner follows KIT_ON');
   assert.match(pub, /data-api="\/api\/kit"/);
   assert.doesNotMatch(pub, /noindex|Staff preview/);
   for (const h of [staff, pub]) {
@@ -650,7 +653,8 @@ test('the order routes: public behind the off switch and the quote form\'s guard
   assert.strictEqual(pub[2].length, 6, 'off switch, four guards, the order');
   let code = 0, passed = false;
   pub[2][0]({}, { status(c) { code = c; return this; }, json() {} }, () => { passed = true; });
-  assert.ok(code === 404 && !passed, 'off: a 404 before any guard runs');
+  if (!KIT.KIT_ON) assert.ok(code === 404 && !passed, 'off: a 404 before any guard runs');
+  else assert.ok(code === 0 && passed, 'on: the switch passes the order on to the guards');
   assert.deepStrictEqual(pub[2].slice(1, 5), guard, 'the guards, in order');
   assert.strictEqual(routes.find((r) => r[1] === '/admin/api/kit/order')[2][0], requireAdmin);
   assert.match(SERVER, /guard: \[countFormFailures\('kit'\), kitOrderRateLimit, rejectBots, allowMissingTurnstile, verifyTurnstile\]/);
