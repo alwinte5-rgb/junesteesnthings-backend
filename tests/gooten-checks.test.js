@@ -195,6 +195,8 @@ test('front picture: only our Cloudinary copies, full size, a download named for
     preview: 'https://res.cloudinary.com/dhjtzewsx/image/upload/c_fit,w_320,h_320,q_auto,f_auto/v1792592979/jtees/gooten/g43-ab12.png',
     download: 'https://res.cloudinary.com/dhjtzewsx/image/upload/fl_attachment:canvas-wraps-front/v1792592979/jtees/gooten/g43-ab12.png',
   });
+  assert.strictEqual(C.frontPicture(PIC.replace('c_limit,w_1600', 'c_limit,w_800/e_sharpen'), 'Canvas Wraps', 43).full, f.full, 'any resize is taken off');
+  assert.strictEqual(C.frontPicture('https://res.cloudinary.com/dhjtzewsx/image/upload/jtees/a.png', 'A', 1).full, 'https://res.cloudinary.com/dhjtzewsx/image/upload/jtees/a.png', 'no version: left as it is');
   assert.match(C.frontPicture(PIC, 'Café Mugs & Tumblers (11 oz)', 9).download, /fl_attachment:cafe-mugs-tumblers-11-oz-front\//);
   assert.match(C.frontPicture(PIC, '★★★', 9).download, /fl_attachment:gooten-9-front\//, 'a name with no letters still makes a file name');
   for (const bad of ['', null, 'http://res.cloudinary.com/x/image/upload/v1/a.png', 'https://res.cloudinary.com.evil.test/x/image/upload/a.png',

@@ -100,7 +100,11 @@ const PICTURE_RE = /^https:\/\/res\.cloudinary\.com\/[a-z0-9_-]{1,64}\/image\/up
 function frontPicture(url, name, gid) {
   const u = String(url || '');
   if (!PICTURE_RE.test(u) || u.includes('..') || u.includes('//', 8)) return null;
-  const full = u.replace('/image/upload/c_limit,w_1600/', '/image/upload/');
+  /* Full size: every resize before the version (v123/) taken off; the Add
+     writes c_limit,w_1600, and a picture changed by hand may carry another. */
+  const full = /\/image\/upload\/(?:[^/]+\/)*?v\d+\//.test(u)
+    ? u.replace(/\/image\/upload\/(?:[^/]+\/)*?(v\d+\/)/, '/image/upload/$1')
+    : u.replace('/image/upload/c_limit,w_1600/', '/image/upload/');
   const slug = String(name || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '').slice(0, 60).replace(/-+$/, '')
     || `gooten-${Number(gid) || 0}`;
   return {
