@@ -203,8 +203,21 @@ function fileColours(u) {
   let parts;
   try { parts = decodeURIComponent(new URL(u).pathname).split('/'); } catch { return []; }
   const folder = (parts.find((x) => /^product-/i.test(x)) || '').toLowerCase();
-  return [...colourWords(parts.pop() || '')].filter((w) => !folder.includes(w));
+  const file = parts.pop() || '';
+  const shows = MISNAMED.get(file.toLowerCase());
+  if (shows) return [...shows];
+  return [...colourWords(file)].filter((w) => !folder.includes(w));
 }
+/* Gooten files whose name gives a colour the picture does not show, read by
+   what they show instead (owner, 2026-12-23: the sherpa is the main blanket).
+   Measured 2026-12-26: the Fleece Sherpa 50x60 and 60x80 backgrounds, used by
+   both its white and its tan SKUs, are named Velveteen_Coral but are plain
+   white (average colour 255,254,254, fully opaque) under the sherpa's own
+   overlay. So white is kept, and tan is still left out: its picture is white. */
+const MISNAMED = new Map([
+  ['velveteen_coral_background_50x60.png', ['white']],
+  ['velveteen_coral_background_60x80.png', ['white']],
+]);
 /** The colour words the pictures a side is built from (blank + kept overlays) name. */
 const pictureColours = (sides) => new Set((sides || []).flatMap((s) => [s.bg, ...(s.overlays || []).map((o) => o.url)])
   .flatMap(fileColours));
