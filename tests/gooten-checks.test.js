@@ -32,6 +32,7 @@ test('the check covers what the owner named: works, sizes, canvas, picture, See 
   const ask = C.askMessage(76);
   assert.match(ask, /76 of them/);
   for (const c of C.CHECKS) assert.ok(ask.includes(c.label));
+  assert.match(ask, /front picture is there to download too \(the "Front pictures" tab has them all\): add our logo to them/);
   assert.match(C.sentBackMessage('Comforters', 'King picture is a queen'), /^Gooten product check: I sent back Comforters\.\nKing picture is a queen/);
 });
 
@@ -57,7 +58,8 @@ test('permissions: the design back end checks; only the owner asks; nobody else 
 });
 
 /* The routes, with a pool and designer in memory. */
-function setup({ who = { kind: 'staff', id: 7, name: 'Ely' }, designerRows = [{ id: '901', gid: '43', active: '0' }, { id: '904', gid: '81', active: '1' }],
+const PIC = 'https://res.cloudinary.com/dhjtzewsx/image/upload/c_limit,w_1600/v1792592979/jtees/gooten/g43-ab12.png';
+function setup({ who = { kind: 'staff', id: 7, name: 'Ely' }, designerRows = [{ id: '901', gid: '43', active: '0', thumb: PIC }, { id: '904', gid: '81', active: '1', thumb: null }],
   helpers = [{ id: 7, name: 'Ely' }], failWrite = false, mayUse = (m, r) => r !== '/admin/gooten/check/ask' || who.kind === 'owner' } = {}) {
   const routes = {}, checks = new Map(), messages = [];
   const app = { get: (p, ...h) => { routes[`GET ${p}`] = h[h.length - 1]; }, post: (p, ...h) => { routes[`POST ${p}`] = h[h.length - 1]; } };
@@ -184,4 +186,40 @@ test('ask: the owner sends the list to a helper with the design back end, and on
   assert.match((await t.call('POST /admin/gooten/check/ask', { body: { staff: '8' } })).to, /err=Pick a helper/);
   assert.match((await t.call('POST /admin/gooten/check/ask', { body: { staff: 'x' } })).to, /err=Pick a helper/);
   assert.strictEqual(t.messages.length, 1);
+});
+
+test('front picture: only our Cloudinary copies, full size, a download named for the product', () => {
+  const f = C.frontPicture(PIC, 'Canvas Wraps', 43);
+  assert.deepStrictEqual(f, {
+    full: 'https://res.cloudinary.com/dhjtzewsx/image/upload/v1792592979/jtees/gooten/g43-ab12.png',
+    preview: 'https://res.cloudinary.com/dhjtzewsx/image/upload/c_fit,w_320,h_320,q_auto,f_auto/v1792592979/jtees/gooten/g43-ab12.png',
+    download: 'https://res.cloudinary.com/dhjtzewsx/image/upload/fl_attachment:canvas-wraps-front/v1792592979/jtees/gooten/g43-ab12.png',
+  });
+  assert.match(C.frontPicture(PIC, 'Café Mugs & Tumblers (11 oz)', 9).download, /fl_attachment:cafe-mugs-tumblers-11-oz-front\//);
+  assert.match(C.frontPicture(PIC, '★★★', 9).download, /fl_attachment:gooten-9-front\//, 'a name with no letters still makes a file name');
+  for (const bad of ['', null, 'http://res.cloudinary.com/x/image/upload/v1/a.png', 'https://res.cloudinary.com.evil.test/x/image/upload/a.png',
+    'https://evil.test/x/image/upload/a.png', 'https://res.cloudinary.com/x/image/upload/a.png?x=1', 'https://res.cloudinary.com/x/image/upload/a".png',
+    'https://res.cloudinary.com/x/image/upload/a b.png', 'https://res.cloudinary.com/x/image/upload/../../a.png', 'https://res.cloudinary.com/x/image/upload//evil.test/a.png',
+    'javascript:alert(1)', 'https://res.cloudinary.com/x/video/upload/a.mp4']) assert.strictEqual(C.frontPicture(bad, 'X', 1), null, String(bad));
+});
+
+test('the page: each product shows its front picture to download; the Front pictures tab lists them all', async () => {
+  const t = setup();
+  const { html } = await t.call('GET /admin/gooten/check', { query: { show: 'all' } });
+  assert.match(html, /<img src="https:\/\/res\.cloudinary\.com\/dhjtzewsx\/image\/upload\/c_fit,w_320,h_320,q_auto,f_auto\/v1792592979\/jtees\/gooten\/g43-ab12\.png" alt="Front of Canvas Wraps" loading="lazy"/);
+  assert.match(html, /href="https:\/\/res\.cloudinary\.com\/dhjtzewsx\/image\/upload\/fl_attachment:canvas-wraps-front\/v1792592979\/jtees\/gooten\/g43-ab12\.png">Download the front picture/);
+  assert.match(html, /No front picture on file for it yet/, 'a product with no picture says so');
+  assert.match(html, /href="\/admin\/gooten\/check\?show=pictures">Front pictures</);
+  const g = (await t.call('GET /admin/gooten/check', { query: { show: 'pictures' } })).html;
+  assert.match(g, /to add our logo to/);
+  assert.match(g, /<div id="p-43"><b>Canvas Wraps<\/b>[\s\S]*fl_attachment:canvas-wraps-front/);
+  assert.match(g, /<div id="p-81"><b>Duvet Covers<\/b>[\s\S]*No front picture on file/);
+  assert.ok(!/name="decision"/.test(g), 'the pictures tab has no approve forms');
+  /* A picture somewhere else on the row is never linked. */
+  const odd = setup({ designerRows: [{ id: '901', gid: '43', active: '0', thumb: 'https://evil.test/a.png' }] });
+  const oh = (await odd.call('GET /admin/gooten/check', { query: { show: 'pictures' } })).html;
+  assert.ok(!/evil\.test/.test(oh));
+  /* The designer unreadable: said, not an empty gallery. */
+  const d = setup({ designerRows: null });
+  assert.match((await d.call('GET /admin/gooten/check', { query: { show: 'pictures' } })).html, /pictures cannot be listed/);
 });

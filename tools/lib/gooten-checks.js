@@ -86,7 +86,28 @@ function askMessage(count) {
     ...CHECKS.map((c) => `- ${c.label}`),
     'If it is all right, tick the checks and press Approve. If anything is wrong, or the customer needs to be asked something, press Send back and say what: it comes to me as a message.',
     'Nothing goes on sale until you approve it.',
+    'Each product\u2019s front picture is there to download too (the "Front pictures" tab has them all): add our logo to them.',
   ].join('\n');
+}
+
+/* The product's front picture: the designer's card picture (gooten-orders.js
+   Add: the first size's first colour, front side), a Cloudinary copy that the
+   designer shows at most 1600px wide. Only our own Cloudinary uploads are
+   linked; anything else on the row is ignored. */
+const PICTURE_RE = /^https:\/\/res\.cloudinary\.com\/[a-z0-9_-]{1,64}\/image\/upload\/[A-Za-z0-9_.,:/-]{1,400}$/;
+/** { preview, full, download } for a picture address, or null. `download`
+ *  saves it full size under the product's name (Cloudinary fl_attachment). */
+function frontPicture(url, name, gid) {
+  const u = String(url || '');
+  if (!PICTURE_RE.test(u) || u.includes('..') || u.includes('//', 8)) return null;
+  const full = u.replace('/image/upload/c_limit,w_1600/', '/image/upload/');
+  const slug = String(name || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '').slice(0, 60).replace(/-+$/, '')
+    || `gooten-${Number(gid) || 0}`;
+  return {
+    full,
+    preview: full.replace('/image/upload/', '/image/upload/c_fit,w_320,h_320,q_auto,f_auto/'),
+    download: full.replace('/image/upload/', `/image/upload/fl_attachment:${slug}-front/`),
+  };
 }
 
 /**
@@ -101,17 +122,17 @@ function registerChecks(app, d) {
   const ids = () => new Set(chosen.map((c) => String(c.id)));
   const PATH = '/admin/gooten/check';
 
-  /** The designer's rows for the chosen products: Map gid -> { id, active },
+  /** The designer's rows for the chosen products: Map gid -> { id, active, thumb },
    *  or null when the designer's database cannot be read. Two rows for one
    *  Gooten id: neither (the on-sale button refuses it too). */
   async function designerRows() {
     if (!designer || !designer.ready() || typeof designer.query !== 'function') return null;
-    const rows = await designer.query("SELECT id, supplier_style_id AS gid, active FROM lumise_products WHERE supplier='gooten' ORDER BY id;", { rows: true });
+    const rows = await designer.query("SELECT id, supplier_style_id AS gid, active, thumbnail_url AS thumb FROM lumise_products WHERE supplier='gooten' ORDER BY id;", { rows: true });
     const out = new Map();
     for (const r of rows || []) {
       if (!/^\d{1,9}$/.test(String(r.id)) || !/^\d{1,9}$/.test(String(r.gid))) continue;
       const k = String(r.gid);
-      out.set(k, out.has(k) ? null : { id: Number(r.id), active: String(r.active) === '1' });
+      out.set(k, out.has(k) ? null : { id: Number(r.id), active: String(r.active) === '1', thumb: r.thumb == null ? '' : String(r.thumb) });
     }
     return out;
   }
@@ -122,7 +143,7 @@ function registerChecks(app, d) {
   app.get('/admin/gooten/check', requireAdmin, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const head = pageHeader('Gooten product check', 'Open each product in the designer, try it, then approve it or send it back. Nothing goes on sale until it is approved here.');
-    const show = ['all', 'approved', 'back'].includes(req.query.show) ? req.query.show : 'todo';
+    const show = ['all', 'approved', 'back', 'pictures'].includes(req.query.show) ? req.query.show : 'todo';
     const said = req.query.ok ? `<div class="ok">${esc(String(req.query.ok).slice(0, 300))}</div>`
       : req.query.err ? `<div class="warn">${esc(String(req.query.err).slice(0, 300))}</div>` : '';
     try {
@@ -146,7 +167,7 @@ function registerChecks(app, d) {
         || (show === 'todo' && (!ck || ck.status === 'rejected') && !(rows && !row)));
       const tab = (key, label, n) => `<a href="${PATH}?show=${key}"${show === key ? ' style="font-weight:700"' : ''}>${label}${n == null ? '' : ` (${n})`}</a>`;
       const tabs = `<p>${[tab('todo', 'To check', counts.todo + counts.rejected), tab('back', 'Sent back', counts.rejected),
-        tab('approved', 'Approved', counts.approved), tab('all', 'All', chosen.length)].join(' · ')}</p>`;
+        tab('approved', 'Approved', counts.approved), tab('all', 'All', chosen.length), tab('pictures', 'Front pictures', null)].join(' · ')}</p>`;
       const summary = `<div class="card"><p><b>${counts.approved} of ${chosen.length} approved</b> · ${counts.rejected} sent back · ${counts.todo} not checked yet${
         counts.missing ? ` · ${counts.missing} not in the designer yet (the owner adds them)` : ''}</p>
         ${rows ? '' : '<div class="warn">The designer’s database could not be read just now, so the designer links are missing. Reload in a minute.</div>'}
@@ -168,6 +189,16 @@ function registerChecks(app, d) {
         const on = Object.keys((table.products || {})[gid] || {});
         return on.length ? `Sizes on sale: ${esc(on.join(', '))}` : 'No size is on sale yet (its prices wait for approval).';
       };
+      /* The front picture, to add our logo to (owner, 2026-12-26). */
+      const picture = (c, row, size = 160) => {
+        if (!row) return '';
+        const f = frontPicture(row.thumb, c.name, c.id);
+        if (!f) return '<p class="muted">No front picture on file for it yet: re-adding the product in the designer makes one.</p>';
+        return `<div class="row" style="gap:12px;align-items:center;margin:6px 0">
+          <a href="${esc(f.full)}" target="_blank" rel="noopener"><img src="${esc(f.preview)}" alt="Front of ${esc(c.name)}" loading="lazy" width="${size}" height="${size}"
+            style="object-fit:contain;border:1px solid #E4E7EC;border-radius:6px;background:#fff"></a>
+          <div><a href="${esc(f.download)}">Download the front picture</a><br><span class="muted">Full size, to add our logo to.</span></div></div>`;
+      };
       const card = ({ c, ck, row }) => {
         const k = String(c.id);
         const chip = !ck ? '<span class="muted">Not checked yet</span>'
@@ -188,9 +219,16 @@ function registerChecks(app, d) {
           ${ck && ck.status === 'rejected' && ck.note ? `<div class="warn" style="white-space:pre-wrap">${esc(ck.note)}</div>` : ''}
           ${row === undefined && rows ? '<p class="muted">Not in the designer yet.</p>' : ''}
           ${rows ? '' : '<p class="muted">The designer could not be read just now: reload in a minute to check this one.</p>'}
-          ${links}<p class="muted">${sizesOf(k)}</p>${form}</details>`;
+          ${links}${picture(c, row)}<p class="muted">${sizesOf(k)}</p>${form}</details>`;
       };
-      const list = shown.length ? shown.map(card).join('') : '<div class="card muted">Nothing here.</div>';
+      const gallery = () => {
+        if (!rows) return '<div class="card warn">The designer’s database could not be read just now, so the pictures cannot be listed. Reload in a minute.</div>';
+        const inDesigner = items.filter(({ row }) => row);
+        if (!inDesigner.length) return '<div class="card muted">No product is in the designer yet.</div>';
+        return `<div class="card"><p>Every product’s front picture, full size, to add our logo to. Download each one, add the logo, and keep the product’s name in the file name.</p>
+          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px">${inDesigner.map(({ c, row }) => `<div id="p-${esc(String(c.id))}"><b>${esc(c.name)}</b>${picture(c, row, 120)}</div>`).join('')}</div></div>`;
+      };
+      const list = show === 'pictures' ? gallery() : shown.length ? shown.map(card).join('') : '<div class="card muted">Nothing here.</div>';
       return res.send(adminPage('Gooten product check', `${head}${said}${ask}${summary}${tabs}${list}`, 'gooten-check'));
     } catch (e) {
       console.error('gooten check page:', e.message);
@@ -261,4 +299,5 @@ function registerChecks(app, d) {
   return { readChecks: () => readChecks(pool) };
 }
 
-module.exports = { CHECKS, KEYS, NOTE_MAX, ensureTable, readChecks, statusOf, parseDecision, sentBackMessage, askMessage, registerChecks };
+module.exports = {
+  frontPicture, PICTURE_RE, CHECKS, KEYS, NOTE_MAX, ensureTable, readChecks, statusOf, parseDecision, sentBackMessage, askMessage, registerChecks };
