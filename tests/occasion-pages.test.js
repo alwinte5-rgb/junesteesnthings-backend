@@ -161,6 +161,7 @@ test('the kit is built into the event pages only while it is on, and its buttons
     else assert.ok(html.includes('<section class="kt-embed" id="build-kit"') && html.includes('data-api="/api/kit"'), `${page.path}: carries its kit`);
   }
   if (KIT.KIT_ON) assert.ok(read('sitemap.xml').includes('<loc>https://www.jtees.net/kit</loc>'), 'the kit page is in the sitemap once it is on');
+  else assert.ok(!read('sitemap.xml').includes('<loc>https://www.jtees.net/kit</loc>'), 'and out of it while off: /kit is a 404 then');
 
   /* What it looks like on: --preview turns it on. */
   const html = O.preview(p.path);

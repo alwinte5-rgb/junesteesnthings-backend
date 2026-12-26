@@ -75,7 +75,8 @@ test('the public toolkit follows its switch, rate limited, and the owner preview
     let code = 200, body = null;
     await r[2][1]({ body: {} }, { set() { return this; }, status(c) { code = c; return this; }, json(o) { body = o; } });
     if (!KIT.KIT_ON) assert.strictEqual(code, 404, `${m} ${p} is a 404 while the toolkit is off`);
-    else assert.ok(code !== 404 && body && !(body.error === 'off'), `${m} ${p} answers while the toolkit is on: ${code} ${JSON.stringify(body).slice(0, 120)}`);
+    else if (m === 'GET') assert.ok(code === 200 && body && body.ok === true && Array.isArray(body.products), `${m} ${p} serves the kit: ${code} ${JSON.stringify(body).slice(0, 120)}`);
+    else assert.ok(code === 400 && body && body.error === 'Pick at least one product.', `${m} ${p} prices (no picks: asked for one): ${code} ${JSON.stringify(body).slice(0, 120)}`);
   }
   for (const [m, p] of [['GET', '/admin/api/kit'], ['POST', '/admin/api/kit/price'], ['GET', '/admin/kit']]) {
     assert.ok(find(m, p) && find(m, p)[2][0] === requireAdmin, `${m} ${p} needs an admin`);
