@@ -397,7 +397,7 @@ test('it runs at boot after the Challenge sync, and a failure is reported, not f
 const NOSCH = P.GRAD_2027_REVISIONS[1];
 
 test('no schools: nobody is sent to sell to a school, and the family\'s school details stay', () => {
-  assert.deepStrictEqual(P.GRAD_2027_REVISIONS.map((r) => r.name), ['grad2027-funnel', 'grad2027-no-schools'], 'the funnel pass first, each once');
+  assert.deepStrictEqual(P.GRAD_2027_REVISIONS.map((r) => r.name), ['grad2027-funnel', 'grad2027-no-schools', 'grad2027-finder-label'], 'the funnel pass first, each once');
   assert.strictEqual(P.GRAD_2027_REVISIONS[0], REV);
   // The guide main had at cbb98e8 (the funnel pass wrote it): checked against `git show cbb98e8:tools/lib/guides/grad-era-2027.md`.
   assert.deepStrictEqual(NOSCH.guides, ['3bc2f6622e93607d5c72a107ee54bcca9c11f1af453c920fcda7fd3fb9ec804a']);
@@ -459,4 +459,50 @@ test('no schools: a started school step is kept, never deleted', async () => {
   assert.ok(!added.includes(NOSCH.sales.added[2]), 'and no group launch step beside it: one step for one job (code review)');
   assert.deepStrictEqual(added, NOSCH.sales.added.slice(0, 2), 'the untouched ones still swap');
   assert.ok(!r.sql.some(([s]) => /UPDATE task_projects SET guide/.test(s)), 'her own guide is kept');
+});
+
+/* The Find option's new name (no schools, second pass): a project the first
+   two passes already ran on still has "Schools and booster clubs" in the Dec 16
+   step. Untouched, it gets the new words; started, it is left alone. Nothing is
+   added or removed, and the guide is kept. */
+const LABEL = P.GRAD_2027_REVISIONS[2];
+const FORTY = 'Forty schools and groups to contact';
+const oldHowTo = find(MYRA, FORTY).how_to.replace('("Booster clubs and parent groups", "Churches and faith groups")',
+  '("Schools and booster clubs": add only the booster clubs it finds, never a school; "Churches and faith groups")');
+
+test('finder label: the old Find option name is reworded on an untouched step, once, and nothing else changes', async () => {
+  assert.notStrictEqual(oldHowTo, find(MYRA, FORTY).how_to, 'the old words are built from the new ones');
+  assert.deepStrictEqual(LABEL.guides, [], 'the guide is never replaced by this pass');
+  const myra = rows(MYRA.steps.map((st) => [st.title, st.on])).map((x) => ({ ...x, id: x.id + 100,
+    how_to: x.title === FORTY ? oldHowTo : find(MYRA, x.title).how_to }));
+  const r = run({ projects: { 'mcal:graduation:2027:sales': { id: 5, assigned_to: 9, created_by: null, guide: OLD_GUIDE } },
+    steps: { 5: myra }, claimed: ['grad2027-funnel:5', 'grad2027-no-schools:5'], today: '2026-12-28', revisions: P.GRAD_2027_REVISIONS });
+  await r.f();
+  const claims = r.sql.filter(([s]) => /INSERT INTO once_fixes/.test(s)).map(([, a]) => a[0]);
+  assert.deepStrictEqual(claims, ['grad2027-funnel:5', 'grad2027-no-schools:5', 'grad2027-finder-label:5']);
+  const upd = r.sql.filter(([s]) => /UPDATE staff_tasks t SET description/.test(s));
+  const forty = upd.find(([, a]) => a[0] === myra.find((x) => x.title === FORTY).id);
+  assert.ok(forty, 'the Dec 16 step is reworded');
+  assert.match(forty[1][3], /"Booster clubs and parent groups", "Churches and faith groups"/);
+  assert.ok(upd.every(([, a]) => !a[5]), 'no step moves');
+  assert.ok(!r.sql.some(([s]) => /INSERT INTO staff_tasks|DELETE FROM staff_tasks|UPDATE task_projects SET guide/.test(s)), 'nothing added, removed, or a new guide');
+});
+
+test('finder label: a started Dec 16 step keeps its words; a project already up to date is only claimed', async () => {
+  const started = rows(MYRA.steps.map((st) => [st.title, st.on]), { [FORTY]: { touched: true, started: true } })
+    .map((x) => ({ ...x, id: x.id + 100, how_to: x.title === FORTY ? oldHowTo : find(MYRA, x.title).how_to }));
+  const r = run({ projects: { 'mcal:graduation:2027:sales': { id: 5, assigned_to: 9, created_by: null, guide: OLD_GUIDE } },
+    steps: { 5: started }, claimed: ['grad2027-funnel:5', 'grad2027-no-schools:5'], today: '2026-12-28', revisions: [LABEL] });
+  await r.f();
+  const id = started.find((x) => x.title === FORTY).id;
+  assert.ok(!r.sql.some(([s, a]) => /UPDATE staff_tasks t SET description/.test(s) && a[0] === id), 'the started step is never written');
+  assert.deepStrictEqual(r.sql.filter(([s]) => /INSERT INTO once_fixes/.test(s)).map(([, a]) => a[0]), ['grad2027-finder-label:5'], 'claimed, so it is not looked at again');
+  assert.ok(!r.sql.some(([s]) => /UPDATE task_projects SET guide/.test(s)));
+
+  const fresh = rows(MYRA.steps.map((st) => [st.title, st.on])).map((x) => ({ ...x, id: x.id + 100, how_to: find(MYRA, x.title).how_to }));
+  const r2 = run({ projects: { 'mcal:graduation:2027:sales': { id: 5, assigned_to: 9, created_by: null, guide: OLD_GUIDE } },
+    steps: { 5: fresh }, claimed: [], today: '2026-12-28', revisions: [LABEL] });
+  await r2.f();
+  assert.deepStrictEqual(r2.sql.filter(([s]) => /INSERT INTO once_fixes/.test(s)).map(([, a]) => a[0]), ['grad2027-finder-label:5']);
+  assert.ok(!r2.sql.some(([s]) => /UPDATE staff_tasks|INSERT INTO staff_tasks|DELETE FROM staff_tasks|UPDATE task_projects SET guide/.test(s)), 'a project with the new words is left exactly as it is');
 });

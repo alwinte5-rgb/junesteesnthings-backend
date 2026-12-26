@@ -444,7 +444,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
         }),
       m('2026-12-16', 'Forty schools and groups to contact',
         'A list of 40 booster clubs, teams, churches and parent groups that order graduation shirts, each with a way to reach them that is allowed.',
-        `1. ${NO_SCHOOLS}\n2. Find groups with the Leads page\'s Find button ("Schools and booster clubs": add only the booster clubs it finds, never a school; "Churches and faith groups") or your own web search: booster clubs, sports teams, parent groups, churches that hold a graduate Sunday, fraternities and sororities at the colleges. Dance studios wait for prom in March.\n3. For each: name, who to contact (role), their email or website contact form, and why they would order.\n4. Rule: never call or text a phone number you found online. Email and contact forms only.\n5. Put each one on Leads: Add a lead, choose "I found this customer", and give their email or contact page. That makes it your lead, and the system never sends a lead you found its automatic "following up on your request" message, because they never asked us for anything. You follow these up yourself.\n6. Attach the list.`,
+        `1. ${NO_SCHOOLS}\n2. Find groups with the Leads page\'s Find button ("Booster clubs and parent groups", "Churches and faith groups") or your own web search: booster clubs, sports teams, parent groups, churches that hold a graduate Sunday, fraternities and sororities at the colleges. Dance studios wait for prom in March.\n3. For each: name, who to contact (role), their email or website contact form, and why they would order.\n4. Rule: never call or text a phone number you found online. Email and contact forms only.\n5. Put each one on Leads: Add a lead, choose "I found this customer", and give their email or contact page. That makes it your lead, and the system never sends a lead you found its automatic "following up on your request" message, because they never asked us for anything. You follow these up yourself.\n6. Attach the list.`,
         {
           why: 'One group order can be 50 to 200 shirts. Groups decide in January and February, so the list must be ready before the Feb 1 launch.',
           gives: ['Nothing'],
@@ -801,7 +801,18 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
     sales: swap([[OLD_FLYER_MYRA, FLYER_MYRA], [OLD_GROUP_AB, GROUP_AB], [OLD_LAUNCH, LAUNCH]]),
   };
 
+  /* The Leads page's Find option "Schools and booster clubs" is now "Booster
+     clubs and parent groups" (no schools, 2026-12-26, second pass): every
+     untouched step that still has the old words gets the new ones. Nothing is
+     added, removed or moved, and the guide is left alone (`guides` empty). */
+  const FINDER_LABEL_REVISION = {
+    name: 'grad2027-finder-label',
+    guides: [],
+    design: { added: [], removed: [], moved: {} },
+    sales: { added: [], removed: [], moved: {} },
+  };
+
   return { GRAD_2027_DESIGN: DESIGN, GRAD_2027_SALES: SALES, GRAD_2027_REVISION: FUNNEL_REVISION,
     /* In order, each once per project (server.js syncGradFunnel). */
-    GRAD_2027_REVISIONS: [FUNNEL_REVISION, NO_SCHOOLS_REVISION] };
+    GRAD_2027_REVISIONS: [FUNNEL_REVISION, NO_SCHOOLS_REVISION, FINDER_LABEL_REVISION] };
 };
