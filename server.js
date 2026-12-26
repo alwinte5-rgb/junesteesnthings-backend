@@ -88,6 +88,7 @@ function pickupHowHtml() {
 }
 const { verifyTwilioSignature, classifyInbound } = require('./tools/lib/twilio-webhook');
 const GRADKW = require('./tools/lib/grad-keyword');
+const QLINK = require('./tools/lib/quote-link');
 const BLOG = require('./tools/lib/blog');
 const BLOGPAGE = require('./tools/lib/blog-html');
 const BLOGQ = require('./tools/lib/blog-quality');
@@ -4788,6 +4789,8 @@ app.post('/submit', countFormFailures('quote'), makeRateLimit(4, 60 * 60 * 1000)
     );
     if (rows.length) {
       submissionId = rows[0].id;
+      /* They were texted the quote link (tools/lib/quote-link.js): the text lead it answered closes. */
+      await closeQuoteLinkLead(s.phone, submissionId);
     } else {
       duplicate = true;
     }
@@ -5434,7 +5437,8 @@ async function textToLead(from, text, sid) {
      ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
      RETURNING id`,
     [String(name).slice(0, 200), from, String(text).slice(0, 2000), 'sms:' + (sid || digits + ':' + Date.now())]);
-  return rows.length ? { lead: rows[0].id } : {};
+  /* created: a brand-new enquiry, the one that may get the quote link (QLINK). */
+  return rows.length ? { lead: rows[0].id, created: true } : {};
 }
 
 /* "Text us GRAD" (Grad Era 2027, tools/lib/grad-keyword.js): the grad
@@ -5497,6 +5501,89 @@ async function sendGradKeywordReplies({ phone = null, leadId = null } = {}) {
     }
   }
   return sent ? `${sent} sent` : '';
+}
+
+/* The quote link (tools/lib/quote-link.js, owner 2026-12-26): the first text
+   from a number the shop has not heard from (the text that made a new lead,
+   matched by its message id) gets the quote form's address back, once in
+   QLINK.REPEAT_DAYS, unless someone has texted them since or they reached us
+   another way in that time. Not a GRAD text (that has its own reply). The
+   webhook calls it for one phone in texting hours; the hourly sweep sends the
+   rest from 9am. Sent as the GRAD reply is: a phone given is consent, only a
+   STOP stops it. Noted on their lead as "You texted:" (auto), so their answer
+   comes back onto it and the lead still waits for a person. dryRun: only
+   whether one would go (the webhook's at-night check). */
+async function sendQuoteLinkReplies({ phone = null, dryRun = false } = {}) {
+  const { rows } = await pool.query(
+    `SELECT DISTINCT ON (m.phone) m.phone, s.id AS lead_id FROM sms_messages m
+       JOIN submissions s ON s.dedupe_key = 'sms:' || m.twilio_sid AND s.source = 'text' AND s.dismissed_at IS NULL
+      WHERE m.kind = 'inbound' AND m.template = 'reply' AND m.created_at > NOW() - INTERVAL '1 day'
+        AND upper(regexp_replace(m.body, '[^A-Za-z]', '', 'g')) <> ALL($1::text[])
+        AND ($2::text IS NULL OR m.phone = $2::text)
+        AND NOT EXISTS (SELECT 1 FROM sms_messages o
+                         WHERE o.phone = m.phone AND o.template = ANY($3::text[]) AND o.status <> 'failed'
+                           AND o.created_at > m.created_at)
+        AND NOT EXISTS (SELECT 1 FROM sms_messages q
+                         WHERE q.phone = m.phone AND q.template = $4::text AND q.status <> 'failed'
+                           AND q.created_at > NOW() - make_interval(days => $5::int))
+        AND NOT EXISTS (SELECT 1 FROM submissions o
+                         WHERE o.id <> s.id AND o.created_at > NOW() - make_interval(days => $5::int)
+                           AND right(regexp_replace(COALESCE(o.phone, ''), '\\D', '', 'g'), 10) = right(regexp_replace(m.phone, '\\D', '', 'g'), 10))
+        AND (SELECT COUNT(*) FROM sms_messages f
+              WHERE f.phone = m.phone AND f.template = $4::text AND f.status = 'failed'
+                AND f.created_at > m.created_at) < $6::int
+      ORDER BY m.phone, m.created_at DESC`,
+    [GRADKW.WORDS, phone, [...GRADKW.ANSWERED_BY, QLINK.TEMPLATE], QLINK.TEMPLATE, QLINK.REPEAT_DAYS, QLINK.MAX_TRIES]);
+  if (dryRun) return rows.length > 0;
+  let sent = 0;
+  for (const { phone: to, lead_id: leadId } of rows) {
+    const body = QLINK.reply();
+    const status = await sendCustomerSms({ phone: to, kind: 'transactional', staffSent: true,
+      ref: QLINK.ref(), msg: { template: QLINK.TEMPLATE, body } });
+    if (status !== 'sent') {
+      /* 'no-consent' (a STOP) and 'duplicate' (already sent today) are the rule working. */
+      if (status === 'failed') reportError('quote-link', new Error('the quote link text was not accepted by Twilio'), to).catch(() => {});
+      if (status === 'unconfigured') {
+        reportError('quote-link', new Error('the quote link was not sent: texting is not set up'), to).catch(() => {});
+        break;
+      }
+      continue;
+    }
+    sent++;
+    await pool.query(`INSERT INTO lead_notes (submission_id, kind, body, auto) VALUES ($1, 'text', $2::text, TRUE)`,
+      [leadId, `You texted: ${body}`])
+      .catch((e) => { reportError('quote-link', e, `note for ${to}`).catch(() => {}); });
+  }
+  return sent ? `${sent} sent` : '';
+}
+
+/* The quote form came in from a phone that was texted the quote link: the
+   text lead it made is closed, so nobody answers the same person twice. Only
+   a text lead that got the link and nothing more (no quote, no outcome, no
+   note a person wrote). Never throws: the form's own lead is already saved. */
+async function closeQuoteLinkLead(phone, formLeadId) {
+  const digits = String(phone || '').replace(/\D/g, '').slice(-10);
+  if (digits.length !== 10 || !formLeadId) return 0;
+  try {
+    const { rows } = await pool.query(
+      `UPDATE submissions s SET dismissed_at = NOW(), dismiss_reason = $2
+        WHERE s.source = 'text' AND s.dismissed_at IS NULL AND s.outcome IS NULL AND s.id <> $3
+          AND right(regexp_replace(COALESCE(s.phone, ''), '\\D', '', 'g'), 10) = $1
+          AND s.created_at > NOW() - make_interval(days => $4::int)
+          AND NOT EXISTS (SELECT 1 FROM quotes q WHERE q.from_submission_id = s.id)
+          AND EXISTS (SELECT 1 FROM lead_notes n WHERE n.submission_id = s.id AND n.auto AND n.body LIKE $5)
+          AND NOT EXISTS (SELECT 1 FROM lead_notes n WHERE n.submission_id = s.id AND NOT n.auto AND n.kind <> 'text_in')
+        RETURNING s.id`,
+      [digits, QLINK.CLOSED_REASON, formLeadId, QLINK.CLOSE_WITHIN_DAYS, 'You texted: ' + QLINK.reply().slice(0, 40).replace(/[%_\\]/g, '\\$&') + '%']);
+    for (const r of rows) {
+      await pool.query(`INSERT INTO lead_notes (submission_id, kind, body, auto) VALUES ($1, 'note', $2, TRUE)`,
+        [r.id, `${QLINK.CLOSED_REASON}: lead L${Number(formLeadId)}.`]).catch(() => {});
+    }
+    return rows.length;
+  } catch (e) {
+    reportError('quote-link', e, 'closing the text lead').catch(() => {});
+    return 0;
+  }
 }
 
 /** Copy the pictures and files a text carried from Twilio to Cloudinary.
@@ -5815,12 +5902,24 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
       const gradLater = !gradSent && GRADKW.isKeyword(text) && !inTextingHours()
         && await pool.query(`SELECT 1 FROM sms_messages WHERE phone = $1 AND ref = $2 AND template = 'grad-keyword' AND status <> 'failed' LIMIT 1`,
           [from, GRADKW.ref()]).then((r) => !r.rows.length, () => false);
+      /* A brand-new enquiry gets the quote form's address back (tools/lib/quote-link.js):
+         at once in texting hours, else from 9am by the sweep. */
+      const newEnquiry = lead.created && !GRADKW.isKeyword(text);
+      const linkSent = newEnquiry && inTextingHours()
+        ? await sendQuoteLinkReplies({ phone: from })
+          .catch((e) => { reportError('quote-link', e, from).catch(() => {}); return ''; })
+        : '';
+      const linkLater = !linkSent && newEnquiry && !inTextingHours()
+        && await sendQuoteLinkReplies({ phone: from, dryRun: true }).catch(() => false);
       /* And to the owner's phone as a text (owner, 2026-10-06), with who it is
          and a link to their job or lead. Not when the owner's own phone wrote,
          or every test would loop back. A failed forward is reported; the
          email below still goes. */
       const owner = String(process.env.TWILIO_TO_NUMBER || '').replace(/\D/g, '').slice(-10);
-      if (owner && from.replace(/\D/g, '').slice(-10) !== owner) {
+      /* Not when the quote link answered them (owner, 2026-12-26: "I dont have to
+         answer 30 text messages"): it is on Leads and in the email below, and
+         their next text comes to her as usual. */
+      if (owner && from.replace(/\D/g, '').slice(-10) !== owner && !linkSent && !linkLater) {
         const who = lead.quote ? await pool.query('SELECT name FROM quotes WHERE code = $1', [lead.quote])
           .then((r) => (r.rows[0] && r.rows[0].name) || '').catch(() => '') : '';
         const link = lead.quote ? `${PUBLIC_BASE_URL}/admin/production/${encodeURIComponent(lead.quote)}#messages`
@@ -5850,6 +5949,7 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
           ${media.length && lead.quote ? '<p>It is saved with their files on the job.</p>' : ''}
           ${lead.quote ? `<p><a href="${PUBLIC_BASE_URL}/admin/production/${encodeURIComponent(lead.quote)}">Open their job</a></p>`
             : lead.lead ? `<p><a href="${PUBLIC_BASE_URL}/admin/leads#lead-${Number(lead.lead)}">It is in Leads</a>, ready to quote.</p>` : ''}
+          ${linkSent ? '<p>We texted them the quote form link.</p>' : linkLater ? '<p>The quote form link goes to them after 9am unless you text them first.</p>' : ''}
           <p style="color:#6b7280">Call or text them back at this number. Replies to this email do not reach them.</p>`,
       });
     }
@@ -37031,6 +37131,7 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT || p
       await step('reintro emails', sendCampaignEmails);
       await step('lead follow-ups', sendLeadFollowUps);
       await step('grad keyword replies', sendGradKeywordReplies);
+      await step('quote link replies', sendQuoteLinkReplies);
     }
     await step('reorder nudges', sendReorderNudges);
     await step('partner code uses', recordQuotePromos);
