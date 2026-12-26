@@ -201,6 +201,18 @@ test('fixed on upload: extra main headings, pictures described by their captions
   assert.strictEqual(again.body, f.body);
 });
 
+test('review fixes: a caption with $ signs is copied as words; curly apostrophes match; only a real href is a link', () => {
+  const body = GOOD_BODY.replace('alt="A family in matching red holiday shirts"', 'alt=""').replace('<figcaption>Our work</figcaption>', () => '<figcaption>Shirts $$ and $&amp; more $` $\'</figcaption>');
+  const f = Q.autoFix({ ...page(body), descriptionFull: '', ogDescription: '' }, {});
+  const img = (/<img\b[^>]*>/.exec(f.body) || [''])[0];
+  assert.strictEqual(img, '<img src="/assets/images/blog/family.webp" alt="Shirts $$ and $&amp; more $` $&#39;">');
+  assert.ok(Q.hasPhrase('June’s Tees custom shirts guide', "june's tees"), 'curly in the text, straight in the keyword');
+  assert.ok(Q.hasPhrase("June's Tees custom shirts guide", 'june’s tees'), 'and the other way round');
+  assert.ok(!Q.hasPhrase('Junes Tees', "june's tees"));
+  assert.deepStrictEqual(Q.anchors('<a data-href="/old" href="/real">x</a>'), [{ href: '/real', text: 'x' }]);
+  assert.deepStrictEqual(Q.anchors('<a data-href="/old">x</a>'), [], 'a data-href alone is not a link');
+});
+
 test('the upload is fixed and checked on the server, the facts gathered before any post row is locked', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
   const up = src.slice(src.indexOf('async function blogUpload('), src.indexOf("app.post('/admin/blog/upload'"));
@@ -209,11 +221,14 @@ test('the upload is fixed and checked on the server, the facts gathered before a
   assert.match(up, /return blogSave\(req, res, id, \{ form, note, fixes: fixed\.changes \}\);/);
   const save = src.slice(src.indexOf('async function blogSave('), src.indexOf('async function staffSignedInFirst('));
   assert.ok(save.indexOf('await blogQualityFacts(') > 0 && save.indexOf('await blogQualityFacts(') < save.indexOf("await client.query('BEGIN')"));
+  assert.match(save, /await blogQualityFacts\(pre, null, \{ fresh: true \}\)/, 'a send or publish asks the designer again (5 minutes at most)');
+  assert.match(save, /if \(\(action === 'send' && !owner\) \|\| \(action === 'publish' && owner\)\) \{/, 'only when it can reach the check');
   assert.match(save, /BLOG\.readyErrors\(w, \{ cloud, facts \}\)/);
   assert.match(save, /blogPublishLocked\(client, post, facts\)/);
   assert.match(save, /UPDATE blog_posts SET upload_fixes = \$2::jsonb WHERE id = \$1/);
   const pub = src.slice(src.indexOf('async function blogPublish('), src.indexOf('async function blogLive('));
   assert.ok(pub.indexOf('await blogQualityFacts(') < pub.indexOf("await client.query('BEGIN')"));
+  assert.match(pub, /blogQualityFacts\(BLOG\.working\(before\), null, \{ fresh: true \}\)/);
   assert.match(src, /async function blogPublishLocked\(client, post, facts = \{\}\) \{[\s\S]{0,200}BLOG\.readyErrors\(w, \{ cloud, facts \}\)/);
   assert.match(src, /ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS upload_fixes JSONB NOT NULL DEFAULT '\[\]'::jsonb/);
   /* The designer is asked at its own address, from the number or slug only. */

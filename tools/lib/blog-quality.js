@@ -34,7 +34,7 @@ const textIn = (html) => one(PAGE.textOf(html));
 /** Each link of the page with the words it is on: [{ href, text }]. */
 function anchors(html) {
   return [...String(html || '').matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)].map((m) => {
-    const href = /\bhref="([^"]*)"/i.exec(m[1]);
+    const href = /(?:^|\s)href="([^"]*)"/i.exec(m[1]);
     return { href: href ? PAGE.decode(href[1]) : '', text: textIn(m[2]) };
   }).filter((a) => a.href);
 }
@@ -97,15 +97,19 @@ function productChecks(links) {
   return [...out.values()];
 }
 
+/* Curly and straight apostrophes are the same letter to a reader (June’s / June's). */
+const apos = (s) => String(s || '').replace(/[‘’ʼ′]/g, "'");
 /* Has `text` got the phrase `kw` in it, as words (not inside a longer word)? */
 function hasPhrase(text, kw) {
   if (!kw) return false;
-  const esc = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+  text = apos(text);
+  const esc = apos(kw).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
   return new RegExp(`(?:^|[^a-z0-9])${esc}(?:$|[^a-z0-9])`, 'i').test(String(text || ''));
 }
 const phraseCount = (text, kw) => {
   if (!kw) return 0;
-  const esc = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+  text = apos(text);
+  const esc = apos(kw).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
   return (String(text || '').match(new RegExp(`(?:^|[^a-z0-9])${esc}(?=$|[^a-z0-9])`, 'gi')) || []).length;
 };
 const list = (xs, n = 3) => xs.slice(0, n).join(', ') + (xs.length > n ? ` and ${xs.length - n} more` : '');
@@ -166,7 +170,7 @@ function report(p, facts = {}) {
   const slugWords = kw.split(/\s+/).filter((w) => w.length > 2);
 
   const others = Array.isArray(facts.others) ? facts.others : [];
-  const twin = kw ? others.find((o) => o && o.slug !== p.slug && one(o.keyword).toLowerCase() === kw) : null;
+  const twin = kw ? others.find((o) => o && o.slug !== p.slug && apos(one(o.keyword).toLowerCase()) === apos(kw)) : null;
   const share = kw && n ? (phraseCount(text, kw) * countWords(kw)) / n : 0;
 
   const g = (group, items) => items.map((it) => ({ group, must: false, tip: '', fix: '', unchecked: false, ...it }));
@@ -223,7 +227,7 @@ function report(p, facts = {}) {
       { id: 'products-real', ok: !missingProducts.length, must: true, unchecked: !missingProducts.length && notChecked.length > 0,
         label: missingProducts.length ? `Product links that open no product: ${list(missingProducts.map(nameOf))}`
           : notChecked.length ? `Every product link opens a real product (${notChecked.length} could not be checked just now)` : 'Every product link opens a real product',
-        tip: 'Checked on the designer when the post is opened; each answer is kept up to 6 hours.',
+        tip: 'Checked on the designer when the post is opened (each answer kept up to 6 hours), and asked again when it is sent or published.',
         fix: `Fix the product links that open no product: ${list(missingProducts.map(nameOf))}.` },
       { id: 'designer', ok: designerLink, label: 'A link to start designing in the online designer', tip: 'e.g. a product or collection on design.jtees.net.' },
       { id: 'ask', ok: asks, label: 'The last section asks the reader to order, design or get a quote',
@@ -333,9 +337,11 @@ function autoFix(page, opts = {}) {
   body = body.replace(/<figure\b[^>]*>[\s\S]*?<\/figure>/gi, (fig) => {
     const imgs = fig.match(/<img\b[^>]*>/gi) || [];
     const cap = textIn((/<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/i.exec(fig) || [])[1] || '');
-    if (imgs.length !== 1 || !cap || !/\balt=""/.test(imgs[0])) return fig;
+    if (imgs.length !== 1 || !cap || !/\salt=""/.test(imgs[0])) return fig;
     described += 1;
-    return fig.replace(imgs[0], imgs[0].replace(/\balt=""/, `alt="${escAttr(cap.slice(0, 150))}"`));
+    /* Function replacers: a caption's "$&" or "$$" is words, never a replacement pattern. */
+    const img = imgs[0].replace(/(\s)alt=""/, (m, sp) => `${sp}alt="${escAttr(cap.slice(0, 150))}"`);
+    return fig.replace(imgs[0], () => img);
   });
   if (described) changes.push(`${described} picture${described === 1 ? ' was' : 's were'} described with ${described === 1 ? 'its' : 'their'} own caption`);
 
@@ -343,7 +349,7 @@ function autoFix(page, opts = {}) {
   const exists = typeof opts.pageExists === 'function' ? opts.pageExists : null;
   const redirect = typeof opts.redirect === 'function' ? opts.redirect : null;
   const fixedLinks = [];
-  body = body.replace(/(<a\b[^>]*?\bhref=")([^"]*)(")/gi, (m, a, raw, z) => {
+  body = body.replace(/(<a\b[^>]*?\shref=")([^"]*)(")/gi, (m, a, raw, z) => {
     const href = PAGE.decode(raw);
     let to = '';
     if (/^http:\/\/(?:www\.|design\.)?jtees\.net(?:[/?#]|$)/i.test(href)) to = href.replace(/^http:/i, 'https:');

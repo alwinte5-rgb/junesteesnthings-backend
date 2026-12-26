@@ -49714,7 +49714,7 @@ async function blogPublishLocked(client, post, facts = {}) {
 async function blogPublish(id) {
   /* The quality check's facts first: the designer may take a few seconds, and no row is locked yet. */
   const { rows: [before] } = id ? await pool.query('SELECT * FROM blog_posts WHERE id = $1', [id]) : { rows: [] };
-  const facts = before ? await blogQualityFacts(BLOG.working(before)).catch(() => ({})) : {};
+  const facts = before ? await blogQualityFacts(BLOG.working(before), null, { fresh: true }).catch(() => ({})) : {};
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -49787,13 +49787,14 @@ async function blogSiteFacts() {
   };
 }
 
-/* What the designer said about each product link: 6 hours, or 1 minute when
-   it did not answer. Asked at DESIGNER_BASE, with only the number or slug
+/* What the designer said about each product link: kept `maxAge` (6 hours for
+   the editor; 5 minutes when a post is sent or published), or 1 minute when it
+   did not answer. Asked at DESIGNER_BASE, with only the number or slug
    blog-quality.js read from the link: never the link itself. */
 const blogDesigner = new Map();
-async function blogDesignerSays(c) {
+async function blogDesignerSays(c, maxAge = 6 * 3600 * 1000) {
   const hit = blogDesigner.get(c.key);
-  if (hit && Date.now() - hit.at < (hit.state === 'unknown' ? 60 * 1000 : 6 * 3600 * 1000)) return hit.state;
+  if (hit && Date.now() - hit.at < (hit.state === 'unknown' ? Math.min(60 * 1000, maxAge) : maxAge)) return hit.state;
   const ask = c.check === 'product' ? `product.php?product_id=${Number(c.id)}`
     : c.check === 'category' ? `products.php?category_id=${Number(c.id)}`
       : `collection.php?c=${encodeURIComponent(c.id)}`;
@@ -49817,13 +49818,15 @@ async function blogDesignerSays(c) {
 
 /** Everything the quality check needs for post `p`: blogSiteFacts (or
  *  `site`), plus what the designer said about its product links. Back within
- *  about 6 seconds: a link not answered by then shows as not checked. */
-async function blogQualityFacts(p, site = null) {
+ *  about 6 seconds: a link not answered by then shows as not checked.
+ *  `fresh`: for a send or publish, nothing older than 5 minutes. */
+async function blogQualityFacts(p, site = null, { fresh = false } = {}) {
   const facts = site || await blogSiteFacts();
   if (!p || !BLOG.isPage(p)) return facts;
   const work = BLOGQ.productChecks(BLOG.linksOf(p)).slice(0, 40);
   const designer = new Map();
-  const worker = async () => { while (work.length) { const c = work.shift(); designer.set(c.key, await blogDesignerSays(c)); } };
+  const maxAge = fresh ? 5 * 60 * 1000 : 6 * 3600 * 1000;
+  const worker = async () => { while (work.length) { const c = work.shift(); designer.set(c.key, await blogDesignerSays(c, maxAge)); } };
   let timer;
   const late = new Promise((r) => { timer = setTimeout(r, 6000); });
   try {
@@ -49929,7 +49932,7 @@ app.get('/admin/blog', requireAdmin, async (req, res) => {
 function blogQualityCard(q) {
   const mark = (i) => (i.unchecked ? '⚪' : i.ok ? '✅' : i.must ? '❌' : '⬜');
   return `<div class="card"><b>Quality check</b> <span class="muted">${q.ok} of ${q.total} passed</span>
-    <div class="muted" style="margin-top:4px">Checked again every time this page is opened (each product answer from the designer is kept up to 6 hours). ❌ must be fixed before it can go live; ⬜ is advice; ⚪ could not be checked just now.</div>
+    <div class="muted" style="margin-top:4px">Checked again every time this page is opened (each product answer from the designer is kept up to 6 hours, and asked again when it is sent or published). ❌ must be fixed before it can go live; ⬜ is advice; ⚪ could not be checked just now.</div>
     ${BLOGQ.groups(q).map((g) => `<div style="margin-top:10px;font-weight:600">${escEmail(g.name)}</div>
       <ul class="bl-ck">${g.items.map((i) => `<li>${mark(i)} ${escEmail(i.label)}${i.must && !i.ok ? ' <b style="color:#b91c1c">must fix</b>' : ''}${i.tip ? `<div class="t">${escEmail(i.tip)}</div>` : ''}</li>`).join('')}</ul>`).join('')}</div>`;
 }
@@ -50207,10 +50210,13 @@ async function blogSave(req, res, id, upload = null) {
      a few seconds. A page's words only change by an upload, so the stored
      ones are the ones checked. */
   let facts = {};
-  if (action === 'send' || action === 'publish') {
+  /* Only when it can get as far as the check: a helper's send, June's publish,
+     and not while the post waits for June (that is refused below). */
+  if ((action === 'send' && !owner) || (action === 'publish' && owner)) {
     const { rows: [before] } = upload || !id ? { rows: [] } : await pool.query('SELECT * FROM blog_posts WHERE id = $1', [id]);
+    const refused = !owner && id && blogWaiting((await blogLastAsks(pool, [id])).get(String(id)));
     const pre = upload ? upload.form : before ? BLOG.working(before) : null;
-    facts = await blogQualityFacts(pre).catch(() => ({}));
+    if (!refused) facts = await blogQualityFacts(pre, null, { fresh: true }).catch(() => ({}));
   }
   const client = await pool.connect();
   let done = false;
