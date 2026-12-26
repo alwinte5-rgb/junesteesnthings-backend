@@ -196,6 +196,8 @@ test('the Add a lead form and route take a conversation, check it, and keep a kn
   assert.match(r, /if \(label\.sale_type === 'rep' \|\| label\.sale_type === 'pending'\) \{/);
   assert.match(r, /if \(conversation\) \{\s+logActivity\(actor, label\.sale_type === 'shop' \? 'conversation lead was already known' : 'lead registered as theirs'/);
   assert.match(r, /'Saved as your lead: a conversation you are having\. Log each message on the lead\.'/);
+  assert.match(r, /if \(conversation\) \{[\s\S]*?return \(\) => back\(res, `\/admin\/leads#lead-\$\{l\.id\}`, 'ok',/, 'always saved, so never a red "not saved" banner');
+  assert.match(r, /`Saved, as a shop lead: \$\{label\.reason\}\. The shop had heard from them before\.`/);
 });
 
 test('My earnings, the pay guide and the course say a logged conversation earns commission', () => {

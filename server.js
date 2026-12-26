@@ -40584,10 +40584,12 @@ app.post('/admin/leads/add', requireAdmin, (req, res) => finderAdd(res, '/admin/
     if (conversation) {
       logActivity(actor, label.sale_type === 'shop' ? 'conversation lead was already known' : 'lead registered as theirs',
         { type: 'lead', id: l.id }, { reason: label.reason, origin: 'conversation' });
-      return () => back(res, `/admin/leads#lead-${l.id}`, label.sale_type === 'shop' ? 'err' : 'ok',
+      /* Always saved, so never shown as an error: a red banner reads as "not
+         saved" and gets the same conversation added twice (code review). */
+      return () => back(res, `/admin/leads#lead-${l.id}`, 'ok',
         label.sale_type === 'rep' ? 'Saved as your lead: a conversation you are having. Log each message on the lead.'
           : label.sale_type === 'pending' ? 'Saved as your lead, waiting for June to confirm: with only a profile, the shop cannot check its customers. Ask for their email or phone and add it on the lead, so June can check it.'
-          : `Saved as a shop lead: ${label.reason}.`);
+          : `Saved, as a shop lead: ${label.reason}. The shop had heard from them before.`);
     }
     return () => res.redirect(`/admin/leads#lead-${l.id}`);
   } catch (err) {
