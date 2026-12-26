@@ -103,7 +103,7 @@ function fakeDesigner({ products, cats = [], refs = [], deaf = false }) {
   const query = async (sql, opts = {}) => {
     if (opts.rows) {
       if (/FROM lumise_products WHERE supplier='gooten'/.test(sql)) return st.products.map((p) => ({ id: String(p.id), gid: String(p.gid), active: String(p.active) }));
-      if (/FROM lumise_categories WHERE type='products'/.test(sql)) return st.cats.map((c) => ({ id: String(c.id), slug: c.slug }));
+      if (/FROM lumise_categories WHERE type='products'/.test(sql)) return st.cats.map((c) => ({ id: String(c.id), slug: c.slug, active: String(c.active == null ? 1 : c.active) }));
       if (/FROM lumise_categories_reference/.test(sql)) return st.refs.map((r) => ({ category_id: String(r.cat), item_id: String(r.item) }));
       throw new Error(`unexpected read: ${sql}`);
     }
@@ -130,13 +130,28 @@ test('putOnSale: switches on and shelves, proves it by reading back, and a secon
   const pick = chosen.filter((c) => [43, 81].includes(c.id));
   const r = await S.putOnSale(d.query, pick, new Set(['43']));
   assert.deepStrictEqual(r, { ready: ['Canvas Wraps'], skipped: [{ name: 'Duvet Covers', why: 'no size has an approved price yet' }],
-    switchedOn: 1, filed: 1, made: ['Wall Art'], unproven: [] });
+    switchedOn: 1, filed: 1, made: ['Wall Art'], unproven: [], nowOn: ['901'] });
   assert.strictEqual(d.st.products.find((p) => p.id === 901).active, 1);
   assert.strictEqual(d.st.products.find((p) => p.id === 904).active, 0, 'no approved price: stays off');
   assert.ok(d.st.refs.some((x) => x.item === 901));
   const again = await S.putOnSale(d.query, pick, new Set(['43']));
   assert.strictEqual(d.st.writes.length, 1, 'nothing left to write');
   assert.deepStrictEqual([again.switchedOn, again.filed, again.made, again.unproven], [0, 0, [], []]);
+});
+
+test('plan: one the owner switched off after this switched it on stays off; a shelf switched off is not filled', () => {
+  const base = { cats: new Map([['custom-pillows-home-decor', '9'], ['custom-wall-art', '11']]), refs: new Set(), sellable: new Set(['43', '78']) };
+  const products = [{ id: 901, gid: '43', active: '0' }, { id: 540, gid: '78', active: '0' }];
+  const pick = chosen.filter((c) => [43, 78].includes(c.id));
+  const r = S.plan({ ...base, products, chosen: pick, wasOn: new Set(['540']), off: new Set(['custom-wall-art']) });
+  assert.deepStrictEqual(r.on, []);
+  assert.deepStrictEqual(r.file, []);
+  assert.deepStrictEqual(r.skipped, [
+    { name: 'Canvas Wraps', why: 'its shelf (custom-wall-art) is switched off in the designer admin' },
+    { name: 'Fleece Blankets', why: 'it was switched off in the designer admin; switch it on there' },
+  ]);
+  const first = S.plan({ ...base, products, chosen: pick });
+  assert.deepStrictEqual(first.on, [901, 540], 'never switched on before: switched on');
 });
 
 test('putOnSale: a write the designer did not keep is named, never called done', async () => {
@@ -146,12 +161,13 @@ test('putOnSale: a write the designer did not keep is named, never called done',
 });
 
 /* The route, through registerGooten. */
-function setup({ designer, rows = [], mayUse = () => true } = {}) {
+function setup({ designer, rows = [], mayUse = () => true, store = new Map() } = {}) {
   const routes = {};
   const app = { get: (p, ...h) => { routes[`GET ${p}`] = h[h.length - 1]; }, post: (p, ...h) => { routes[`POST ${p}`] = h[h.length - 1]; } };
-  const pool = { query: async (sql) => {
+  const pool = { store, query: async (sql, params = []) => {
     if (/FROM gooten_prices WHERE size_key <> ''/.test(sql)) return { rows };
-    if (/FROM shop_settings/.test(sql)) return { rows: [] };
+    if (/FROM shop_settings WHERE key = \$1/.test(sql)) return { rows: store.has(params[0]) ? [{ value: JSON.parse(store.get(params[0])) }] : [] };
+    if (/INSERT INTO shop_settings/.test(sql)) { store.set(params[0], params[1]); return { rowCount: 1, rows: [] }; }
     return { rows: [], rowCount: 0 };
   } };
   O.registerGooten(app, { pool, requireAdmin: () => {}, adminPage: (t, b) => b, pageHeader: () => '', esc: (s) => String(s), money: (n) => `$${Number(n).toFixed(2)}`,
@@ -186,6 +202,24 @@ test('route: switches on what the designer can sell, says what waits; refuses wi
   assert.match((await t2.call('POST /admin/gooten/on-sale')).to, /sale_err=1 product did not read back as switched on/);
   const broken = setup({ designer: { ready: () => true, query: async () => { throw new Error('mysql failed'); } }, rows: [approved(43, '8x10')] });
   assert.match((await broken.call('POST /admin/gooten/on-sale')).to, /sale_err=That did not finish/);
+});
+
+test('route: remembers what it switched on, and never switches back on one the owner switched off', async () => {
+  const d = fakeDesigner({ products: [{ id: 901, gid: 43, active: 0 }] });
+  const store = new Map();
+  const t = setup({ designer: { ready: () => true, query: d.query }, rows: [approved(43, '8x10')], store });
+  await t.call('POST /admin/gooten/on-sale');
+  assert.deepStrictEqual(JSON.parse(store.get('gooten-on-sale')), { on: ['901'] });
+  d.st.products[0].active = 0;   // the owner switches it off in the designer admin
+  const r = await t.call('POST /admin/gooten/on-sale');
+  assert.strictEqual(d.st.products[0].active, 0, 'left off');
+  assert.match(r.to, /Not switched on: Canvas Wraps \(it was switched off in the designer admin; switch it on there\)/);
+  /* The list cannot be read: nothing is switched on, and it says so. */
+  const d2 = fakeDesigner({ products: [{ id: 902, gid: 43, active: 0 }] });
+  const t2 = setup({ designer: { ready: () => true, query: d2.query }, rows: [approved(43, '8x10')], store: { has() { throw new Error('pg down'); } } });
+  assert.match((await t2.call('POST /admin/gooten/on-sale')).to, /sale_err=That did not finish/);
+  assert.strictEqual(d2.st.products[0].active, 0);
+  assert.deepStrictEqual(d2.st.writes, []);
 });
 
 test('the button shows only to whoever may press it, under the chosen card', async () => {

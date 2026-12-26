@@ -12,9 +12,12 @@
  * true) is made the first time a product goes on it, so no shelf is ever
  * empty. A product with no size on sale stays off and is named.
  *
- * Nothing is switched off here: the designer admin does that. A product
- * whose prices are withdrawn later shows "Call for a quote" on its sizes
- * (designer #335) and cannot be bought. */
+ * Nothing is switched off here: the designer admin does that, and a product
+ * this switched on before that is off now was switched off there on purpose,
+ * so it is left off and named (`wasOn`, kept by the caller). A shelf switched
+ * off in the designer admin is not filled either. A product whose prices are
+ * withdrawn later shows "Call for a quote" on its sizes (designer #335) and
+ * cannot be bought. */
 
 const { sq } = require('./db');
 const TREE = require('../data/category-tree');
@@ -25,12 +28,14 @@ const LOCK = 'jt-gooten-shelves';
 /** What to change, from what the designer holds:
  *   products  [{ id, gid, active }], its supplier='gooten' rows
  *   cats      Map slug -> category id (type 'products')
+ *   off       Set of slugs of shelves switched off in the designer admin
  *   refs      Set of 'categoryId:productId' already filed
  *   chosen    [{ id, name, shelf }], the owner's list
  *   sellable  Set of Gooten ids (strings) with a size on sale
+ *   wasOn     Set of designer ids (strings) this switched on before
  *  -> { create: [tree group], file: [{ slug, item }], on: [designer id],
  *       ready: [names put on sale or already on], skipped: [{ name, why }] } */
-function plan({ products, cats, refs, chosen, sellable }) {
+function plan({ products, cats, off = new Set(), refs, chosen, sellable, wasOn = new Set() }) {
   const byGid = new Map();
   for (const p of products) {
     const k = String(p.gid);
@@ -43,6 +48,15 @@ function plan({ products, cats, refs, chosen, sellable }) {
     if (p === undefined) { out.skipped.push({ name: c.name, why: 'not in the designer yet' }); continue; }
     if (p === null) { out.skipped.push({ name: c.name, why: 'more than one designer product has its Gooten id' }); continue; }
     if (!sellable.has(String(c.id))) { out.skipped.push({ name: c.name, why: 'no size has an approved price yet' }); continue; }
+    if (String(p.active) !== '1' && wasOn.has(String(p.id))) {
+      out.skipped.push({ name: c.name, why: 'it was switched off in the designer admin; switch it on there' });
+      continue;
+    }
+    const hidden = c.shelf.filter((s) => off.has(s));
+    if (hidden.length) {
+      out.skipped.push({ name: c.name, why: `its shelf (${hidden.join(', ')}) is switched off in the designer admin` });
+      continue;
+    }
     /* Only a Gooten shelf is made here; any other must already exist (the
        categorise run makes the tree), or the product would be half filed. */
     const lost = c.shelf.filter((s) => !cats.has(s) && !(GROUPS.get(s) && GROUPS.get(s).gooten));
@@ -95,27 +109,33 @@ function planSql({ create, file, on }) {
 async function readState(query) {
   const products = (await query("SELECT id, supplier_style_id AS gid, active FROM lumise_products WHERE supplier='gooten' ORDER BY id;", { rows: true }))
     .filter((p) => posInt(p.id) && /^\d{1,9}$/.test(String(p.gid)));
-  const cats = new Map();
-  for (const c of await query("SELECT id, slug FROM lumise_categories WHERE type='products' ORDER BY id;", { rows: true })) {
-    if (!cats.has(c.slug)) cats.set(c.slug, String(c.id));   // the oldest, as the SQL's ORDER BY c.id LIMIT 1 picks
+  const cats = new Map(), off = new Set();
+  for (const c of await query("SELECT id, slug, active FROM lumise_categories WHERE type='products' ORDER BY id;", { rows: true })) {
+    if (cats.has(c.slug)) continue;
+    cats.set(c.slug, String(c.id));   // the oldest, as the SQL's ORDER BY c.id LIMIT 1 picks
+    if (String(c.active) !== '1') off.add(c.slug);
   }
   const ids = products.map((p) => Number(p.id));
   const refs = new Set(ids.length ? (await query(
     `SELECT category_id, item_id FROM lumise_categories_reference WHERE type='products' AND item_id IN (${ids.join(',')});`, { rows: true }))
     .map((r) => `${r.category_id}:${r.item_id}`) : []);
-  return { products, cats, refs };
+  return { products, cats, off, refs };
 }
 
 /** Switches on and shelves every chosen product with a size on sale, then
  *  reads the designer again to prove it: { ready, skipped, switchedOn, filed,
- *  made, unproven } where unproven names what the read-back did not find. */
-async function putOnSale(query, chosen, sellable) {
-  const todo = plan({ ...await readState(query), chosen, sellable });
+ *  made, unproven, nowOn } where unproven names what the read-back did not
+ *  find and nowOn every designer id on sale now (the caller keeps it as the
+ *  next run's wasOn). */
+async function putOnSale(query, chosen, sellable, wasOn = new Set()) {
+  const todo = plan({ ...await readState(query), chosen, sellable, wasOn });
   if (todo.create.length || todo.file.length || todo.on.length) await query(planSql(todo));
-  const after = plan({ ...await readState(query), chosen, sellable });
+  const state = await readState(query);
+  const after = plan({ ...state, chosen, sellable, wasOn });
   const unproven = [...new Set([...after.on, ...after.file.map((f) => f.item)])];
+  const nowOn = state.products.filter((p) => String(p.active) === '1').map((p) => String(p.id));
   return { ready: todo.ready, skipped: todo.skipped, switchedOn: todo.on.length, filed: todo.file.length,
-    made: todo.create.map((g) => g.name), unproven };
+    made: todo.create.map((g) => g.name), unproven, nowOn };
 }
 
 module.exports = { plan, planSql, readState, putOnSale };

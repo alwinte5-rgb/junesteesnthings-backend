@@ -1824,6 +1824,9 @@ function registerGooten(app, d) {
      every chosen product with a size on sale and files it on its shelf
      (gooten-shelves.js); one with no approved price stays off. */
   let shelving = false;
+  /* The designer products this button has seen on, so a later press never
+     switches back on one the owner switched off in the designer admin. */
+  const ON_KEY = 'gooten-on-sale';
   app.post('/admin/gooten/on-sale', requireAdmin, async (req, res) => {
     const say = (ok, msg) => back(res, '/admin/gooten#chosen', ok ? 'sale_ok' : 'sale_err', msg);
     if (!designer || !designer.ready() || typeof designer.query !== 'function') return say(false, 'The designer’s database is not reachable from here, so nothing was switched on.');
@@ -1834,7 +1837,15 @@ function registerGooten(app, d) {
          only when a customer can buy at least one of its sizes. */
       const table = await P.saleTable(pool);
       const sellable = new Set(Object.keys(table.products).filter((k) => Object.keys(table.products[k] || {}).length));
-      const r = await SHELVES.putOnSale(designer.query, chosen, sellable);
+      /* Unreadable, nothing is switched on: guessing "never on" could switch
+         back on a product the owner switched off. */
+      const { rows: [kept] } = await pool.query('SELECT value FROM shop_settings WHERE key = $1', [ON_KEY]);
+      const wasOn = new Set(kept && kept.value && Array.isArray(kept.value.on) ? kept.value.on.map(String) : []);
+      const r = await SHELVES.putOnSale(designer.query, chosen, sellable, wasOn);
+      const on = [...new Set([...wasOn, ...r.nowOn])];
+      await pool.query(`INSERT INTO shop_settings (key, value) VALUES ($1, $2::jsonb)
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, [ON_KEY, JSON.stringify({ on })])
+        .catch((e) => console.error('gooten on sale: the switched-on list was not saved:', e.message));
       const waiting = r.skipped.filter((x) => x.why === 'no size has an approved price yet').length;
       const other = r.skipped.filter((x) => x.why !== 'no size has an approved price yet');
       const msg = [
@@ -1851,7 +1862,7 @@ function registerGooten(app, d) {
       return say(true, msg);
     } catch (e) {
       console.error('gooten on sale:', e.message);
-      return say(false, 'That did not finish. Some products may have been switched on: press again to finish it.');
+      return say(false, 'That did not finish (the designer’s database or the prices did not answer). Press again in a minute: it carries on, and nothing is switched on twice.');
     } finally { shelving = false; }
   });
 
