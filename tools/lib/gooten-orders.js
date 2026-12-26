@@ -520,7 +520,9 @@ function registerGooten(app, d) {
         return { error: `${at}${prints.length} of its ${it.sides} sides have a print file. Open the order in the studio.` };
       }
       items.push({ sku, qty, images: prints.map((p) => p.url), names: prints.map((p) => `Side ${p.side}${p.full ? ' (full size)' : ''}`),
-        unchecked: prints.filter((p) => p.checked === false && !p.full).map((p) => p.side) });
+        unchecked: prints.filter((p) => p.checked === false && !p.full).map((p) => p.side),
+        /* Checked, but the full-size file could not be made (jt-upscale.php): Gooten would enlarge the small one. */
+        small: prints.filter((p) => p.soft === true && !p.full).map((p) => p.side) });
     }
     return { items };
   }
@@ -610,6 +612,7 @@ function registerGooten(app, d) {
         const place = studioPlace(o);
         /* Sides the hourly upscale has not looked at yet (job.items: the order as it would be sent). */
         const soft = (job.items || []).flatMap((it) => it.unchecked.map((n) => `${it.sku} side ${n}`)).join(', ');
+        const small = (job.items || []).flatMap((it) => (it.small || []).map((n) => `${it.sku} side ${n}`)).join(', ');
         const shippedRow = rows.find((r) => r.status === 'closed' && !r.test && r.standing && r.standing.shipped);
         const gone = shippedRow ? { tracking: shippedRow.standing.tracking || [] } : null;
         summary = `<div class="card"><h2 class="card-title">${esc(o.name || `Order #${id}`)} <span class="muted">#${id}</span></h2>
@@ -623,6 +626,7 @@ function registerGooten(app, d) {
           ${others > 0 ? `<div class="muted">This order also has ${others} item${others === 1 ? '' : 's'} the shop makes: those go out as usual.</div>` : ''}
           ${Number(o.refunded) > 0 ? `<div class="warn">${money(Number(o.refunded))} of this order was refunded. Check which items before sending.</div>` : ''}
           ${soft ? `<div class="warn">The hourly print check has not reached ${esc(soft)} yet. Sent now, Gooten gets the checkout file, which may print softer: wait for it (within the hour), or send anyway.</div>` : ''}
+          ${small ? `<div class="warn">${esc(small)} could not be made at Gooten’s full print size, so Gooten would enlarge the smaller checkout file and it may print soft. The studio’s order page says why; press Upscale now there to try again, or send anyway.</div>` : ''}
           ${gone ? `<div class="ok">Gooten shipped this order${gone.tracking.length ? ` (tracking ${esc(gone.tracking.join(', '))})` : ''}. Tell the customer, and mark it shipped in the studio.</div>` : ''}
         </div>`;
         const open = rows.find((r) => r.status === 'draft');
