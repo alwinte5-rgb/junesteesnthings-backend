@@ -1508,10 +1508,16 @@ function registerGooten(app, d) {
      after the page loaded is never approved unseen. A colour left out of
      Gooten's list (missing_since) is not on it: it neither sells nor stops
      its size. */
-  const PENDING_SQL = `SELECT product_id, sku, product_name, label, item_cost, ship_std, price, fast_adds, over_adds, approved_price
-       FROM gooten_prices WHERE product_id = ANY($1::int[]) AND missing_since IS NULL
-        AND (approved_price IS DISTINCT FROM price OR approved_fast IS DISTINCT FROM fast_adds OR approved_over IS DISTINCT FROM over_adds)
-      ORDER BY product_name, label, sku`;
+  /* A row whose run wrote a "Check:" line (a removed approval, colours
+     costing different amounts, an address Gooten would not price ...) is not
+     approved here: it is listed with its note, to be read and approved on
+     its product's card. */
+  const PENDING = `product_id = ANY($1::int[]) AND missing_since IS NULL
+        AND (approved_price IS DISTINCT FROM price OR approved_fast IS DISTINCT FROM fast_adds OR approved_over IS DISTINCT FROM over_adds)`;
+  const NO_CHECK = `strpos(E'\\n' || notes, E'\\nCheck:') = 0`;
+  const PENDING_SQL = `SELECT product_id, sku, product_name, label, size_key, item_cost, ship_std, price, fast_adds, over_adds, approved_price, approved_fast, approved_over
+       FROM gooten_prices WHERE ${PENDING} AND ${NO_CHECK} ORDER BY product_name, label, sku`;
+  const CHECK_SQL = `SELECT product_id, product_name, label, notes FROM gooten_prices WHERE ${PENDING} AND NOT ${NO_CHECK} ORDER BY product_name, label, sku`;
   const chosenIds = chosen.map((c) => c.id);
   const seenOf = (rows) => crypto.createHash('sha256')
     .update(rows.map((r) => [r.product_id, r.sku, r.price, r.fast_adds, r.over_adds].map((v) => (v == null ? '' : String(Number(v) || v))).join('|')).join('\n'))
@@ -1524,20 +1530,32 @@ function registerGooten(app, d) {
       : q.approve_err ? `<div class="warn">${esc(String(q.approve_err).slice(0, 300))}</div>` : '';
     try {
       const { rows } = await pool.query(PENDING_SQL, [chosenIds]);
+      const { rows: checks } = await pool.query(CHECK_SQL, [chosenIds]);
       const { rows: [t] } = await pool.query('SELECT NOW() AS asof');
       const asof = new Date(t.asof).toISOString();
       const products = new Set(rows.map((r) => r.product_id)).size;
       const n = (v) => (v == null ? '' : money(Number(v)));
-      const body = rows.length
-        ? `<p>${plural(rows.length, 'size-and-color price')} across ${plural(products, 'product')}, each at the rule: 2 × what Gooten bills us + standard shipping at cost. Faster and Fastest add only their own shipping difference, at cost.</p>
+      const adds = (f, o) => (f == null && o == null ? '' : ` <span class="muted">(+${f == null ? '–' : n(f)} / +${o == null ? '–' : n(o)})</span>`);
+      /* One line per size: its colours share one price. */
+      const sizes = [];
+      for (const r of rows) {
+        const k = [r.product_id, r.size_key || r.sku, r.price, r.fast_adds, r.over_adds, r.approved_price, r.approved_fast, r.approved_over].join('|');
+        const last = sizes[sizes.length - 1];
+        if (last && last.k === k) last.more += 1; else sizes.push({ k, r, more: 0 });
+      }
+      const checkList = checks.length ? `<h3>Read these first (${checks.length})</h3><p class="muted">Each has a note from its check, so it is not in “Approve all”: open the product, read the note, and approve it there.</p><ul>${
+        checks.slice(0, 100).map((c) => `<li><a href="/admin/gooten?product=${Number(c.product_id)}#prices">${esc(c.product_name)}</a>, ${esc(c.label)}: ${esc(String(c.notes || '').split('\n').filter((l) => l.startsWith('Check:')).join(' ').slice(0, 300))}</li>`).join('')}${
+        checks.length > 100 ? `<li>…and ${checks.length - 100} more</li>` : ''}</ul>` : '';
+      const body = (rows.length
+        ? `<p>${plural(rows.length, 'size-and-color price')} (${plural(sizes.length, 'size')}) across ${plural(products, 'product')}, each at the rule: 2 × what Gooten bills us + standard shipping at cost. Faster and Fastest add only their own shipping difference, at cost.</p>
           ${mayUse('POST', '/admin/gooten/prices/approve-all') ? `<form method="post" action="/admin/gooten/prices/approve-all" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Approving…'">
             <input type="hidden" name="seen" value="${seenOf(rows)}"><input type="hidden" name="asof" value="${esc(asof)}">
             <button type="submit">Approve all ${rows.length} at these prices</button></form>` : ''}
           <div style="overflow-x:auto"><table style="width:100%"><thead><tr><th align="left">Product</th><th align="left">Size and color</th><th align="right">Gooten bills us</th><th align="right">Shipping</th><th align="right">Price</th><th align="right">Faster adds</th><th align="right">Fastest adds</th><th align="right">Approved now</th></tr></thead><tbody>${
-            rows.map((r) => `<tr><td style="padding:6px"><a href="/admin/gooten?product=${Number(r.product_id)}#prices">${esc(r.product_name)}</a></td><td style="padding:6px">${esc(r.label)} <span class="muted">${esc(r.sku)}</span></td>
+            sizes.map(({ r, more }) => `<tr><td style="padding:6px"><a href="/admin/gooten?product=${Number(r.product_id)}#prices">${esc(r.product_name)}</a></td><td style="padding:6px">${esc(r.label)}${more ? ` <span class="muted">and ${plural(more, 'more color')}</span>` : ''}</td>
               <td style="padding:6px" align="right">${n(r.item_cost)}</td><td style="padding:6px" align="right">${n(r.ship_std)}</td><td style="padding:6px" align="right"><strong>${n(r.price)}</strong></td>
-              <td style="padding:6px" align="right">${n(r.fast_adds)}</td><td style="padding:6px" align="right">${n(r.over_adds)}</td><td style="padding:6px" align="right">${r.approved_price == null ? '<span class="muted">none</span>' : n(r.approved_price)}</td></tr>`).join('')}</tbody></table></div>`
-        : '<p class="muted">Every worked-out price of your chosen products is approved. A product not worked out yet is not listed: “Add every chosen product” on the Gooten page works them out.</p>';
+              <td style="padding:6px" align="right">${n(r.fast_adds) || '<span class="muted">not offered</span>'}</td><td style="padding:6px" align="right">${n(r.over_adds) || '<span class="muted">not offered</span>'}</td><td style="padding:6px" align="right">${r.approved_price == null ? '<span class="muted">none</span>' : `${n(r.approved_price)}${adds(r.approved_fast, r.approved_over)}`}</td></tr>`).join('')}</tbody></table></div>`
+        : '<p class="muted">Every worked-out price of your chosen products that has no note is approved. A product not worked out yet is not listed: “Add every chosen product” on the Gooten page works them out.</p>') + checkList;
       return res.send(adminPage('Gooten', `${head}<p><a href="/admin/gooten#chosen">Back to the Gooten page</a></p><div class="card"><h2 class="card-title">Approve every price</h2>${said}${body}</div>`, 'gooten'));
     } catch (e) {
       console.error('gooten prices all:', e.message);
@@ -1556,11 +1574,10 @@ function registerGooten(app, d) {
       if (!rows.length) return say(true, 'There was nothing left to approve.');
       if (seenOf(rows) !== seen) return say(false, 'Prices changed since the page loaded (a check ran, or one was approved by hand). Nothing was approved: read them again.');
       const { rowCount } = await pool.query(
-        `UPDATE gooten_prices SET approved_price = price, approved_fast = fast_adds, approved_over = over_adds, approved_at = NOW(), notes = ${withoutRemoved(3)}
-          WHERE product_id = ANY($1::int[]) AND missing_since IS NULL
-            AND (approved_price IS DISTINCT FROM price OR approved_fast IS DISTINCT FROM fast_adds OR approved_over IS DISTINCT FROM over_adds)
+        `UPDATE gooten_prices SET approved_price = price, approved_fast = fast_adds, approved_over = over_adds, approved_at = NOW()
+          WHERE ${PENDING} AND ${NO_CHECK}
             AND checked_at <= $2::timestamptz AND COALESCE(fast_checked_at, checked_at) <= $2::timestamptz AND COALESCE(over_checked_at, checked_at) <= $2::timestamptz`,
-        [chosenIds, asof.toISOString(), REMOVED]);
+        [chosenIds, asof.toISOString()]);
       const missed = rows.length - rowCount;
       return say(!missed, `Approved ${plural(rowCount, 'price')}.${missed ? ` ${plural(missed, 'price was', 'prices were')} checked again while you read the page and not approved: they are listed below.` : ''}`);
     } catch (e) {
@@ -1699,7 +1716,7 @@ function registerGooten(app, d) {
      run stopped; a product added in that run is not added again. */
   const ALL_KEY = 'gooten-add-all';
   const ALL_FRESH_MS = 48 * 60 * 60 * 1000;
-  let allRun = null;   // the run in this process: { at, phase, i, total, stop }
+  let allRun = null;   // the run in this process: { at, phase, i, total }
   async function allRecord() {
     const { rows: [r] } = await pool.query('SELECT value FROM shop_settings WHERE key = $1', [ALL_KEY]);
     return r && r.value && typeof r.value === 'object' ? r.value : null;
@@ -1707,13 +1724,18 @@ function registerGooten(app, d) {
   const saveAll = (rec) => pool.query(`INSERT INTO shop_settings (key, value) VALUES ($1, $2::jsonb)
     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, [ALL_KEY, JSON.stringify(rec)]);
 
+  /** What a finished run left to do: a product not added, one short for time, one not fully priced. */
+  const leftToDo = (rec) => chosen.some((c) => {
+    const a = rec.added && rec.added[c.id], pr = rec.priced && rec.priced[c.id];
+    return !a || !a.ok || !!a.note || !pr || !pr.done;
+  });
+
   async function addEveryChosen(rec, run) {
     const save = () => saveAll(rec).catch((e) => console.error('gooten add all: progress not saved:', e.message));
     for (const c of chosen) {
-      if (run.stop) return;
       const had = rec.added[c.id];
       run.i += 1;
-      if (had && had.ok) continue;
+      if (had && had.ok && !had.note) continue;   // a product left short for time is added again
       if (adding.has(c.id)) { rec.added[c.id] = { ok: false, why: 'It was being added by hand at the same time. Press again to add it.' }; await save(); continue; }
       adding.add(c.id);
       try {
@@ -1734,12 +1756,10 @@ function registerGooten(app, d) {
     run.phase = 'prices';
     run.i = 0;
     for (const c of chosen) {
-      if (run.stop) return;
       run.i += 1;
       if (!(rec.added[c.id] && rec.added[c.id].ok) || (rec.priced[c.id] && rec.priced[c.id].done)) continue;
       while ([...pricing.values()].some(running)) {
-        if (run.stop) return;
-        await new Promise((r) => setTimeout(r, allWaitMs));
+          await new Promise((r) => setTimeout(r, allWaitMs));
       }
       const state = { at: Date.now(), done: false, completed: false, total: 0, tried: 0, priced: 0, more: false, failed: [], notes: [] };
       pricing.set(c.id, state);
@@ -1762,23 +1782,35 @@ function registerGooten(app, d) {
     if (!G.configured(env)) return say(false, 'Gooten is not set up on the server.');
     if (!designer || !designer.ready()) return say(false, 'The designer’s database or picture storage is not reachable from here, so nothing was added.');
     if (allRun) return say(false, 'Every chosen product is already being added. This page shows how far it got.');
+    /* Claimed before the first wait, so a second press (a double click, a
+       second tab) finds it taken. */
+    const run = { at: Date.now(), phase: 'add', i: 0, total: chosen.length };
+    allRun = run;
+    const refuse = (msg) => { allRun = null; return say(false, msg); };
     let rec;
     try { rec = await allRecord(); } catch (e) {
       console.error('gooten add all: progress not read:', e.message);
-      return say(false, 'The last run’s progress could not be read, so nothing was started. Try again in a minute.');
+      return refuse('The last run’s progress could not be read, so nothing was started. Try again in a minute.');
     }
-    const fresh = rec && !rec.finished && Date.now() - new Date(rec.started).getTime() < ALL_FRESH_MS;
+    /* Carry on from a recent run unless it left nothing to do: one that
+       stopped early, and one that finished with products not added, short
+       for time, or not fully priced. */
+    const fresh = rec && Date.now() - new Date(rec.started).getTime() < ALL_FRESH_MS && (!rec.finished || leftToDo(rec));
     if (!fresh) rec = { started: new Date().toISOString(), added: {}, priced: {} };
     rec.added = rec.added || {};
     rec.priced = rec.priced || {};
+    delete rec.finished;
+    delete rec.error;
     try { await saveAll(rec); } catch (e) {
       console.error('gooten add all: progress not saved:', e.message);
-      return say(false, 'The run could not be started (its progress could not be saved). Try again in a minute.');
+      return refuse('The run could not be started (its progress could not be saved). Try again in a minute.');
     }
-    const run = { at: Date.now(), phase: 'add', i: 0, total: chosen.length, stop: false };
-    allRun = run;
     addEveryChosen(rec, run)
-      .catch((e) => console.error('gooten add all:', e.message))
+      .catch((e) => {
+        /* Said on the card, never only logged. */
+        console.error('gooten add all:', e.message);
+        rec.error = `It stopped on an error (${e instanceof G.GootenError ? e.message : 'the database or the designer did not answer'}). Press again to carry on.`.slice(0, 400);
+      })
       .finally(() => {
         if (allRun === run) allRun = null;
         saveAll(rec).catch((e) => console.error('gooten add all: progress not saved:', e.message));
@@ -1797,7 +1829,7 @@ function registerGooten(app, d) {
     const now = allRun ? `<p><strong>Working: ${allRun.phase === 'add' ? 'adding' : 'pricing'} ${allRun.i} of ${allRun.total}.</strong> Reload this page to see it move.</p>` : '';
     const status = rec === undefined ? '<div class="warn">The last run’s progress could not be read just now.</div>'
       : !rec ? '<p class="muted">Not run yet.</p>'
-        : `<p>Run started ${esc(when(rec.started, true))}${rec.finished ? `, finished ${esc(when(rec.finished, true))}` : allRun ? '' : ', stopped before the end (a restart): press again to carry on'}.
+        : `${rec.error && !allRun ? `<div class="warn">${esc(rec.error)}</div>` : ''}<p>Run started ${esc(when(rec.started, true))}${rec.finished ? `, finished ${esc(when(rec.finished, true))}` : allRun || rec.error ? '' : ', stopped before the end (a restart): press again to carry on'}.
           ${plural(added.length, 'product')} of ${chosen.length} in the designer, ${plural(failed.length, 'product')} not added, ${priced.length} priced.</p>`;
     const row = (c) => {
       const a = rec && rec.added && rec.added[c.id], pr = rec && rec.priced && rec.priced[c.id];
@@ -1808,7 +1840,9 @@ function registerGooten(app, d) {
       return `<tr><td style="padding:6px"><a href="/admin/gooten?product=${c.id}">${esc(c.name)}</a></td><td style="padding:6px">${what}</td><td style="padding:6px">${money_}</td></tr>`;
     };
     const button = mayUse('POST', '/admin/gooten/designer/all') && !allRun
-      ? `<form method="post" action="/admin/gooten/designer/all" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Starting…'"><button type="submit">${rec && !rec.finished ? 'Carry on adding every chosen product' : 'Add every chosen product to the designer'}</button></form>`
+      ? `<form method="post" action="/admin/gooten/designer/all" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Starting…'"><button type="submit">${!rec ? 'Add every chosen product to the designer'
+        : Date.now() - new Date(rec.started).getTime() < ALL_FRESH_MS && (!rec.finished || leftToDo(rec)) ? 'Carry on: add and price what is left'
+          : 'Run the whole list again'}</button></form>`
       : '';
     return `<div class="card" id="chosen"><h2 class="card-title">Your ${chosen.length} chosen products</h2>${msg}
       <p class="muted">Adds each one to the designer the way its own Add button does (hidden until its prices are approved and it is switched on), then works out its firm prices at the rule: 2 × what Gooten bills us + standard shipping at cost. One product at a time; the whole list takes a few hours.</p>

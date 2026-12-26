@@ -330,6 +330,8 @@ test('pictures that match: a colour Gooten gives another colour’s picture is l
   assert.match(GD.wrongColour('Tan', coral), /the white one, so it would not show Tan/, 'tan has no picture of its own');
   const coral6080 = side('product-velveteenblankets/Backgrounds/Velveteen_Coral_Background_60x80.png', 'product-fleecesherpablankets/Overlays/60x80_Large_Medium_Fleece_Throw_Sherpa_Overlay_newOverlay.png');
   assert.strictEqual(GD.wrongColour('White', coral6080), null);
+  assert.strictEqual(GD.wrongColour('Coral', side('product-velveteenblankets/Backgrounds/Velveteen_Coral_Background_50x60.png', 'product-velveteenblankets/Overlays/Velveteen_Coral_Overlay.png')), null,
+    'a coral blanket whose own overlay is coral still shows coral on that white background');
   assert.strictEqual(GD.wrongColour('Coral', side('product-velveteenblankets/Backgrounds/Velveteen_Coral_Background_40x50.png')), null, 'another coral file still reads as coral');
   assert.deepStrictEqual(GD.pictureMismatches([{ label: 'White', sides: coral }, { label: 'Tan', sides: coral }]),
     [null, 'Gooten’s picture for it is the white one, so it would not show Tan'], 'the sherpa 50x60: white kept, tan left out');

@@ -90,7 +90,7 @@ test('Add every chosen product: each added like its own button, the rest named; 
   assert.match(card.html, /1 product of 2 in the designer, 1 product not added, 1 priced/);
   assert.match(card.html, /designer #910: 1 size, 1 choice/);
   assert.match(card.html, /not added: Gooten lists no SKUs for this product\./);
-  assert.match(card.html, /Add every chosen product to the designer/, 'a finished run can be started again');
+  assert.match(card.html, /Carry on: add and price what is left/, 'a run that left work offers to carry on');
   assert.match(card.html, /href="\/admin\/gooten\/prices\/all"/);
 });
 
@@ -110,6 +110,53 @@ test('Add every chosen product: a press after a restart carries on, never adding
   assert.match((await t2.call('POST /admin/gooten/designer/all')).to, /all_ok=Started\./);
   await until(() => JSON.parse(t2.store.get('gooten-add-all')).finished);
   assert.deepStrictEqual(t2.saved, [10]);
+});
+
+test('Add every chosen product: a finished run with work left carries on with only that; one with none starts over', async () => {
+  const done = { ok: true, designer: 910, sizes: 1, colours: 1, left: 0 };
+  const store = new Map([['gooten-add-all', JSON.stringify({ started: new Date().toISOString(), finished: new Date().toISOString(),
+    added: { 10: done, 20: { ok: false, why: 'x' } }, priced: { 10: { done: true } } })]]);
+  const t = setup({ store });
+  assert.match((await t.call('GET /admin/gooten', { query: {} })).html, /Carry on: add and price what is left/);
+  assert.match((await t.call('POST /admin/gooten/designer/all')).to, /Carrying on/);
+  await until(() => JSON.parse(t.store.get('gooten-add-all')).finished);
+  assert.deepStrictEqual(t.saved, [], 'the product already added is not added again');
+  assert.ok(t.log.includes('variants 20') && !t.log.includes('variants 10'));
+  /* A product short for time is added again. */
+  const short = new Map([['gooten-add-all', JSON.stringify({ started: new Date().toISOString(), finished: new Date().toISOString(),
+    added: { 10: { ...done, note: 'Some colors were left out for time: press again to read them.' } }, priced: { 10: { done: true } } })]]);
+  const t2 = setup({ store: short, chosen: [{ id: 10, name: 'Throws' }] });
+  assert.match((await t2.call('POST /admin/gooten/designer/all')).to, /Carrying on/);
+  await until(() => JSON.parse(t2.store.get('gooten-add-all')).finished);
+  assert.deepStrictEqual(t2.saved, [10]);
+  /* Nothing left: the button says so and a press starts over. */
+  const all = new Map([['gooten-add-all', JSON.stringify({ started: new Date().toISOString(), finished: new Date().toISOString(), added: { 10: done }, priced: { 10: { done: true } } })]]);
+  const t3 = setup({ store: all, chosen: [{ id: 10, name: 'Throws' }] });
+  assert.match((await t3.call('GET /admin/gooten', { query: {} })).html, /Run the whole list again/);
+  assert.match((await t3.call('POST /admin/gooten/designer/all')).to, /all_ok=Started\./);
+  await until(() => JSON.parse(t3.store.get('gooten-add-all')).finished);
+  assert.deepStrictEqual(t3.saved, [10]);
+});
+
+test('Add every chosen product: two quick presses start one run; an error stops it and is said', async () => {
+  const t = setup();
+  const [a, b] = await Promise.all([t.call('POST /admin/gooten/designer/all'), t.call('POST /admin/gooten/designer/all')]);
+  assert.deepStrictEqual([a.to, b.to].map((u) => u.split('|')[1].split('=')[0]).sort(), ['all_err', 'all_ok']);
+  await until(() => JSON.parse(t.store.get('gooten-add-all')).finished);
+  assert.deepStrictEqual(t.saved, [10], 'added once');
+  /* Something unexpected throws inside the run: it stops, and the card says why. */
+  let armed = false;
+  const t2 = setup({ chosen: [{ id: 10, name: 'Throws' }, { get id() { if (armed) throw new Error('boom'); return 30; }, name: 'Broken' }] });
+  armed = true;
+  await t2.call('POST /admin/gooten/designer/all');
+  await until(() => { const v = t2.store.get('gooten-add-all'); return v && JSON.parse(v).error; });
+  const rec = JSON.parse(t2.store.get('gooten-add-all'));
+  assert.match(rec.error, /It stopped on an error \(the database or the designer did not answer\)\. Press again to carry on\./);
+  assert.ok(!rec.finished);
+  const t3 = setup({ store: new Map([['gooten-add-all', JSON.stringify(rec)]]), chosen: [{ id: 10, name: 'Throws' }] });
+  const card = (await t3.call('GET /admin/gooten', { query: {} })).html;
+  assert.match(card, /<div class="warn">It stopped on an error/);
+  assert.doesNotMatch(card, /a restart/);
 });
 
 test('Add every chosen product refuses cleanly: Gooten or the designer not set up, a run already going', async () => {
@@ -138,15 +185,17 @@ function pricePool(rows, now = '2026-12-26T18:00:00.000Z') {
   const q = [];
   const pending = (r, ids) => ids.includes(r.product_id) && r.missing_since == null
     && (r.approved_price !== r.price || r.approved_fast !== r.fast_adds || r.approved_over !== r.over_adds);
+  const checked = (r) => `\n${r.notes || ''}`.includes('\nCheck:');
   return { q, query: async (sql, p = []) => {
     q.push([sql, p]);
     if (/SELECT NOW\(\) AS asof/.test(sql)) return { rows: [{ asof: now }] };
-    if (/^SELECT product_id, sku, product_name/.test(sql.trim())) return { rows: rows.filter((r) => pending(r, p[0])).sort((a, b) => a.sku.localeCompare(b.sku)) };
+    if (/^SELECT product_id, sku, product_name/.test(sql.trim())) return { rows: rows.filter((r) => pending(r, p[0]) && !checked(r)).sort((a, b) => a.sku.localeCompare(b.sku)) };
+    if (/^SELECT product_id, product_name, label, notes/.test(sql.trim())) return { rows: rows.filter((r) => pending(r, p[0]) && checked(r)) };
     if (/^UPDATE gooten_prices SET approved_price = price/.test(sql.trim())) {
       const asof = new Date(p[1]).getTime();
       let n = 0;
       for (const r of rows) {
-        if (!pending(r, p[0]) || new Date(r.checked_at).getTime() > asof) continue;
+        if (!pending(r, p[0]) || checked(r) || new Date(r.checked_at).getTime() > asof) continue;
         Object.assign(r, { approved_price: r.price, approved_fast: r.fast_adds, approved_over: r.over_adds });
         n += 1;
       }
@@ -170,7 +219,8 @@ function approveSetup(rows, chosen = [{ id: 78, name: 'Fleece Blankets' }, { id:
   return { pool, call };
 }
 const row = (o) => ({ product_id: 78, sku: 'FleeceBlanket_50x60', product_name: 'Fleece Blankets', label: '50x60 inch', item_cost: '33.90', ship_std: '13.49',
-  price: '81.29', fast_adds: '4.50', over_adds: '30.00', approved_price: null, approved_fast: null, approved_over: null, missing_since: null, checked_at: '2026-12-26T17:00:00Z', ...o });
+  size_key: o.sku || 'FleeceBlanket_50x60', price: '81.29', fast_adds: '4.50', over_adds: '30.00', approved_price: null, approved_fast: null, approved_over: null, missing_since: null,
+  checked_at: '2026-12-26T17:00:00Z', notes: '', ...o });
 
 test('Approve every price: lists each size’s math, approves exactly what it listed, and nothing of products not chosen', async () => {
   const rows = [
@@ -180,18 +230,26 @@ test('Approve every price: lists each size’s math, approves exactly what it li
     row({ sku: 'FleeceBlanket_60x80', price: '114.29', approved_price: '114.29', approved_fast: '4.50', approved_over: '30.00' }), // already approved
     row({ sku: 'FleeceBlanket_Gone', missing_since: '2026-12-20T00:00:00Z' }),                     // left out of Gooten's list
     row({ product_id: 186, sku: 'Mug11oz-Black', product_name: 'Accent Mugs' }),                    // cut from the list
+    row({ sku: 'FleeceBlanket_40x50', label: '40x50', price: '70.00', notes: 'kept\nCheck: Gooten would not price shipping to Key West, so this price leaves it out.' }),
+    row({ product_id: 193, sku: 'SherpaBlanket-50x60-B', size_key: 'SherpaBlanket-50x60', product_name: 'Fleece Sherpa Blankets', price: '87.29' }), // the same size, another color
   ];
   const t = approveSetup(rows);
   const page = await t.call('GET /admin/gooten/prices/all');
-  assert.match(page.html, /3 size-and-color prices across 2 products/);
-  assert.match(page.html, /Approve all 3 at these prices/);
+  assert.match(page.html, /4 size-and-color prices \(3 sizes\) across 2 products/);
+  assert.match(page.html, /Approve all 4 at these prices/);
+  assert.match(page.html, /and 1 more color/, 'one line per size');
+  assert.match(page.html, /\$101\.63 <span class="muted">\(\+\$4\.50 \/ \+\$30\.00\)<\/span>/, 'what is approved now, faster add-ons too');
+  assert.match(page.html, /not offered/, 'a speed Gooten does not offer says so');
+  assert.match(page.html, /Read these first \(1\)[\s\S]*40x50: Check: Gooten would not price shipping to Key West/, 'a size with a note is listed with it');
   assert.match(page.html, /\$33\.90<\/td><td[^>]*>\$13\.49<\/td><td[^>]*><strong>\$81\.29<\/strong>/, 'the math is shown');
   assert.match(page.html, /\$101\.63/, 'the approval it replaces is shown');
   assert.doesNotMatch(page.html, /Accent Mugs|FleeceBlanket_Gone|FleeceBlanket_60x80/);
   const seen = page.html.match(/name="seen" value="([0-9a-f]{64})"/)[1];
   const asof = page.html.match(/name="asof" value="([^"]+)"/)[1];
   const r = await t.call('POST /admin/gooten/prices/approve-all', { body: { seen, asof } });
-  assert.match(r.to, /approve_ok=Approved 3 prices\./);
+  assert.match(r.to, /approve_ok=Approved 4 prices\./);
+  assert.strictEqual(rows[6].approved_price, null, 'a size with a note is approved on its own card, never here');
+  assert.strictEqual(rows[7].approved_price, '87.29');
   assert.strictEqual(rows[0].approved_price, '81.29', 'the fleece 50x60 now sells at the rule');
   assert.strictEqual(rows[1].approved_price, '59.29');
   assert.strictEqual(rows[2].approved_price, '87.29');
@@ -268,14 +326,14 @@ test('on a real Postgres: the progress record, the approve page and approve-all'
       return out;
     };
     const page = await call('GET /admin/gooten/prices/all');
-    assert.match(page.html, /2 size-and-color prices across 1 product/);
+    assert.match(page.html, /1 size-and-color price \(1 size\) across 1 product/);
+    assert.match(page.html, /Read these first \(1\)[\s\S]*Check: an approval was removed: older/);
     const seen = page.html.match(/name="seen" value="([0-9a-f]{64})"/)[1];
     const asof = page.html.match(/name="asof" value="([^"]+)"/)[1];
-    assert.match((await call('POST /admin/gooten/prices/approve-all', { body: { seen, asof } })).to, /approve_ok=Approved 2 prices\./);
+    assert.match((await call('POST /admin/gooten/prices/approve-all', { body: { seen, asof } })).to, /approve_ok=Approved 1 price\./);
     const { rows } = await pool.query('SELECT sku, approved_price::text AS a, approved_fast::text AS f, approved_over::text AS o, approved_at IS NOT NULL AS at, notes FROM gooten_prices ORDER BY sku');
     const by = Object.fromEntries(rows.map((r) => [r.sku, r]));
-    assert.deepStrictEqual([by.FleeceBlanket_50x60.a, by.FleeceBlanket_50x60.f, by.FleeceBlanket_50x60.o], ['81.29', '4.50', '30.00']);
-    assert.strictEqual(by.FleeceBlanket_50x60.notes, 'kept line', 'the removed-approval line goes, the rest stays');
+    assert.deepStrictEqual([by.FleeceBlanket_50x60.a, by.FleeceBlanket_50x60.notes], ['101.63', 'Check: an approval was removed: older\nkept line'], 'a row with a note is left as it was');
     assert.deepStrictEqual([by.FleeceBlanket_30x40.a, by.FleeceBlanket_30x40.f, by.FleeceBlanket_30x40.o], ['59.29', null, null]);
     assert.strictEqual(by.FleeceBlanket_Gone.a, null);
     assert.strictEqual(by['Mug11oz-Black'].a, null, 'a product not chosen is never approved');
