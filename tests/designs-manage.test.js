@@ -30,7 +30,7 @@ const ART_ROUTES = ['GET /admin/design-requests', 'POST /admin/quote/:code/art/d
   'GET /admin/art-fix/font', 'GET /admin/art-fix.js', 'POST /admin/quote/:code/photo-enhance',
   'POST /admin/quote/:code/art/cut-make', 'POST /admin/quote/:code/proofs/remove',
   /* The Gooten product check (owner, 2026-12-26: Ely approves or sends back). */
-  'GET /admin/gooten/check', 'POST /admin/gooten/check'];
+  'GET /admin/gooten/check', 'POST /admin/gooten/check', 'POST /admin/gooten/check/photo', 'POST /admin/gooten/check/photo/reset'];
 /* Shared with a designer's own permissions: the switch adds itself. */
 const SHARED_ROUTES = ['GET /admin/design', 'GET /admin/design/:code', 'GET /admin/design/:code/artwork/:n',
   'GET /admin/design/:code/artwork.zip', 'GET /admin/design/:code/sent-file/:id/:n', 'GET /admin/design/:code/reply-file/:id/:n',

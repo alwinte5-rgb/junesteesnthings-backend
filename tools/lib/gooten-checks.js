@@ -20,6 +20,8 @@
  * are named only. */
 
 const P = require('./gooten-prices');
+const { dejson, sq } = require('./db');
+const { PHOTO_FOLDER, PictureTooBig } = require('./gooten-designer');
 
 /* What the checker confirms on each product, in the owner's words. */
 const CHECKS = Object.freeze([
@@ -119,24 +121,43 @@ function frontPicture(url, name, gid) {
  *   actor()          the signed-in person ({ kind, id, name })
  *   designHelpers()  [{ id, name }]: active helpers with the design back end
  */
+/* A product photo a helper made from the front picture (owner, 2026-12-26:
+   "yes replace product photo"): PNG, JPEG or WebP, told by its first bytes
+   (never by what the browser says), at most what Cloudinary takes. */
+const PHOTO_MAX = 10 * 1024 * 1024;
+const PHOTO_TYPES = Object.freeze({ png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp' });
+function photoKind(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 16) return null;
+  if (buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'png';
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpeg';
+  if (buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP') return 'webp';
+  return null;
+}
+/** A card picture that is a photo put in from this page (kept by every Add). */
+const isReplacedPhoto = (url) => PICTURE_RE.test(String(url || '')) && String(url).includes(`/${PHOTO_FOLDER}/`);
+
 function registerChecks(app, d) {
-  const { pool, requireAdmin, adminPage, pageHeader, back, esc, mayUse, designer, chosen,
+  const { pool, requireAdmin, adminPage, pageHeader, back, esc, mayUse, designer, chosen, rawBody,
           actor = () => ({ kind: 'owner', id: null, name: 'Owner' }), designHelpers = async () => [],
           studioBase = () => 'https://design.jtees.net' } = d;
   const ids = () => new Set(chosen.map((c) => String(c.id)));
   const PATH = '/admin/gooten/check';
 
-  /** The designer's rows for the chosen products: Map gid -> { id, active, thumb },
+  /** The designer's rows for the chosen products: Map gid -> { id, active, thumb, front }
+   *  (thumb: the card picture now; front: the front side's own picture, which
+   *  a replaced photo never changes),
    *  or null when the designer's database cannot be read. Two rows for one
    *  Gooten id: neither (the on-sale button refuses it too). */
   async function designerRows() {
     if (!designer || !designer.ready() || typeof designer.query !== 'function') return null;
-    const rows = await designer.query("SELECT id, supplier_style_id AS gid, active, thumbnail_url AS thumb FROM lumise_products WHERE supplier='gooten' ORDER BY id;", { rows: true });
+    const rows = await designer.query("SELECT id, supplier_style_id AS gid, active, thumbnail_url AS thumb, stages FROM lumise_products WHERE supplier='gooten' ORDER BY id;", { rows: true });
     const out = new Map();
     for (const r of rows || []) {
       if (!/^\d{1,9}$/.test(String(r.id)) || !/^\d{1,9}$/.test(String(r.gid))) continue;
       const k = String(r.gid);
-      out.set(k, out.has(k) ? null : { id: Number(r.id), active: String(r.active) === '1', thumb: r.thumb == null ? '' : String(r.thumb) });
+      const st = r.stages ? dejson(r.stages) : null;
+      const front = st && st.front && typeof st.front.image === 'string' && PICTURE_RE.test(st.front.image) ? st.front.image : '';
+      out.set(k, out.has(k) ? null : { id: Number(r.id), active: String(r.active) === '1', thumb: r.thumb == null ? '' : String(r.thumb), front });
     }
     return out;
   }
@@ -196,12 +217,25 @@ function registerChecks(app, d) {
       /* The front picture, to add our logo to (owner, 2026-12-26). */
       const picture = (c, row, size = 160) => {
         if (!row) return '';
-        const f = frontPicture(row.thumb, c.name, c.id);
-        if (!f) return '<p class="muted">No front picture on file for it yet: re-adding the product in the designer makes one.</p>';
-        return `<div class="row" style="gap:12px;align-items:center;margin:6px 0">
-          <a href="${esc(f.full)}" target="_blank" rel="noopener"><img src="${esc(f.preview)}" alt="Front of ${esc(c.name)}" loading="lazy" width="${size}" height="${size}"
-            style="object-fit:contain;border:1px solid #E4E7EC;border-radius:6px;background:#fff"></a>
+        const k = String(c.id);
+        /* The picture to brand is the front side's own, even after the card
+           picture was replaced (an older row without one: its card picture). */
+        const f = frontPicture(row.front || (isReplacedPhoto(row.thumb) ? '' : row.thumb), c.name, c.id);
+        const img = (u, alt) => `<img src="${esc(u)}" alt="${esc(alt)}" loading="lazy" width="${size}" height="${size}" style="object-fit:contain;border:1px solid #E4E7EC;border-radius:6px;background:#fff">`;
+        const front = !f ? '<p class="muted">No front picture on file for it yet: re-adding the product in the designer makes one.</p>'
+          : `<div class="row" style="gap:12px;align-items:center;margin:6px 0">
+          <a href="${esc(f.full)}" target="_blank" rel="noopener">${img(f.preview, `Front of ${c.name}`)}</a>
           <div><a href="${esc(f.download)}">Download the front picture</a><br><span class="muted">Full size, to add our logo to.</span></div></div>`;
+        const now = isReplacedPhoto(row.thumb) ? frontPicture(row.thumb, c.name, c.id) : null;
+        const photo = `<div class="row" style="gap:12px;align-items:center;margin:6px 0">
+          ${now ? `<a href="${esc(now.full)}" target="_blank" rel="noopener">${img(now.preview, `Product photo of ${c.name}`)}</a>` : ''}
+          <div>${now ? '<b>Product photo replaced</b> <span class="muted">(our logo on it)</span><br>' : ''}
+          <form class="jt-photo" data-gid="${esc(k)}" data-show="${esc(show)}" style="margin:4px 0"><input type="file" accept="image/png,image/jpeg,image/webp" aria-label="New product photo for ${esc(c.name)}">
+            <button type="submit">${now ? 'Replace it again' : 'Replace the product photo'}</button></form>
+          <span class="muted">PNG, JPEG or WebP, up to 10 MB: the front picture with our logo. It becomes the photo on the product page and its card.</span>
+          ${now ? `<form method="post" action="${PATH}/photo/reset" style="margin-top:4px"><input type="hidden" name="gid" value="${esc(k)}"><input type="hidden" name="show" value="${esc(show)}">
+            <button type="submit" class="secondary">Use the original picture again</button></form>` : ''}</div></div>`;
+        return front + photo;
       };
       const card = ({ c, ck, row }) => {
         const k = String(c.id);
@@ -229,11 +263,23 @@ function registerChecks(app, d) {
         if (!rows) return '<div class="card warn">The designer’s database could not be read just now, so the pictures cannot be listed. Reload in a minute.</div>';
         const inDesigner = items.filter(({ row }) => row);
         if (!inDesigner.length) return '<div class="card muted">No product is in the designer yet.</div>';
-        return `<div class="card"><p>Every product’s front picture, full size, to add our logo to. Download each one, add the logo, and keep the product’s name in the file name.</p>
+        return `<div class="card"><p>Every product’s front picture, full size, to add our logo to. Download each one, add the logo, then press “Replace the product photo” under it and pick the finished picture.</p>
           <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px">${inDesigner.map(({ c, row }) => `<div id="p-${esc(String(c.id))}"><b>${esc(c.name)}</b>${picture(c, row, 120)}</div>`).join('')}</div></div>`;
       };
       const list = show === 'pictures' ? gallery() : shown.length ? shown.map(card).join('') : '<div class="card muted">Nothing here.</div>';
-      return res.send(adminPage('Gooten product check', `${head}${said}${ask}${summary}${tabs}${list}`, 'gooten-check'));
+      /* Replace the product photo: the file is sent as it is (no form
+         encoding), the answer says where to go next. */
+      const script = `<script>(function(){document.querySelectorAll('form.jt-photo').forEach(function(f){f.addEventListener('submit',function(e){e.preventDefault();
+        var inp=f.querySelector('input[type=file]'),b=f.querySelector('button'),file=inp.files&&inp.files[0],say=function(t){var p=f.querySelector('.jt-photo-msg');if(!p){p=document.createElement('div');p.className='warn jt-photo-msg';f.appendChild(p);}p.textContent=t;};
+        if(!file){say('Pick the finished picture first.');return;}
+        if(!/^image\\/(png|jpeg|webp)$/.test(file.type)){say('Pick a PNG, JPEG or WebP picture.');return;}
+        if(file.size>${PHOTO_MAX}){say('That picture is over 10 MB. Save it smaller (a JPEG, or under 4000 pixels wide) and try again.');return;}
+        var was=b.textContent;b.disabled=true;b.textContent='Uploading…';
+        fetch('${PATH}/photo?gid='+encodeURIComponent(f.dataset.gid)+'&show='+encodeURIComponent(f.dataset.show),{method:'POST',headers:{'Content-Type':file.type},body:file,credentials:'same-origin'})
+          .then(function(r){return r.json().catch(function(){return {ok:false,error:'The photo was not saved. Try again in a minute.'};});})
+          .then(function(j){if(j&&j.ok&&j.to){location.href=j.to;return;}say((j&&j.error)||'The photo was not saved. Try again in a minute.');b.disabled=false;b.textContent=was;})
+          .catch(function(){say('The photo was not sent (no connection?). Try again.');b.disabled=false;b.textContent=was;});});});})();</script>`;
+      return res.send(adminPage('Gooten product check', `${head}${said}${ask}${summary}${tabs}${list}${script}`, 'gooten-check'));
     } catch (e) {
       console.error('gooten check page:', e.message);
       return res.status(500).send(adminPage('Gooten product check', `${head}<div class="warn">This page could not be loaded. Try again in a minute.</div>`, 'gooten-check'));
@@ -283,6 +329,70 @@ function registerChecks(app, d) {
     }
   });
 
+  /* Where a photo route sends the page back to, with its message. */
+  const photoBack = (show, gid, key, msg) => {
+    const s = ['all', 'approved', 'back', 'pictures'].includes(show) ? show : 'todo';
+    return `${PATH}?show=${s}&open=${gid}&${key}=${encodeURIComponent(msg)}#${s === 'pictures' ? 'p' : 'g'}-${gid}`;
+  };
+  /** The designer's card picture for one product, written and read back. */
+  async function setCardPicture(row, gid, url) {
+    await designer.query(`UPDATE lumise_products SET thumbnail_url=${sq(url)}, updated=NOW() WHERE supplier='gooten' AND supplier_style_id=${Number(gid)} AND id=${Number(row.id)};`);
+    const got = await designer.query(`SELECT thumbnail_url AS thumb FROM lumise_products WHERE id=${Number(row.id)};`, { rows: true });
+    return Array.isArray(got) && got.length === 1 && String(got[0].thumb) === url;
+  }
+
+  /* Replace the product photo. Sent as the file itself (fetch), so the
+     answer is JSON: { ok, to } or { ok: false, error }. */
+  const photoBody = typeof rawBody === 'function' ? rawBody({ type: Object.values(PHOTO_TYPES), limit: PHOTO_MAX + 1024 }) : (req, res, next) => next();
+  app.post('/admin/gooten/check/photo', requireAdmin, photoBody, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const fail = (code, error) => res.status(code).json({ ok: false, error });
+    const gid = String((req.query || {}).gid || '');
+    if (!/^\d{1,9}$/.test(gid) || !ids().has(gid)) return fail(400, 'That is not one of the chosen Gooten products.');
+    const buf = req.body;
+    if (!Buffer.isBuffer(buf) || !buf.length) return fail(400, 'Pick a PNG, JPEG or WebP picture.');
+    if (buf.length > PHOTO_MAX) return fail(413, 'That picture is over 10 MB. Save it smaller and try again.');
+    const kind = photoKind(buf);
+    if (!kind) return fail(400, 'That file is not a PNG, JPEG or WebP picture.');
+    const item = chosen.find((c) => String(c.id) === gid);
+    try {
+      const rows = await designerRows().catch(() => null);
+      if (!rows || typeof designer.photo !== 'function') return fail(503, 'The designer could not be reached just now, so the photo was not changed. Try again in a minute.');
+      const row = rows.get(gid);
+      if (!row) return fail(409, 'That product is not in the designer (or is there twice), so its photo cannot be changed yet.');
+      const url = await designer.photo(gid, buf, PHOTO_TYPES[kind]);
+      if (!isReplacedPhoto(url)) throw new Error('unexpected picture address');
+      if (!(await setCardPicture(row, gid, url))) return fail(502, 'The photo was uploaded but the designer did not keep it. Try again in a minute.');
+      return res.json({ ok: true, to: photoBack((req.query || {}).show, gid, 'ok', `${item.name}: product photo replaced. It shows on the product page and its card.`) });
+    } catch (e) {
+      if (e instanceof PictureTooBig) return fail(413, 'That picture is too big for our picture host (over 25 megapixels or 10 MB). Save it smaller, under 4000 pixels wide, and try again.');
+      console.error('gooten photo:', e.message);
+      return fail(500, 'The photo was not saved. Try again in a minute.');
+    }
+  });
+
+  /* Back to the front side's own picture. */
+  app.post('/admin/gooten/check/photo/reset', requireAdmin, async (req, res) => {
+    const b = req.body || {};
+    const gid = String(b.gid || '');
+    if (!/^\d{1,9}$/.test(gid) || !ids().has(gid)) return back(res, PATH, 'err', 'That is not one of the chosen Gooten products.');
+    const go = (key, msg) => res.redirect(photoBack(b.show, gid, key, msg));
+    const item = chosen.find((c) => String(c.id) === gid);
+    try {
+      const rows = await designerRows().catch(() => null);
+      if (!rows) return go('err', 'The designer could not be reached just now, so nothing was changed. Try again in a minute.');
+      const row = rows.get(gid);
+      if (!row) return go('err', 'That product is not in the designer (or is there twice).');
+      if (!isReplacedPhoto(row.thumb)) return go('ok', `${item.name} already shows its original picture.`);
+      if (!row.front) return go('err', 'Its original picture is not on file: re-add the product in the designer to make one.');
+      if (!(await setCardPicture(row, gid, row.front))) return go('err', 'The designer did not keep the change. Try again in a minute.');
+      return go('ok', `${item.name} shows its original picture again.`);
+    } catch (e) {
+      console.error('gooten photo reset:', e.message);
+      return go('err', 'Nothing was changed. Try again in a minute.');
+    }
+  });
+
   app.post('/admin/gooten/check/ask', requireAdmin, async (req, res) => {
     const id = /^\d{1,9}$/.test(String((req.body || {}).staff || '')) ? Number(req.body.staff) : null;
     try {
@@ -304,4 +414,4 @@ function registerChecks(app, d) {
 }
 
 module.exports = {
-  frontPicture, PICTURE_RE, CHECKS, KEYS, NOTE_MAX, ensureTable, readChecks, statusOf, parseDecision, sentBackMessage, askMessage, registerChecks };
+  frontPicture, PICTURE_RE, photoKind, isReplacedPhoto, PHOTO_MAX, CHECKS, KEYS, NOTE_MAX, ensureTable, readChecks, statusOf, parseDecision, sentBackMessage, askMessage, registerChecks };

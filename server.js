@@ -25365,7 +25365,7 @@ const GOOTEN = require('./tools/lib/gooten-orders').registerGooten(app, {
    message for rejection"): tools/lib/gooten-checks.js. "Put every product
    with an approved price on sale" switches on only what passed it. */
 require('./tools/lib/gooten-checks').registerChecks(app, {
-  pool, requireAdmin, adminPage, pageHeader, esc: escEmail,
+  pool, requireAdmin, adminPage, pageHeader, esc: escEmail, rawBody: express.raw,
   back: (...a) => back(...a),
   mayUse: (method, route) => STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, method, route),
   designer: GOOTEN_DESIGNER,
