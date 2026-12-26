@@ -151,14 +151,77 @@ test('only the owner relabels, with a reason, and never after it is paid', () =>
 
 test('a helper must say where a hand-added lead came from, and the records decide', () => {
   const r = route("app.post('/admin/leads/add', requireAdmin");
-  assert.match(r, /if \(isStaff && !\['shop', 'found'\]\.includes\(origin\)\)/);
+  assert.match(r, /if \(isStaff && !\['shop', 'conversation', 'found'\]\.includes\(origin\)\)/);
   assert.match(r, /CREDIT\.knownReason\(await seenCustomer\(\{ email, phone: /);
   assert.match(r, /CREDIT\.knownReason\(\{ lead: await seenProfile\(profileId\) \}, fmtDate\)/, 'a profile is checked too');
   assert.match(r, /CREDIT\.knownReason\(\{ lead: await seenWebsite\(websiteKey\) \}, fmtDate\)/, 'and the website domain');
   assert.match(r, /A lead you found needs their email, phone or profile link/, 'nothing to check means nothing to claim');
   assert.match(r, /if \(foundIt && !email && !FRAUD\.phoneKey\(phone\) && !profileId && !\(found && websiteKey\)\)/,
     'a website alone is enough only for a finder lead');
-  assert.match(r, /if \(known\) \{\s+logActivity\(actor, 'found lead refused: already known'.*\n\s+return \(\) => back\(res/, 'a known customer is refused, not saved');
+  assert.match(r, /if \(known && !conversation\) \{\s+logActivity\(actor, 'found lead refused: already known'.*\n\s+return \(\) => back\(res/, 'a known customer is refused, not saved');
+});
+
+/* Owner, 2026-12-26: "If myra lists it as a conversation myra gets credit. If
+   they come from facebook without an interaction with myra no credit." */
+test('a conversation a helper logs is theirs, on the same checks as a find', () => {
+  const mine = CREDIT.classifyLead({ by: 'staff', staffId: 3, conversation: true });
+  assert.deepStrictEqual([mine.sale_type, mine.rep_id], ['rep', 3]);
+  assert.match(mine.reason, /^A conversation the salesperson is having/);
+  const profile = CREDIT.classifyLead({ by: 'staff', staffId: 3, conversation: true, profileOnly: true });
+  assert.deepStrictEqual([profile.sale_type, profile.rep_id], ['pending', 3], 'known only by a profile: June confirms');
+  const known = CREDIT.classifyLead({ by: 'staff', staffId: 3, conversation: true, known: 'Already contacted the shop (2026-12-01)' });
+  assert.deepStrictEqual([known.sale_type, known.rep_id, known.reason], ['shop', null, 'Already contacted the shop (2026-12-01)'], 'the website form, chat, a text or an email came first');
+  assert.strictEqual(CREDIT.classifyLead({ by: 'owner', conversation: true }).sale_type, 'shop', 'June logging it keeps it the shop\'s');
+  assert.strictEqual(CREDIT.classifyLead({ by: 'public', conversation: true }).sale_type, 'shop');
+  assert.strictEqual(CREDIT.classifyLead({ by: 'staff', staffId: 3 }).sale_type, 'shop', '"They contacted the shop" is still a shop lead');
+  // They wrote to us: never a "found" lead, so their number may be texted and the automatic follow-ups go.
+  const isFound = new Function(`${src.slice(src.indexOf('function isFoundLead(l)'), src.indexOf('/** May whoever is signed in add a phone'))}; return isFoundLead;`)();
+  for (const l of [mine, profile]) assert.strictEqual(isFound({ sale_type_reason: l.reason }), false, l.reason);
+  assert.strictEqual(isFound({ sale_type_reason: CREDIT.classifyLead({ by: 'staff', staffId: 3, foundIt: true }).reason }), true);
+});
+
+test('the Add a lead form and route take a conversation, check it, and keep a known one as a shop lead', () => {
+  const form = src.slice(src.indexOf('function addLeadForm()'), src.indexOf('/* ── AI lead finder'));
+  assert.match(form, /<input type="radio" name="origin" value="conversation" required/);
+  assert.match(form, /<b>A conversation I'm having<\/b> — a DM or comment on the shop's pages that I am answering/);
+  assert.match(form, /<b>They contacted the shop<\/b> — a call, email, text or walk-in, or a message someone else is answering\. A shop lead\./);
+  const r = route("app.post('/admin/leads/add', requireAdmin");
+  assert.match(r, /const conversation = isStaff && origin === 'conversation';/, 'only a helper, never the owner or a finder add');
+  assert.match(r, /if \(conversation && !email && !FRAUD\.phoneKey\(phone\) && !profileId\) \{\s+return \(\) => back\(res, '\/admin\/leads', 'err', `A conversation you log needs their email, phone or profile link/,
+    'nothing to check means nothing to claim');
+  assert.match(r, /const known = foundIt \|\| conversation \? \(CREDIT\.knownReason\(await seenCustomer/, 'checked against the shop\'s customers, profiles and websites');
+  assert.match(r, /\|\| \(conversation && !email && !FRAUD\.phoneKey\(phone\) && !!profileId\);/, 'profile only: June confirms');
+  assert.match(r, /CREDIT\.classifyLead\(\{ by: isStaff \? 'staff' : 'owner', staffId: isStaff \? actor\.id : null, foundIt, conversation, known, profileOnly \}\)/);
+  // The two-helpers check after the save covers it too (rep or pending), and the result is said.
+  assert.match(r, /if \(label\.sale_type === 'rep' \|\| label\.sale_type === 'pending'\) \{/);
+  assert.match(r, /if \(conversation\) \{\s+logActivity\(actor, label\.sale_type === 'shop' \? 'conversation lead was already known' : 'lead registered as theirs'/);
+  assert.match(r, /'Saved as your lead: a conversation you are having\. Log each message on the lead\.'/);
+});
+
+test('My earnings, the pay guide and the course say a logged conversation earns commission', () => {
+  const earn = src.slice(src.indexOf("res.send(adminPage('My earnings'"), src.indexOf('${commissionStartNote(e, false)}'));
+  assert.match(earn, /"A conversation I'm having" for a DM or comment on the shop's pages that you are answering/);
+  const i = src.indexOf('const PAY_GUIDE_BODY = PAY_GUIDE_BODY_WISE');
+  const fix = src.slice(i, src.indexOf("KB_ADDED.push({ kind: 'sop', title: PAY_GUIDE_TITLE", i));
+  assert.match(fix, /\*\*A conversation you log\*\* \(also yours\)/);
+  assert.match(fix, /anyone who came to the shop on their own, with no conversation with you/);
+  // Every replaced line is in the guide as it is live now, or the guide would silently keep it.
+  const wise = src.slice(src.indexOf('const PAY_GUIDE_BODY_EASYPAY = '), i);
+  const unescape = (x) => x.replace(/\\n/g, '\n').replace(/\\"/g, '"');
+  const searches = [...fix.matchAll(/\.replace\("((?:[^"\\]|\\.)*)",/g)].map((m) => unescape(m[1]));
+  assert.strictEqual(searches.length, 3);
+  for (const x of searches) assert.ok(unescape(wise).includes(x), `in the live guide: ${x}`);
+  const COURSES = require('../tools/lib/courses');
+  const money = Object.values(COURSES.COURSES).flatMap((c) => c.modules.flatMap((m) => m.lessons)).find((l) => l.id === 's10-money');
+  assert.match(money.body, /choose \*\*A conversation I'm having\*\*, pick the platform and paste their profile link\. Ask for their email or phone/);
+  assert.match(money.body, /is your rep lead too, if the shop has not heard from them before\n- \*\*Shop leads\*\*/);
+  const before = money.body
+    .split("Leads: Add a lead, choose **A conversation I'm having**, pick the platform and paste their profile link. Ask for their email or phone in the conversation. A conversation you log is your lead if the shop has not heard from them before. Nothing")
+    .join('Leads (Add a lead, pick the platform, paste their profile link). Nothing')
+    .split("- A DM or comment on the shop's pages that you answer and log as **A conversation I'm having** is your rep lead too, if the shop has not heard from them before\n- **Shop leads** (the website form or chat, ads, calls, emails, texts, walk-ins, customers the shop knew)")
+    .join('- **Shop leads** (website, chat, ads, calls, walk-ins, customers the shop knew)');
+  assert.ok(money.was.includes(before), 'a live copy of the lesson as it reads now is rewritten');
+  assert.match(COURSES.glossary()['rep lead'], /"A conversation I'm having"/);
 });
 
 test('labels show wherever a lead or sale is listed', () => {
@@ -193,13 +256,13 @@ test('the pay guide states the rules the code applies', () => {
 });
 
 test('a live guide that still says 10% is rewritten to 3%', () => {
-  assert.match(src, /body: PAY_GUIDE_BODY,\n  was: \[PAY_GUIDE_BODY_10PCT, PAY_GUIDE_BODY_EASYPAY\]/);
+  assert.match(src, /body: PAY_GUIDE_BODY,\n  was: \[PAY_GUIDE_BODY_10PCT, PAY_GUIDE_BODY_EASYPAY, PAY_GUIDE_BODY_WISE\]/);
 });
 
 /* Owner, 2026-10-13: clock in on the platform, TimeProof alongside, paid by Wise. */
 test('the pay guide explains the clock, TimeProof and Wise, and no longer EasyPay', () => {
-  const i = src.indexOf('const PAY_GUIDE_BODY = PAY_GUIDE_BODY_EASYPAY');
-  const fix = src.slice(i, src.indexOf("KB_ADDED.push({ kind: 'sop', title: PAY_GUIDE_TITLE", i));
+  const i = src.indexOf('const PAY_GUIDE_BODY_WISE = PAY_GUIDE_BODY_EASYPAY');
+  const fix = src.slice(i, src.indexOf('const PAY_GUIDE_BODY = PAY_GUIDE_BODY_WISE', i));
   assert.match(fix, /\*\*Clock in\*\* when you start/);
   assert.match(fix, /Keep \*\*TimeProof\*\* running/);
   assert.match(fix, /by \*\*Wise\*\*/);
