@@ -4789,8 +4789,6 @@ app.post('/submit', countFormFailures('quote'), makeRateLimit(4, 60 * 60 * 1000)
     );
     if (rows.length) {
       submissionId = rows[0].id;
-      /* They were texted the quote link (tools/lib/quote-link.js): the text lead it answered closes. */
-      await closeQuoteLinkLead(s.phone, submissionId);
     } else {
       duplicate = true;
     }
@@ -4828,6 +4826,13 @@ app.post('/submit', countFormFailures('quote'), makeRateLimit(4, 60 * 60 * 1000)
     console.log(`Duplicate submission suppressed for ${s.email || s.phone}`);
     return res.json({ ok: true, duplicate: true });
   }
+
+  /* They were texted the quote link (tools/lib/quote-link.js): the text lead it
+     answered closes, with what they texted copied onto this lead. After the
+     duplicate checks, so it never points at a lead that was just deleted; not
+     for a form that skipped the human check, so a stranger typing someone's
+     number cannot close their lead. */
+  if (req.humanCheck !== 'missing') await closeQuoteLinkLead(s.phone, submissionId);
 
   /* Clover is the in-store till and is rarely used (owner, 2026-09-26), so an
      enquiry no longer becomes a Clover customer unless CLOVER_SYNC_LEADS=1.
@@ -5529,6 +5534,13 @@ async function sendQuoteLinkReplies({ phone = null, dryRun = false } = {}) {
         AND NOT EXISTS (SELECT 1 FROM submissions o
                          WHERE o.id <> s.id AND o.created_at > NOW() - make_interval(days => $5::int)
                            AND right(regexp_replace(COALESCE(o.phone, ''), '\\D', '', 'g'), 10) = right(regexp_replace(m.phone, '\\D', '', 'g'), 10))
+        -- a customer, however long ago: a person answers them (textToLead only looks back 120 days)
+        AND NOT EXISTS (SELECT 1 FROM quotes j
+                         WHERE right(regexp_replace(COALESCE(j.phone, ''), '\\D', '', 'g'), 10) = right(regexp_replace(m.phone, '\\D', '', 'g'), 10))
+        -- a number the shop has texted before (an order update, a reply, a promo): not new to us
+        AND NOT EXISTS (SELECT 1 FROM sms_messages p
+                         WHERE p.phone = m.phone AND p.kind <> 'inbound' AND p.template <> $4::text
+                           AND p.created_at < m.created_at)
         AND (SELECT COUNT(*) FROM sms_messages f
               WHERE f.phone = m.phone AND f.template = $4::text AND f.status = 'failed'
                 AND f.created_at > m.created_at) < $6::int
@@ -5573,11 +5585,14 @@ async function closeQuoteLinkLead(phone, formLeadId) {
           AND NOT EXISTS (SELECT 1 FROM quotes q WHERE q.from_submission_id = s.id)
           AND EXISTS (SELECT 1 FROM lead_notes n WHERE n.submission_id = s.id AND n.auto AND n.body LIKE $5)
           AND NOT EXISTS (SELECT 1 FROM lead_notes n WHERE n.submission_id = s.id AND NOT n.auto AND n.kind <> 'text_in')
-        RETURNING s.id`,
+        RETURNING s.id, s.description`,
       [digits, QLINK.CLOSED_REASON, formLeadId, QLINK.CLOSE_WITHIN_DAYS, 'You texted: ' + QLINK.reply().slice(0, 40).replace(/[%_\\]/g, '\\$&') + '%']);
     for (const r of rows) {
       await pool.query(`INSERT INTO lead_notes (submission_id, kind, body, auto) VALUES ($1, 'note', $2, TRUE)`,
         [r.id, `${QLINK.CLOSED_REASON}: lead L${Number(formLeadId)}.`]).catch(() => {});
+      /* What they texted stays in front of whoever answers the form. */
+      await pool.query(`INSERT INTO lead_notes (submission_id, kind, body, auto) VALUES ($1, 'note', $2, TRUE)`,
+        [formLeadId, `They texted first (lead L${Number(r.id)}): ${String(r.description || '').slice(0, 1500)}`]).catch(() => {});
     }
     return rows.length;
   } catch (e) {
