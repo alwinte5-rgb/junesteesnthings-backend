@@ -25356,6 +25356,14 @@ require('./tools/lib/gooten-preview').registerPreview(app, {
   }),
 });
 
+/* Each Gooten side's full print size, for the designer's after-payment
+   enlarge and upscale (owner, 2026-12-26: "Big items still print soft").
+   tools/lib/gooten-print-size.js. */
+require('./tools/lib/gooten-print-size').registerPrintSize(app, {
+  requireInternalKey,
+  service: require('./tools/lib/gooten-print-size').printSizeService(),
+});
+
 app.get('/admin/customers', requireAdmin, async (_req, res) => {
   try {
     const { people, studio } = await allCustomers();
