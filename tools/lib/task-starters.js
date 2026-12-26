@@ -183,8 +183,8 @@ const STARTERS = {
   ],
   sales: [
     daily('sales', 'Daily leads: find 10, contact 5',
-      'Find 10 new organizations that could order custom shirts or signs (schools and booster clubs, youth teams, churches, family reunions, local businesses, events), register each on Leads with where you found them, and send a personal first message to the 5 best.',
-      '1. Leads → Find leads with AI gives you a starting list: pick a kind of customer and an area. You can also search yourself (Google Maps, school and league websites, event pages).\n2. Open each result\'s link and check it is real and active before you add it.\n3. Add the good ones to your leads. A place the shop already knows is refused; move on to the next.\n4. Pick the 5 with a clear reason to buy soon (a season starting, an event date, a new opening).\n5. Write each one a personal first message from the lead\'s page, so it is logged: who you are, one line on why you are writing to them now, and an easy next step.\n6. Email or social message only. Never call or text a number you found online.',
+      'Find 10 new organizations that could order custom shirts or signs (booster clubs and parent groups, youth teams, churches, family reunions, local businesses, events), register each on Leads with where you found them, and send a personal first message to the 5 best.',
+      '1. Leads → Find leads with AI gives you a starting list: pick a kind of customer and an area. You can also search yourself (Google Maps, league and club websites, event pages). Never a school, district or school staff: we are not set up as a school vendor.\n2. Open each result\'s link and check it is real and active before you add it.\n3. Add the good ones to your leads. A place the shop already knows is refused; move on to the next.\n4. Pick the 5 with a clear reason to buy soon (a season starting, an event date, a new opening).\n5. Write each one a personal first message from the lead\'s page, so it is logged: who you are, one line on why you are writing to them now, and an easy next step.\n6. Email or social message only. Never call or text a number you found online.',
       {
         why: 'Every order starts as a conversation. Ten real prospects and five personal messages a day is about 100 conversations a month. At 1 in 20 ordering, that is 5 new customers a month that would not have found us.',
         gives: ['Nothing; everything is in the back office'],
@@ -234,13 +234,15 @@ const STARTERS = {
         time: 'About 15 minutes',
         resources: [R.quotes, R.reviews],
       }),
-    t('long', 'sales', 'School and booster club pipeline',
-      'Build a list of 50 local schools, PTOs and booster clubs, contact all of them over the next few weeks, follow up, and get quotes out. Report the tally to June every Friday.',
-      '1. Start with the 15 closest to Lakeview, then widen. Use Find leads with AI (Schools and booster clubs) and the schools\' own websites.\n2. For each, find the right person: athletic director, booster club president, PTO chair, or club sponsor, from the staff or contact page.\n3. Register each on Leads with the page you found them on.\n4. Send a personal first message from the lead\'s page. Mention something real (a season start, spirit week, a fun run, graduation).\n5. Follow up at most twice, a week apart. Log every message on the lead.\n6. When they reply, get the details for a quote (items, quantity, colors, date) and hand it to June or build the draft.\n7. Every Friday in Team chat: contacted, replied, quoted, won.',
+    /* No schools (owner, 2026-12-26): a school buying from us needs vendor
+       paperwork the shop does not have, so parent-run groups instead. */
+    t('long', 'sales', 'Booster club and parent group pipeline',
+      'Build a list of 50 local booster clubs, parent groups and parent-run teams, contact all of them over the next few weeks, follow up, and get quotes out. Report the tally to June every Friday.',
+      '1. Start with the 15 closest to Lakeview, then widen. Use Find leads with AI (Booster clubs and parent groups) and the groups\' own websites and pages. Never a school, a district or school staff: a school buying from us needs vendor paperwork the shop does not have. If a school asks, take their name and email for June.\n2. For each, find the right person: booster club president, parent group lead, team manager or club organizer, from their contact page.\n3. Register each on Leads with the page you found them on.\n4. Send a personal first message from the lead\'s page. Mention something real (a season start, spirit week, a fun run, graduation).\n5. Follow up at most twice, a week apart. Log every message on the lead.\n6. When they reply, get the details for a quote (items, quantity, colors, date) and hand it to June or build the draft.\n7. Every Friday in Team chat: contacted, replied, quoted, won.',
       {
-        why: 'Schools order every season (sports, spirit wear, staff shirts, graduation), so one school can be a customer for years. Fifty schools is a pipeline that keeps paying.',
-        gives: ['Any school customers she already has, so you do not double up', 'Her OK before you offer any discount beyond your allowance'],
-        done: ['50 schools or clubs on Leads, each with a named contact person where one is listed', 'All 50 contacted, with at most 2 follow-ups each', 'Every reply moved to a quote or closed with an honest outcome', 'Four Friday tallies posted in Team chat'],
+        why: 'Booster clubs and parent groups order every season (sports, spirit wear, graduation), so one group can be a customer for years. Fifty groups is a pipeline that keeps paying.',
+        gives: ['Any group customers she already has, so you do not double up', 'Her OK before you offer any discount beyond your allowance'],
+        done: ['50 booster clubs or parent groups on Leads, each with a named contact person where one is listed', 'No schools', 'All 50 contacted, with at most 2 follow-ups each', 'Every reply moved to a quote or closed with an honest outcome', 'Four Friday tallies posted in Team chat'],
         proof: 'The Friday tallies in Team chat. My stats shows your contacts.',
         proof_required: false,
         example: 'Friday tally: 50 on the list, 32 contacted, 6 replied, 3 quoted, 1 won (Lake View High boosters, 80 hoodies).',
@@ -262,7 +264,7 @@ const STARTERS = {
       }),
     t('medium', 'retention', 'Reorder push: customers from a year ago',
       'Contact customers whose last order was 10 to 12 months ago and offer to repeat or refresh it, before their event comes round again.',
-      '1. In Customers, find people whose last order was 10 to 12 months ago. Teams, reunions, schools and yearly events are the best bets.\n2. Read their last order so you can mention it.\n3. Send each a personal email from their job page: their last order, the date it is probably coming up again, and an offer to send a quote with this year\'s date.\n4. Email or call only. Text only customers who signed up for texts.\n5. Log every contact.',
+      '1. In Customers, find people whose last order was 10 to 12 months ago. Teams, reunions and yearly events are the best bets.\n2. Read their last order so you can mention it.\n3. Send each a personal email from their job page: their last order, the date it is probably coming up again, and an offer to send a quote with this year\'s date.\n4. Email or call only. Text only customers who signed up for texts.\n5. Log every contact.',
       {
         why: 'A past customer is about five times more likely to order than a stranger, and costs us nothing to reach. Yearly events come back on the same dates.',
         gives: ['Nothing'],

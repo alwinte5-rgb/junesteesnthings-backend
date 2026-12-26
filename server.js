@@ -50798,7 +50798,7 @@ const KB_ADDED = [
 `- Small businesses (staff shirts, uniforms, opening events)\n` +
 `- Family reunions, clubs, and Greek life\n\n` +
 `**Where to look**\n\n` +
-`- Google Maps and league or school websites near us\n` +
+`- Google Maps and league or club websites near us. Never a school, a district or school staff: we are not set up as a school vendor right now\n` +
 `- Local Facebook groups and events pages\n` +
 `- Past customers on Customers: a team that ordered last season will need shirts again\n\n` +
 `**What to do with each one**\n\n` +
@@ -50834,7 +50834,8 @@ const KB_ADDED = [
 `- No reply after 3 days: one short, friendly note. Any questions? The quote is good for 14 days. Then set the next follow-up date on the lead\n` +
 `- Never chase every day, and never offer a discount just to get a reply\n\n` +
 `**Spotting a bigger order**\n` +
-`- A business, school or team asking about one order often needs more: staff polos, embroidered jackets, new-hire kits, event shirts, reorders. Ask about them once, without pushing (/business)` },
+`- A business or team asking about one order often needs more: staff polos, embroidered jackets, new-hire kits, event shirts, reorders. Ask about them once, without pushing (/business)\n` +
+`- A school asking to buy from us: take their name and email and pass them to June. We are not set up as a school vendor right now` },
   { kind: 'faq', shortcut: 'wrongitems', title: 'Something is wrong with my order', needsReview: true,
     tags: 'mistake, wrong size, misprint, crooked, damaged, complaint, upset, fix',
     body: `Hi [name], I'm so sorry about this, especially with [their event/date] coming up. Let's get it fixed quickly.\n\n` +
@@ -50939,7 +50940,7 @@ const KB_ADDED = [
     body: `Two jobs that keep customers coming back.\n\n` +
 `**Reorders**\n` +
 `- The system already emails customers about a reorder about 90 days after they paid. When one replies, answer within the hour like any new enquiry, starting from their last order\n` +
-`- Go further for the best customers: schools, teams, churches and businesses that order every season. Check when they last ordered and what is coming up for them (a new season, a yearly event, new staff) and send a short personal note a few weeks before they need it (/reorder)\n` +
+`- Go further for the best customers: teams, churches and businesses that order every season. Check when they last ordered and what is coming up for them (a new season, a yearly event, new staff) and send a short personal note a few weeks before they need it (/reorder)\n` +
 `- Log every reorder conversation on the lead, with the next follow-up date\n\n` +
 `**Replying to reviews**\n` +
 `- Website reviews show on **Reviews**. Google reviews do not: check the Google Business profile each morning, paste a new one into **Reply to a Google review** on Reviews, then paste the reply back on Google. Reply to every one within two days\n` +
@@ -50999,7 +51000,7 @@ const KB_ADDED = [
     tags: 'quiet time, no messages, initiative, self-starter, what to do, follow up, leads, summary',
     body: `Nothing new, nothing assigned, June busy for a few hours? Here is a good way to spend it. Do the money first.\n\n` +
 `1. **Follow-ups (first 30 minutes).** Every open quote whose next follow-up is due (or older than 3 days with none set) gets a short friendly note and a new follow-up date; a quote you already followed up waits for its date. Most sales are won here\n` +
-`2. **New customers (about 90 minutes).** Youth sports leagues starting a season, schools and PTOs with events, churches, local businesses. Log each one on Leads with where you found them and why they need shirts now, then send a personal email to the best five. See "Finding new leads in quiet time"\n` +
+`2. **New customers (about 90 minutes).** Youth sports leagues starting a season, booster clubs and parent groups with events, churches, local businesses. Log each one on Leads with where you found them and why they need shirts now, then send a personal email to the best five. See "Finding new leads in quiet time"\n` +
 `3. **Social (about 40 minutes).** Answer comments and messages, and draft two posts from recent job photos for June to approve\n` +
 `4. **A summary for June (last 20 minutes).** Who you followed up, the leads you added, and anything waiting on her decision, so she starts with a clear list\n\n` +
 `Other good jobs: replying to Google reviews that have no reply yet (draft, then June approves), tidying lead records, learning a product you are unsure about.\n\n` +
@@ -51236,6 +51237,21 @@ for (const [title, was, now] of [
     .replace('- Open **Details, photos & sizes**', '- Expand **Details, photos & sizes** below the item. Enter the garment color **Black**. The size boxes appear after the product is selected')
     .replace('- Tell the owner in Team chat: "Practice quote saved, total $___". The owner opens it, checks it, and signs off the step', '- After Save as draft, confirm the saved draft opens, copy its page link and tell June in Team chat: "Practice quote saved: [link]. Total $___; Qty 50; sizes total 50; front Screen Printing, 1 design color." June reviews the actual draft and signs off the step. If saving fails, keep the form open and send June the error; do not press Finish instead');
   a.was = [...(a.was || []), previous];
+}
+/* 2026-12-26: no schools (owner: "if have too become vendor then I dont have
+   the paperwork right now"). Unedited live copies of every older wording update. */
+for (const [title, was, now] of [
+  ['Finding new leads in quiet time', '- Google Maps and league or school websites near us\n',
+    '- Google Maps and league or club websites near us. Never a school, a district or school staff: we are not set up as a school vendor right now\n'],
+  ['Customer situations: what to do', '- A business, school or team asking about one order often needs more: staff polos, embroidered jackets, new-hire kits, event shirts, reorders. Ask about them once, without pushing (/business)',
+    '- A business or team asking about one order often needs more: staff polos, embroidered jackets, new-hire kits, event shirts, reorders. Ask about them once, without pushing (/business)\n- A school asking to buy from us: take their name and email and pass them to June. We are not set up as a school vendor right now'],
+  ['Reorders and replying to reviews', '- Go further for the best customers: schools, teams, churches and businesses that order every season.',
+    '- Go further for the best customers: teams, churches and businesses that order every season.'],
+  ['A quiet afternoon: a plan', 'Youth sports leagues starting a season, schools and PTOs with events, churches, local businesses.',
+    'Youth sports leagues starting a season, booster clubs and parent groups with events, churches, local businesses.'],
+]) {
+  const x = KB_ADDED.find((y) => y.title === title);
+  if (x && x.body.includes(now)) x.was = [...(x.was || []).flatMap((w) => [w, w.split(now).join(was)]), x.body.split(now).join(was)];
 }
 KB_ADDED.push(...TRAINING.lessonArticles());
 
