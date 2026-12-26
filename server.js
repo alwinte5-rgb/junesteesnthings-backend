@@ -49647,9 +49647,10 @@ app.post('/admin/playbook', requireAdmin, playbookSave);
 app.post('/admin/playbook/:id', requireAdmin, playbookSave);
 
 /* ── The blog (tools/lib/blog.js) ─────────────────────────────────────────────
-   Posts written in the back office (owner, 2026-11-30: "I want Myra to run our
-   blog ... she doesn't have to write the code"). A helper with blog.write
-   writes, previews and sends a post; it waits on Approvals, and the owner's
+   Posts uploaded in the back office as whole .html pages (owner, 2026-11-30:
+   "I want Myra to run our blog"; 2026-12-23 and 2026-12-26: the upload is the
+   only way to write one). A helper with blog.write uploads, previews and
+   sends a post; it waits on Approvals, and the owner's
    Approve (or her own Publish on the post) puts it on the website ("she sends
    it, I publish"). While a post is live, every change waits in `pending` until
    it is published, so the page never changes before the owner has read it.
@@ -49702,7 +49703,7 @@ async function blogPublishLocked(client, post, facts = {}) {
             format = $9, css = $10,
             pending = NULL, status = 'published', published_at = COALESCE(published_at, NOW()), updated_at = NOW()
       WHERE id = $1`, [post.id, w.title, w.description, w.keyword, w.category, w.body, w.hero_url || null, w.hero_alt || null,
-      BLOG.isPage(w) ? 'html' : 'marks', BLOG.isPage(w) ? String(w.css || '') : '']);
+      'html', String(w.css || '')]);
   /* A request still waiting for this post is answered by this publish. */
   await client.query(`UPDATE staff_approvals SET status = 'approved', decided_at = NOW()
                         WHERE kind = 'blog' AND subject_id = $1 AND status = 'pending'`, [String(post.id)]);
@@ -49738,7 +49739,7 @@ async function blogLive() {
   if (blogCache.rows && Date.now() - blogCache.at < 60 * 1000) return blogCache.rows;
   const { rows } = await pool.query(
     `SELECT id, slug, title, description, keyword, category, body, hero_url, hero_alt, format, css, status, published_at, updated_at
-       FROM blog_posts WHERE status = 'published' ORDER BY published_at DESC, id DESC LIMIT 500`);
+       FROM blog_posts WHERE status = 'published' AND format = 'html' ORDER BY published_at DESC, id DESC LIMIT 500`);
   blogCache = { at: Date.now(), rows };
   return rows;
 }
@@ -49912,16 +49913,16 @@ app.get('/admin/blog', requireAdmin, async (req, res) => {
         <td>${p.status === 'published' ? `<a href="/blog/${escEmail(p.slug)}.html" target="_blank" rel="noopener">View</a>` : ''}</td></tr>`;
     };
     res.send(adminPage('Blog', `
-      ${pageHeader('Blog', 'Posts for jtees.net/blog. Write it here, check the list beside it, preview it, then send it to June. She publishes it.',
-        '<a class="btn" href="/admin/blog/new">Write a new post</a>')}
+      ${pageHeader('Blog', 'Posts for jtees.net/blog. Upload the page (.html), work through the quality check beside it, preview it, then send it to June. She publishes it.',
+        '<a class="btn" href="/admin/blog/new">Upload a new post</a>')}
       ${flash(req.query)}
       <div class="card"><b>This month:</b> ${Number(month.n)} of ${BLOG_GOAL} posts published.
         ${waiting.length ? ` &middot; ${waiting.length} waiting for June${isOwner() ? ': <a href="/admin/approvals">open Approvals</a>' : ''}.` : ''}
-        <div class="muted" style="margin-top:6px">How a post goes live: 1. Write and save a draft. 2. Work through "Before it can go live" and the quality check (uploaded pages) or the SEO list. 3. Preview it. 4. Send it to June. 5. June publishes it, or sends it back with a note.</div></div>
+        <div class="muted" style="margin-top:6px">How a post goes live: 1. Upload the page (.html). 2. Work through "Before it can go live" and the quality check. 3. Preview it. 4. Send it to June. 5. June publishes it, or sends it back with a note.</div></div>
       <div class="card" style="overflow-x:auto">${posts.length ? `<table class="dt" style="width:100%"><thead><tr><th>Post</th><th>Where it is</th><th>Written by</th><th></th><th></th></tr></thead>
         <tbody>${posts.map(row).join('')}</tbody></table>`
-        : emptyState('No posts written here yet. The 13 older posts on jtees.net/blog are page files; new ones are written here.',
-          '<a class="btn" href="/admin/blog/new">Write the first one</a>')}</div>`, 'blog'));
+        : emptyState('No posts uploaded here yet. The 13 older posts on jtees.net/blog are page files; new ones are uploaded here.',
+          '<a class="btn" href="/admin/blog/new">Upload the first one</a>')}</div>`, 'blog'));
   } catch (err) {
     console.error('blog list failed:', err.message);
     res.status(500).send(adminPage('Blog', '<div class="card"><div class="warn">Could not load the blog.</div></div>', 'blog'));
@@ -49938,14 +49939,14 @@ function blogQualityCard(q) {
 }
 
 /** The editor for post `p` (null: a new one). `ask`: its latest request to
- *  June. `facts`: blogQualityFacts for an uploaded page. */
+ *  June. `facts`: blogQualityFacts for its page. A post is only ever an
+ *  uploaded page (owner, 2026-12-26: "remove the older way of writing ...
+ *  completely"); a row typed the first way shows as one still to upload. */
 function blogEditor(p, ask, query, facts = {}) {
   const owner = isOwner();
   const cloud = QPHOTOS.cloudName();
   const w = p ? BLOG.working(p) : { title: '', slug: '', description: '', keyword: '', category: '', body: '', hero_url: '', hero_alt: '' };
-  /* A post is now an uploaded page (owner, 2026-12-23); one typed with the
-     marks before that keeps its editor. */
-  const page = !p || BLOG.isPage(w);
+  const page = BLOG.hasPage(w);
   const uploadUrl = p ? `/admin/blog/${Number(p.id)}/upload` : '/admin/blog/upload';
   const uploadBox = (label) => `<label class="btn${p ? ' btn-ghost' : ''}" style="cursor:pointer">${label}<input type="file" id="bl-page" data-url="${uploadUrl}" accept=".html,.htm,text/html" hidden></label>
         <span class="muted" id="bl-pgs" style="display:block;margin-top:6px"></span>`;
@@ -50001,11 +50002,9 @@ function blogEditor(p, ask, query, facts = {}) {
   const locked = waiting && !owner;
   const live = p && p.status === 'published';
   const slugFixed = Boolean(p && p.published_at);
-  const action = p ? `/admin/blog/${Number(p.id)}` : '/admin/blog';
+  const action = `/admin/blog/${Number(p.id)}`;
   const ro = locked ? ' readonly' : '';
   const ready = BLOG.readyErrors(w, { cloud, facts });
-  const checks = BLOG.seoChecks(w);
-  const okN = checks.filter((c) => c.ok).length;
   const q = page ? BLOG.quality(w, facts) : null;
   const small = (attrs) => `<form method="post" action="${action}" style="display:inline" onsubmit="this.querySelector('button').disabled=true">${attrs}</form>`;
   const notice = !p ? '' : waiting
@@ -50024,8 +50023,7 @@ function blogEditor(p, ask, query, facts = {}) {
       /* minmax(0, ...): a plain 1fr column grows to its widest field, past a phone's screen. */
       @media (max-width:900px){.bl-grid{grid-template-columns:minmax(0,1fr)}}
       .bl-f label{display:block;margin-top:12px;font-weight:600}.bl-f input,.bl-f select,.bl-f textarea{width:100%;font-weight:400;margin-top:4px}
-      .bl-f textarea[name=body]{font:15px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;min-height:520px}
-      .bl-help{font-size:13px;line-height:1.5}.bl-help code{background:#f3f4f6;padding:0 4px;border-radius:4px}
+      .bl-help{font-size:13px;line-height:1.5}
       .bl-ck{list-style:none;padding:0;margin:0}.bl-ck li{padding:6px 0;border-top:1px solid #eef0f4;font-size:14px}.bl-ck .t{color:#6b7280;font-size:12px}
       .bl-cover img{max-width:100%;border-radius:8px;margin-top:6px}</style>
     <div class="bl-grid">
@@ -50044,15 +50042,13 @@ function blogEditor(p, ask, query, facts = {}) {
         <input type="hidden" name="hero_url" value="${escEmail(w.hero_url || '')}">
         <div style="margin-top:6px">${photoBtn('bl-hero', 'Upload a cover photo')} <span class="muted" id="bl-hs"></span></div>
         <label>What the cover photo shows <input name="hero_alt" maxlength="${BLOG.MAX.alt}" value="${escEmail(w.hero_alt || '')}" placeholder="e.g. Family in matching pink Class of 2027 shirts at a graduation"${ro}></label>
-        ${page ? `<label>The page</label>
-        <div class="bl-page">${(() => {
+        <label>The page</label>
+        ${page ? `<div class="bl-page">${(() => {
           const n = BLOG.words(BLOG.textOf(w)), pics = BLOG.photosOf(w).length, hs = BLOG.headingsOf(w).length, ls = BLOG.linksOf(w).length;
           return `${n} words &middot; ${hs} heading${hs === 1 ? '' : 's'} &middot; ${pics} picture${pics === 1 ? '' : 's'} &middot; ${ls} link${ls === 1 ? '' : 's'} &middot; about ${BLOG.minutesOf(w)} min to read`;
-        })()}<div class="muted" style="margin-top:4px"><a href="/admin/blog/${Number(p.id)}/preview" target="_blank" rel="noopener">See it as it will look</a></div></div>
-        <div style="margin:8px 0">${locked ? '' : uploadBox('Upload a new version of the page')}</div>`
-        : `<label>The post <span class="muted" id="bl-wn"></span></label>
-        <div style="margin:4px 0">${photoBtn('bl-photo', 'Add a photo here')} <span class="muted" id="bl-ps"></span></div>
-        <textarea name="body" maxlength="${BLOG.MAX.body}" placeholder="Start with two or three sentences that tell the reader they are in the right place.&#10;&#10;## Your first section heading&#10;&#10;Write a paragraph. Leave an empty line between paragraphs."${ro}>${escEmail(w.body)}</textarea>`}
+        })()}<div class="muted" style="margin-top:4px"><a href="/admin/blog/${Number(p.id)}/preview" target="_blank" rel="noopener">See it as it will look</a></div></div>`
+        : '<div class="bl-page muted">No page uploaded yet. Upload the .html file of the post.</div>'}
+        <div style="margin:8px 0">${locked ? '' : uploadBox(page ? 'Upload a new version of the page' : 'Upload the page (.html)')}</div>
         <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">${locked ? '' : `
           <button type="submit" class="btn btn-ghost" value="save">Save draft</button>
           ${owner ? `<button type="submit" class="btn" value="publish">${live ? 'Publish the changes' : 'Publish to the website'}</button>`
@@ -50067,15 +50063,8 @@ function blogEditor(p, ask, query, facts = {}) {
         ${q && Array.isArray(p.upload_fixes) && p.upload_fixes.length ? `<div class="card"><b>Fixed for you on the last upload</b>
           <ul style="margin:8px 0 0 18px">${p.upload_fixes.map((f) => `<li>${escEmail(String(f))}</li>`).join('')}</ul>
           <div class="muted" style="margin-top:6px">Change them in the page and upload it again if any of them is not right.</div></div>` : ''}
-        ${q ? blogQualityCard(q) : `<div class="card"><b>SEO list</b> <span class="muted">${okN} of ${checks.length}</span>
-          <ul class="bl-ck">${checks.map((c) => `<li>${c.ok ? '✅' : '⬜'} ${escEmail(c.label)}${c.tip ? `<div class="t">${escEmail(c.tip)}</div>` : ''}</li>`).join('')}</ul></div>`}
-        ${page ? `<div class="card">${pageHelp}</div>` : `<div class="card bl-help"><b>Marks you can type</b><br>
-          <code>## Heading</code> a section &middot; <code>### Smaller heading</code><br>
-          <code>- item</code> a list &middot; <code>1. item</code> numbered<br>
-          <code>**bold**</code> &middot; <code>*slanted*</code> &middot; <code>&gt; quote</code><br>
-          <code>[words](/services/screen-printing.html)</code> a link: our pages start with /, others with https://<br>
-          A photo: use "Add a photo here". Then replace "Describe the photo" with what it shows.<br>
-          The title shows at the top of the page by itself: do not repeat it in the post.</div>`}
+        ${q ? blogQualityCard(q) : ''}
+        <div class="card">${pageHelp}</div>
         ${p ? `<div class="card">${waiting && !owner ? small(`<input type="hidden" name="action" value="takeback"><button type="submit" class="btn btn-ghost">Take it back to edit</button>`) : ''}
           ${live && p.pending && !locked ? small(`<input type="hidden" name="action" value="discard"><button type="submit" class="btn btn-ghost">Throw away the changes</button>`) : ''}
           ${owner && live ? small(`<input type="hidden" name="action" value="unpublish"><button type="submit" class="btn btn-ghost">Take it off the website</button>`) : ''}
@@ -50086,18 +50075,12 @@ function blogEditor(p, ask, query, facts = {}) {
     <script>
     (function(){
       var f = document.getElementById('blog-form'); if (!f) return;
-      var body = f.elements.body || null, desc = f.elements.description, title = f.elements.title;
-      /* As BLOG.plainText counts them: no photo lines, no marks, a link's words without its address. */
-      function words(s){ return (String(s).split('\\n').filter(function(l){ return !/^\\s*!\\[/.test(l); })
-        .map(function(l){ return l.replace(/^\\s*(#{1,3}\\s+|[-*]\\s+|\\d+\\.\\s+|>\\s?)/, ''); }).join(' ')
-        .replace(/\\[([^\\]]*)\\]\\([^)]*\\)/g, '$1').replace(/\\*\\*|\\*/g, '')
-        .match(/[A-Za-z0-9\\u00C0-\\u024F'\\u2019-]+/g) || []).length; }
+      var desc = f.elements.description, title = f.elements.title;
       function counts(){
-        if (body) document.getElementById('bl-wn').textContent = '(' + words(body.value) + ' words; at least ${BLOG.MIN_WORDS}, best 800 or more)';
         document.getElementById('bl-dn').textContent = '(' + desc.value.length + ' characters; 120 to 160 is best)';
         document.getElementById('bl-tn').textContent = '(' + title.value.length + ' characters; 30 to 60 is best)';
       }
-      [body, desc, title].forEach(function(el){ if (el) el.addEventListener('input', counts); }); counts();
+      [desc, title].forEach(function(el){ if (el) el.addEventListener('input', counts); }); counts();
       var dirty = false;
       /* Choosing a page to upload is not a change to this form (it saves itself). */
       f.addEventListener('input', function(e){ if (e.target && e.target.id === 'bl-page') return; dirty = true; f.setAttribute('data-dirty', '1'); });
@@ -50140,20 +50123,9 @@ function blogEditor(p, ask, query, facts = {}) {
         });
         hero.value = '';
       });
-      var photo = document.getElementById('bl-photo');
-      if (photo) photo.addEventListener('change', function(){
-        upload(photo.files[0], document.getElementById('bl-ps'), function(url){
-          /* Where the cursor is now: she may have typed on while it uploaded. */
-          var at = body.selectionStart != null ? body.selectionStart : body.value.length;
-          var add = '\\n\\n![${BLOG.PHOTO_PLACEHOLDER}](' + url + ')\\n\\n';
-          body.value = body.value.slice(0, at) + add + body.value.slice(at);
-          body.focus(); body.selectionStart = body.selectionEnd = at + add.length; counts();
-        });
-        photo.value = '';
-      });
     })();
     </script>
-    ${page ? uploadScript : ''}`;
+    ${uploadScript}`;
 }
 
 app.get('/admin/blog/:id', requireAdmin, async (req, res) => {
@@ -50205,7 +50177,8 @@ async function blogSave(req, res, id, upload = null) {
   const staffId = actor.kind === 'staff' ? actor.id : null;
   const here = id ? `/admin/blog/${id}` : '/admin/blog/new';
   if (['publish', 'unpublish', 'delete'].includes(action) && !owner) return back(res, here, 'err', 'Only June can do that.');
-  if (!id && !['save', 'send', 'publish'].includes(action)) return back(res, '/admin/blog', 'err', 'Save the post first.');
+  /* A post starts only from an uploaded page (owner, 2026-12-26). */
+  if (!id && !upload) return back(res, '/admin/blog/new', 'err', 'Upload the page (.html) to start a post.');
   /* The quality check's facts before any row is locked: the designer may take
      a few seconds. A page's words only change by an upload, so the stored
      ones are the ones checked. */
@@ -50260,17 +50233,18 @@ async function blogSave(req, res, id, upload = null) {
       return await finish(here, 'ok', 'Changes thrown away. The post is as it is on the website.');
     }
 
-    /* save, send or publish: the form is saved first, every time. An uploaded
-       page keeps its page when its form is saved: the form never carries one,
-       and nothing but the upload may set it. */
+    /* save, send or publish: the form is saved first, every time. A post
+       keeps its page when its form is saved: the form never carries one, and
+       nothing but the upload may set it (a row typed the first way keeps its
+       old words, unseen, until a page replaces them). */
     const cloud = QPHOTOS.cloudName();
-    let typed = upload ? upload.form : BLOG.fromForm(b, { cloud });
-    if (!upload && post && BLOG.isPage(BLOG.working(post))) {
+    let typed = upload ? upload.form : null;
+    if (!upload) {
       const w = BLOG.working(post);
-      typed = { ...typed, format: 'html', body: w.body, css: w.css || '' };
+      typed = { ...BLOG.fromForm(b, { cloud }), format: w.format, body: w.body, css: w.css || '' };
     }
     const form = BLOG.savable(typed);
-    const fmt = BLOG.isPage(form) ? 'html' : 'marks';
+    const fmt = BLOG.isPage(form) ? 'html' : String(form.format || 'marks');
     const css = fmt === 'html' ? String(form.css || '') : '';
     let note = upload ? upload.note : '';
     if (!post) {
@@ -50447,7 +50421,6 @@ app.post('/admin/blog/:id/upload', requireAdmin, (req, res) => {
   if (!id) return res.status(404).json({ error: 'That post no longer exists.' });
   return blogUpload(req, res, id);
 });
-app.post('/admin/blog', requireAdmin, (req, res) => blogSave(req, res, null));
 app.post('/admin/blog/:id', requireAdmin, (req, res) => {
   const id = intIn(req.params.id);
   if (!id) return res.redirect('/admin/blog');

@@ -31,7 +31,7 @@ module.exports = function blogProject({ step, res, R, workDaysBetween }) {
     [
       `1. Search "${keyword}" on Google in a private window. Read the top 3 results and the "People also ask" questions. Write down what they all answer and what they miss.`,
       '2. Make an outline: 5 or 6 section headings, most of them questions people ask. ChatGPT can suggest them (the prompt is in the guide at the top). Keep the ones a customer would really ask.',
-      '3. Make the post as a whole page (.html, like the holiday gift post) with its title, short description and keyword in it. Your own words, 800 to 1,200 words, short paragraphs. Add what only we can say: how we make it, what customers usually order, when to order. Then Back office → Blog → Write a new post → Upload the page.',
+      '3. Make the post as a whole page (.html, like the holiday gift post) with its title, short description and keyword in it. Your own words, 800 to 1,200 words, short paragraphs. Add what only we can say: how we make it, what customers usually order, when to order. Then Back office → Blog → Upload a new post.',
       `4. Link to ${links.map((l) => l.label).join(' and ')}, to two of our products in the online designer, and end with a button to design it or get a quote.`,
       '5. Put at least one photo of our own work inside the page, with alt text that says what it shows, and upload a cover photo in the editor for the blog list.',
       '6. Read "Fixed for you on the last upload", then work through "Before it can go live" and the Quality check until nothing is red. Press Preview and read it on your phone.',
@@ -53,7 +53,7 @@ module.exports = function blogProject({ step, res, R, workDaysBetween }) {
   const steps = [
     dated(FIRST, 'Meet the blog: the editor and our 13 posts',
       'Learn how a post is written and published here, and read every post we already have, so nothing you write repeats one.',
-      '1. Read the guide at the top of this page.\n2. Open Back office → Blog. Press "Write a new post", upload a test page (.html), check what it read, then Preview. (June deletes the test draft, or leave it as your first draft.)\n3. Open jtees.net/blog and read all 13 posts.\n4. For each post, write one line: the keyword it is for, and where it sends the reader.\n5. Write down three things the best posts do well, and three topics customers ask about that no post answers.',
+      '1. Read the guide at the top of this page.\n2. Open Back office → Blog. Press "Upload a new post", upload a test page (.html), check what it read, then Preview. (June deletes the test draft, or leave it as your first draft.)\n3. Open jtees.net/blog and read all 13 posts.\n4. For each post, write one line: the keyword it is for, and where it sends the reader.\n5. Write down three things the best posts do well, and three topics customers ask about that no post answers.',
       {
         why: 'You run the blog from today. Knowing what is there stops two posts competing for the same Google search, which makes both rank worse.',
         gives: ['Nothing yet'],

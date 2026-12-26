@@ -503,7 +503,6 @@ const ROUTES = {
   /* The blog (blog.write): publishing, taking down and deleting inside the
      save route are the owner's alone (blogSave checks). */
   'GET /admin/blog': 'blog.write',
-  'POST /admin/blog': 'blog.write',
   'GET /admin/blog/:id': 'blog.write',
   'POST /admin/blog/:id': 'blog.write',
   'POST /admin/blog/upload': 'blog.write',
