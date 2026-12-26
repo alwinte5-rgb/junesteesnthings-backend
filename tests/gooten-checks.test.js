@@ -156,6 +156,24 @@ test('a decision on a product not in the designer, or a failed save, is refused 
   assert.strictEqual(t.checks.size, 0);
   const f = setup({ failWrite: true });
   assert.match((await f.call('POST /admin/gooten/check', { body: { gid: '43', decision: 'approve', ...all } })).to, /err=That was not saved/);
+  /* The designer unreadable: nothing is saved (it cannot be told what was tried). */
+  const d = setup({ designerRows: null });
+  assert.match((await d.call('POST /admin/gooten/check', { body: { gid: '43', decision: 'approve', ...all } })).to, /err=The designer’s database could not be read just now, so nothing was saved/);
+  assert.strictEqual(d.checks.size, 0);
+  const { html } = await d.call('GET /admin/gooten/check');
+  assert.match(html, /reload in a minute to check this one/);
+  assert.ok(!/name="decision"/.test(html), 'no form to press while it cannot be saved');
+});
+
+test('sending back a product already on sale says it is still on sale; it is never switched off here', async () => {
+  const t = setup();
+  const body = { gid: '81', decision: 'reject', note: 'The duvet picture is a pillow.' };
+  const r = await t.call('POST /admin/gooten/check', { body });
+  assert.match(r.to, /sent back; June has your note as a message\. It is still on sale until June switches it off\./);
+  assert.deepStrictEqual(t.messages, [{ staff: 7, fromOwner: false, body: C.sentBackMessage('Duvet Covers', body.note, true) }]);
+  assert.match(t.messages[0].body, /It is still on sale: switch it off in the designer admin/);
+  const o = setup({ who: { kind: 'owner', id: null, name: 'Owner' } });
+  assert.match((await o.call('POST /admin/gooten/check', { body })).to, /It is still on sale: switch it off in the designer admin if it should not sell\./);
 });
 
 test('ask: the owner sends the list to a helper with the design back end, and only to one', async () => {
