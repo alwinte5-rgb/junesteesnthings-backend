@@ -33,9 +33,15 @@ const LOCK = 'jt-gooten-shelves';
  *   chosen    [{ id, name, shelf }], the owner's list
  *   sellable  Set of Gooten ids (strings) with a size on sale
  *   wasOn     Set of designer ids (strings) this switched on before
+ *   checked   Map Gooten id (string) -> 'approved' | 'rejected', the product
+ *             check (gooten-checks.js); only an approved one goes on sale.
+ *             Left out (tests of the shelving alone), nothing is held back.
  *  -> { create: [tree group], file: [{ slug, item }], on: [designer id],
  *       ready: [names put on sale or already on], skipped: [{ name, why }] } */
-function plan({ products, cats, off = new Set(), refs, chosen, sellable, wasOn = new Set() }) {
+const NOT_CHECKED = 'not approved in the product check yet';
+const SENT_BACK = 'sent back in the product check';
+
+function plan({ products, cats, off = new Set(), refs, chosen, sellable, wasOn = new Set(), checked = null }) {
   const byGid = new Map();
   for (const p of products) {
     const k = String(p.gid);
@@ -48,6 +54,10 @@ function plan({ products, cats, off = new Set(), refs, chosen, sellable, wasOn =
     if (p === undefined) { out.skipped.push({ name: c.name, why: 'not in the designer yet' }); continue; }
     if (p === null) { out.skipped.push({ name: c.name, why: 'more than one designer product has its Gooten id' }); continue; }
     if (!sellable.has(String(c.id))) { out.skipped.push({ name: c.name, why: 'no size has an approved price yet' }); continue; }
+    if (checked && checked.get(String(c.id)) !== 'approved') {
+      out.skipped.push({ name: c.name, why: checked.get(String(c.id)) === 'rejected' ? SENT_BACK : NOT_CHECKED });
+      continue;
+    }
     if (String(p.active) !== '1' && wasOn.has(String(p.id))) {
       out.skipped.push({ name: c.name, why: 'it was switched off in the designer admin; switch it on there' });
       continue;
@@ -127,15 +137,18 @@ async function readState(query) {
  *  made, unproven, nowOn } where unproven names what the read-back did not
  *  find and nowOn every designer id on sale now (the caller keeps it as the
  *  next run's wasOn). */
-async function putOnSale(query, chosen, sellable, wasOn = new Set()) {
-  const todo = plan({ ...await readState(query), chosen, sellable, wasOn });
+async function putOnSale(query, chosen, sellable, wasOn = new Set(), checked) {
+  /* Never without the product check: a caller that forgot it would put every
+     priced product on sale untried. */
+  if (!(checked instanceof Map)) throw new Error('putOnSale needs the product check');
+  const todo = plan({ ...await readState(query), chosen, sellable, wasOn, checked });
   if (todo.create.length || todo.file.length || todo.on.length) await query(planSql(todo));
   const state = await readState(query);
-  const after = plan({ ...state, chosen, sellable, wasOn });
+  const after = plan({ ...state, chosen, sellable, wasOn, checked });
   const unproven = [...new Set([...after.on, ...after.file.map((f) => f.item)])];
   const nowOn = state.products.filter((p) => String(p.active) === '1').map((p) => String(p.id));
   return { ready: todo.ready, skipped: todo.skipped, switchedOn: todo.on.length, filed: todo.file.length,
     made: todo.create.map((g) => g.name), unproven, nowOn };
 }
 
-module.exports = { plan, planSql, readState, putOnSale };
+module.exports = { plan, planSql, readState, putOnSale, NOT_CHECKED, SENT_BACK };
