@@ -28,12 +28,19 @@ function route(signature) {
   return src.slice(at, src.indexOf('\n});', at));
 }
 
+/* The occasion kit registers through KIT.register(app, { requireAdmin, ... })
+   and names it deps.requireAdmin: read as the scanners below read the rest. */
+function kitRoutesSrc() {
+  return fs.readFileSync(path.join(__dirname, '..', 'tools/lib/kit.js'), 'utf8').replace(/\bdeps\.requireAdmin\b/g, 'requireAdmin');
+}
+
 /* Every route registered with requireAdmin, as STAFF.routeKey would key it. */
 function adminRoutes() {
   const out = [];
   const re = /app\.(get|post|put|patch|delete)\(\s*(\[[^\]]+\]|'[^']+'|FINANCES_PATH)\s*,\s*requireAdmin\b/g;
   let m;
   const modules=[...src.matchAll(/require\('(.\/tools\/lib\/[^']+)'\)\.register\w+\(app/g)].map(m=>fs.readFileSync(path.join(__dirname,'..',m[1]+'.js'),'utf8'));
+  modules.push(kitRoutesSrc());
   const registered=[src,...modules].join('\n');
   while ((m = re.exec(registered))) {
     let p = m[2];
@@ -325,6 +332,7 @@ test('every staff route lives under /admin, where Cloudflare guards it', () => {
   const re = /app\.(get|post|put|patch|delete)\(\s*(\[[^\]]+\]|'[^']+'|FINANCES_PATH)\s*,\s*requireAdmin\b/g;
   let m, n = 0;
   const modules=[...src.matchAll(/require\('(.\/tools\/lib\/[^']+)'\)\.register\w+\(app/g)].map(m=>fs.readFileSync(path.join(__dirname,'..',m[1]+'.js'),'utf8'));
+  modules.push(kitRoutesSrc());
   const registered=[src,...modules].join('\n');
   while ((m = re.exec(registered))) {
     const paths = m[2] === 'FINANCES_PATH' ? ['/admin/finances'] : m[2].replace(/[[\]']/g, '').split(',').map((x) => x.trim());

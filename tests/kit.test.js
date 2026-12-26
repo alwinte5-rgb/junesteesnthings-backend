@@ -1137,3 +1137,15 @@ test('the page says what another occasion\'s kit held that this one does not off
   assert.match(js, /if \(p\) S\.dropped\.push\(p\.label\);/);
   assert.match(js, /'Not in the ' \+ S\.occ\.name \+ ' kit, so taken out: ' \+ S\.dropped\.join\(', '\) \+ '\.'/);
 });
+
+/* Owner, 2026-12-26: "a preview link to show ely and myra". */
+test('helpers may open the kit preview and price a kit; only the owner sends one from it', () => {
+  const STAFF = require('../tools/lib/staff');
+  const helper = { kind: 'staff', perms: {} };
+  for (const [m, p] of [['GET', '/admin/kit'], ['GET', '/admin/kit/page/:slug'], ['GET', '/admin/api/kit'], ['POST', '/admin/api/kit/price']]) {
+    assert.ok(STAFF.mayUseRoute(helper, m, p), `${m} ${p} opens to a helper`);
+  }
+  assert.ok(!STAFF.mayUseRoute(helper, 'POST', '/admin/api/kit/order'), 'a helper cannot send a real order from the preview');
+  assert.ok(STAFF.mayUseRoute({ kind: 'owner' }, 'POST', '/admin/api/kit/order'), 'the owner can');
+  assert.match(require('../tools/lib/kit-page').pageHtml(true), /Helpers can build and price a kit here; only the owner can send one\./);
+});

@@ -482,6 +482,15 @@ const ROUTES = {
   'GET /admin/quest': 'any',
   'POST /admin/quest': 'any',
   'GET /admin/my-day': 'any',
+  /* The occasion kit's staff preview (tools/lib/kit.js; owner, 2026-12-26:
+     "a preview link to show ely and myra"): any helper may look at it and
+     price a kit. Sending one from the preview makes a real lead and quote,
+     so that stays the owner's. */
+  'GET /admin/kit': 'any',
+  'GET /admin/kit/page/:slug': 'any',
+  'GET /admin/api/kit': 'any',
+  'POST /admin/api/kit/price': 'any',
+  'POST /admin/api/kit/order': 'owner',
   'GET /admin/my-day/checklist.json': 'any',
   'POST /admin/my-day/checklist.json': 'any',
   'GET /admin/shift-reports': 'any',
