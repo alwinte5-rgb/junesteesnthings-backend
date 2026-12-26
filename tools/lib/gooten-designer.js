@@ -520,7 +520,9 @@ function designerStore({ cloudinary, mysql, url, cloudReady, client = true, fetc
       return Number(got[0].id);
     } catch (e) { e.maybeWritten = true; throw e; }
   }
-  return { ready, picture, save };
+  /** SQL on the designer's MySQL, for gooten-shelves.js (the switch-on). */
+  const query = (sql, opts) => mysql(url, sql, opts);
+  return { ready, picture, save, query };
 }
 
 module.exports = { gootenPicture, designerStore, PictureTooBig, SUPPLIER, MAX_TEMPLATES, FALLBACKS, MAX_COLOURS, MAX_READS, READ_BUDGET_MS, ADD_BUDGET_MS, shareReads, isMask, PRODUCT_WIDTH, optionPairs, pickSkus,
