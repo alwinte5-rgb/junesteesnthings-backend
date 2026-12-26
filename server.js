@@ -27244,7 +27244,19 @@ async function renderBoard(VIEW, req, res) {
           studio: studio.orders.filter((o) => studioLane(o) === i),
         }));
         const studioLive = cols.reduce((n, c) => n + c.studio.length, 0);
-        return `<div class="kanban">${cols.map(c => `
+        // Reuse only job IDs from the lanes already visible to this operator.
+        // The inner document and its order options need separate HTML escaping.
+        const runIds = cols.flatMap(c => [
+          ...c.jobs.map(q => 'Quote ' + q.code),
+          ...c.studio.map(o => 'Studio ' + o.id),
+        ]);
+        const printDesk = runIds.length ? `<details class="card">
+          <summary style="cursor:pointer">Build a mixed print run · DTF / screen print</summary>
+          <iframe title="Mixed print run" sandbox="allow-scripts allow-forms allow-downloads"
+            style="width:100%;height:78vh;border:0" loading="lazy"
+            srcdoc="${escEmail(require('./print-run')(runIds, escEmail))}"></iframe>
+        </details>` : '';
+        return `${printDesk}<div class="kanban">${cols.map(c => `
           <section class="kcol">
             <header class="kcol-head">
               <span>${c.label}</span>
