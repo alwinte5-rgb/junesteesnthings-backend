@@ -51253,7 +51253,7 @@ for (const [title, was, now] of [
     'Youth sports leagues starting a season, booster clubs and parent groups with events, churches, local businesses.'],
 ]) {
   const x = KB_ADDED.find((y) => y.title === title);
-  if (x && x.body.includes(now)) x.was = [...(x.was || []).flatMap((w) => [w, w.split(now).join(was)]), x.body.split(now).join(was)];
+  if (x && x.body.includes(now)) x.was = [...new Set([...(x.was || []).flatMap((w) => [w, w.split(now).join(was)]), x.body.split(now).join(was)])];
 }
 KB_ADDED.push(...TRAINING.lessonArticles());
 
