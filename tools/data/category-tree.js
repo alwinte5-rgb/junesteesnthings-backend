@@ -64,4 +64,13 @@ module.exports = [
   /* Signs keep their own categories, moved under one group; filed by hand. */
   { slug: 'custom-signs-displays', name: 'Signs & Displays', order: 10, manual: true,
     adopt: ['custom-banners', 'custom-yard-rigid-signs', 'custom-window-wall-floor-graphics', 'custom-vehicle-graphics-magnets', 'custom-photo-panels-canvas', 'custom-big-head-cutouts'] },
+  /* Shelves for Gooten products only (owner, 2026-12-26: Wall Art, Gifts &
+     Accessories and Pets; stickers on their own). Nothing matches them by
+     name: tools/data/gooten-chosen.js names each product's shelf. A shelf
+     is made the first time the Gooten page puts a product on it, never
+     empty by a categorise run. */
+  { slug: 'custom-wall-art', name: 'Wall Art', order: 11, gooten: true },
+  { slug: 'custom-gifts-accessories', name: 'Gifts & Accessories', order: 12, gooten: true },
+  { slug: 'custom-stickers', name: 'Stickers', order: 13, gooten: true },
+  { slug: 'custom-pets', name: 'Pets', order: 14, gooten: true },
 ];
