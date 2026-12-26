@@ -49739,7 +49739,7 @@ async function blogLive() {
   if (blogCache.rows && Date.now() - blogCache.at < 60 * 1000) return blogCache.rows;
   const { rows } = await pool.query(
     `SELECT id, slug, title, description, keyword, category, body, hero_url, hero_alt, format, css, status, published_at, updated_at
-       FROM blog_posts WHERE status = 'published' ORDER BY published_at DESC, id DESC LIMIT 500`);
+       FROM blog_posts WHERE status = 'published' AND format = 'html' ORDER BY published_at DESC, id DESC LIMIT 500`);
   blogCache = { at: Date.now(), rows };
   return rows;
 }
@@ -49914,7 +49914,7 @@ app.get('/admin/blog', requireAdmin, async (req, res) => {
     };
     res.send(adminPage('Blog', `
       ${pageHeader('Blog', 'Posts for jtees.net/blog. Upload the page (.html), work through the quality check beside it, preview it, then send it to June. She publishes it.',
-        '<a class="btn" href="/admin/blog/new">Write a new post</a>')}
+        '<a class="btn" href="/admin/blog/new">Upload a new post</a>')}
       ${flash(req.query)}
       <div class="card"><b>This month:</b> ${Number(month.n)} of ${BLOG_GOAL} posts published.
         ${waiting.length ? ` &middot; ${waiting.length} waiting for June${isOwner() ? ': <a href="/admin/approvals">open Approvals</a>' : ''}.` : ''}

@@ -121,21 +121,21 @@ function saveErrors(p) {
   return out;
 }
 
-/** What a post still needs before June can publish it. */
+/** What a post still needs before June can publish it. With no page yet,
+ *  only the page: the upload brings the title, address and the rest. */
 function readyErrors(p, { cloud, facts } = {}) {
+  if (!hasPage(p)) return ['Upload the page (.html).'];
   const out = [...saveErrors(p)];
-  const page = hasPage(p);
   if (p.title && (p.title.length < 20 || p.title.length > 65)) out.push('The title should be 20 to 65 characters.');
   if (!p.category) out.push('Pick a category.');
   /* The page has its own top; a cover photo is only for the blog list and
      for sharing, so it is advice (the quality check). */
   if (p.hero_url && !p.hero_alt) out.push('Describe the cover photo (what it shows), for Google and screen readers.');
-  if (!page) out.push('Upload the page (.html).');
   if (isDraftSlug(p.slug)) out.push('Give the post a real web address: it still has the stand-in draft one.');
   if (photosOf(p).some((ph) => !ourPhoto(ph.url, cloud))) out.push('A picture in the page is not one of ours: upload the page again so its pictures are moved to our photo storage.');
   /* Everything the quality check requires (blog-quality.js), including the
      words, sections and picture descriptions. */
-  if (page) for (const it of quality(p, facts).mustFix) out.push(it.fix);
+  for (const it of quality(p, facts).mustFix) out.push(it.fix);
   return out;
 }
 

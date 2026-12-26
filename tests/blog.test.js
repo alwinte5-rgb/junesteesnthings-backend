@@ -104,11 +104,11 @@ test('a stand-in draft address gives way to the title\'s, and can never go live'
   assert.ok(BLOG.readyErrors(goodPost({ slug: 'draft-lk3j9x' }), { cloud: CLOUD }).some((e) => /stand-in draft/.test(e)));
 });
 
-test('Before it can go live: the editor\'s fields alone list what they need; a finished page is ready', () => {
-  const empty = BLOG.readyErrors(BLOG.fromForm({ title: 'Hi' }, { cloud: CLOUD }), { cloud: CLOUD });
-  for (const want of [/20 to 65/, /category/, /^Upload the page \(\.html\)\.$/]) {
-    assert.ok(empty.some((e) => want.test(e)), `${want} in ${empty.join(' | ')}`);
-  }
+test('Before it can go live: with no page it asks only for the page; a finished page is ready', () => {
+  assert.deepStrictEqual(BLOG.readyErrors(BLOG.fromForm({ title: 'Hi' }, { cloud: CLOUD }), { cloud: CLOUD }), ['Upload the page (.html).'],
+    'the upload brings the title, address and the rest, so nothing else is asked first');
+  const short = BLOG.readyErrors(goodPost({ title: 'Hi', category: '' }), { cloud: CLOUD });
+  for (const want of [/20 to 65/, /category/]) assert.ok(short.some((e) => want.test(e)), `${want} in ${short.join(' | ')}`);
   assert.deepStrictEqual(BLOG.readyErrors(goodPost(), { cloud: CLOUD }), []);
   assert.ok(BLOG.readyErrors(goodPost({ hero_alt: '' }), { cloud: CLOUD }).some((e) => /Describe the cover/.test(e)));
   assert.ok(BLOG.readyErrors(goodPost({ format: 'html', body: '   ' }), { cloud: CLOUD }).includes('Upload the page (.html).'), 'an empty page is no page');
@@ -118,9 +118,7 @@ test('Before it can go live: the editor\'s fields alone list what they need; a f
 
 test('a post typed the first way can never be sent or published: it only asks for the page', () => {
   /* "remove the older way of writing only completely the html I dont want to confuse them" */
-  const errs = BLOG.readyErrors(typedRow(), { cloud: CLOUD });
-  assert.ok(errs.includes('Upload the page (.html).'), errs.join(' | '));
-  assert.ok(!errs.some((e) => /##|marks|Add a photo here|Describe the photo/.test(e)), 'nothing speaks of the typed way');
+  assert.deepStrictEqual(BLOG.readyErrors(typedRow(), { cloud: CLOUD }), ['Upload the page (.html).'], 'nothing speaks of the typed way');
   assert.ok(!BLOG.hasPage(typedRow()) && BLOG.hasPage(goodPost()));
   for (const gone of ['bodyHtml', 'seoChecks', 'plainText', 'readMinutes', 'PHOTO_PLACEHOLDER', 'MIN_WORDS']) {
     assert.strictEqual(BLOG[gone], undefined, `${gone} is gone`);
@@ -149,8 +147,15 @@ test('the editor has only the upload: no typed words, no marks, no SEO list, no 
   assert.match(editor, /uploadBox\(page \? 'Upload a new version of the page' : 'Upload the page \(\.html\)'\)/);
   assert.match(editor, /No page uploaded yet\. Upload the \.html file of the post\./);
   const list = src.slice(src.indexOf("app.get('/admin/blog', requireAdmin"), src.indexOf('function blogQualityCard('));
-  assert.doesNotMatch(list, /SEO list|Write and save a draft|written here/);
+  assert.doesNotMatch(list, /SEO list|Write and save a draft|written here|Write a new post/);
+  assert.match(list, />Upload a new post</);
+  const p = P.blogProject({ today: '2026-12-09', assignedTo: 7 });
+  assert.doesNotMatch(JSON.stringify(p.steps) + p.guide, /Write a new post/, 'the project and its guide name the button as it is');
   assert.match(list, /1\. Upload the page \(\.html\)\./);
+});
+
+test('only uploaded pages are on the website: a published row with no page is left out', () => {
+  assert.match(src, /FROM blog_posts WHERE status = 'published' AND format = 'html' ORDER BY published_at DESC/);
 });
 
 test('a post starts only from an upload, and saving the form keeps the page it has', () => {
