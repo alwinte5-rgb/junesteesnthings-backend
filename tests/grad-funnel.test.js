@@ -399,7 +399,11 @@ const NOSCH = P.GRAD_2027_REVISIONS[1];
 test('no schools: nobody is sent to sell to a school, and the family\'s school details stay', () => {
   assert.deepStrictEqual(P.GRAD_2027_REVISIONS.map((r) => r.name), ['grad2027-funnel', 'grad2027-no-schools'], 'the funnel pass first, each once');
   assert.strictEqual(P.GRAD_2027_REVISIONS[0], REV);
-  assert.ok(NOSCH.guides.every((h) => /^[0-9a-f]{64}$/.test(h)));
+  // The guide main had at cbb98e8 (the funnel pass wrote it): checked against `git show cbb98e8:tools/lib/guides/grad-era-2027.md`.
+  assert.deepStrictEqual(NOSCH.guides, ['3bc2f6622e93607d5c72a107ee54bcca9c11f1af453c920fcda7fd3fb9ec804a']);
+  for (const lane of [NOSCH.design, NOSCH.sales]) {
+    assert.deepStrictEqual(Object.entries(lane.renamed), lane.added.map((t, i) => [t, lane.removed[i]]), 'each new title names the old one it replaces');
+  }
   assert.ok(!NOSCH.guides.includes(P.guideHash(guide)), 'the new guide must not read as the old one');
   /* Words, not titles: "Forty schools and groups to contact" (Dec 16) keeps its title, so a project
      where Myra already did it does not get it again as new work; its words say "Not schools". */
@@ -451,5 +455,8 @@ test('no schools: a started school step is kept, never deleted', async () => {
   await r.f();
   const del = r.sql.find(([s]) => /DELETE FROM staff_tasks/.test(s));
   assert.ok(!del[1][0].includes(myra.find((x) => x.title === NOSCH.sales.removed[2]).id), 'the started launch step stays');
+  const added = r.sql.filter(([q]) => /INSERT INTO staff_tasks/.test(q)).map(([, a]) => a[0]);
+  assert.ok(!added.includes(NOSCH.sales.added[2]), 'and no group launch step beside it: one step for one job (code review)');
+  assert.deepStrictEqual(added, NOSCH.sales.added.slice(0, 2), 'the untouched ones still swap');
   assert.ok(!r.sql.some(([s]) => /UPDATE task_projects SET guide/.test(s)), 'her own guide is kept');
 });

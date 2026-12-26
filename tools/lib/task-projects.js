@@ -407,7 +407,13 @@ function reviseSteps(have, preset, rev, { today }) {
   }
   const titles = new Set(have.map((r) => r.title));
   const wanted = new Set(rev.added || []);
-  out.add = dateSteps(preset.steps.filter((s) => wanted.has(s.title) && !titles.has(s.title)), today);
+  /* A renamed step (`renamed`: new title -> old title) whose old step someone
+     has started stays as it is, and its new one is not added beside it: two
+     steps for one job, one saying the opposite (code review, 2026-12-26). */
+  const keptTitles = new Set(have.filter((r) => out.kept.includes(r.id)).map((r) => r.title));
+  const renamed = rev.renamed || {};
+  const stillOld = (t) => Object.hasOwn(renamed, t) && keptTitles.has(renamed[t]);
+  out.add = dateSteps(preset.steps.filter((s) => wanted.has(s.title) && !titles.has(s.title) && !stillOld(s.title)), today);
   return out;
 }
 

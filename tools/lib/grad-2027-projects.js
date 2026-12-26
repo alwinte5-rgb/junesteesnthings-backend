@@ -444,7 +444,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
         }),
       m('2026-12-16', 'Forty schools and groups to contact',
         'A list of 40 booster clubs, teams, churches and parent groups that order graduation shirts, each with a way to reach them that is allowed.',
-        `1. ${NO_SCHOOLS}\n2. Find groups with the Leads page\'s Find button ("Schools and booster clubs" finds booster clubs too, "Churches and faith groups") or your own web search: booster clubs, sports teams, parent groups, churches that hold a graduate Sunday, fraternities and sororities at the colleges. Dance studios wait for prom in March.\n3. For each: name, who to contact (role), their email or website contact form, and why they would order.\n4. Rule: never call or text a phone number you found online. Email and contact forms only.\n5. Put each one on Leads: Add a lead, choose "I found this customer", and give their email or contact page. That makes it your lead, and the system never sends a lead you found its automatic "following up on your request" message, because they never asked us for anything. You follow these up yourself.\n6. Attach the list.`,
+        `1. ${NO_SCHOOLS}\n2. Find groups with the Leads page\'s Find button ("Schools and booster clubs": add only the booster clubs it finds, never a school; "Churches and faith groups") or your own web search: booster clubs, sports teams, parent groups, churches that hold a graduate Sunday, fraternities and sororities at the colleges. Dance studios wait for prom in March.\n3. For each: name, who to contact (role), their email or website contact form, and why they would order.\n4. Rule: never call or text a phone number you found online. Email and contact forms only.\n5. Put each one on Leads: Add a lead, choose "I found this customer", and give their email or contact page. That makes it your lead, and the system never sends a lead you found its automatic "following up on your request" message, because they never asked us for anything. You follow these up yourself.\n6. Attach the list.`,
         {
           why: 'One group order can be 50 to 200 shirts. Groups decide in January and February, so the list must be ready before the Feb 1 launch.',
           gives: ['Nothing'],
@@ -788,12 +788,17 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
 
   /* No schools (owner, 2026-12-26): the five renamed steps swap in, the
      schools steps go (only if nobody has touched them), every other untouched
-     step gets its new words. `guides`: the guide the funnel pass wrote. */
+     step gets its new words. A school step someone already started stays, and
+     its group step is not added beside it (`renamed`). `guides`: the guide the
+     funnel pass wrote, guideHash of tools/lib/guides/grad-era-2027.md as it
+     was on main at cbb98e8 (2026-12-26). */
+  const swap = (pairs) => ({ added: pairs.map(([, now]) => now), removed: pairs.map(([was]) => was), moved: {},
+    renamed: Object.fromEntries(pairs.map(([was, now]) => [now, was])) });
   const NO_SCHOOLS_REVISION = {
     name: 'grad2027-no-schools',
     guides: ['3bc2f6622e93607d5c72a107ee54bcca9c11f1af453c920fcda7fd3fb9ec804a'],
-    design: { added: [FLYER_ELY, FEB_POSTS], removed: [OLD_FLYER_ELY, OLD_FEB_POSTS], moved: {} },
-    sales: { added: [FLYER_MYRA, GROUP_AB, LAUNCH], removed: [OLD_FLYER_MYRA, OLD_GROUP_AB, OLD_LAUNCH], moved: {} },
+    design: swap([[OLD_FLYER_ELY, FLYER_ELY], [OLD_FEB_POSTS, FEB_POSTS]]),
+    sales: swap([[OLD_FLYER_MYRA, FLYER_MYRA], [OLD_GROUP_AB, GROUP_AB], [OLD_LAUNCH, LAUNCH]]),
   };
 
   return { GRAD_2027_DESIGN: DESIGN, GRAD_2027_SALES: SALES, GRAD_2027_REVISION: FUNNEL_REVISION,
