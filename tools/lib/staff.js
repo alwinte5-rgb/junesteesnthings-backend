@@ -338,6 +338,15 @@ const ROUTES = {
   'GET /admin/gooten': 'gooten.send',
   'POST /admin/gooten/designer': 'owner',
   'POST /admin/gooten/designer/all': 'owner',
+  'POST /admin/gooten/on-sale': 'owner',
+  /* The product check (owner, 2026-12-26: Ely checks every Gooten product,
+     approves it or sends it back): the design back end. Asking a helper to
+     do it is the owner's. No price or cost is on the page. */
+  'GET /admin/gooten/check': 'designs.manage',
+  'POST /admin/gooten/check': 'designs.manage',
+  'POST /admin/gooten/check/ask': 'owner',
+  'POST /admin/gooten/check/photo': 'designs.manage',
+  'POST /admin/gooten/check/photo/reset': 'designs.manage',
   'GET /admin/cost-review': 'owner',
   'POST /admin/cost-review': 'owner',
   /* Prices are the owner's (2026-10-08 price lock): working them out and approving them. */
@@ -512,7 +521,6 @@ const ROUTES = {
   /* The blog (blog.write): publishing, taking down and deleting inside the
      save route are the owner's alone (blogSave checks). */
   'GET /admin/blog': 'blog.write',
-  'POST /admin/blog': 'blog.write',
   'GET /admin/blog/:id': 'blog.write',
   'POST /admin/blog/:id': 'blog.write',
   'POST /admin/blog/upload': 'blog.write',

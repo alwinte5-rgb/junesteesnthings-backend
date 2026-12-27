@@ -9349,9 +9349,22 @@ app.get('/api/pricing-rules', requireInternalKey, gootenForSale, (req, res) => {
        the date SinaLite's (sale) prices were read. */
     sinalite: SINALITE.table(),
     gooten: req.gootenForSale,
+    /* "Have us design it" in the designer (owner, 2026-12-26: "designing it
+       themselves is free, and a 'Have us design it' button carries the $30
+       or $60 fee ... this is how all designing should be priced that [is]
+       not embroidery"): the two fees it names, from the add-ons staff put on
+       the quote, so the button and the quote cannot disagree. */
+    design_fees: designFeeRates(),
     generated: new Date().toISOString(),
   });
 });
+
+/** The design fees the designer names: the quote form's setup fee and new
+ *  design (ADDONS design_setup, design_commission), each null if gone. */
+function designFeeRates() {
+  const rate = (code) => { const a = ADDONS.find((x) => x.code === code); return a && Number(a.rate) > 0 ? Number(a.rate) : null; };
+  return { setup: rate('design_setup'), commission: rate('design_commission') };
+}
 
 app.post('/api/abandoned-cart-email', requireInternalKey, capPerRecipient('abandoned-cart-email', 5), async (req, res) => {
   try {
@@ -12807,6 +12820,7 @@ const ADMIN_NAV = [
   { key: 'studio-uploads', href: '/admin/studio-controls?tab=uploads', label: 'Upload artwork', icon: 'edit' },
   { key: 'design-requests', href: '/admin/design-requests', label: 'Design requests', icon: 'layers' },
   { key: 'design-library', href: '/admin/design-library', label: 'Design library', icon: 'layers' },
+  { key: 'gooten-check', href: '/admin/gooten/check', label: 'Gooten product check', icon: 'check' },
   { key: 'dashboard',  href: '/admin/dashboard',     label: 'Dashboard',  icon: 'grid',   badge: 'jobnotes' },
   { key: 'tasks',      href: '/admin/tasks',         label: 'Tasks',      icon: 'check' },
   { key: 'leads',      href: '/admin/leads',         label: 'Leads',      icon: 'inbox',  badge: 'leads' },
@@ -12861,7 +12875,7 @@ const ADMIN_SECTIONS = [
   { key: 'mine',      label: 'My work',   icon: 'check',  items: ['myday', 'design', 'schedule', 'earnings', 'mystats', 'clock', 'myschedule'] },
   { key: 'today',     label: 'Today',     icon: 'grid',   items: ['dashboard', 'notifications', 'tasks', 'shiftreports', 'mailbox', 'chat'] },
   { key: 'sales',     label: 'Sales',     icon: 'inbox',  items: ['leads', 'quotes', 'customers', 'softleads'] },
-  { key: 'jobs',      label: 'Jobs',      icon: 'layers', items: ['production','orders','shipping','gooten','delivery','deliveryset'] },
+  { key: 'jobs',      label: 'Jobs',      icon: 'layers', items: ['production','orders','shipping','gooten','gooten-check','delivery','deliveryset'] },
   { key: 'designs', label: 'Designs & studio', icon: 'edit', items: ['artwork','design-library','design-requests','studio-controls','studio-products','studio-pricing','studio-fonts','studio-collections','studio-ai','studio-uploads'] },
   { key: 'marketing', label: 'Marketing', icon: 'star',   items: ['reviews', 'discounts', 'partners', 'calendar', 'campaign', 'blog'] },
   { key: 'money',     label: 'Money',     icon: 'dollar', items: ['money', 'costs', 'certificates', 'exports', 'pay'] },
@@ -25318,6 +25332,17 @@ const wholesaleDeps = {
 WHOLESALE.mount(app, wholesaleDeps);
 
 /* Send to Gooten (owner, 2026-11-25): tools/lib/gooten-orders.js. */
+/* Gooten blanks into the designer (tools/lib/gooten-designer.js): pictures to
+   Cloudinary, the product straight into the designer's MySQL, as the stock
+   check (supplier-stock.js) already does. */
+const GOOTEN_DESIGNER = (() => {
+  const DB = require('./tools/lib/db');
+  return require('./tools/lib/gooten-designer').designerStore({
+    cloudinary, mysql: DB.mysqlAsync, url: DB.mysqlUrlFrom(process.env), client: !!DB.MYSQL,
+    cloudReady: !!((process.env.CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_NAME) && process.env.CLOUDINARY_API_KEY
+      && (process.env.CLOUDINARY_API_SECRET || process.env.CLUDINARY_API_SECRET)),
+  });
+})();
 const GOOTEN = require('./tools/lib/gooten-orders').registerGooten(app, {
   pool, requireAdmin, adminPage, pageHeader, esc: escEmail, quoteCodeRe: QUOTE_CODE_RE,
   SHIP, ART, PHOTOS: QPHOTOS, quoteTotals, balanceOf, inTextingHours, reportError,
@@ -25328,21 +25353,30 @@ const GOOTEN = require('./tools/lib/gooten-orders').registerGooten(app, {
   mayUse: (method, route) => STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, method, route),
   staffId: attributedStaffId,
   moveToShipped: (code) => moveJobToStage(code, JOB_STAGES.findIndex((x) => x.key === 'out'), { keepLater: true, awaitNotify: true }),
-  /* Gooten blanks into the designer (tools/lib/gooten-designer.js): pictures to
-     Cloudinary, the product straight into the designer's MySQL, as the stock
-     check (supplier-stock.js) already does. */
-  designer: (() => {
-    const DB = require('./tools/lib/db');
-    return require('./tools/lib/gooten-designer').designerStore({
-      cloudinary, mysql: DB.mysqlAsync, url: DB.mysqlUrlFrom(process.env), client: !!DB.MYSQL,
-      cloudReady: !!((process.env.CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_NAME) && process.env.CLOUDINARY_API_KEY
-        && (process.env.CLOUDINARY_API_SECRET || process.env.CLUDINARY_API_SECRET)),
-    });
-  })(),
+  designer: GOOTEN_DESIGNER,
   /* A paid designer order, read fresh for its Send to Gooten page (plan step
      3). Both defined further down the file. */
   studioOrder: (id) => fetchStudioOrder(id),
   studioBase: () => STUDIO_BASE,
+});
+
+/* The Gooten product check (owner, 2026-12-26: "I want Ely to check all the
+   gooten products in the designer. give him access to approve and send me a
+   message for rejection"): tools/lib/gooten-checks.js. "Put every product
+   with an approved price on sale" switches on only what passed it. */
+require('./tools/lib/gooten-checks').registerChecks(app, {
+  pool, requireAdmin, adminPage, pageHeader, esc: escEmail, rawBody: express.raw,
+  back: (...a) => back(...a),
+  mayUse: (method, route) => STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, method, route),
+  designer: GOOTEN_DESIGNER,
+  chosen: require('./tools/data/gooten-chosen'),
+  studioBase: () => STUDIO_BASE,
+  /* Who decided, and the helpers who may be asked to check: the design back
+     end, as designsManagerHashes. */
+  actor: () => currentActor() || OWNER_ACTOR,
+  designHelpers: async () => (await staffRoster({ activeOnly: true }))
+    .filter((s) => !s.archived_at && STAFF.levelOf({ kind: 'staff', perms: s.perms }, 'designs.manage') === 'on')
+    .map((s) => ({ id: s.id, name: s.name })),
 });
 
 /* "See it in place" in the designer (owner, 2026-12-12): Gooten's photo of the
@@ -25354,6 +25388,14 @@ require('./tools/lib/gooten-preview').registerPreview(app, {
     cloudReady: !!((process.env.CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_NAME) && process.env.CLOUDINARY_API_KEY
       && (process.env.CLOUDINARY_API_SECRET || process.env.CLUDINARY_API_SECRET)),
   }),
+});
+
+/* Each Gooten side's full print size, for the designer's after-payment
+   enlarge and upscale (owner, 2026-12-26: "Big items still print soft").
+   tools/lib/gooten-print-size.js. */
+require('./tools/lib/gooten-print-size').registerPrintSize(app, {
+  requireInternalKey,
+  service: require('./tools/lib/gooten-print-size').printSizeService(),
 });
 
 app.get('/admin/customers', requireAdmin, async (_req, res) => {
@@ -27244,7 +27286,19 @@ async function renderBoard(VIEW, req, res) {
           studio: studio.orders.filter((o) => studioLane(o) === i),
         }));
         const studioLive = cols.reduce((n, c) => n + c.studio.length, 0);
-        return `<div class="kanban">${cols.map(c => `
+        // Reuse only job IDs from the lanes already visible to this operator.
+        // The inner document and its order options need separate HTML escaping.
+        const runIds = cols.flatMap(c => [
+          ...c.jobs.map(q => 'Quote ' + q.code),
+          ...c.studio.map(o => 'Studio ' + o.id),
+        ]);
+        const printDesk = runIds.length ? `<details class="card">
+          <summary style="cursor:pointer">Build a mixed print run · DTF / screen print</summary>
+          <iframe title="Mixed print run" sandbox="allow-scripts allow-forms allow-downloads"
+            style="width:100%;height:78vh;border:0" loading="lazy"
+            srcdoc="${escEmail(require('./print-run')(runIds, escEmail))}"></iframe>
+        </details>` : '';
+        return `${printDesk}<div class="kanban">${cols.map(c => `
           <section class="kcol">
             <header class="kcol-head">
               <span>${c.label}</span>
@@ -39820,10 +39874,10 @@ app.get('/admin/my-earnings', requireAdmin, async (req, res) => {
     const [e, incentives, guide] = await Promise.all([earningsFor(me), incentivesFor(me.id), payGuideHref()]);
     const tone = COMMISSION_TONE;
     res.send(adminPage('My earnings', `
-      ${pageHeader('My earnings', `${money(e.wages.rate)} an hour for every hour worked. On customers you found and registered as your leads (and their reorders for 12 months), ${e.pct}% of the price as well: the job's total before sales tax, less any refund, payable ${TEAM.HOLD_DAYS} days after the customer has paid in full. Shop leads you close are covered by your hourly wage.`)}
+      ${pageHeader('My earnings', `${money(e.wages.rate)} an hour for every hour worked. On your own leads (customers you found, or whose message on the shop's pages you answered and logged) and their reorders for 12 months, ${e.pct}% of the price as well: the job's total before sales tax, less any refund, payable ${TEAM.HOLD_DAYS} days after the customer has paid in full. Shop leads you close are covered by your hourly wage.`)}
       <div class="card"><b>How pay works.</b> <span class="muted">Wages, commission, when each is paid and what every status means, with examples.</span>
         <a class="btn btn-ghost" href="${guide}" style="float:right">Read the pay guide</a></div>
-      <div class="card"><b>How a sale becomes yours.</b> <span class="muted">Add the customer on Leads with "I found this customer" before you quote them. If the shop has already heard from them, it stays a shop lead. A customer who says you sent them waits for the owner's OK.</span></div>
+      <div class="card"><b>How a sale becomes yours.</b> <span class="muted">Add the customer on Leads before you quote them: "I found this customer" for your own outreach, or "A conversation I'm having" for a DM or comment on the shop's pages that you are answering. If the shop has already heard from them, it stays a shop lead. A customer who says you sent them waits for the owner's OK.</span></div>
       ${commissionStartNote(e, false)}
       ${earningsTiles(e)}
       <div class="card"><b>Wages</b>${wageRows(e)}</div>
@@ -40493,16 +40547,25 @@ app.post('/admin/leads/add', requireAdmin, (req, res) => finderAdd(res, '/admin/
     /* A helper says where it came from; the shop's records decide whether a
        "found" lead really is theirs (tools/lib/sales-credit.js). */
     const origin = found ? 'found' : String(b.origin || '');
-    if (isStaff && !['shop', 'found'].includes(origin)) {
-      return () => back(res, '/admin/leads', 'err', 'Say where the lead came from: they contacted the shop, or you found them.');
+    if (isStaff && !['shop', 'conversation', 'found'].includes(origin)) {
+      return () => back(res, '/admin/leads', 'err', 'Say where the lead came from: they contacted the shop, a conversation you are having, or you found them.');
     }
     const foundIt = isStaff && origin === 'found';
+    /* A DM or comment on the shop's pages that the helper is answering is
+       theirs, on the same checks as a find (owner, 2026-12-26: "If myra lists
+       it as a conversation myra gets credit"). Someone who wrote in another
+       way is on file already (the form, chat, a text or an email), so the
+       check below keeps them the shop's. */
+    const conversation = isStaff && origin === 'conversation';
     /* A website alone is enough only for a finder lead: its domain is checked
        below, and the owner confirms it like a profile-only lead. */
     if (foundIt && !email && !FRAUD.phoneKey(phone) && !profileId && !(found && websiteKey)) {
       return () => back(res, '/admin/leads', 'err', `A lead you found needs their email, phone or profile link (${CREDIT.PROFILE_HOSTS.slice(0, 3).join(', ')} and the like), so it can be checked against the shop’s leads.`);
     }
-    const known = foundIt ? (CREDIT.knownReason(await seenCustomer({ email, phone: checkPhone }), fmtDate)
+    if (conversation && !email && !FRAUD.phoneKey(phone) && !profileId) {
+      return () => back(res, '/admin/leads', 'err', `A conversation you log needs their email, phone or profile link (${CREDIT.PROFILE_HOSTS.slice(0, 3).join(', ')} and the like), so it can be checked against the shop’s leads.`);
+    }
+    const known = foundIt || conversation ? (CREDIT.knownReason(await seenCustomer({ email, phone: checkPhone }), fmtDate)
       || CREDIT.knownReason({ lead: await seenProfile(profileId) }, fmtDate)
       || CREDIT.knownReason({ lead: await seenWebsite(websiteKey) }, fmtDate)) : '';
     const savedName = name || (profileUrl ? 'Social lead' : 'Lead');
@@ -40513,12 +40576,15 @@ app.post('/admin/leads/add', requireAdmin, (req, res) => finderAdd(res, '/admin/
        send them to that lead, never refuse it. */
     const savedBefore = known && found ? await finderSavedLead(pool, found.run, found.idx) : null;
     if (savedBefore) return () => back(res, `/admin/leads#lead-${savedBefore.id}`, 'ok', 'That one is already on Leads.');
-    if (known) {
+    /* A conversation is real even with someone the shop knows: it is saved,
+       as a shop lead, like "They contacted the shop". */
+    if (known && !conversation) {
       logActivity(actor, 'found lead refused: already known', { type: 'lead', id: null }, { reason: known, name });
       return () => back(res, found ? `/admin/leads/find?run=${found.run}` : '/admin/leads', 'err', `Not added: ${known}. The shop already has them.`);
     }
-    const profileOnly = foundIt && !email && !FRAUD.phoneKey(phone) && !!(profileId || websiteKey);
-    const label = CREDIT.classifyLead({ by: isStaff ? 'staff' : 'owner', staffId: isStaff ? actor.id : null, foundIt, known, profileOnly });
+    const profileOnly = (foundIt && !email && !FRAUD.phoneKey(phone) && !!(profileId || websiteKey))
+      || (conversation && !email && !FRAUD.phoneKey(phone) && !!profileId);
+    const label = CREDIT.classifyLead({ by: isStaff ? 'staff' : 'owner', staffId: isStaff ? actor.id : null, foundIt, conversation, known, profileOnly });
     if (label.sale_type === 'pending' && websiteKey && !profileId) {
       label.reason = 'Found by the salesperson with the AI finder, known only by a website; waiting for the owner to check the shop does not already know them';
     }
@@ -40568,6 +40634,16 @@ app.post('/admin/leads/add', requireAdmin, (req, res) => finderAdd(res, '/admin/
         label.sale_type === 'rep' ? 'Registered as your lead. It counts once you contact them and log it.'
           : label.sale_type === 'pending' ? `Saved as your lead, waiting for June to confirm: with only a ${websiteKey && !profileId ? 'website' : 'profile'}, the shop cannot check its customers. Add their email or phone when you have it.`
           : `Saved as a shop lead: ${label.reason}.`);
+    }
+    if (conversation) {
+      logActivity(actor, label.sale_type === 'shop' ? 'conversation lead was already known' : 'lead registered as theirs',
+        { type: 'lead', id: l.id }, { reason: label.reason, origin: 'conversation' });
+      /* Always saved, so never shown as an error: a red banner reads as "not
+         saved" and gets the same conversation added twice (code review). */
+      return () => back(res, `/admin/leads#lead-${l.id}`, 'ok',
+        label.sale_type === 'rep' ? 'Saved as your lead: a conversation you are having. Log each message on the lead.'
+          : label.sale_type === 'pending' ? 'Saved as your lead, waiting for June to confirm: with only a profile, the shop cannot check its customers. Ask for their email or phone and add it on the lead, so June can check it.'
+          : `Saved, as a shop lead: ${label.reason}. The shop had heard from them before.`);
     }
     return () => res.redirect(`/admin/leads#lead-${l.id}`);
   } catch (err) {
@@ -40810,7 +40886,10 @@ function addLeadForm() {
         <legend style="font-size:13px;font-weight:600;padding:0 4px">Where did this lead come from?</legend>
         <label style="display:flex;gap:8px;align-items:flex-start;margin:4px 0;text-transform:none;letter-spacing:0;font-weight:400">
           <input type="radio" name="origin" value="shop" required style="width:auto;margin-top:3px">
-          <span><b>They contacted the shop</b> — a DM, call, email or walk-in to June's Tees. A shop lead.</span></label>
+          <span><b>They contacted the shop</b> — a call, email, text or walk-in, or a message someone else is answering. A shop lead.</span></label>
+        <label style="display:flex;gap:8px;align-items:flex-start;margin:4px 0;text-transform:none;letter-spacing:0;font-weight:400">
+          <input type="radio" name="origin" value="conversation" required style="width:auto;margin-top:3px">
+          <span><b>A conversation I'm having</b> — a DM or comment on the shop's pages that I am answering. Your lead, if the shop has not heard from them before. Give their email, phone or profile link so it can be checked.</span></label>
         <label style="display:flex;gap:8px;align-items:flex-start;margin:4px 0;text-transform:none;letter-spacing:0;font-weight:400">
           <input type="radio" name="origin" value="found" required style="width:auto;margin-top:3px">
           <span><b>I found this customer</b> — my own outreach. Your lead, if the shop has not heard from them before. Give their email, phone or social profile so it can be checked.</span></label>
@@ -42181,98 +42260,102 @@ async function syncGradSalesSteps() {
    afterwards is undone at the next boot; a project with no room for the new
    steps keeps its steps and is reported, once. */
 async function syncGradFunnel() {
-  const rev = PROJECTS.GRAD_2027_REVISION;
-  const lanes = [
-    { ref: 'mcal:graduation:2027', preset: PROJECTS.GRAD_2027_DESIGN, change: rev.design },
-    { ref: 'mcal:graduation:2027:sales', preset: PROJECTS.GRAD_2027_SALES, change: rev.sales },
-  ];
   let changed = 0;
-  for (const lane of lanes) {
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      const { rows: [p] } = await client.query(
-        `SELECT id, assigned_to, created_by, guide FROM task_projects
-          WHERE auto_ref = $1 AND archived_at IS NULL FOR UPDATE`, [lane.ref]);
-      const { rows: claim } = p ? await client.query(
-        'INSERT INTO once_fixes (name) VALUES ($1) ON CONFLICT DO NOTHING RETURNING 1', [`${rev.name}:${p.id}`]) : { rows: [] };
-      if (!claim.length) {
-        await client.query('ROLLBACK');
-        continue;
-      }
-      /* Untouched: not started, not done, no files and no mailbox
-         conversation. Every write below checks it again, row by row. */
-      const UNTOUCHED = `t.started_at IS NULL AND t.done_at IS NULL AND t.files = '[]'::jsonb
-                         AND NOT EXISTS (SELECT 1 FROM mail_threads m WHERE m.task_id = t.id)`;
-      const { rows: have } = await client.query(
-        `SELECT t.id, t.title, t.step_no, t.how_to, to_char(t.starts_on, 'YYYY-MM-DD') AS starts_on,
-                t.started_at IS NOT NULL AS started, t.done_at IS NOT NULL AS done, NOT (${UNTOUCHED}) AS touched
-           FROM staff_tasks t WHERE t.project_id = $1`, [p.id]);
-      const plan = PROJECTS.reviseSteps(have, lane.preset, lane.change, { today: PROJECTS.workdayOnOrAfter(shopToday()) });
-      const oldGuide = rev.guides.includes(PROJECTS.guideHash(p.guide));
-      const size = have.length - plan.remove.length + plan.add.length;
-      /* The steps change only on a project made from the old steps (plan.stale:
-         old words, the merged step, or the moved step on its old day), and
-         only if the new ones fit; the guide only while it is the old one. */
-      const steps = plan.stale && size <= PROJECTS.STEP_MAX;
-      if (plan.stale && !steps) {
-        reportError('grad-funnel-sync', new Error(`Grad Era project ${p.id} would have ${size} steps after the funnel pass (${PROJECTS.STEP_MAX} at most): its steps are left as they are`))
-          .catch(() => {});
-      }
-      let reworded = 0, goneIds = new Set();
-      const added = [];
-      if (steps) {
-        for (const u of plan.update) {
-          const { rowCount } = await client.query(
-            `UPDATE staff_tasks t SET description = $3, how_to = $4, brief = $5::jsonb,
-                    starts_on = COALESCE($6::date, t.starts_on), due_on = COALESCE($7::date, t.due_on)
-              WHERE t.id = $1 AND t.project_id = $2 AND ${UNTOUCHED}`,
-            [u.id, p.id, u.description || null, u.how_to || null, u.brief ? JSON.stringify(FLOW.shapeBrief(u.brief)) : null,
-              u.starts_on || null, u.due_on || null]);
-          reworded += rowCount;
+  /* Each pass in order, each once per project: the funnel pass, then no
+     schools (owner, 2026-12-26). A project made after a pass reads as not
+     stale for it and is only claimed. */
+  for (const rev of PROJECTS.GRAD_2027_REVISIONS || [PROJECTS.GRAD_2027_REVISION]) {
+    const lanes = [
+      { ref: 'mcal:graduation:2027', preset: PROJECTS.GRAD_2027_DESIGN, change: rev.design },
+      { ref: 'mcal:graduation:2027:sales', preset: PROJECTS.GRAD_2027_SALES, change: rev.sales },
+    ];
+    for (const lane of lanes) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const { rows: [p] } = await client.query(
+          `SELECT id, assigned_to, created_by, guide FROM task_projects
+            WHERE auto_ref = $1 AND archived_at IS NULL FOR UPDATE`, [lane.ref]);
+        const { rows: claim } = p ? await client.query(
+          'INSERT INTO once_fixes (name) VALUES ($1) ON CONFLICT DO NOTHING RETURNING 1', [`${rev.name}:${p.id}`]) : { rows: [] };
+        if (!claim.length) {
+          await client.query('ROLLBACK');
+          continue;
         }
-        const { rows: gone } = plan.remove.length ? await client.query(
-          `DELETE FROM staff_tasks t WHERE t.id = ANY($1::int[]) AND t.project_id = $2 AND ${UNTOUCHED} RETURNING t.id`,
-          [plan.remove, p.id]) : { rows: [] };
-        goneIds = new Set(gone.map((r) => r.id));
-        for (const st of plan.add) {
-          const { rows: [row] } = await client.query(
-            `INSERT INTO staff_tasks (title, assigned_to, business, description, how_to, goal, brief, project_id, step_no, starts_on, due_on, created_by)
-             VALUES ($1, $2, 'jtees', $3, $4, 'sales', $5::jsonb, $6, $7, $8::date, $9::date, $10) RETURNING id`,
-            [st.title, p.assigned_to, st.description || null, st.how_to || null, st.brief ? JSON.stringify(FLOW.shapeBrief(st.brief)) : null,
-              p.id, 100 + added.length, st.starts_on, st.due_on, p.created_by]);
-          added.push({ id: row.id, starts_on: st.starts_on });
+        /* Untouched: not started, not done, no files and no mailbox
+           conversation. Every write below checks it again, row by row. */
+        const UNTOUCHED = `t.started_at IS NULL AND t.done_at IS NULL AND t.files = '[]'::jsonb
+                           AND NOT EXISTS (SELECT 1 FROM mail_threads m WHERE m.task_id = t.id)`;
+        const { rows: have } = await client.query(
+          `SELECT t.id, t.title, t.step_no, t.how_to, to_char(t.starts_on, 'YYYY-MM-DD') AS starts_on,
+                  t.started_at IS NOT NULL AS started, t.done_at IS NOT NULL AS done, NOT (${UNTOUCHED}) AS touched
+             FROM staff_tasks t WHERE t.project_id = $1`, [p.id]);
+        const plan = PROJECTS.reviseSteps(have, lane.preset, lane.change, { today: PROJECTS.workdayOnOrAfter(shopToday()) });
+        const oldGuide = rev.guides.includes(PROJECTS.guideHash(p.guide));
+        const size = have.length - plan.remove.length + plan.add.length;
+        /* The steps change only on a project made from the old steps (plan.stale:
+           old words, the merged step, or the moved step on its old day), and
+           only if the new ones fit; the guide only while it is the old one. */
+        const steps = plan.stale && size <= PROJECTS.STEP_MAX;
+        if (plan.stale && !steps) {
+          reportError('grad-funnel-sync', new Error(`Grad Era project ${p.id} would have ${size} steps after ${rev.name} (${PROJECTS.STEP_MAX} at most): its steps are left as they are`))
+            .catch(() => {});
         }
-        /* Placed among the steps as they are now, after the writes (a step
-           started meanwhile is not jumped), then numbered 1..n. */
-        const newIds = added.map((a) => a.id);
-        const { rows: now } = await client.query(
-          `SELECT id, step_no, to_char(starts_on, 'YYYY-MM-DD') AS starts_on,
-                  started_at IS NOT NULL AS started, done_at IS NOT NULL AS done
-             FROM staff_tasks WHERE project_id = $1 AND NOT (id = ANY($2::int[]))`, [p.id, newIds]);
-        const order = PROJECTS.placeSteps(now, added);
-        await client.query(
-          `UPDATE staff_tasks t SET step_no = v.n
-             FROM unnest($1::int[], $2::int[]) AS v(id, n)
-            WHERE t.id = v.id AND t.project_id = $3 AND t.step_no IS DISTINCT FROM v.n`,
-          [order, order.map((_, i) => i + 1), p.id]);
+        let reworded = 0, goneIds = new Set();
+        const added = [];
+        if (steps) {
+          for (const u of plan.update) {
+            const { rowCount } = await client.query(
+              `UPDATE staff_tasks t SET description = $3, how_to = $4, brief = $5::jsonb,
+                      starts_on = COALESCE($6::date, t.starts_on), due_on = COALESCE($7::date, t.due_on)
+                WHERE t.id = $1 AND t.project_id = $2 AND ${UNTOUCHED}`,
+              [u.id, p.id, u.description || null, u.how_to || null, u.brief ? JSON.stringify(FLOW.shapeBrief(u.brief)) : null,
+                u.starts_on || null, u.due_on || null]);
+            reworded += rowCount;
+          }
+          const { rows: gone } = plan.remove.length ? await client.query(
+            `DELETE FROM staff_tasks t WHERE t.id = ANY($1::int[]) AND t.project_id = $2 AND ${UNTOUCHED} RETURNING t.id`,
+            [plan.remove, p.id]) : { rows: [] };
+          goneIds = new Set(gone.map((r) => r.id));
+          for (const st of plan.add) {
+            const { rows: [row] } = await client.query(
+              `INSERT INTO staff_tasks (title, assigned_to, business, description, how_to, goal, brief, project_id, step_no, starts_on, due_on, created_by)
+               VALUES ($1, $2, 'jtees', $3, $4, 'sales', $5::jsonb, $6, $7, $8::date, $9::date, $10) RETURNING id`,
+              [st.title, p.assigned_to, st.description || null, st.how_to || null, st.brief ? JSON.stringify(FLOW.shapeBrief(st.brief)) : null,
+                p.id, 100 + added.length, st.starts_on, st.due_on, p.created_by]);
+            added.push({ id: row.id, starts_on: st.starts_on });
+          }
+          /* Placed among the steps as they are now, after the writes (a step
+             started meanwhile is not jumped), then numbered 1..n. */
+          const newIds = added.map((a) => a.id);
+          const { rows: now } = await client.query(
+            `SELECT id, step_no, to_char(starts_on, 'YYYY-MM-DD') AS starts_on,
+                    started_at IS NOT NULL AS started, done_at IS NOT NULL AS done
+               FROM staff_tasks WHERE project_id = $1 AND NOT (id = ANY($2::int[]))`, [p.id, newIds]);
+          const order = PROJECTS.placeSteps(now, added);
+          await client.query(
+            `UPDATE staff_tasks t SET step_no = v.n
+               FROM unnest($1::int[], $2::int[]) AS v(id, n)
+              WHERE t.id = v.id AND t.project_id = $3 AND t.step_no IS DISTINCT FROM v.n`,
+            [order, order.map((_, i) => i + 1), p.id]);
+        }
+        const newGuide = oldGuide && lane.preset.guide;
+        if (newGuide) {
+          await client.query('UPDATE task_projects SET guide = $2 WHERE id = $1', [p.id, String(newGuide).slice(0, PROJECTS.GUIDE_MAX)]);
+        }
+        /* Claimed even when nothing changed (made from the new steps) or the
+           steps did not fit (reported once): it is looked at once. */
+        await client.query('COMMIT');
+        if (!steps && !newGuide) continue;
+        changed++;
+        console.log(`grad project ${p.id}: ${rev.name}, ${reworded} steps reworded, ${goneIds.size} taken out, ${added.length} added`
+          + `${plan.kept.length ? `, ${plan.kept.length} started step${plan.kept.length === 1 ? '' : 's'} kept` : ''}${newGuide ? ', guide updated' : ''}`);
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
       }
-      const newGuide = oldGuide && lane.preset.guide;
-      if (newGuide) {
-        await client.query('UPDATE task_projects SET guide = $2 WHERE id = $1', [p.id, String(newGuide).slice(0, PROJECTS.GUIDE_MAX)]);
-      }
-      /* Claimed even when nothing changed (made from the new steps) or the
-         steps did not fit (reported once): it is looked at once. */
-      await client.query('COMMIT');
-      if (!steps && !newGuide) continue;
-      changed++;
-      console.log(`grad project ${p.id}: funnel pass, ${reworded} steps reworded, ${goneIds.size} taken out, ${added.length} added`
-        + `${plan.kept.length ? `, ${plan.kept.length} started step${plan.kept.length === 1 ? '' : 's'} kept` : ''}${newGuide ? ', guide updated' : ''}`);
-    } catch (err) {
-      await client.query('ROLLBACK').catch(() => {});
-      throw err;
-    } finally {
-      client.release();
     }
   }
   return changed;
@@ -49647,9 +49730,10 @@ app.post('/admin/playbook', requireAdmin, playbookSave);
 app.post('/admin/playbook/:id', requireAdmin, playbookSave);
 
 /* ── The blog (tools/lib/blog.js) ─────────────────────────────────────────────
-   Posts written in the back office (owner, 2026-11-30: "I want Myra to run our
-   blog ... she doesn't have to write the code"). A helper with blog.write
-   writes, previews and sends a post; it waits on Approvals, and the owner's
+   Posts uploaded in the back office as whole .html pages (owner, 2026-11-30:
+   "I want Myra to run our blog"; 2026-12-23 and 2026-12-26: the upload is the
+   only way to write one). A helper with blog.write uploads, previews and
+   sends a post; it waits on Approvals, and the owner's
    Approve (or her own Publish on the post) puts it on the website ("she sends
    it, I publish"). While a post is live, every change waits in `pending` until
    it is published, so the page never changes before the owner has read it.
@@ -49702,7 +49786,7 @@ async function blogPublishLocked(client, post, facts = {}) {
             format = $9, css = $10,
             pending = NULL, status = 'published', published_at = COALESCE(published_at, NOW()), updated_at = NOW()
       WHERE id = $1`, [post.id, w.title, w.description, w.keyword, w.category, w.body, w.hero_url || null, w.hero_alt || null,
-      BLOG.isPage(w) ? 'html' : 'marks', BLOG.isPage(w) ? String(w.css || '') : '']);
+      'html', String(w.css || '')]);
   /* A request still waiting for this post is answered by this publish. */
   await client.query(`UPDATE staff_approvals SET status = 'approved', decided_at = NOW()
                         WHERE kind = 'blog' AND subject_id = $1 AND status = 'pending'`, [String(post.id)]);
@@ -49738,7 +49822,7 @@ async function blogLive() {
   if (blogCache.rows && Date.now() - blogCache.at < 60 * 1000) return blogCache.rows;
   const { rows } = await pool.query(
     `SELECT id, slug, title, description, keyword, category, body, hero_url, hero_alt, format, css, status, published_at, updated_at
-       FROM blog_posts WHERE status = 'published' ORDER BY published_at DESC, id DESC LIMIT 500`);
+       FROM blog_posts WHERE status = 'published' AND format = 'html' ORDER BY published_at DESC, id DESC LIMIT 500`);
   blogCache = { at: Date.now(), rows };
   return rows;
 }
@@ -49912,16 +49996,16 @@ app.get('/admin/blog', requireAdmin, async (req, res) => {
         <td>${p.status === 'published' ? `<a href="/blog/${escEmail(p.slug)}.html" target="_blank" rel="noopener">View</a>` : ''}</td></tr>`;
     };
     res.send(adminPage('Blog', `
-      ${pageHeader('Blog', 'Posts for jtees.net/blog. Write it here, check the list beside it, preview it, then send it to June. She publishes it.',
-        '<a class="btn" href="/admin/blog/new">Write a new post</a>')}
+      ${pageHeader('Blog', 'Posts for jtees.net/blog. Upload the page (.html), work through the quality check beside it, preview it, then send it to June. She publishes it.',
+        '<a class="btn" href="/admin/blog/new">Upload a new post</a>')}
       ${flash(req.query)}
       <div class="card"><b>This month:</b> ${Number(month.n)} of ${BLOG_GOAL} posts published.
         ${waiting.length ? ` &middot; ${waiting.length} waiting for June${isOwner() ? ': <a href="/admin/approvals">open Approvals</a>' : ''}.` : ''}
-        <div class="muted" style="margin-top:6px">How a post goes live: 1. Write and save a draft. 2. Work through "Before it can go live" and the quality check (uploaded pages) or the SEO list. 3. Preview it. 4. Send it to June. 5. June publishes it, or sends it back with a note.</div></div>
+        <div class="muted" style="margin-top:6px">How a post goes live: 1. Upload the page (.html). 2. Work through "Before it can go live" and the quality check. 3. Preview it. 4. Send it to June. 5. June publishes it, or sends it back with a note.</div></div>
       <div class="card" style="overflow-x:auto">${posts.length ? `<table class="dt" style="width:100%"><thead><tr><th>Post</th><th>Where it is</th><th>Written by</th><th></th><th></th></tr></thead>
         <tbody>${posts.map(row).join('')}</tbody></table>`
-        : emptyState('No posts written here yet. The 13 older posts on jtees.net/blog are page files; new ones are written here.',
-          '<a class="btn" href="/admin/blog/new">Write the first one</a>')}</div>`, 'blog'));
+        : emptyState('No posts uploaded here yet. The 13 older posts on jtees.net/blog are page files; new ones are uploaded here.',
+          '<a class="btn" href="/admin/blog/new">Upload the first one</a>')}</div>`, 'blog'));
   } catch (err) {
     console.error('blog list failed:', err.message);
     res.status(500).send(adminPage('Blog', '<div class="card"><div class="warn">Could not load the blog.</div></div>', 'blog'));
@@ -49938,14 +50022,14 @@ function blogQualityCard(q) {
 }
 
 /** The editor for post `p` (null: a new one). `ask`: its latest request to
- *  June. `facts`: blogQualityFacts for an uploaded page. */
+ *  June. `facts`: blogQualityFacts for its page. A post is only ever an
+ *  uploaded page (owner, 2026-12-26: "remove the older way of writing ...
+ *  completely"); a row typed the first way shows as one still to upload. */
 function blogEditor(p, ask, query, facts = {}) {
   const owner = isOwner();
   const cloud = QPHOTOS.cloudName();
   const w = p ? BLOG.working(p) : { title: '', slug: '', description: '', keyword: '', category: '', body: '', hero_url: '', hero_alt: '' };
-  /* A post is now an uploaded page (owner, 2026-12-23); one typed with the
-     marks before that keeps its editor. */
-  const page = !p || BLOG.isPage(w);
+  const page = BLOG.hasPage(w);
   const uploadUrl = p ? `/admin/blog/${Number(p.id)}/upload` : '/admin/blog/upload';
   const uploadBox = (label) => `<label class="btn${p ? ' btn-ghost' : ''}" style="cursor:pointer">${label}<input type="file" id="bl-page" data-url="${uploadUrl}" accept=".html,.htm,text/html" hidden></label>
         <span class="muted" id="bl-pgs" style="display:block;margin-top:6px"></span>`;
@@ -50001,11 +50085,9 @@ function blogEditor(p, ask, query, facts = {}) {
   const locked = waiting && !owner;
   const live = p && p.status === 'published';
   const slugFixed = Boolean(p && p.published_at);
-  const action = p ? `/admin/blog/${Number(p.id)}` : '/admin/blog';
+  const action = `/admin/blog/${Number(p.id)}`;
   const ro = locked ? ' readonly' : '';
   const ready = BLOG.readyErrors(w, { cloud, facts });
-  const checks = BLOG.seoChecks(w);
-  const okN = checks.filter((c) => c.ok).length;
   const q = page ? BLOG.quality(w, facts) : null;
   const small = (attrs) => `<form method="post" action="${action}" style="display:inline" onsubmit="this.querySelector('button').disabled=true">${attrs}</form>`;
   const notice = !p ? '' : waiting
@@ -50024,8 +50106,7 @@ function blogEditor(p, ask, query, facts = {}) {
       /* minmax(0, ...): a plain 1fr column grows to its widest field, past a phone's screen. */
       @media (max-width:900px){.bl-grid{grid-template-columns:minmax(0,1fr)}}
       .bl-f label{display:block;margin-top:12px;font-weight:600}.bl-f input,.bl-f select,.bl-f textarea{width:100%;font-weight:400;margin-top:4px}
-      .bl-f textarea[name=body]{font:15px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;min-height:520px}
-      .bl-help{font-size:13px;line-height:1.5}.bl-help code{background:#f3f4f6;padding:0 4px;border-radius:4px}
+      .bl-help{font-size:13px;line-height:1.5}
       .bl-ck{list-style:none;padding:0;margin:0}.bl-ck li{padding:6px 0;border-top:1px solid #eef0f4;font-size:14px}.bl-ck .t{color:#6b7280;font-size:12px}
       .bl-cover img{max-width:100%;border-radius:8px;margin-top:6px}</style>
     <div class="bl-grid">
@@ -50044,15 +50125,13 @@ function blogEditor(p, ask, query, facts = {}) {
         <input type="hidden" name="hero_url" value="${escEmail(w.hero_url || '')}">
         <div style="margin-top:6px">${photoBtn('bl-hero', 'Upload a cover photo')} <span class="muted" id="bl-hs"></span></div>
         <label>What the cover photo shows <input name="hero_alt" maxlength="${BLOG.MAX.alt}" value="${escEmail(w.hero_alt || '')}" placeholder="e.g. Family in matching pink Class of 2027 shirts at a graduation"${ro}></label>
-        ${page ? `<label>The page</label>
-        <div class="bl-page">${(() => {
+        <label>The page</label>
+        ${page ? `<div class="bl-page">${(() => {
           const n = BLOG.words(BLOG.textOf(w)), pics = BLOG.photosOf(w).length, hs = BLOG.headingsOf(w).length, ls = BLOG.linksOf(w).length;
           return `${n} words &middot; ${hs} heading${hs === 1 ? '' : 's'} &middot; ${pics} picture${pics === 1 ? '' : 's'} &middot; ${ls} link${ls === 1 ? '' : 's'} &middot; about ${BLOG.minutesOf(w)} min to read`;
-        })()}<div class="muted" style="margin-top:4px"><a href="/admin/blog/${Number(p.id)}/preview" target="_blank" rel="noopener">See it as it will look</a></div></div>
-        <div style="margin:8px 0">${locked ? '' : uploadBox('Upload a new version of the page')}</div>`
-        : `<label>The post <span class="muted" id="bl-wn"></span></label>
-        <div style="margin:4px 0">${photoBtn('bl-photo', 'Add a photo here')} <span class="muted" id="bl-ps"></span></div>
-        <textarea name="body" maxlength="${BLOG.MAX.body}" placeholder="Start with two or three sentences that tell the reader they are in the right place.&#10;&#10;## Your first section heading&#10;&#10;Write a paragraph. Leave an empty line between paragraphs."${ro}>${escEmail(w.body)}</textarea>`}
+        })()}<div class="muted" style="margin-top:4px"><a href="/admin/blog/${Number(p.id)}/preview" target="_blank" rel="noopener">See it as it will look</a></div></div>`
+        : '<div class="bl-page muted">No page uploaded yet. Upload the .html file of the post.</div>'}
+        <div style="margin:8px 0">${locked ? '' : uploadBox(page ? 'Upload a new version of the page' : 'Upload the page (.html)')}</div>
         <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">${locked ? '' : `
           <button type="submit" class="btn btn-ghost" value="save">Save draft</button>
           ${owner ? `<button type="submit" class="btn" value="publish">${live ? 'Publish the changes' : 'Publish to the website'}</button>`
@@ -50067,15 +50146,8 @@ function blogEditor(p, ask, query, facts = {}) {
         ${q && Array.isArray(p.upload_fixes) && p.upload_fixes.length ? `<div class="card"><b>Fixed for you on the last upload</b>
           <ul style="margin:8px 0 0 18px">${p.upload_fixes.map((f) => `<li>${escEmail(String(f))}</li>`).join('')}</ul>
           <div class="muted" style="margin-top:6px">Change them in the page and upload it again if any of them is not right.</div></div>` : ''}
-        ${q ? blogQualityCard(q) : `<div class="card"><b>SEO list</b> <span class="muted">${okN} of ${checks.length}</span>
-          <ul class="bl-ck">${checks.map((c) => `<li>${c.ok ? '✅' : '⬜'} ${escEmail(c.label)}${c.tip ? `<div class="t">${escEmail(c.tip)}</div>` : ''}</li>`).join('')}</ul></div>`}
-        ${page ? `<div class="card">${pageHelp}</div>` : `<div class="card bl-help"><b>Marks you can type</b><br>
-          <code>## Heading</code> a section &middot; <code>### Smaller heading</code><br>
-          <code>- item</code> a list &middot; <code>1. item</code> numbered<br>
-          <code>**bold**</code> &middot; <code>*slanted*</code> &middot; <code>&gt; quote</code><br>
-          <code>[words](/services/screen-printing.html)</code> a link: our pages start with /, others with https://<br>
-          A photo: use "Add a photo here". Then replace "Describe the photo" with what it shows.<br>
-          The title shows at the top of the page by itself: do not repeat it in the post.</div>`}
+        ${q ? blogQualityCard(q) : ''}
+        <div class="card">${pageHelp}</div>
         ${p ? `<div class="card">${waiting && !owner ? small(`<input type="hidden" name="action" value="takeback"><button type="submit" class="btn btn-ghost">Take it back to edit</button>`) : ''}
           ${live && p.pending && !locked ? small(`<input type="hidden" name="action" value="discard"><button type="submit" class="btn btn-ghost">Throw away the changes</button>`) : ''}
           ${owner && live ? small(`<input type="hidden" name="action" value="unpublish"><button type="submit" class="btn btn-ghost">Take it off the website</button>`) : ''}
@@ -50086,18 +50158,12 @@ function blogEditor(p, ask, query, facts = {}) {
     <script>
     (function(){
       var f = document.getElementById('blog-form'); if (!f) return;
-      var body = f.elements.body || null, desc = f.elements.description, title = f.elements.title;
-      /* As BLOG.plainText counts them: no photo lines, no marks, a link's words without its address. */
-      function words(s){ return (String(s).split('\\n').filter(function(l){ return !/^\\s*!\\[/.test(l); })
-        .map(function(l){ return l.replace(/^\\s*(#{1,3}\\s+|[-*]\\s+|\\d+\\.\\s+|>\\s?)/, ''); }).join(' ')
-        .replace(/\\[([^\\]]*)\\]\\([^)]*\\)/g, '$1').replace(/\\*\\*|\\*/g, '')
-        .match(/[A-Za-z0-9\\u00C0-\\u024F'\\u2019-]+/g) || []).length; }
+      var desc = f.elements.description, title = f.elements.title;
       function counts(){
-        if (body) document.getElementById('bl-wn').textContent = '(' + words(body.value) + ' words; at least ${BLOG.MIN_WORDS}, best 800 or more)';
         document.getElementById('bl-dn').textContent = '(' + desc.value.length + ' characters; 120 to 160 is best)';
         document.getElementById('bl-tn').textContent = '(' + title.value.length + ' characters; 30 to 60 is best)';
       }
-      [body, desc, title].forEach(function(el){ if (el) el.addEventListener('input', counts); }); counts();
+      [desc, title].forEach(function(el){ if (el) el.addEventListener('input', counts); }); counts();
       var dirty = false;
       /* Choosing a page to upload is not a change to this form (it saves itself). */
       f.addEventListener('input', function(e){ if (e.target && e.target.id === 'bl-page') return; dirty = true; f.setAttribute('data-dirty', '1'); });
@@ -50140,20 +50206,9 @@ function blogEditor(p, ask, query, facts = {}) {
         });
         hero.value = '';
       });
-      var photo = document.getElementById('bl-photo');
-      if (photo) photo.addEventListener('change', function(){
-        upload(photo.files[0], document.getElementById('bl-ps'), function(url){
-          /* Where the cursor is now: she may have typed on while it uploaded. */
-          var at = body.selectionStart != null ? body.selectionStart : body.value.length;
-          var add = '\\n\\n![${BLOG.PHOTO_PLACEHOLDER}](' + url + ')\\n\\n';
-          body.value = body.value.slice(0, at) + add + body.value.slice(at);
-          body.focus(); body.selectionStart = body.selectionEnd = at + add.length; counts();
-        });
-        photo.value = '';
-      });
     })();
     </script>
-    ${page ? uploadScript : ''}`;
+    ${uploadScript}`;
 }
 
 app.get('/admin/blog/:id', requireAdmin, async (req, res) => {
@@ -50205,7 +50260,8 @@ async function blogSave(req, res, id, upload = null) {
   const staffId = actor.kind === 'staff' ? actor.id : null;
   const here = id ? `/admin/blog/${id}` : '/admin/blog/new';
   if (['publish', 'unpublish', 'delete'].includes(action) && !owner) return back(res, here, 'err', 'Only June can do that.');
-  if (!id && !['save', 'send', 'publish'].includes(action)) return back(res, '/admin/blog', 'err', 'Save the post first.');
+  /* A post starts only from an uploaded page (owner, 2026-12-26). */
+  if (!id && !upload) return back(res, '/admin/blog/new', 'err', 'Upload the page (.html) to start a post.');
   /* The quality check's facts before any row is locked: the designer may take
      a few seconds. A page's words only change by an upload, so the stored
      ones are the ones checked. */
@@ -50260,17 +50316,18 @@ async function blogSave(req, res, id, upload = null) {
       return await finish(here, 'ok', 'Changes thrown away. The post is as it is on the website.');
     }
 
-    /* save, send or publish: the form is saved first, every time. An uploaded
-       page keeps its page when its form is saved: the form never carries one,
-       and nothing but the upload may set it. */
+    /* save, send or publish: the form is saved first, every time. A post
+       keeps its page when its form is saved: the form never carries one, and
+       nothing but the upload may set it (a row typed the first way keeps its
+       old words, unseen, until a page replaces them). */
     const cloud = QPHOTOS.cloudName();
-    let typed = upload ? upload.form : BLOG.fromForm(b, { cloud });
-    if (!upload && post && BLOG.isPage(BLOG.working(post))) {
+    let typed = upload ? upload.form : null;
+    if (!upload) {
       const w = BLOG.working(post);
-      typed = { ...typed, format: 'html', body: w.body, css: w.css || '' };
+      typed = { ...BLOG.fromForm(b, { cloud }), format: w.format, body: w.body, css: w.css || '' };
     }
     const form = BLOG.savable(typed);
-    const fmt = BLOG.isPage(form) ? 'html' : 'marks';
+    const fmt = BLOG.isPage(form) ? 'html' : String(form.format || 'marks');
     const css = fmt === 'html' ? String(form.css || '') : '';
     let note = upload ? upload.note : '';
     if (!post) {
@@ -50447,7 +50504,6 @@ app.post('/admin/blog/:id/upload', requireAdmin, (req, res) => {
   if (!id) return res.status(404).json({ error: 'That post no longer exists.' });
   return blogUpload(req, res, id);
 });
-app.post('/admin/blog', requireAdmin, (req, res) => blogSave(req, res, null));
 app.post('/admin/blog/:id', requireAdmin, (req, res) => {
   const id = intIn(req.params.id);
   if (!id) return res.redirect('/admin/blog');
@@ -50815,13 +50871,13 @@ const KB_ADDED = [
     tags: 'prospecting, new leads, find customers, outreach, quiet time, sales',
     body: `When no leads are waiting, find new ones. The aim is a few good prospects, not a long list.\n\n` +
 `**Who needs shirts soon**\n\n` +
-`- Schools, PTOs and booster clubs (spirit wear, field day, graduation)\n` +
+`- Booster clubs and parent groups (spirit wear, team events, graduation parties)\n` +
 `- Youth and adult sports leagues before a season starts\n` +
 `- Churches, camps and charity runs or walks\n` +
 `- Small businesses (staff shirts, uniforms, opening events)\n` +
 `- Family reunions, clubs, and Greek life\n\n` +
 `**Where to look**\n\n` +
-`- Google Maps and league or school websites near us\n` +
+`- Google Maps and league or club websites near us. Never a school, a district or school staff: we are not set up as a school vendor right now\n` +
 `- Local Facebook groups and events pages\n` +
 `- Past customers on Customers: a team that ordered last season will need shirts again\n\n` +
 `**What to do with each one**\n\n` +
@@ -50857,7 +50913,8 @@ const KB_ADDED = [
 `- No reply after 3 days: one short, friendly note. Any questions? The quote is good for 14 days. Then set the next follow-up date on the lead\n` +
 `- Never chase every day, and never offer a discount just to get a reply\n\n` +
 `**Spotting a bigger order**\n` +
-`- A business, school or team asking about one order often needs more: staff polos, embroidered jackets, new-hire kits, event shirts, reorders. Ask about them once, without pushing (/business)` },
+`- A business or team asking about one order often needs more: staff polos, embroidered jackets, new-hire kits, event shirts, reorders. Ask about them once, without pushing (/business)\n` +
+`- A school asking to buy from us: take their name and email and pass them to June. We are not set up as a school vendor right now` },
   { kind: 'faq', shortcut: 'wrongitems', title: 'Something is wrong with my order', needsReview: true,
     tags: 'mistake, wrong size, misprint, crooked, damaged, complaint, upset, fix',
     body: `Hi [name], I'm so sorry about this, especially with [their event/date] coming up. Let's get it fixed quickly.\n\n` +
@@ -50962,7 +51019,7 @@ const KB_ADDED = [
     body: `Two jobs that keep customers coming back.\n\n` +
 `**Reorders**\n` +
 `- The system already emails customers about a reorder about 90 days after they paid. When one replies, answer within the hour like any new enquiry, starting from their last order\n` +
-`- Go further for the best customers: schools, teams, churches and businesses that order every season. Check when they last ordered and what is coming up for them (a new season, a yearly event, new staff) and send a short personal note a few weeks before they need it (/reorder)\n` +
+`- Go further for the best customers: teams, churches and businesses that order every season. Check when they last ordered and what is coming up for them (a new season, a yearly event, new staff) and send a short personal note a few weeks before they need it (/reorder)\n` +
 `- Log every reorder conversation on the lead, with the next follow-up date\n\n` +
 `**Replying to reviews**\n` +
 `- Website reviews show on **Reviews**. Google reviews do not: check the Google Business profile each morning, paste a new one into **Reply to a Google review** on Reviews, then paste the reply back on Google. Reply to every one within two days\n` +
@@ -51022,7 +51079,7 @@ const KB_ADDED = [
     tags: 'quiet time, no messages, initiative, self-starter, what to do, follow up, leads, summary',
     body: `Nothing new, nothing assigned, June busy for a few hours? Here is a good way to spend it. Do the money first.\n\n` +
 `1. **Follow-ups (first 30 minutes).** Every open quote whose next follow-up is due (or older than 3 days with none set) gets a short friendly note and a new follow-up date; a quote you already followed up waits for its date. Most sales are won here\n` +
-`2. **New customers (about 90 minutes).** Youth sports leagues starting a season, schools and PTOs with events, churches, local businesses. Log each one on Leads with where you found them and why they need shirts now, then send a personal email to the best five. See "Finding new leads in quiet time"\n` +
+`2. **New customers (about 90 minutes).** Youth sports leagues starting a season, booster clubs and parent groups with events, churches, local businesses. Log each one on Leads with where you found them and why they need shirts now, then send a personal email to the best five. See "Finding new leads in quiet time"\n` +
 `3. **Social (about 40 minutes).** Answer comments and messages, and draft two posts from recent job photos for June to approve\n` +
 `4. **A summary for June (last 20 minutes).** Who you followed up, the leads you added, and anything waiting on her decision, so she starts with a clear list\n\n` +
 `Other good jobs: replying to Google reviews that have no reply yet (draft, then June approves), tidying lead records, learning a product you are unsure about.\n\n` +
@@ -51184,7 +51241,7 @@ const PAY_GUIDE_BODY_EASYPAY = `Everything you do for June's Tees happens here, 
 /* Owner, 2026-10-13: helpers clock in on the platform (the timeclock), keep
    TimeProof running alongside it, and are paid by Wise. The menu gained
    Schedule and My hours. The earlier text stays in `was`. */
-const PAY_GUIDE_BODY = PAY_GUIDE_BODY_EASYPAY
+const PAY_GUIDE_BODY_WISE = PAY_GUIDE_BODY_EASYPAY
   .replace("- **Design jobs** (designers): the jobs assigned to you, proofs and final art\n",
     "- **Design jobs** (designers): the jobs assigned to you, proofs and final art\n" +
     "- **Schedule**: every job in production, with its dates, files and messages. No prices\n" +
@@ -51195,11 +51252,21 @@ const PAY_GUIDE_BODY = PAY_GUIDE_BODY_EASYPAY
     "- 30 minutes with nothing happening on the site shows to the owner as a gap. The page asks at 25 minutes if you are still there. Working away from the screen (Photoshop, a call)? Say so in your clock-out note\n" +
     "- Each week the owner checks your clock hours against TimeProof and approves them. Approved hours are the hours you are paid\n")
   .replace("together through EasyPay, then records it here.", "together by **Wise**, then records it here. Wise sends it to your bank or Wise account in your own currency; set up a free Wise account and send the owner the email or details it asks for.");
+/* A conversation on the shop's pages is the helper's (owner, 2026-12-26: "If
+   myra lists it as a conversation myra gets credit. If they come from facebook
+   without an interaction with myra no credit"). */
+const PAY_GUIDE_BODY = PAY_GUIDE_BODY_WISE
+  .replace("They earn your commission, and so do their reorders for 12 months after your first sale to them\n",
+    "They earn your commission, and so do their reorders for 12 months after your first sale to them\n" +
+    "- **A conversation you log** (also yours): someone messages or comments on the shop's Facebook, Instagram or TikTok and you are the one answering. Add them on **Leads** and choose **\"A conversation I'm having\"**, with their email, phone or profile link, *before* you quote them. It is a rep lead, just like a customer you found. Ask for their email or phone in the conversation: known only by a profile, it waits for the owner's OK\n")
+  .replace("- **Shop lead**: anyone who came to the shop (the website, chat, ads, calls, messages, walk-ins) or that the shop already knew.",
+    "- **Shop lead**: anyone who came to the shop on their own, with no conversation with you (the website form or chat, ads, calls, emails, texts, walk-ins, someone who saw a post and filled in the form), or that the shop already knew.")
+  .replace("- If the shop has already heard from a customer you \"found\" (a quote", "- If the shop has already heard from a customer you \"found\" or log as a conversation (a quote");
 // tests/sales-credit.test.js checks every line replaced above is in the old text.
 KB_ADDED.push({ kind: 'sop', title: PAY_GUIDE_TITLE,
   tags: 'pay, wage, hourly, hours, commission, earnings, my earnings, how pay works, payday, timeproof, clock in, clock out, timeclock, my hours, wise, own lead, shop lead, reorder, platform, menu, getting started, rules',
   body: PAY_GUIDE_BODY,
-  was: [PAY_GUIDE_BODY_10PCT, PAY_GUIDE_BODY_EASYPAY], });
+  was: [PAY_GUIDE_BODY_10PCT, PAY_GUIDE_BODY_EASYPAY, PAY_GUIDE_BODY_WISE], });
 
 /* Every course lesson (tools/lib/courses), added once by title like the rest,
    so the owner's edits are kept. */
@@ -51259,6 +51326,23 @@ for (const [title, was, now] of [
     .replace('- Open **Details, photos & sizes**', '- Expand **Details, photos & sizes** below the item. Enter the garment color **Black**. The size boxes appear after the product is selected')
     .replace('- Tell the owner in Team chat: "Practice quote saved, total $___". The owner opens it, checks it, and signs off the step', '- After Save as draft, confirm the saved draft opens, copy its page link and tell June in Team chat: "Practice quote saved: [link]. Total $___; Qty 50; sizes total 50; front Screen Printing, 1 design color." June reviews the actual draft and signs off the step. If saving fails, keep the form open and send June the error; do not press Finish instead');
   a.was = [...(a.was || []), previous];
+}
+/* 2026-12-26: no schools (owner: "if have too become vendor then I dont have
+   the paperwork right now"). Unedited live copies of every older wording update. */
+for (const [title, was, now] of [
+  ['Finding new leads in quiet time', '- Schools, PTOs and booster clubs (spirit wear, field day, graduation)\n',
+    '- Booster clubs and parent groups (spirit wear, team events, graduation parties)\n'],
+  ['Finding new leads in quiet time', '- Google Maps and league or school websites near us\n',
+    '- Google Maps and league or club websites near us. Never a school, a district or school staff: we are not set up as a school vendor right now\n'],
+  ['Customer situations: what to do', '- A business, school or team asking about one order often needs more: staff polos, embroidered jackets, new-hire kits, event shirts, reorders. Ask about them once, without pushing (/business)',
+    '- A business or team asking about one order often needs more: staff polos, embroidered jackets, new-hire kits, event shirts, reorders. Ask about them once, without pushing (/business)\n- A school asking to buy from us: take their name and email and pass them to June. We are not set up as a school vendor right now'],
+  ['Reorders and replying to reviews', '- Go further for the best customers: schools, teams, churches and businesses that order every season.',
+    '- Go further for the best customers: teams, churches and businesses that order every season.'],
+  ['A quiet afternoon: a plan', 'Youth sports leagues starting a season, schools and PTOs with events, churches, local businesses.',
+    'Youth sports leagues starting a season, booster clubs and parent groups with events, churches, local businesses.'],
+]) {
+  const x = KB_ADDED.find((y) => y.title === title);
+  if (x && x.body.includes(now)) x.was = [...new Set([...(x.was || []).flatMap((w) => [w, w.split(now).join(was)]), x.body.split(now).join(was)])];
 }
 KB_ADDED.push(...TRAINING.lessonArticles());
 

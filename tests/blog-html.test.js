@@ -233,18 +233,12 @@ test('Before it can go live, for an uploaded page: no cover photo needed, its pi
   const short = uploaded({ body: '<h1>T</h1><h2>a</h2><p>Too short.</p>' });
   assert.ok(BLOG.readyErrors(short, { cloud: CLOUD }).some((e) => /needs at least 600/.test(e)), 'an uploaded page needs 600 words (blog-quality.js)');
   assert.ok(BLOG.readyErrors(short, { cloud: CLOUD }).some((e) => /3 sections with headings \(h2\)/.test(e)));
-  const checks = BLOG.seoChecks(uploaded());
-  assert.ok(checks.find((c) => /keyword is in the title/.test(c.label)).ok);
-  assert.ok(checks.find((c) => /link to the online designer/.test(c.label)).ok);
-  assert.ok(checks.find((c) => /At least one photo/.test(c.label)).ok);
 });
 
-test('the form can never turn a post into a page: only the upload sets one', () => {
+test('the form can never set a page: only the upload does', () => {
   const f = BLOG.fromForm({ title: 'A title here', format: 'html', css: 'body{}', body: '<script>alert(1)</script>' }, { cloud: CLOUD });
-  assert.strictEqual(f.format, 'marks');
-  assert.strictEqual(f.css, '');
+  assert.ok(!('format' in f) && !('css' in f) && !('body' in f));
   assert.ok(BLOG.FIELDS.includes('format') && BLOG.FIELDS.includes('css'), 'a live post\'s waiting changes carry the page too');
-  assert.match(BLOG.bodyHtml(f.body, { cloud: CLOUD }), /&lt;script&gt;/, 'and typed words stay words');
 });
 
 test('the blog list shows an uploaded post with its reading time from its own words', () => {
@@ -263,6 +257,6 @@ test('the server wires the upload in: read only after sign-in, its own size limi
   assert.strictEqual(STAFF.ROUTES['POST /admin/blog/upload'], 'blog.write');
   assert.strictEqual(STAFF.ROUTES['POST /admin/blog/:id/upload'], 'blog.write');
   /* The page a form saves keeps its upload: the form never carries one. */
-  assert.match(src, /if \(!upload && post && BLOG\.isPage\(BLOG\.working\(post\)\)\)/);
+  assert.match(src, /if \(!upload\) \{\n\s*const w = BLOG\.working\(post\);\n\s*typed = \{ \.\.\.BLOG\.fromForm\(b, \{ cloud \}\), format: w\.format, body: w\.body, css: w\.css \|\| '' \};/);
   assert.match(src, /ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS format TEXT NOT NULL DEFAULT 'marks'/);
 });

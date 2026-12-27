@@ -156,10 +156,12 @@ test('the advice: another post on the same keyword, overused keyword, vague link
   assert.ok(!item(Q.report(page(h3first), FACTS), 'h-order').ok);
 });
 
-test('a typed post keeps its own rules: the quality check is for uploaded pages', () => {
-  const typed = BLOG.fromForm({ title: 'Graduation shirts in Chicago for families', keyword: 'graduation shirts', category: 'Graduation',
-    description: 'd'.repeat(90), body: `## One\n\n${sentences(30)}\n\n## Two\n\nMore.` }, { cloud: CLOUD });
-  assert.ok(!BLOG.readyErrors(typed, { cloud: CLOUD }).some((e) => /our products|main keyword in the first/.test(e)));
+test('a row typed the first way has no page to check: it only asks for the upload', () => {
+  const typed = { ...BLOG.fromForm({ title: 'Graduation shirts in Chicago for families', keyword: 'graduation shirts', category: 'Graduation',
+    description: 'd'.repeat(90) }, { cloud: CLOUD }), format: 'marks', body: `## One\n\n${sentences(30)}\n\n## Two\n\nMore.` };
+  const errs = BLOG.readyErrors(typed, { cloud: CLOUD });
+  assert.ok(errs.includes('Upload the page (.html).'), errs.join(' | '));
+  assert.ok(!errs.some((e) => /our products|main keyword in the first/.test(e)), 'the quality check runs on a page, once there is one');
 });
 
 test('fixed on upload: a long description is cut to whole sentences, or at a word when it is one sentence', () => {

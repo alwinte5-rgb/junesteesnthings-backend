@@ -37,6 +37,10 @@ const { SKU_RE, MAX_QTY } = require('./gooten');
 const PNG = require('./png-shrink');
 
 const SUPPLIER = 'gooten';
+/* Where a product photo a helper made (our logo on the front picture) is kept
+   on Cloudinary. An Add never writes over a card picture from there
+   (upsertSql), so re-adding a product keeps the photo that replaced it. */
+const PHOTO_FOLDER = 'jtees/gooten-photos';
 const MAX_TEMPLATES = 12;
 const FALLBACKS = 2;
 /* Colours offered per size, and templates read in one Add (Cloudflare cuts a
@@ -266,6 +270,10 @@ function stageOf(side, image) {
     /* The print file is drawn at Gooten's print size (printSize), upright:
        without these it took the print panel's last size and orientation. */
     size: { ...printSize(side), unit: 'px' }, orientation: 'portrait',
+    /* Gooten's own print box, never capped: `size` is cut to what a phone can
+       draw, so the designer's photo check measures against this instead (a
+       60x80 blanket read as an 11 inch print and was never warned). */
+    gooten_px: [Math.round(x2 - x1), Math.round(y2 - y1)],
   };
 }
 
@@ -332,7 +340,7 @@ function upsertSql(gootenId, cols, { thumb, description, author, keepName = fals
   const id = Number(gootenId);
   if (!Number.isSafeInteger(id) || id < 1) throw new Error('bad Gooten product id');
   const set = `${keepName ? '' : `name=${sq(cols.name)}, `}description=${sq(description)}, stages=${sq(cols.stages)}, attributes=${sq(cols.attributes)}, ` +
-    `variations=${sq(cols.variations)}, thumbnail_url=${sq(thumb)}, updated=NOW()`;
+    `variations=${sq(cols.variations)}, thumbnail_url=IF(thumbnail_url LIKE ${sq(`%/${PHOTO_FOLDER}/%`)}, thumbnail_url, ${sq(thumb)}), updated=NOW()`;
   return [
     /* A named lock per Gooten product serializes two adds across processes
        (gap locks from SELECT ... FOR UPDATE on a missing row deadlock instead).
@@ -520,8 +528,41 @@ function designerStore({ cloudinary, mysql, url, cloudReady, client = true, fetc
       return Number(got[0].id);
     } catch (e) { e.maybeWritten = true; throw e; }
   }
-  return { ready, picture, save };
+  /** SQL on the designer's MySQL, for gooten-shelves.js (the switch-on). */
+  const query = (sql, opts) => mysql(url, sql, opts);
+  /** A product photo (bytes already checked as PNG, JPEG or WebP) put on
+   *  Cloudinary under PHOTO_FOLDER with a name of its own, never over another.
+   *  Its card address (cut to 1600 wide, as an Add's card picture is, so the
+   *  card never loads a 10 MB file), or a throw: PictureTooBig when Cloudinary
+   *  refuses its size. */
+  async function photo(gootenId, bytes, mime) {
+    const id = Number(gootenId);
+    if (!Number.isSafeInteger(id) || id < 1) throw new Error('bad Gooten product id');
+    const publicId = `${PHOTO_FOLDER}/g${id}-${crypto.randomBytes(8).toString('hex')}`;
+    let r;
+    try {
+      r = await cloudinary.uploader.upload(`data:${mime};base64,${Buffer.from(bytes).toString('base64')}`,
+        { public_id: publicId, overwrite: false, resource_type: 'image' });
+    } catch (e) {
+      const why = String((e && (e.message || (e.error && e.error.message))) || '');
+      if (TOO_BIG.test(why)) throw new PictureTooBig(why);
+      throw e;
+    }
+    const out = String(r && r.secure_url || '');
+    if (!/^https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\/v\d+\//.test(out) || !out.includes(`/${PHOTO_FOLDER}/`)) throw new Error('Cloudinary gave no picture address');
+    return out.replace('/image/upload/', '/image/upload/c_limit,w_1600/');
+  }
+  /** Take back a photo this store put up (its card address) when the designer
+   *  did not keep it, so a failed replace leaves nothing behind. Only ever in
+   *  PHOTO_FOLDER. True when Cloudinary says it is gone. */
+  async function dropPhoto(url) {
+    const m = new RegExp(`/image/upload/(?:[^/]+/)*?v\\d+/(${PHOTO_FOLDER}/g\\d{1,9}-[0-9a-f]{16})\\.(?:png|jpe?g|webp)$`).exec(String(url || ''));
+    if (!m) return false;
+    const r = await cloudinary.uploader.destroy(m[1], { resource_type: 'image', invalidate: true });
+    return !!(r && r.result === 'ok');
+  }
+  return { ready, picture, save, query, photo, dropPhoto };
 }
 
-module.exports = { gootenPicture, designerStore, PictureTooBig, SUPPLIER, MAX_TEMPLATES, FALLBACKS, MAX_COLOURS, MAX_READS, READ_BUDGET_MS, ADD_BUDGET_MS, shareReads, isMask, PRODUCT_WIDTH, optionPairs, pickSkus,
+module.exports = { gootenPicture, designerStore, PictureTooBig, SUPPLIER, PHOTO_FOLDER, MAX_TEMPLATES, FALLBACKS, MAX_COLOURS, MAX_READS, READ_BUDGET_MS, ADD_BUDGET_MS, shareReads, isMask, PRODUCT_WIDTH, optionPairs, pickSkus,
   colourName, coloursOf, choiceValue, sidesOf, sideKey, colourWords, pictureColours, wrongColour, pictureMismatches, stageOf, stagesOf, productColumns, upsertSql, pictureId, printSize, PRINT_MAX_PX };
