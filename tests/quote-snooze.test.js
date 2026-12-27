@@ -60,10 +60,11 @@ test('no automatic follow-up on a snoozed quote, and the job page does not promi
 });
 
 test('the route is staff-gated and checks the quote as it is now; a follow-up that went ends the snooze', () => {
-  const r = after("app.post('/admin/quote/:code/snooze', requireAdmin", 2400);
+  const r = after("app.post('/admin/quote/:code/snooze', requireAdmin", 3000);
   assert.match(r, /QUOTE_CODE_RE\.test\(code\)/);
   assert.match(r, /accepted_at IS NULL AND cancelled_at IS NULL AND COALESCE\(paid_amount, 0\) <= 0\s+AND status IN \('sent', 'viewed', 'expired'\)/);
   assert.strictEqual(STAFF.ROUTES['POST /admin/quote/:code/snooze'], 'quotes.manage');
+  assert.match(r, /snoozed_at = NULL,\s+followed_up_at = COALESCE\(followed_up_at, NOW\(\)\),\s+reminders_skipped = CASE WHEN followed_up_at IS NULL/, 'waking it never sets off the automatic follow-up');
   const fu = after("app.post('/admin/quote/:code/follow-up'", 4600);
   assert.ok(fu.indexOf('if (!said.length)') < fu.indexOf('snoozed_until = NULL'), 'cleared only once something was sent');
 });
