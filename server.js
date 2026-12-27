@@ -24488,7 +24488,13 @@ app.post('/admin/quote/:code/snooze', requireAdmin, async (req, res) => {
   try {
     if (body.wake === '1') {
       const { rows } = await pool.query(
-        `UPDATE quotes SET snoozed_until = NULL, snoozed_at = NULL
+        /* A person has it from here: "Done" often follows a phone call, and the
+           automatic follow-up must not text them an hour later. Recorded as a
+           skip, as Reinstate does, so the board says so. */
+        `UPDATE quotes SET snoozed_until = NULL, snoozed_at = NULL,
+                followed_up_at = COALESCE(followed_up_at, NOW()),
+                reminders_skipped = CASE WHEN followed_up_at IS NULL
+                  THEN array_append(COALESCE(reminders_skipped, '{}'), 'follow-up') ELSE reminders_skipped END
           WHERE code = $1 AND snoozed_until IS NOT NULL RETURNING name`, [code]);
       return back(res, '/admin/quotes#q-' + code, 'ok',
         rows.length ? `${rows[0].name || code} is off snooze.` : 'That quote is not snoozed any more.');
