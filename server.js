@@ -26230,6 +26230,7 @@ function studioCard(o, disputes, gootenOf = null) {
          class="kcard-name">${escEmail(o.name || `Order #${id}`)}</a>
       <span class="chip" style="background:#eef1f8;color:#46505f;font-size:11px">Studio</span>
     </div>
+    <label><input type="checkbox" data-print-job value="Studio ${id}"> Include in print run</label>
     <div class="kcard-sub">#${id} · ${money(o.total)}${owed > 0 ? ` · <span style="color:#b45309">${money(owed)} due</span>` : ''}</div>
     <div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">
       ${RUSHFLAG.rushChip(rush)}
@@ -26409,6 +26410,7 @@ async function renderBoard(VIEW, req, res) {
     /* Fetched alongside the quotes so both halves of the shop appear on one
        page. Never awaited in a way that can fail the board — fetchStudioOrders
        resolves to a stale list plus an error rather than throwing. */
+    const runCatalog = VIEW === 'work' ? await getCatalog().catch(() => null) : null;
     const studio = await fetchStudioOrders();
     const disputes = await boardDisputes();
     /* Where each studio order with Gooten items stands with Gooten. */
@@ -27286,18 +27288,50 @@ async function renderBoard(VIEW, req, res) {
           studio: studio.orders.filter((o) => studioLane(o) === i),
         }));
         const studioLive = cols.reduce((n, c) => n + c.studio.length, 0);
-        // Reuse only job IDs from the lanes already visible to this operator.
-        // The inner document and its order options need separate HTML escaping.
-        const runIds = cols.flatMap(c => [
-          ...c.jobs.map(q => 'Quote ' + q.code),
-          ...c.studio.map(o => 'Studio ' + o.id),
+        const desk = require('./print-run');
+        const orders = cols.flatMap(c => [
+          ...c.jobs.map(q => ({
+            id: 'Quote ' + q.code,
+            lines: desk.plan(q.items, runCatalog, itemPrints),
+            files: QPHOTOS.photosOf(q, QPHOTOS.cloudName()).map(QPHOTOS.downloadName),
+          })),
+          ...c.studio.map(o => ({
+            id: 'Studio ' + o.id, lines: desk.plan(o.items, null, () => []), files: [],
+          })),
         ]);
-        const printDesk = runIds.length ? `<details class="card">
+        const runIds = orders.map(o => o.id);
+        const printDesk = runIds.length ? `<details class="card" id="printDesk">
           <summary style="cursor:pointer">Build a mixed print run · DTF / screen print</summary>
           <iframe title="Mixed print run" sandbox="allow-scripts allow-forms allow-downloads"
-            style="width:100%;height:78vh;border:0" loading="lazy"
-            srcdoc="${escEmail(require('./print-run')(runIds, escEmail))}"></iframe>
-        </details>` : '';
+            style="width:100%;height:78vh;border:0"
+            srcdoc="${escEmail(desk(runIds, escEmail, orders))}"></iframe>
+        </details>
+        <script>
+        (() => {
+          const desk = document.getElementById('printDesk');
+          const frame = desk.querySelector('iframe');
+          const checked = () => [...document.querySelectorAll('[data-print-job]:checked')].map(el => el.value);
+          const sync = () => frame.contentWindow.postMessage({selected:checked()}, '*');
+          frame.addEventListener('load', sync);
+          document.addEventListener('change', e => {
+            if (!e.target.matches('[data-print-job]')) return;
+            desk.open = true;
+            sync();
+          });
+          window.addEventListener('message', async e => {
+            if (e.source !== frame.contentWindow || !e.ports[0]) return;
+            const {id, index} = e.data || {};
+            const reply = file => e.ports[0].postMessage(file);
+            if (!checked().includes(id) || !/^Quote [a-zA-Z0-9_-]+$/.test(id) ||
+                !Number.isInteger(index) || index < 0 || index > 999) return reply(null);
+            try {
+              const res = await fetch('/admin/production/' + id.slice(6) + '/artwork/' + index, {redirect:'error'});
+              if (!res.ok || Number(res.headers.get('content-length')) > 50000000) return reply(null);
+              reply(await res.blob());
+            } catch { reply(null); }
+          });
+        })();
+        </script>` : '';
         return `${printDesk}<div class="kanban">${cols.map(c => `
           <section class="kcol">
             <header class="kcol-head">
@@ -27328,7 +27362,8 @@ async function renderBoard(VIEW, req, res) {
                   <a href="/admin/production/${q.code}" class="kcard-name">${escEmail(q.name || q.code)}</a>
                   ${due ? `<span class="kcard-due">${due}</span>` : ''}
                 </div>
-                <div class="kcard-sub">${escEmail(q.code)} · ${money(q.total)}${
+                <label><input type="checkbox" data-print-job value="Quote ${escEmail(q.code)}"> Include in print run</label>
+    <div class="kcard-sub">${escEmail(q.code)} · ${money(q.total)}${
                   Number(q.paid_amount||0) < Number(q.total||0) ? ` · <span style="color:#b45309">${money(round2(q.total - (q.paid_amount||0)))} due</span>` : ''}</div>
                 ${rush ? `<div style="margin-top:4px">${RUSHFLAG.rushChip(rush)}</div>` : ''}
                 ${risk ? `<div class="kcard-risk-note">⚠ ${escEmail(q._sched.risks[0].label)} was due ${dayShort(q._sched.risks[0].by)}</div>` : ''}

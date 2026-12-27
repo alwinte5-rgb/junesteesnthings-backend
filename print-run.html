@@ -39,10 +39,14 @@ span{overflow-wrap:anywhere}
 <main>
 <header>
 <small>JUNE’S TEES &amp; THINGS / PRODUCTION</small>
-<h1>Build a mixed run</h1>Board snapshot • Local session • Add one line per artwork, placement and size group. Download before closing or reloading.</header>
+<h1>Build a mixed run</h1>Board snapshot • Local session • Check orders on the board to calculate print sizes. Download before closing or reloading.</header>
 <section>
+<h2>Order print sizes</h2>
+<p>Check “Include in print run” on each job. Confirm each suggested box and choose approved artwork once per placement. Saved files may be customer references. Unchecking an order excludes its imported rows from downloads.</p>
+<div id="imports"></div>
+</section><section>
 <form id="add">
-<h2>1 &nbsp; Add approved artwork</h2>
+<h2>1 &nbsp; Manual entry</h2>
 <div class=grid>
 <label>Order number<select id="order" required>
 <option value="">Choose active job</option>
@@ -272,17 +276,126 @@ $('place').onchange = $('group').onchange = () => {
   hint();
 };
 hint();
-$('add').onsubmit = async e => {
-  e.preventDefault();
-  $('msg').textContent = '';
-  $('plus').disabled = true;
-  try {
-    let file = $('art').files[0],
-      id = $('order').value.trim(),
-      dt = $('method').value === 'DTF',
-      qty = +$('qty').value,
-      [w, h] = preset(),
-      override = +$('override').value;
+const orders = /*ORDERS*/[];
+function savedFile(id, index, name) {
+  return new Promise((resolve, reject) => {
+    const channel = new MessageChannel();
+    const fail = () => reject(Error('Could not load saved artwork. Choose a local file.'));
+    const timer = setTimeout(fail, 30000);
+    channel.port1.onmessage = ({data}) => {
+      clearTimeout(timer);
+      channel.port1.close();
+      if (data instanceof Blob) resolve(new File([data], name));
+      else fail();
+    };
+    parent.postMessage({id,index}, '*', [channel.port2]);
+  });
+}
+function importLine(order, line) {
+  const box = document.createElement('section');
+  const heading = document.createElement('strong');
+  heading.textContent = [order.id, line.name, line.title, line.loc, line.place,
+    line.qty ? line.qty + ' pcs' : ''].filter(Boolean).join(' • ');
+  box.append(heading);
+  if (!line.place && line.ready) {
+    const choose = document.createElement('select');
+    choose.add(new Option('Confirm placement to calculate sizes', ''));
+    for (const place of Object.keys(presets)) choose.add(new Option(place,place));
+    choose.onchange = () => {
+      if (!choose.value) return;
+      line.place = choose.value;
+      box.replaceWith(importLine(order,line));
+    };
+    box.append(choose);
+    return box;
+  }
+  for (const row of line.rows) {
+    const p = document.createElement('p');
+    const size = presets[line.place]?.[row.group];
+    p.textContent = row.sizes.join(', ') + (Array.isArray(size)
+      ? ' → ' + labels[row.group] + ' • ' + size.join(' × ') + ' in' : ' • Verify size');
+    box.append(p);
+  }
+  if (!line.ready) {
+    box.append('Review required. Check sizes, totals, process and placement. Use manual entry below.');
+    return box;
+  }
+  const dt = line.process === 'DTF';
+  const source = document.createElement('select');
+  source.add(new Option('Choose local artwork', ''));
+  order.files.forEach((name,i) => {
+    if ((dt ? /\.png$/i : /\.(svg|pdf)$/i).test(name)) source.add(new Option('Saved: ' + name, i));
+  });
+  line.assets.forEach(({name},i) => {
+    if ((dt ? /\.png$/i : /\.(svg|pdf)$/i).test(name)) source.add(new Option('Line artwork: ' + name, 'line-' + i));
+  });
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = dt ? '.png' : '.svg,.pdf';
+  source.onchange = () => { input.hidden = source.value !== ''; };
+  const button = document.createElement('button');
+  const status = document.createElement('span');
+  button.textContent = 'Queue all sizes';
+  button.onclick = async () => {
+    if (jobs.some(j => j.source === line)) {
+      status.textContent = 'Already queued. Remove those rows before adding again.';
+      return;
+    }
+    button.disabled = true;
+    const batch = [];
+    try {
+      let file = input.files[0];
+      if (source.value.startsWith('line-')) {
+        const asset = line.assets[Number(source.value.slice(5))];
+        const res = await fetch(asset.url, {credentials:'omit', redirect:'error', referrerPolicy:'no-referrer'});
+        if (!res.ok || Number(res.headers.get('content-length')) > 50000000) throw Error('Choose a local copy of this file.');
+        file = new File([await res.blob()], asset.name);
+      } else if (source.value !== '') {
+        file = await savedFile(order.id, +source.value, order.files[+source.value]);
+      }
+      for (const row of line.rows) {
+        const job = await prepare(file, order.id, dt, row.qty, line.place, row.group, 0);
+        job.source = line;
+        job.group += ' (' + row.sizes.join(', ') + ')';
+        if (line.place === 'Short sleeve') job.place += ' • ' + line.loc;
+        batch.push(job);
+      }
+      if (box.parentNode.hidden) throw Error('Select the order again.');
+      jobs.push(...batch);
+      render();
+      status.textContent = 'Added to queue';
+    } catch (err) {
+      for (const job of batch) if (job.img) URL.revokeObjectURL(job.img.src);
+      status.textContent = err.message;
+    } finally { button.disabled = false; }
+  };
+  if (source.options.length > 1) box.append(source);
+  box.append(input,button,status);
+  return box;
+}
+if (orders.length) {
+  const panels = new Map();
+  let previous = new Set();
+  window.addEventListener('message', e => {
+    if (e.source !== parent || !Array.isArray(e.data?.selected)) return;
+    const selected = new Set(e.data.selected);
+    for (const order of orders) {
+      if (selected.has(order.id) && !panels.has(order.id)) {
+        const panel = document.createElement('div');
+        if (!order.lines.length) panel.textContent = order.id + ' • No size data. Use manual entry.';
+        for (const line of order.lines) panel.append(importLine(order,line));
+        panels.set(order.id,panel);
+        $('imports').append(panel);
+      }
+      if (panels.has(order.id)) panels.get(order.id).hidden = !selected.has(order.id);
+    }
+    for (const job of jobs) if (job.source && previous.has(job.id) !== selected.has(job.id)) job.on = selected.has(job.id);
+    previous = selected;
+    render();
+  });
+}
+async function prepare(file, id, dt, qty, place, group, override) {
+    const [w,h] = presets[place][group];
     if (file && file.size > 50000000) throw Error('Use a file below 50 MB.');
     if (!id || !file) throw Error('Enter an order and choose a file.');
     let j = {
@@ -290,8 +403,8 @@ $('add').onsubmit = async e => {
       dt,
       qty,
       file,
-      place: $('place').value,
-      group: labels[+$('group').value],
+      place,
+      group: labels[group],
       on: true,
       uid: ++uid
     };
@@ -321,7 +434,19 @@ $('add').onsubmit = async e => {
       if (!(/\.pdf$/i.test(file.name) && head.startsWith('%PDF-') || /\.svg$/i.test(file.name) && /<svg[\s>]/i.test(head))) throw Error('Screen printing requires an SVG or PDF original.');
       j.note = override ? override + ' in target width' : w + ' × ' + h + ' in target box';
     }
-    jobs.push(j);
+    return j;
+}
+$('add').onsubmit = async e => {
+  e.preventDefault();
+  $('msg').textContent = '';
+  $('plus').disabled = true;
+  try {
+    let file = $('art').files[0],
+      id = $('order').value.trim(),
+      dt = $('method').value === 'DTF',
+      qty = +$('qty').value,
+      override = +$('override').value;
+    jobs.push(await prepare(file, id, dt, qty, $('place').value, +$('group').value, override));
     $('art').value = '';
     $('qty').value = 1;
     $('override').value = '';

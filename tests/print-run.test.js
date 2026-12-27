@@ -68,3 +68,28 @@ test('screen runs reject PNG, preserve SVG and PDF, and exclude unchecked jobs',
   assert.equal(Buffer.from(result[1][1]).toString(), '%PDF-1.5');
   assert.doesNotMatch(Buffer.from(result[2][1]).toString(), /Studio 5/);
 });
+
+test('mixed sizes split once per placement and skip optional items', () => {
+  const items = [{optional:true}, {qty:10, size_mix:{'3T':1,YS:2,M:2,XL:1,'2XL':4}, named_front:true}];
+  const lines = render.plan(items,null,()=>[
+    {loc:'front',method:{title:'DTF Chest Logo'}},
+    {loc:'back',method:{title:'Screen Printing'}}
+  ]);
+  assert.deepEqual(lines.map(l=>l.place),['Left chest','Full back']);
+  for (const line of lines) {
+    assert.ok(line.ready);
+    assert.deepEqual(line.rows.map(r=>[r.group,r.qty]),[[0,1],[2,2],[4,3],[5,4]]);
+  }
+});
+test('mismatches and unknown sizes need review, legacy fronts need confirmation', () => {
+  const lines = render.plan([{qty:4,size_mix:{S:2}}, {qty:1,size:'6XL'},
+    {qty:1,size:'M',method_id:1}],null,()=>[{loc:'front',method:{title:'DTF'}}]);
+  assert.deepEqual(lines.map(l=>l.ready),[false,false,true]);
+  assert.equal(lines[2].place,'');
+});
+test('order data cannot close the script or include arbitrary file hosts', () => {
+  const lines = render.plan([{name:'</script><img>',qty:2,size:'YM',method:'DTF',placement:'back',
+    files:[{url:'https://example.org/test.png',name:'test.png'}]}],null,()=>[]);
+  assert.deepEqual(lines[0].assets,[]);
+  assert.ok(!render([],String,lines).includes('</script><img>'));
+});
