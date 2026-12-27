@@ -26719,7 +26719,7 @@ async function renderBoard(VIEW, req, res) {
           ${stripeUnapplied.map((u) => `
           <form method="POST" action="/admin/unlinked/${u.id}/apply"
                 style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0 0"
-                data-customer="${escEmail(q.name || 'this customer')}" onsubmit="if(!confirm('Apply this ${money(u.amount)} Stripe payment to '+this.dataset.customer+'?'))return false;var b=this.querySelector('button[type=submit]');setTimeout(function(){b.disabled=true},0);return true">
+                onsubmit="if(!confirm('Apply this ${money(u.amount)} Stripe payment to ${q.code}?'))return false;var b=this.querySelector('button[type=submit]');setTimeout(function(){b.disabled=true},0);return true">
             <input type="hidden" name="quote" value="${q.code}">
             <span style="font-size:13px;flex:1 1 220px"><b>${money(u.amount)}</b>${
               u.customer_name ? ` &middot; ${escEmail(String(u.customer_name))}` : ''}${
