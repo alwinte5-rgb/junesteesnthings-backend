@@ -676,7 +676,7 @@ test('the offer sits beside "Record a payment", never inside its form', () => {
   const block = card.slice(offer, markPaid);
   assert.match(block, /action="\/admin\/unlinked\/\$\{u\.id\}\/apply"/);
   assert.match(block, /<input type="hidden" name="quote" value="\$\{q\.code\}">/);
-  assert.match(block, /if\(!confirm\('Apply this \$\{money\(u\.amount\)\} Stripe payment to \$\{q\.code\}\?'\)\)return false;/,
+  assert.match(block, /if\(!confirm\('Apply this \$\{money\(u\.amount\)\} Stripe payment to '\+this\.dataset\.customer\+'\?'\)\)return false;/,
     'cancelling the confirm leaves the button usable');
   assert.match(block, /escEmail\(String\(u\.customer_name\)\)/);
 });

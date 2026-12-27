@@ -93,3 +93,20 @@ test('order data cannot close the script or include arbitrary file hosts', () =>
   assert.deepEqual(lines[0].assets,[]);
   assert.ok(!render([],String,lines).includes('</script><img>'));
 });
+
+test('names distinguish repeated customers without exposing codes in picker labels', () => {
+  const ids = ['Quote A','Studio 2'];
+  const page = render(ids, s=>s.replaceAll('<','&lt;'),ids.map(id=>({id,customer:'Pat <D>'})));
+  assert.ok(page.includes('value="Quote A">Pat &lt;D></option>'));
+  assert.ok(page.includes('value="Studio 2">Pat &lt;D> · Job 2</option>'));
+});
+
+test('team sizes only fill missing breakdowns with matching totals', () => {
+  const items = [{qty:4}, {qty:4,size_mix:{XL:4}}, {qty:5}];
+  const tally = {YS:1,M:3};
+  const lines = render.plan(items,null,()=>[{loc:'back',method:{title:'DTF'}}],[tally,tally,tally]);
+  assert.deepEqual(lines.map(l=>l.fromTeam),[true,false,true]);
+  assert.deepEqual(lines.map(l=>l.ready),[true,true,false]);
+  assert.deepEqual(lines[0].rows.map(r=>r.qty),[1,3]);
+  assert.equal(lines[1].rows[0].qty,4);
+});

@@ -426,3 +426,15 @@ test('the cart follow-up: one segment pair, marketing consent, once a month per 
   assert.match(body, /kind: 'marketing', ref: 'cart-followup:' \+ month/);
   assert.doesNotMatch(body, /recordSmsConsent/, 'a follow-up must never create consent');
 });
+
+test('customer-facing order texts greet by name and keep routing references out of the prose', () => {
+  for (const kind of ['paymentReceived','inProduction','readyForPickup','finished','shipped',
+    'quoteFollowup','depositReminder','balanceReminder','pickupReminder','studioOrderPlaced',
+    'studioOrderReady','studioOrderShipped','deliveryMoved','deliveryOut']) {
+    const args = {first:'Pat Doe',code:'ABC123',orderId:987654,ref:'ABC123',link:'https://jtees.net/orders'};
+    const body = T[kind](args).body;
+    assert.match(body,/Pat/,kind);
+    assert.doesNotMatch(body,/ABC123|987654|Doe/,kind);
+    assert.doesNotMatch(T[kind]({...args,first:null}).body,/null|undefined|ABC123|987654/,kind);
+  }
+});

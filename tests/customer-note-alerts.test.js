@@ -42,7 +42,7 @@ test('a note waits on the dashboard like any other customer message', () => {
 });
 
 test('customer notes sit above the job, not under it', () => {
-  const page = src.slice(src.indexOf('res.send(adminPage(`${q.code} — production`'));
+  const page = src.slice(src.indexOf('res.send(adminPage(`${q.name || \'Customer\'} — production`'));
   assert.ok(page.indexOf('${custNotesCard}') > 0);
   assert.ok(page.indexOf('${custNotesCard}') < page.indexOf('${orderCard}'));
 });

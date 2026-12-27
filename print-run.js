@@ -6,9 +6,20 @@ const template = readFileSync(join(__dirname, 'print-run.html'), 'utf8');
 
 // No public page or API. Only the existing board supplies job identifiers.
 module.exports = function printRun(ids, escapeHtml, orders = []) {
+  const counts = new Map();
+  const names = new Map();
+  orders = orders.map(order => {
+    const customer = String(order.customer || '').trim() || 'Customer name missing';
+    const key = customer.toLowerCase();
+    const number = (counts.get(key) || 0) + 1;
+    counts.set(key, number);
+    const label = number === 1 ? customer : customer + ' · Job ' + number;
+    names.set(order.id, label);
+    return {...order, label};
+  });
   const options = [...new Set(ids)].map(id => {
     const safe = escapeHtml(id);
-    return `<option value="${safe}">${safe}</option>`;
+    return `<option value="${safe}">${escapeHtml(names.get(id) || 'Customer name missing')}</option>`;
   });
   return template.replace("/*ORDERS*/[]", () => JSON.stringify(orders).replaceAll("<", "\\u003c")).replace('<!--ACTIVE_ORDERS-->', () => options.join('\n'));
 };
@@ -25,7 +36,7 @@ function groupFor(raw, garment, oversized) {
   return /^(S|M|L|XL)$/.test(key) ? 4 : null;
 }
 
-function plan(items, catalog, printsFor) {
+function plan(items, catalog, printsFor, team = {}) {
   const result = [];
   if (!Array.isArray(items)) return result;
   items.forEach((item, index) => {
@@ -34,7 +45,10 @@ function plan(items, catalog, printsFor) {
     const garment = product?.name || item.description || item.name || '';
     const name = '#' + (index + 1) + ' ' + garment + ' ' + (item.colour || '');
     const qty = Number(item.qty ?? item.quantity);
-    const mix = Object.keys(item.size_mix || {}).length ? item.size_mix : item.sizes || (item.size ? { [item.size]: qty } : {});
+    const singleSize = item.size || item.gooten?.size;
+    const saved = Object.keys(item.size_mix || {}).length ? item.size_mix : item.sizes || (singleSize ? { [singleSize]: qty } : null);
+    const mix = saved || team[index] || {};
+    const fromTeam = !saved && Boolean(team[index]);
     const sizes = Object.entries(mix).filter(([,n]) => Number(n) !== 0);
     const assets = (Array.isArray(item.files) ? item.files : [])
       .filter(f => f && /^https:\/\/res\.cloudinary\.com\//.test(f.url) && /\.(png|svg|pdf)$/i.test(f.name))
@@ -63,8 +77,8 @@ function plan(items, catalog, printsFor) {
       }
       const valid = sizes.length && sizes.every(([,n]) => Number.isInteger(+n) && +n > 0)
         && sizes.reduce((n,[,v]) => n + Number(v),0) === qty && qty <= 999 && !groups.has(null);
-      result.push({name, assets, loc, title, process, place, qty, rows:[...groups.values()],
-        ready:Boolean(valid && process)});
+      result.push({name, fromTeam, assets, loc, title, process, place, qty, rows:[...groups.values()],
+        sizesVerified:Boolean(valid), ready:Boolean(valid && process)});
     }
   });
   return result;
