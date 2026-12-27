@@ -237,19 +237,19 @@ test('the 13 posts already on /blog/ are read for "More from the blog", never th
 
 /* ── The project ──────────────────────────────────────────────────────────── */
 
-test('Run the blog: a plan, 14 dated posts from December to June, then a look back, none before today', () => {
+test('Run the blog: a plan, 13 dated posts from December to June, then a look back, none before today', () => {
   const p = P.blogProject({ today: '2026-12-09', assignedTo: 7 });
   assert.strictEqual(p.auto_ref, 'blog:2027:7', 'one per helper');
   assert.strictEqual(P.blogProject({ today: '2026-12-09', assignedTo: 8 }).auto_ref, 'blog:2027:8');
-  assert.strictEqual(p.steps.length, 17);
+  assert.strictEqual(p.steps.length, 16);
   assert.ok(p.steps.length <= P.STEP_MAX);
-  assert.strictEqual(p.steps.filter((s) => /^Blog post \d+ of 14: /.test(s.title)).length, 14);
+  assert.strictEqual(p.steps.filter((s) => /^Blog post \d+ of 13: /.test(s.title)).length, 13);
   assert.strictEqual(p.steps[0].starts_on, '2026-12-10');
   assert.strictEqual(p.key_date, '2027-06-30');
   for (let i = 1; i < p.steps.length; i += 1) assert.ok(p.steps[i].starts_on > p.steps[i - 1].starts_on, `step ${i + 1} after step ${i}`);
   const months = {};
   for (const s of p.steps.filter((x) => /^Blog post/.test(x.title))) months[s.starts_on.slice(0, 7)] = (months[s.starts_on.slice(0, 7)] || 0) + 1;
-  assert.deepStrictEqual(Object.values(months), [2, 2, 2, 2, 2, 2, 2], `two posts a month: ${JSON.stringify(months)}`);
+  assert.deepStrictEqual(Object.values(months), [2, 2, 2, 2, 2, 2, 1], `two posts a month, one in June: ${JSON.stringify(months)}`);
   /* Started later, a step whose day has gone moves to the first day; none is in the past. */
   const late = P.blogProject({ today: '2027-01-11', assignedTo: 7 });
   assert.ok(late.steps.every((s) => s.starts_on >= '2027-01-11'));
