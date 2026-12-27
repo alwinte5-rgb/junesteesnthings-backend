@@ -128,13 +128,13 @@ function fakeDesigner({ products, cats = [], refs = [], deaf = false }) {
 test('putOnSale: switches on and shelves, proves it by reading back, and a second press changes nothing', async () => {
   const d = fakeDesigner({ products: [{ id: 901, gid: 43, active: 0 }, { id: 904, gid: 81, active: 0 }], cats: [{ id: 9, slug: 'custom-pillows-home-decor' }] });
   const pick = chosen.filter((c) => [43, 81].includes(c.id));
-  const r = await S.putOnSale(d.query, pick, new Set(['43']), new Set(), new Map([['43', 'approved']]));
+  const r = await S.putOnSale(d.query, pick, new Set(['43']), new Set(), new Map([['43', 'approved']]), new Set(['43', '81']));
   assert.deepStrictEqual(r, { ready: ['Canvas Wraps'], skipped: [{ name: 'Duvet Covers', why: 'no size has an approved price yet' }],
     switchedOn: 1, filed: 1, made: ['Wall Art'], unproven: [], nowOn: ['901'] });
   assert.strictEqual(d.st.products.find((p) => p.id === 901).active, 1);
   assert.strictEqual(d.st.products.find((p) => p.id === 904).active, 0, 'no approved price: stays off');
   assert.ok(d.st.refs.some((x) => x.item === 901));
-  const again = await S.putOnSale(d.query, pick, new Set(['43']), new Set(), new Map([['43', 'approved']]));
+  const again = await S.putOnSale(d.query, pick, new Set(['43']), new Set(), new Map([['43', 'approved']]), new Set(['43', '81']));
   assert.strictEqual(d.st.writes.length, 1, 'nothing left to write');
   assert.deepStrictEqual([again.switchedOn, again.filed, again.made, again.unproven], [0, 0, [], []]);
 });
@@ -156,13 +156,14 @@ test('plan: one the owner switched off after this switched it on stays off; a sh
 
 test('putOnSale: a write the designer did not keep is named, never called done', async () => {
   const d = fakeDesigner({ deaf: true, products: [{ id: 901, gid: 43, active: 0 }] });
-  const r = await S.putOnSale(d.query, chosen.slice(0, 1), new Set(['43']), new Set(), new Map([['43', 'approved']]));
+  const r = await S.putOnSale(d.query, chosen.slice(0, 1), new Set(['43']), new Set(), new Map([['43', 'approved']]), new Set(['43', '81']));
   assert.deepStrictEqual(r.unproven, [901]);
 });
 
 /* The route, through registerGooten. */
 function setup({ designer, rows = [], mayUse = () => true, store = new Map(),
-  checks = [{ gid: 43, status: 'approved' }, { gid: 81, status: 'approved' }] } = {}) {
+  checks = [{ gid: 43, status: 'approved' }, { gid: 81, status: 'approved' }],
+  finishedPages = async () => ({ ready: [43, 81], missing: {} }) } = {}) {
   const routes = {};
   const app = { get: (p, ...h) => { routes[`GET ${p}`] = h[h.length - 1]; }, post: (p, ...h) => { routes[`POST ${p}`] = h[h.length - 1]; } };
   const pool = { store, query: async (sql, params = []) => {
@@ -177,7 +178,7 @@ function setup({ designer, rows = [], mayUse = () => true, store = new Map(),
     quoteCodeRe: /^[A-Z0-9]+$/, SHIP: {}, ART: {}, PHOTOS: {}, shop: {}, mayUse,
     env: { GOOTEN_RECIPE_ID: 'r', GOOTEN_PARTNER_BILLING_KEY: 'k' },
     fetcher: async (u) => (String(u).includes('catalog.json') ? { status: 200, ok: true, json: async () => ({ 'product-catalog': [{ name: 'Home', items: [{ type: 'product', product_id: 43, name: 'Canvas Wraps' }] }] }) } : { status: 503, ok: false, json: async () => ({}) }),
-    designer, pricePauseMs: 0, allWaitMs: 5, chosen: chosen.filter((c) => [43, 81].includes(c.id)) });
+    designer, finishedPages, pricePauseMs: 0, allWaitMs: 5, chosen: chosen.filter((c) => [43, 81].includes(c.id)) });
   const call = async (key) => {
     const out = {};
     const res = { status(c) { out.status = c; return res; }, set() { return res; }, send(b) { out.html = b; return res; }, redirect(u) { out.to = u; return res; } };
@@ -272,5 +273,31 @@ test('plan: with no check map (the shelving alone) nothing is held back; with on
 test('putOnSale never runs without the product check', async () => {
   for (const missing of [undefined, null, {}, new Set(['43'])]) {
     await assert.rejects(S.putOnSale(async () => { throw new Error('no query expected'); }, [], new Set(['43']), new Set(), missing), /needs the product check/);
+  }
+});
+
+test('putOnSale never runs without the finished product pages', async () => {
+  for (const missing of [undefined, null, ['43'], {}]) {
+    await assert.rejects(S.putOnSale(async () => { throw new Error('no query expected'); }, [], new Set(['43']), new Set(), new Map(), missing), /needs the finished product pages/);
+  }
+});
+
+test('pagesOf: the designer’s list as ids; anything else throws', () => {
+  assert.deepStrictEqual([...S.pagesOf({ ready: [43, '81', 'x', '1 OR 1', null, 1.5] })], ['43', '81']);
+  for (const bad of [null, {}, { ready: 'all' }, { error: 'forbidden' }, []]) assert.throws(() => S.pagesOf(bad), /did not list/);
+});
+
+test('route: a product whose page is not finished stays off and is named; unread pages switch nothing on (owner, 2026-12-27)', async () => {
+  const both = [approved(43, '8x10'), approved(81, 'Q')];
+  const d = fakeDesigner({ products: [{ id: 901, gid: 43, active: 0 }, { id: 904, gid: 81, active: 0 }] });
+  const r = await setup({ designer: { ready: () => true, query: d.query }, rows: both, finishedPages: async () => ({ ready: [43] }) }).call('POST /admin/gooten/on-sale');
+  assert.match(r.to, /sale_ok=Switched on 1 product/);
+  assert.match(r.to, /Not switched on: Duvet Covers \(its product page is not finished\)/);
+  assert.strictEqual(d.st.products.find((p) => p.id === 904).active, 0);
+  for (const finishedPages of [null, async () => { throw new Error('404'); }, async () => ({ error: 'forbidden' })]) {
+    const d2 = fakeDesigner({ products: [{ id: 901, gid: 43, active: 0 }] });
+    const r2 = await setup({ designer: { ready: () => true, query: d2.query }, rows: both, finishedPages }).call('POST /admin/gooten/on-sale');
+    assert.match(r2.to, /sale_err=The designer did not say which product pages are finished/);
+    assert.deepStrictEqual(d2.st.writes, [], 'nothing written');
   }
 });

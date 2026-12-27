@@ -139,6 +139,7 @@ function registerGooten(app, d) {
   const { pool, requireAdmin, adminPage, pageHeader, back, esc, money, quoteCodeRe, SHIP, ART, PHOTOS, shop,
           mayUse, staffId, quoteTotals, balanceOf, moveToShipped, inTextingHours, reportError, env = process.env, fetcher, designer,
           studioOrder, studioBase: studioBaseOf = 'https://design.jtees.net',   // a string, or a function giving one
+          finishedPages = null,   // async () => the designer's answer (jt-gooten-pages-ready.php)
           pricePauseMs = 200, allWaitMs = 30000, chosen = CHOSEN } = d;   // chosen: the owner's list (tests: a short one)   // the pause between batches of Gooten price calls (tests: 0)
   const api = () => G.client({ env, ...(fetcher ? { fetcher } : {}) });
   const studioBase = () => String(typeof studioBaseOf === 'function' ? studioBaseOf() : studioBaseOf);
@@ -1850,7 +1851,14 @@ function registerGooten(app, d) {
       /* Only what passed the product check (gooten-checks.js): unreadable,
          nothing is switched on, so nothing untried goes on sale. */
       const checked = CHECKS.statusOf(await CHECKS.readChecks(pool));
-      const r = await SHELVES.putOnSale(designer.query, chosen, sellable, wasOn, checked);
+      /* Only a product whose page is written (owner, 2026-12-27): unreadable,
+         nothing is switched on. */
+      let pages;
+      try { pages = SHELVES.pagesOf(await finishedPages()); } catch (e) {
+        console.error('gooten on sale: finished pages not read:', e.message);
+        return say(false, 'The designer did not say which product pages are finished, so nothing was switched on. Press again in a minute.');
+      }
+      const r = await SHELVES.putOnSale(designer.query, chosen, sellable, wasOn, checked, pages);
       const on = [...new Set([...wasOn, ...r.nowOn])];
       await pool.query(`INSERT INTO shop_settings (key, value) VALUES ($1, $2::jsonb)
         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, [ON_KEY, JSON.stringify({ on })])
@@ -1910,7 +1918,7 @@ function registerGooten(app, d) {
       ${now}${status}${button}
       ${mayUse('GET', '/admin/gooten/prices/all') ? '<p><a href="/admin/gooten/prices/all">Approve every worked-out price at once</a></p>' : ''}
       ${mayUse('POST', '/admin/gooten/on-sale') ? `<form method="post" action="/admin/gooten/on-sale" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Switching on…'">
-        <p class="muted">Then put them in the shop: every chosen product with at least one approved size that has also passed the <a href="/admin/gooten/check">product check</a> is switched on and put on its shelf (Wall Art, Gifts &amp; Accessories, Stickers and Pets are made the first time a product goes on them). Products still waiting for a price or the check stay off. Press again after approving more.</p>
+        <p class="muted">Then put them in the shop: every chosen product with at least one approved size that has passed the <a href="/admin/gooten/check">product check</a> and has a finished product page is switched on and put on its shelf (Wall Art, Gifts &amp; Accessories, Stickers and Pets are made the first time a product goes on them). Products still waiting for a price, the check or their page stay off. Press again after approving more.</p>
         <button type="submit">Put every product with an approved price on sale</button></form>` : ''}
       ${rec ? `<details${allRun ? ' open' : ''}><summary>Each product</summary><div style="overflow-x:auto"><table style="width:100%"><thead><tr><th align="left">Product</th><th align="left">Designer</th><th align="left">Prices</th></tr></thead><tbody>${chosen.map(row).join('')}</tbody></table></div></details>` : ''}</div>`;
   }
