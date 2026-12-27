@@ -24490,8 +24490,8 @@ app.post('/admin/quote/:code/snooze', requireAdmin, async (req, res) => {
       const { rows } = await pool.query(
         `UPDATE quotes SET snoozed_until = NULL, snoozed_at = NULL
           WHERE code = $1 AND snoozed_until IS NOT NULL RETURNING name`, [code]);
-      return back(res, '/admin/quotes#q-' + code, rows.length ? 'ok' : 'err',
-        rows.length ? `${rows[0].name || code} is off snooze.` : 'That quote is not snoozed.');
+      return back(res, '/admin/quotes#q-' + code, 'ok',
+        rows.length ? `${rows[0].name || code} is off snooze.` : 'That quote is not snoozed any more.');
     }
     const day = SNOOZE.pick(body.until, shopToday());
     if (!day.ok) return back(res, '/admin/quotes#q-' + code, 'err', day.error);
@@ -26775,7 +26775,7 @@ async function renderBoard(VIEW, req, res) {
             <label style="margin:0;font-size:12.5px">Bring it back on
               <input type="date" name="until" required min="${SNOOZE.addDays(shopToday(), 1)}" max="${SNOOZE.addDays(shopToday(), SNOOZE.MAX_DAYS)}" style="padding:7px"></label>
             <button type="submit" class="btn" style="padding:8px 16px;font-size:13px">Snooze</button>
-            <span class="muted" style="flex-basis:100%;font-size:12px">No automatic follow-up goes out while it is snoozed.</span>
+            <span class="muted" style="flex-basis:100%;font-size:12px">The automatic follow-up stays off for it: you contact them that day.</span>
           </form></details>`;
     };
     const quoteCard = (q) => {
