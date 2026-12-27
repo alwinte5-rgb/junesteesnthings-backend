@@ -58,12 +58,16 @@ const steps = P.GRAD_2027_SALES.steps;
 const challenges = steps.filter((s) => /^Challenge: /.test(s.title));
 /* The 29 the Challenge sync makes of those 20: the preset before the funnel
    pass (the merged step back after the kickoff, the funnel test not yet in). */
-const OLD_29 = steps.map((s) => s.title).filter((t) => t !== FUNNEL_TEST);
+/* No schools (2026-12-26) renamed two of the first 20; a Challenge the sync adds has its new title. */
+const NS = P.GRAD_2027_REVISIONS[1].sales;
+const renamed = (t) => (NS.removed.includes(t) ? NS.added[NS.removed.indexOf(t)] : t);
+const oldTitle = (t) => (/^Challenge: /.test(t) || !NS.added.includes(t) ? t : NS.removed[NS.added.indexOf(t)]);
+const OLD_29 = steps.map((s) => s.title).filter((t) => t !== FUNNEL_TEST).map(oldTitle);
 OLD_29.splice(OLD_29.indexOf('Together with Ely: campaign kickoff (30 minutes)') + 1, 0, MERGED);
 
 test('the first 20 steps are still there in their order, less the merged one and with the funnel test, and nine Challenges are added', () => {
-  const now = FIRST_20.filter((t) => t !== MERGED);
-  now.splice(now.indexOf('Launch: email the first 20 schools and groups'), 0, FUNNEL_TEST);
+  const now = FIRST_20.filter((t) => t !== MERGED).map(renamed);
+  now.splice(now.indexOf('Launch: email the first 20 parent groups'), 0, FUNNEL_TEST);
   assert.strictEqual(JSON.stringify(steps.filter((s) => !/^Challenge: /.test(s.title)).map((s) => s.title)), JSON.stringify(now));
   assert.strictEqual(challenges.length, 9);
   assert.strictEqual(steps.length, 29);

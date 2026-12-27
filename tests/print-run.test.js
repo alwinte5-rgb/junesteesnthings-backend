@@ -1,0 +1,70 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const render = require('../print-run');
+const html = render(['Quote A', 'Studio 4', 'Quote A'], String);
+const script = html.split('<script>')[1].split('</script>')[0];
+
+function desk() {
+  const fields = {};
+  const document = {
+    getElementById(id) {
+      return fields[id] ||= {
+        value: ({ place: 'Tee front', method: 'DTF', sw: 22, sh: 24, gap: .25, edge: .25 })[id],
+        add() {}, replaceChildren() {}, append() {}, setAttribute() {},
+      };
+    },
+    createElement() { return { append() {}, setAttribute() {} }; },
+  };
+  const context = vm.createContext({ document, Option: class {}, TextEncoder, TextDecoder, Blob });
+  vm.runInContext(script, context);
+  return { fields, run: code => vm.runInContext(code, context) };
+}
+
+test('active job options are distinct and escaped inside the frame', () => {
+  assert.equal(html.split('value="Quote A"').length, 2);
+  assert.ok(html.includes('value="Studio 4"'));
+  const page = render(['</option><img src=x>'], s => s.replaceAll('<', '&lt;'));
+  assert.ok(!page.includes('<img src=x>'));
+});
+
+test('mixed placements preserve counts, spacing, boundaries and map numbers', () => {
+  const { run } = desk();
+  const pages = run('pack([{id:"A",w:3300,h:3000,qty:3},{id:"B",w:900,h:800,qty:6}],6600,7200,75,75)');
+  const all = Array.from(pages).flatMap(p => p.items);
+  assert.equal(all.length, 9);
+  assert.equal(all.filter(x => x.id === 'B').length, 6);
+  assert.equal(new Set(all.map(x => x.n)).size, 9);
+  assert.equal(pages.length, 2);
+  for (const p of pages) for (const i of p.items) {
+    assert.ok(i.x >= 75 && i.y >= 75 && i.x+i.w+75 <= p.W && i.y+i.h+75 <= p.H && p.H <= 7200);
+    for (const j of p.items) if (i !== j)
+      assert.ok(i.x+i.w+75 <= j.x || j.x+j.w+75 <= i.x || i.y+i.h+75 <= j.y || j.y+j.h+75 <= i.y);
+  }
+  assert.throws(() => run('pack([{w:6600,h:1,qty:1}],6600,7200,75,75)'), /exceeds/);
+});
+
+test('screen runs reject PNG, preserve SVG and PDF, and exclude unchecked jobs', async () => {
+  const { fields, run } = desk();
+  fields.method.value = 'Screen print';
+  run("document.getElementById('qty').value = 2");
+  const submit = async (id, name, data) => {
+    fields.order.value = id;
+    fields.art.files = [Object.assign(new Blob([data]), { name })];
+    await fields.add.onsubmit({preventDefault() {}});
+  };
+  await submit('Quote A', 'bad.png', 'png');
+  assert.match(fields.msg.textContent, /SVG or PDF/);
+  await submit('Quote A', 'logo.svg', '<svg></svg>');
+  await submit('Studio 4', 'art.pdf', '%PDF-1.5');
+  await submit('Studio 5', 'hold.pdf', '%PDF-1.4');
+  run("jobs[2].on=false;plan();save=files=>globalThis.result=files; document.querySelector=()=>({})");
+  assert.equal(fields.dtf.disabled, true);
+  await fields.sp.onclick();
+  const result = run('result');
+  assert.equal(result.length, 3);
+  assert.equal(Buffer.from(result[0][1]).toString(), '<svg></svg>');
+  assert.equal(Buffer.from(result[1][1]).toString(), '%PDF-1.5');
+  assert.doesNotMatch(Buffer.from(result[2][1]).toString(), /Studio 5/);
+});

@@ -4,13 +4,13 @@ The campaign is **Grad Era 2027: Their Moment. Your Pride.** It sells graduation
 
 | When | What happens | Who |
 | --- | --- | --- |
-| December | Research and practice: products, school dates, past customers, scripts | Myra |
+| December | Research and practice: products, ceremony dates, past customers, scripts | Myra |
 | Jan 4 | Kickoff together | Ely and Myra |
 | January | Designs, signs, flyer, photos, page check | Ely (Myra writes the flyer words) |
 | Jan 26 | Launch kit for June: ads, Instagram bio, the Instagram GRAD answer | Ely |
 | Jan 28 | Test every way in: the page, a GRAD text, the quote form, an Instagram DM | Myra |
-| Mon, Feb 1 | Launch: posts start, schools and groups get emailed | Both |
-| February | Schools, teams, churches, past customers | Myra leads, Ely posts |
+| Mon, Feb 1 | Launch: posts start, parent groups get emailed | Both |
+| February | Booster clubs, teams, churches, parent groups, past customers | Myra leads, Ely posts |
 | March to April | Families and prom send-offs | Both |
 | May to June | Order-by reminders, last calls | Both |
 | Wed, June 16 | Last day to order for a June 30 ceremony | |
@@ -21,7 +21,7 @@ Each school has its own ceremony date. The **last day to order is 2 weeks before
 ## Who does what
 
 - **Ely leads the campaign** and makes everything people see: designs, signs, flyer, photos from June's shots, posts, Reels and email pictures.
-- **Myra sells it**: schools and groups, past customers, every grad lead and quote, and the reminders.
+- **Myra sells it**: parent groups (booster clubs, teams, churches), past customers, every grad lead and quote, and the reminders.
 - **June** approves, sets every price, posts on the shop's accounts and sends the emails. You never post to the shop's accounts.
 - Steps marked **Together** are in both projects on the same day. Each of you marks your own step done.
 - Work together in one Team chat thread called **Grad Era 2027**. Check in there every Monday.
@@ -34,9 +34,11 @@ Each school has its own ceremony date. The **last day to order is 2 weeks before
 4. **Yard signs, banners and photo backdrops**: quote, or online once June switches them on.
 5. **Prom send-offs**: Prom Squad and Prom Mom shirts, signs, big heads of the couple.
 6. **Class-of skirts and denim** for 8th graders, and **"Class of" tees** for kindergarten.
-7. **Class shirts for schools and groups**: senior shirts, teacher shirts, booster clubs, church graduate Sundays.
+7. **Shirts for parent groups**: booster clubs, teams, church graduate Sundays, with names on the backs and bagged by name.
 
 Only products we sell. More grad products are coming; June adds them and sets their prices.
+
+**Not schools.** A school buying from us needs vendor paperwork the shop does not have, so we do not sell to schools or their staff, PTOs or prom committees. If a school asks, take their name and email and pass it to June. Families and parent-run groups pay by card and need none of it.
 
 ## The three calls to action
 
@@ -51,7 +53,7 @@ Flyers, posts and emails lead with **"Text GRAD to (773) 900-4592"** and jtees.n
 
 ## Leads you find, and partners
 
-- A school, group or business that may buy from us: add it on **Leads** as **"I found this customer"** before you first write to them, with their email or contact page. It is then your lead, and every email you send is logged on it.
+- A parent group, team, church or business that may buy from us (never a school): add it on **Leads** as **"I found this customer"** before you first write to them, with their email or contact page. It is then your lead, and every email you send is logged on it.
 - The shop's automatic lead follow-ups never go to a lead you found (they never asked us for anything). You follow those up yourself.
 - Past customers are already the shop's: Leads will not take them as found. Log your note on their old quote.
 - Partners who share our flyer (party rentals, photographers, bakeries) go on your partner sheet, not on Leads: they are not buying from us.
@@ -103,8 +105,8 @@ Leads, quotes sent, paid orders, money in, and ad spend once ads are on. One cha
 **Quote follow-up (2 work days after the system's own reminder)**
 "Hi [name], just checking you got your quote for [grad]'s shirts. To have them for the [date] ceremony, please accept by [order-by date]. Want me to change anything?"
 
-**School or group email**
-"Hi, I'm Myra from June's Tees, a print shop in Lakeview, Chicago. Congratulations to [school]'s Class of 2027! We print class shirts, stoles, banners and big head cutouts in your school colors, with no minimum, and we can put each student's name on their shirt and bag them by name. I have attached our graduation flyer. Would it help if I sent a few ideas or a quote?"
+**Parent group email** (booster clubs, teams, churches)
+"Hi, I'm Myra from June's Tees, a print shop in Lakeview, Chicago. Congratulations to your Class of 2027 grads! We print family and team shirts, stoles, yard signs and big head cutouts in your school colors, with no minimum, and we can put each grad's name on their shirt and bag them by name. I have attached our graduation flyer. Would it help if I sent a few ideas or a quote?"
 
 **Phone call guide**
 1. Say who you are and congratulate them.
