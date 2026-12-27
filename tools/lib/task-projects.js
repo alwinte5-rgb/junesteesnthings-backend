@@ -385,8 +385,14 @@ function reviseSteps(have, preset, rev, { today }) {
   const byTitle = new Map(preset.steps.map((s) => [s.title, s]));
   const removed = new Set(rev.removed || []);
   const moved = rev.moved || {};
+  const retitle = rev.retitle || {};
   const out = { update: [], remove: [], kept: [], add: [], stale: false };
-  for (const r of have) {
+  for (const row of have) {
+    /* `retitle`: an untouched step takes its new title and is then the
+       preset's step of that name. A started one keeps its own. */
+    const renamedTo = !row.touched && Object.hasOwn(retitle, row.title) ? retitle[row.title] : null;
+    const r = renamedTo ? { ...row, title: renamedTo } : row;
+    if (renamedTo) out.stale = true;
     const mvFrom = Object.hasOwn(moved, r.title) ? moved[r.title].from : null;
     const was = byTitle.get(r.title);
     if (removed.has(r.title) || (mvFrom && r.starts_on === mvFrom)
@@ -398,6 +404,7 @@ function reviseSteps(have, preset, rev, { today }) {
     const s = byTitle.get(r.title);
     if (!s || r.touched) continue;
     const u = { id: r.id, description: s.description, how_to: s.how_to, brief: s.brief };
+    if (renamedTo) u.title = renamedTo;
     const mv = Object.hasOwn(moved, r.title) ? moved[r.title] : null;
     if (mv && r.starts_on === mv.from && validDate(s.on)) {
       u.starts_on = workdayOnOrAfter(s.on > today ? s.on : today);
@@ -407,6 +414,9 @@ function reviseSteps(have, preset, rev, { today }) {
   }
   const titles = new Set(have.map((r) => r.title));
   const wanted = new Set(rev.added || []);
+  /* `additive`: a pass that only puts steps in has nothing old to spot, so a
+     project without them is the one made before it. */
+  if (rev.additive && [...wanted].some((t) => !titles.has(t))) out.stale = true;
   /* A renamed step (`renamed`: new title -> old title) whose old step someone
      has started stays as it is, and its new one is not added beside it: two
      steps for one job, one saying the opposite (code review, 2026-12-26). */

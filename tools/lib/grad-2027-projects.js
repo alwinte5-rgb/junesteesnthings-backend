@@ -42,6 +42,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
   const bigHeads = res('Big head cutouts page', 'https://www.jtees.net/services/big-head-cutouts.html');
   const leads = res('Back office → Leads', '/admin/leads');
   const quotes = res('Back office → Quotes', '/admin/quotes');
+  const library = res('Back office → Design library, hidden graduation designs', '/admin/design-library?shown=hidden&q=graduation');
   const chat = res('Back office → Team chat', '/admin/team-chat');
   const capcut = res('CapCut (free video editor)', 'https://www.capcut.com/');
 
@@ -66,6 +67,14 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
      changes to the projects made before it. */
   const LAUNCH_KIT = 'Launch kit for June: ads, Instagram bio and the GRAD auto-reply';
   const FUNNEL_TEST = 'Test the grad funnel from your own phone';
+  /* The grad designs go live (owner, 2026-12-27: "add task for ely to go
+     through and approve designs ... Site goes live Feb 1st"): the party kit
+     builder shows live designs only. Three sittings, done a week ahead. */
+  const APPROVE_SMALL = 'Approve the grad signs, buttons and fans';
+  const APPROVE_STOLES = 'Approve the graduation stoles';
+  const APPROVE_SHIRTS = 'Approve the graduation shirts';
+  const APPROVE_HOW = (what) => `1. Open the Design library (link below): it lists the hidden graduation designs. Pick ${what} under Collection and press Filter artwork.\n2. Look at every design at full size. Check: the words are spelled right, nothing is cut off at the edge, the sample name, school and photo spots are there to change, and nobody's real name, face or school logo is left in it.\n3. Good ones: tick them (or "Select all on this page" after you have looked at each one) and press Switch on.\n4. A design that needs work: fix it now if it is quick. If not, leave it off and write its name and what is wrong in your note.\n5. If one will not switch on, the page says why. When it asks for a preview, open it, press "Prepare artwork preview", then switch it on.\n6. Not sure we may sell it (a school logo, a team, a brand)? Leave it off and ask June.\n7. When you finish, open the graduation designs in the online designer (link below) and check a few on your phone.`;
+  const APPROVE_WHY = 'The graduation party kit builder opens to customers on Feb 1, and it only shows designs that are switched on. Most of our grad designs are still hidden.';
   const MERGED_8_QUESTIONS = 'The 8 questions for every grad lead';
   const EMAIL_PICTURES_ON = '2027-03-15';   // was Apr 1: prom emails start about Mar 20
 
@@ -153,6 +162,19 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           time: '1 hour',
           resources: [page],
         }),
+      e('2027-01-08', APPROVE_SMALL,
+        'Look at every hidden grad yard sign, button and fan, and switch on the ones that are ready to sell.',
+        APPROVE_HOW('"Graduation Yard Signs", then "Graduation Buttons", then "Graduation Fans"'),
+        {
+          why: APPROVE_WHY,
+          gives: ['A yes or no on anything you are not sure about'],
+          done: withRules(['Every hidden grad sign, button and fan looked at', 'Good ones switched on', 'The rest listed with what is wrong']),
+          proof: 'How many you switched on, and the ones you sent back with why.',
+          proof_required: true,
+          example: '"Switched on 21 signs, 38 buttons, 14 fans. Off: button 12, the school name is cut off on the right."',
+          time: twoHours,
+          resources: [library, collection],
+        }),
       e('2027-01-11', 'Four graduation family shirt designs',
         'Four designs families can pick and change in the online designer, each with the grad\'s name and year as their own text.',
         '1. "Proud Family of a Class of 2027 Graduate" with the grad\'s name.\n2. A role design: one layout, a line per shirt (Proud Mom, Proud Dad, Proud Grandma, Little Brother).\n3. A photo shirt with space for the grad\'s photo, name and school.\n4. A bold "Class of 2027" design with the school name, in two colors.\n5. Build each in Affinity with names, years and school as separate text layers (the designer makes those editable).\n6. Check each on a white, a black and a gold shirt.\n7. Attach the Affinity file and an SVG plus 300 dpi PNG of each.',
@@ -179,6 +201,19 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           time: twoHours,
           resources: [page],
         }),
+      e('2027-01-14', APPROVE_STOLES,
+        'Look at every hidden stole design and switch on the ones that are ready to sell.',
+        APPROVE_HOW('"Graduation Stoles"'),
+        {
+          why: APPROVE_WHY,
+          gives: ['A yes or no on anything you are not sure about'],
+          done: withRules(['Every hidden stole looked at, both sides', 'Good ones switched on', 'The rest listed with what is wrong']),
+          proof: 'How many you switched on, and the ones you sent back with why.',
+          proof_required: true,
+          example: '"Switched on 131 stoles. Off: 9, the photo spot covers the name."',
+          time: 'About 3 hours',
+          resources: [library, collection],
+        }),
       e('2027-01-15', 'Kindergarten and 8th grade designs',
         'Three designs for the younger grads: kindergarten, 8th grade, and a class-of skirt or denim layout.',
         '1. Kindergarten: "Class of 2039" (the year they finish high school) with the child\'s name.\n2. 8th grade: "8th Grade Graduate, Class of 2027" with the name and school.\n3. A class-of layout for skirts and denim: name, "Class of", year down the panels (see the skirts on the page).\n4. Separate text layers, checked on white and the school colors.\n5. Attach Affinity files plus SVG and PNG.',
@@ -204,6 +239,19 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           example: 'Yard sign: black background, gold "CONGRATULATIONS", the grad\'s name in white, "Class of 2027" under it, school logo spot bottom right.',
           time: twoHours,
           resources: [res('Banners and signs page', 'https://www.jtees.net/services/banners-signs.html')],
+        }),
+      e('2027-01-20', APPROVE_SHIRTS,
+        'Look at every hidden grad shirt design and switch on the ones that are ready to sell.',
+        APPROVE_HOW('"Graduation Shirts"'),
+        {
+          why: APPROVE_WHY,
+          gives: ['A yes or no on anything you are not sure about'],
+          done: withRules(['Every hidden grad shirt looked at', 'Good ones switched on', 'The rest listed with what is wrong', 'June told in Team chat that the grad designs are ready for Feb 1']),
+          proof: 'How many you switched on, and the ones you sent back with why.',
+          proof_required: true,
+          example: '"Switched on 230 shirts. Off: 17, list attached. June, the grad designs are ready for the kit."',
+          time: 'About 4 hours, over two days if you need it',
+          resources: [library, collection],
         }),
       e(FLYER, FLYER_ELY,
         'Myra writes what parent groups (booster clubs, teams, churches) need to know; you turn it into a one-page flyer and an email picture.',
@@ -812,7 +860,15 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
     sales: { added: [], removed: [], moved: {} },
   };
 
+  /* Ely's three "Approve the grad designs" steps, put into the project he
+     already has. Myra's project has no part in it (no `sales`). */
+  const APPROVE_REVISION = {
+    name: 'grad2027-approve-designs',
+    guides: [],
+    design: { additive: true, added: [APPROVE_SMALL, APPROVE_STOLES, APPROVE_SHIRTS], removed: [], moved: {} },
+  };
+
   return { GRAD_2027_DESIGN: DESIGN, GRAD_2027_SALES: SALES, GRAD_2027_REVISION: FUNNEL_REVISION,
     /* In order, each once per project (server.js syncGradFunnel). */
-    GRAD_2027_REVISIONS: [FUNNEL_REVISION, NO_SCHOOLS_REVISION, FINDER_LABEL_REVISION] };
+    GRAD_2027_REVISIONS: [FUNNEL_REVISION, NO_SCHOOLS_REVISION, FINDER_LABEL_REVISION, APPROVE_REVISION] };
 };

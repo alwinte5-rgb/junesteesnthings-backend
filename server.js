@@ -42408,11 +42408,16 @@ async function syncGradFunnel() {
   /* Each pass in order, each once per project: the funnel pass, then no
      schools (owner, 2026-12-26). A project made after a pass reads as not
      stale for it and is only claimed. */
-  for (const rev of PROJECTS.GRAD_2027_REVISIONS || [PROJECTS.GRAD_2027_REVISION]) {
+  for (const rev of [...(PROJECTS.GRAD_2027_REVISIONS || [PROJECTS.GRAD_2027_REVISION]), PROJECTS.BLOG_PROJECT.revision]) {
     const lanes = [
       { ref: 'mcal:graduation:2027', preset: PROJECTS.GRAD_2027_DESIGN, change: rev.design },
       { ref: 'mcal:graduation:2027:sales', preset: PROJECTS.GRAD_2027_SALES, change: rev.sales },
-    ];
+    ].filter((l) => l.change);
+    /* The blog project's pass: one project per helper who runs the blog. */
+    if (rev.blog) {
+      const { rows } = await pool.query(`SELECT auto_ref FROM task_projects WHERE auto_ref LIKE 'blog:2027:%' AND archived_at IS NULL ORDER BY id`);
+      for (const b of rows) lanes.push({ ref: b.auto_ref, preset: PROJECTS.BLOG_PROJECT, change: rev.blog });
+    }
     for (const lane of lanes) {
       const client = await pool.connect();
       try {
@@ -42442,7 +42447,7 @@ async function syncGradFunnel() {
            only if the new ones fit; the guide only while it is the old one. */
         const steps = plan.stale && size <= PROJECTS.STEP_MAX;
         if (plan.stale && !steps) {
-          reportError('grad-funnel-sync', new Error(`Grad Era project ${p.id} would have ${size} steps after ${rev.name} (${PROJECTS.STEP_MAX} at most): its steps are left as they are`))
+          reportError('grad-funnel-sync', new Error(`Project ${p.id} would have ${size} steps after ${rev.name} (${PROJECTS.STEP_MAX} at most): its steps are left as they are`))
             .catch(() => {});
         }
         let reworded = 0, goneIds = new Set();
@@ -42451,10 +42456,11 @@ async function syncGradFunnel() {
           for (const u of plan.update) {
             const { rowCount } = await client.query(
               `UPDATE staff_tasks t SET description = $3, how_to = $4, brief = $5::jsonb,
-                      starts_on = COALESCE($6::date, t.starts_on), due_on = COALESCE($7::date, t.due_on)
+                      starts_on = COALESCE($6::date, t.starts_on), due_on = COALESCE($7::date, t.due_on),
+                      title = COALESCE($8::text, t.title)
                 WHERE t.id = $1 AND t.project_id = $2 AND ${UNTOUCHED}`,
               [u.id, p.id, u.description || null, u.how_to || null, u.brief ? JSON.stringify(FLOW.shapeBrief(u.brief)) : null,
-                u.starts_on || null, u.due_on || null]);
+                u.starts_on || null, u.due_on || null, u.title || null]);
             reworded += rowCount;
           }
           const { rows: gone } = plan.remove.length ? await client.query(
@@ -42492,7 +42498,7 @@ async function syncGradFunnel() {
         await client.query('COMMIT');
         if (!steps && !newGuide) continue;
         changed++;
-        console.log(`grad project ${p.id}: ${rev.name}, ${reworded} steps reworded, ${goneIds.size} taken out, ${added.length} added`
+        console.log(`project ${p.id}: ${rev.name}, ${reworded} steps reworded, ${goneIds.size} taken out, ${added.length} added`
           + `${plan.kept.length ? `, ${plan.kept.length} started step${plan.kept.length === 1 ? '' : 's'} kept` : ''}${newGuide ? ', guide updated' : ''}`);
       } catch (err) {
         await client.query('ROLLBACK').catch(() => {});

@@ -97,3 +97,14 @@ test('Christmas orders close the Tuesday before Thanksgiving every year (owner)'
     assert.strictEqual(x.orderByDate.getUTCDay(), 2);
   }
 });
+
+test('no email pitches a school (owner, 2026-12-27): not in its words, products or ads', () => {
+  const now = new Date('2026-12-27T15:00:00Z');
+  for (const x of E.schedule(now, 365)) {
+    const m = E.emailFor(x);
+    const text = [m.subject, m.preview, JSON.stringify(x.event.products), JSON.stringify(x.event.ads || {}), JSON.stringify(x.event.email)].join(' ');
+    assert.doesNotMatch(text, /\bschools\b|\bPTOs?\b|principal|teacher|school staff|spirit wear|your school/i, `${x.event.key} ${x.beat}`);
+  }
+  assert.doesNotMatch(require('node:fs').readFileSync(require.resolve('../tools/lib/events'), 'utf8'), /\bschools\b|\bPTOs?\b|principals|teacher/i);
+  assert.ok(!E.upcoming(now).some((e) => e.key === 'teacher-appreciation'));
+});
