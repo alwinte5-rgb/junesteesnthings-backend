@@ -88,6 +88,7 @@ function pickupHowHtml() {
 }
 const { verifyTwilioSignature, classifyInbound } = require('./tools/lib/twilio-webhook');
 const GRADKW = require('./tools/lib/grad-keyword');
+const QLINK = require('./tools/lib/quote-link');
 const BLOG = require('./tools/lib/blog');
 const BLOGPAGE = require('./tools/lib/blog-html');
 const BLOGQ = require('./tools/lib/blog-quality');
@@ -115,6 +116,7 @@ const STARTERTASKS = require('./tools/lib/task-starters');
 const PROJECTS = require('./tools/lib/task-projects');
 const PLANNER = require('./tools/lib/project-planner');
 const FOLLOWUPS = require('./tools/lib/followups');
+const SNOOZE = require('./tools/lib/quote-snooze');
 const INBOUND = require('./tools/lib/inbound-email');
 const JUNEMAIL = require('./tools/lib/june-mail');
 const IMAPLITE = require('./tools/lib/imap-lite');
@@ -762,6 +764,9 @@ async function initDB() {
        *_nudged_at / followed_up_at is stamped so the sweep passes them by,
        and this says nothing was actually sent. */
     "reminders_skipped TEXT[] DEFAULT '{}'",
+    /* Off the quotes board until this day (tools/lib/quote-snooze.js). */
+    'snoozed_until DATE',
+    'snoozed_at TIMESTAMPTZ',
     /* Job milestones. These exist so the intake checklist can be DERIVED rather
        than written down somewhere nobody opens — the steps the database can
        already answer (contact, job, deadline, quote, deposit, balance) are
@@ -4826,6 +4831,13 @@ app.post('/submit', countFormFailures('quote'), makeRateLimit(4, 60 * 60 * 1000)
     return res.json({ ok: true, duplicate: true });
   }
 
+  /* They were texted the quote link (tools/lib/quote-link.js): the text lead it
+     answered closes, with what they texted copied onto this lead. After the
+     duplicate checks, so it never points at a lead that was just deleted; not
+     for a form that skipped the human check, so a stranger typing someone's
+     number cannot close their lead. */
+  if (req.humanCheck !== 'missing') await closeQuoteLinkLead(s.phone, submissionId);
+
   /* Clover is the in-store till and is rarely used (owner, 2026-09-26), so an
      enquiry no longer becomes a Clover customer unless CLOVER_SYNC_LEADS=1.
      With its token rejected it failed on every enquiry, and a digest line per
@@ -5434,7 +5446,8 @@ async function textToLead(from, text, sid) {
      ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
      RETURNING id`,
     [String(name).slice(0, 200), from, String(text).slice(0, 2000), 'sms:' + (sid || digits + ':' + Date.now())]);
-  return rows.length ? { lead: rows[0].id } : {};
+  /* created: a brand-new enquiry, the one that may get the quote link (QLINK). */
+  return rows.length ? { lead: rows[0].id, created: true } : {};
 }
 
 /* "Text us GRAD" (Grad Era 2027, tools/lib/grad-keyword.js): the grad
@@ -5497,6 +5510,125 @@ async function sendGradKeywordReplies({ phone = null, leadId = null } = {}) {
     }
   }
   return sent ? `${sent} sent` : '';
+}
+
+/* The quote link (tools/lib/quote-link.js, owner 2026-12-26): the first text
+   from a number the shop has not heard from (the text that made a new lead,
+   matched by its message id) gets the quote form's address back, once in
+   QLINK.REPEAT_DAYS, unless someone has texted them since or they reached us
+   another way in that time. Not a GRAD text (that has its own reply). The
+   webhook calls it for one phone in texting hours; the hourly sweep sends the
+   rest from 9am. Sent as the GRAD reply is: a phone given is consent, only a
+   STOP stops it. Noted on their lead as "You texted:" (auto), so their answer
+   comes back onto it and the lead still waits for a person. dryRun: only
+   whether one would go (the webhook's at-night check). */
+async function sendQuoteLinkReplies({ phone = null, dryRun = false } = {}) {
+  const { rows } = await pool.query(
+    `SELECT DISTINCT ON (m.phone) m.phone, s.id AS lead_id FROM sms_messages m
+       JOIN submissions s ON s.dedupe_key = 'sms:' || m.twilio_sid AND s.source = 'text' AND s.dismissed_at IS NULL
+      WHERE m.kind = 'inbound' AND m.template = 'reply' AND m.created_at > NOW() - INTERVAL '1 day'
+        AND upper(regexp_replace(m.body, '[^A-Za-z]', '', 'g')) <> ALL($1::text[])
+        AND ($2::text IS NULL OR m.phone = $2::text)
+        AND NOT EXISTS (SELECT 1 FROM sms_messages o
+                         WHERE o.phone = m.phone AND o.template = ANY($3::text[]) AND o.status <> 'failed'
+                           AND o.created_at > m.created_at)
+        AND NOT EXISTS (SELECT 1 FROM sms_messages q
+                         WHERE q.phone = m.phone AND q.template = $4::text AND q.status <> 'failed'
+                           AND q.created_at > NOW() - make_interval(days => $5::int))
+        -- any other enquiry from this number, however old (a form, a call logged on Leads, an earlier text): a person answers them
+        AND NOT EXISTS (SELECT 1 FROM submissions o
+                         WHERE o.id <> s.id
+                           AND right(regexp_replace(COALESCE(o.phone, ''), '\\D', '', 'g'), 10) = right(regexp_replace(m.phone, '\\D', '', 'g'), 10))
+        -- a customer, however long ago: a person answers them (textToLead only looks back 120 days)
+        AND NOT EXISTS (SELECT 1 FROM quotes j
+                         WHERE right(regexp_replace(COALESCE(j.phone, ''), '\\D', '', 'g'), 10) = right(regexp_replace(m.phone, '\\D', '', 'g'), 10))
+        -- a number the shop has texted before (an order update, a reply, a promo): not new to us
+        AND NOT EXISTS (SELECT 1 FROM sms_messages p
+                         WHERE p.phone = m.phone AND p.kind <> 'inbound' AND p.template <> $4::text
+                           AND p.created_at < m.created_at)
+        AND (SELECT COUNT(*) FROM sms_messages f
+              WHERE f.phone = m.phone AND f.template = $4::text AND f.status = 'failed'
+                AND f.created_at > m.created_at) < $6::int
+      ORDER BY m.phone, m.created_at DESC`,
+    [GRADKW.WORDS, phone, [...GRADKW.ANSWERED_BY, QLINK.TEMPLATE], QLINK.TEMPLATE, QLINK.REPEAT_DAYS, QLINK.MAX_TRIES]);
+  if (dryRun) return rows.length > 0;
+  let sent = 0;
+  for (const { phone: to, lead_id: leadId } of rows) {
+    const body = QLINK.reply();
+    const status = await sendCustomerSms({ phone: to, kind: 'transactional', staffSent: true,
+      ref: QLINK.ref(), msg: { template: QLINK.TEMPLATE, body } });
+    if (status !== 'sent') {
+      /* 'no-consent' (a STOP) and 'duplicate' (already sent today) are the rule working. */
+      if (status === 'failed') reportError('quote-link', new Error('the quote link text was not accepted by Twilio'), to).catch(() => {});
+      /* The sweep: the webhook held their text back from the owner's phone at
+         night for this link. It did not go, so the text goes to her now. */
+      if (!phone && status !== 'duplicate' && status !== 'unconfigured') {
+        await forwardHeldText(to, leadId).catch((e) => { reportError('quote-link', e, `forward for ${to}`).catch(() => {}); });
+      }
+      if (status === 'unconfigured') {
+        reportError('quote-link', new Error('the quote link was not sent: texting is not set up'), to).catch(() => {});
+        break;
+      }
+      continue;
+    }
+    sent++;
+    await pool.query(`INSERT INTO lead_notes (submission_id, kind, body, auto) VALUES ($1, 'text', $2::text, TRUE)`,
+      [leadId, `You texted: ${body}`])
+      .catch((e) => { reportError('quote-link', e, `note for ${to}`).catch(() => {}); });
+  }
+  return sent ? `${sent} sent` : '';
+}
+
+/* A night text held back from the owner's phone for the quote link, which
+   then could not go (a STOP, Twilio refusing the number): forwarded to her as
+   the webhook would have, once per lead, while the lead is still open. */
+async function forwardHeldText(phone, leadId) {
+  const { rows: [l] } = await pool.query(
+    `SELECT s.id, s.description FROM submissions s
+      WHERE s.id = $1 AND s.dismissed_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM owner_text_forwards f WHERE f.lead_id = s.id)`, [leadId]);
+  if (!l) return false;
+  const sent = await sendOwnerSms(`Text from ${phone} (new enquiry L${Number(l.id)}): "${smsPlain(l.description || '', 400)}" `
+    + `The quote link could not go to them. Reply here to answer them. ${PUBLIC_BASE_URL}/admin/leads#lead-${Number(l.id)}`);
+  if (sent) {
+    await pool.query(`INSERT INTO owner_text_forwards (phone, quote_code, lead_id, name) VALUES ($1, NULL, $2, NULL)`, [phone, l.id])
+      .catch((e) => console.error('forward not recorded:', e.message));
+  }
+  return sent;
+}
+
+/* The quote form came in from a phone that was texted the quote link: the
+   text lead it made is closed, so nobody answers the same person twice. Only
+   a text lead that got the link and nothing more (no quote, no outcome, no
+   note a person wrote). Never throws: the form's own lead is already saved. */
+async function closeQuoteLinkLead(phone, formLeadId) {
+  const digits = String(phone || '').replace(/\D/g, '').slice(-10);
+  if (digits.length !== 10 || !formLeadId) return 0;
+  try {
+    const { rows } = await pool.query(
+      `UPDATE submissions s SET dismissed_at = NOW(), dismiss_reason = $2
+        WHERE s.source = 'text' AND s.dismissed_at IS NULL AND s.outcome IS NULL AND s.id <> $3
+          AND right(regexp_replace(COALESCE(s.phone, ''), '\\D', '', 'g'), 10) = $1
+          AND s.created_at > NOW() - make_interval(days => $4::int)
+          AND NOT EXISTS (SELECT 1 FROM quotes q WHERE q.from_submission_id = s.id)
+          -- the link went to this phone after the text: read from the text itself, not its note
+          AND EXISTS (SELECT 1 FROM sms_messages q WHERE q.template = $5 AND q.kind <> 'inbound' AND q.status <> 'failed'
+                        AND right(regexp_replace(q.phone, '\\D', '', 'g'), 10) = $1 AND q.created_at >= s.created_at)
+          AND NOT EXISTS (SELECT 1 FROM lead_notes n WHERE n.submission_id = s.id AND NOT n.auto AND n.kind <> 'text_in')
+        RETURNING s.id, s.description`,
+      [digits, QLINK.CLOSED_REASON, formLeadId, QLINK.CLOSE_WITHIN_DAYS, QLINK.TEMPLATE]);
+    for (const r of rows) {
+      await pool.query(`INSERT INTO lead_notes (submission_id, kind, body, auto) VALUES ($1, 'note', $2, TRUE)`,
+        [r.id, `${QLINK.CLOSED_REASON}: lead L${Number(formLeadId)}.`]).catch(() => {});
+      /* What they texted stays in front of whoever answers the form. */
+      await pool.query(`INSERT INTO lead_notes (submission_id, kind, body, auto) VALUES ($1, 'note', $2, TRUE)`,
+        [formLeadId, `They texted first (lead L${Number(r.id)}): ${String(r.description || '').slice(0, 1500)}`]).catch(() => {});
+    }
+    return rows.length;
+  } catch (e) {
+    reportError('quote-link', e, 'closing the text lead').catch(() => {});
+    return 0;
+  }
 }
 
 /** Copy the pictures and files a text carried from Twilio to Cloudinary.
@@ -5815,12 +5947,26 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
       const gradLater = !gradSent && GRADKW.isKeyword(text) && !inTextingHours()
         && await pool.query(`SELECT 1 FROM sms_messages WHERE phone = $1 AND ref = $2 AND template = 'grad-keyword' AND status <> 'failed' LIMIT 1`,
           [from, GRADKW.ref()]).then((r) => !r.rows.length, () => false);
+      /* A brand-new enquiry gets the quote form's address back (tools/lib/quote-link.js):
+         at once in texting hours, else from 9am by the sweep. */
+      const newEnquiry = lead.created && !GRADKW.isKeyword(text);
+      const linkSent = newEnquiry && inTextingHours()
+        ? await sendQuoteLinkReplies({ phone: from })
+          .catch((e) => { reportError('quote-link', e, from).catch(() => {}); return ''; })
+        : '';
+      /* A number that texted STOP never gets it: their text reaches the owner now. */
+      const linkLater = !linkSent && newEnquiry && !inTextingHours()
+        && !(await saidStop(from).catch(() => true))
+        && await sendQuoteLinkReplies({ phone: from, dryRun: true }).catch(() => false);
       /* And to the owner's phone as a text (owner, 2026-10-06), with who it is
          and a link to their job or lead. Not when the owner's own phone wrote,
          or every test would loop back. A failed forward is reported; the
          email below still goes. */
       const owner = String(process.env.TWILIO_TO_NUMBER || '').replace(/\D/g, '').slice(-10);
-      if (owner && from.replace(/\D/g, '').slice(-10) !== owner) {
+      /* Not when the quote link answered them (owner, 2026-12-26: "I dont have to
+         answer 30 text messages"): it is on Leads and in the email below, and
+         their next text comes to her as usual. */
+      if (owner && from.replace(/\D/g, '').slice(-10) !== owner && !linkSent && !linkLater) {
         const who = lead.quote ? await pool.query('SELECT name FROM quotes WHERE code = $1', [lead.quote])
           .then((r) => (r.rows[0] && r.rows[0].name) || '').catch(() => '') : '';
         const link = lead.quote ? `${PUBLIC_BASE_URL}/admin/production/${encodeURIComponent(lead.quote)}#messages`
@@ -5850,6 +5996,7 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
           ${media.length && lead.quote ? '<p>It is saved with their files on the job.</p>' : ''}
           ${lead.quote ? `<p><a href="${PUBLIC_BASE_URL}/admin/production/${encodeURIComponent(lead.quote)}">Open their job</a></p>`
             : lead.lead ? `<p><a href="${PUBLIC_BASE_URL}/admin/leads#lead-${Number(lead.lead)}">It is in Leads</a>, ready to quote.</p>` : ''}
+          ${linkSent ? '<p>We texted them the quote form link.</p>' : linkLater ? '<p>The quote form link goes to them after 9am unless you text them first.</p>' : ''}
           <p style="color:#6b7280">Call or text them back at this number. Replies to this email do not reach them.</p>`,
       });
     }
@@ -9349,9 +9496,22 @@ app.get('/api/pricing-rules', requireInternalKey, gootenForSale, (req, res) => {
        the date SinaLite's (sale) prices were read. */
     sinalite: SINALITE.table(),
     gooten: req.gootenForSale,
+    /* "Have us design it" in the designer (owner, 2026-12-26: "designing it
+       themselves is free, and a 'Have us design it' button carries the $30
+       or $60 fee ... this is how all designing should be priced that [is]
+       not embroidery"): the two fees it names, from the add-ons staff put on
+       the quote, so the button and the quote cannot disagree. */
+    design_fees: designFeeRates(),
     generated: new Date().toISOString(),
   });
 });
+
+/** The design fees the designer names: the quote form's setup fee and new
+ *  design (ADDONS design_setup, design_commission), each null if gone. */
+function designFeeRates() {
+  const rate = (code) => { const a = ADDONS.find((x) => x.code === code); return a && Number(a.rate) > 0 ? Number(a.rate) : null; };
+  return { setup: rate('design_setup'), commission: rate('design_commission') };
+}
 
 app.post('/api/abandoned-cart-email', requireInternalKey, capPerRecipient('abandoned-cart-email', 5), async (req, res) => {
   try {
@@ -12807,6 +12967,7 @@ const ADMIN_NAV = [
   { key: 'studio-uploads', href: '/admin/studio-controls?tab=uploads', label: 'Upload artwork', icon: 'edit' },
   { key: 'design-requests', href: '/admin/design-requests', label: 'Design requests', icon: 'layers' },
   { key: 'design-library', href: '/admin/design-library', label: 'Design library', icon: 'layers' },
+  { key: 'gooten-check', href: '/admin/gooten/check', label: 'Gooten product check', icon: 'check' },
   { key: 'dashboard',  href: '/admin/dashboard',     label: 'Dashboard',  icon: 'grid',   badge: 'jobnotes' },
   { key: 'tasks',      href: '/admin/tasks',         label: 'Tasks',      icon: 'check' },
   { key: 'leads',      href: '/admin/leads',         label: 'Leads',      icon: 'inbox',  badge: 'leads' },
@@ -12861,7 +13022,7 @@ const ADMIN_SECTIONS = [
   { key: 'mine',      label: 'My work',   icon: 'check',  items: ['myday', 'design', 'schedule', 'earnings', 'mystats', 'clock', 'myschedule'] },
   { key: 'today',     label: 'Today',     icon: 'grid',   items: ['dashboard', 'notifications', 'tasks', 'shiftreports', 'mailbox', 'chat'] },
   { key: 'sales',     label: 'Sales',     icon: 'inbox',  items: ['leads', 'quotes', 'customers', 'softleads'] },
-  { key: 'jobs',      label: 'Jobs',      icon: 'layers', items: ['production','orders','shipping','gooten','delivery','deliveryset'] },
+  { key: 'jobs',      label: 'Jobs',      icon: 'layers', items: ['production','orders','shipping','gooten','gooten-check','delivery','deliveryset'] },
   { key: 'designs', label: 'Designs & studio', icon: 'edit', items: ['artwork','design-library','design-requests','studio-controls','studio-products','studio-pricing','studio-fonts','studio-collections','studio-ai','studio-uploads'] },
   { key: 'marketing', label: 'Marketing', icon: 'star',   items: ['reviews', 'discounts', 'partners', 'calendar', 'campaign', 'blog'] },
   { key: 'money',     label: 'Money',     icon: 'dollar', items: ['money', 'costs', 'certificates', 'exports', 'pay'] },
@@ -24306,11 +24467,52 @@ app.post('/admin/quote/:code/follow-up', requireAdmin, async (req, res) => {
           : r.text === 'duplicate' ? 'that text was already sent' : null].filter(Boolean);
       return back(res, where, 'err', 'Nothing was sent' + (why.length ? ': ' + why.join(', ') : '') + '. Call or text them from your phone.');
     }
+    /* Contacted: a snooze on it is over. Only once something really went. */
+    await pool.query('UPDATE quotes SET snoozed_until = NULL, snoozed_at = NULL WHERE code = $1', [code])
+      .catch((e) => console.error(`clearing the snooze on ${code} failed:`, e.message));
     console.log(`quote ${code}: followed up by hand (${said.join(' + ')})`);
     return back(res, where, 'ok', `Followed up with ${rows[0].name || code} by ${said.join(' and ')}.`);
   } catch (err) {
     console.error('follow-up failed:', err.message);
     return back(res, where, 'err', 'Could not send the follow-up. Please try again.');
+  }
+});
+
+/* Snooze to a date (owner, 2026-12-27): off the board until that day, then
+   back at the top (tools/lib/quote-snooze.js). An empty `until` with
+   wake=1 brings it back now. */
+app.post('/admin/quote/:code/snooze', requireAdmin, async (req, res) => {
+  const code = String(req.params.code || '').toUpperCase();
+  if (!QUOTE_CODE_RE.test(code)) return res.redirect('/admin/quotes');
+  const body = req.body || {};
+  try {
+    if (body.wake === '1') {
+      const { rows } = await pool.query(
+        /* A person has it from here: "Done" often follows a phone call, and the
+           automatic follow-up must not text them an hour later. Recorded as a
+           skip, as Reinstate does, so the board says so. */
+        `UPDATE quotes SET snoozed_until = NULL, snoozed_at = NULL,
+                followed_up_at = COALESCE(followed_up_at, NOW()),
+                reminders_skipped = CASE WHEN followed_up_at IS NULL
+                  THEN array_append(COALESCE(reminders_skipped, '{}'), 'follow-up') ELSE reminders_skipped END
+          WHERE code = $1 AND snoozed_until IS NOT NULL RETURNING name`, [code]);
+      return back(res, '/admin/quotes#q-' + code, 'ok',
+        rows.length ? `${rows[0].name || code} is off snooze.` : 'That quote is not snoozed any more.');
+    }
+    const day = SNOOZE.pick(body.until, shopToday());
+    if (!day.ok) return back(res, '/admin/quotes#q-' + code, 'err', day.error);
+    /* The same test as SNOOZE.canSnooze, on the row as it is now. */
+    const { rows } = await pool.query(
+      `UPDATE quotes SET snoozed_until = $2::date, snoozed_at = NOW()
+        WHERE code = $1 AND accepted_at IS NULL AND cancelled_at IS NULL AND COALESCE(paid_amount, 0) <= 0
+          AND status IN ('sent', 'viewed', 'expired')
+        RETURNING name, snoozed_until`, [code, day.until]);
+    if (!rows.length) return back(res, '/admin/quotes#q-' + code, 'err', 'Not snoozed: that quote is not waiting on the customer.');
+    return back(res, '/admin/quotes', 'ok',
+      `Snoozed ${rows[0].name || code} until ${dayShort(rows[0].snoozed_until)}. It comes back to the top of this page that day, or sooner if they write back.`);
+  } catch (err) {
+    console.error('snooze failed:', err.message);
+    return back(res, '/admin/quotes', 'err', 'Could not save the snooze. Please try again.');
   }
 });
 
@@ -25318,6 +25520,17 @@ const wholesaleDeps = {
 WHOLESALE.mount(app, wholesaleDeps);
 
 /* Send to Gooten (owner, 2026-11-25): tools/lib/gooten-orders.js. */
+/* Gooten blanks into the designer (tools/lib/gooten-designer.js): pictures to
+   Cloudinary, the product straight into the designer's MySQL, as the stock
+   check (supplier-stock.js) already does. */
+const GOOTEN_DESIGNER = (() => {
+  const DB = require('./tools/lib/db');
+  return require('./tools/lib/gooten-designer').designerStore({
+    cloudinary, mysql: DB.mysqlAsync, url: DB.mysqlUrlFrom(process.env), client: !!DB.MYSQL,
+    cloudReady: !!((process.env.CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_NAME) && process.env.CLOUDINARY_API_KEY
+      && (process.env.CLOUDINARY_API_SECRET || process.env.CLUDINARY_API_SECRET)),
+  });
+})();
 const GOOTEN = require('./tools/lib/gooten-orders').registerGooten(app, {
   pool, requireAdmin, adminPage, pageHeader, esc: escEmail, quoteCodeRe: QUOTE_CODE_RE,
   SHIP, ART, PHOTOS: QPHOTOS, quoteTotals, balanceOf, inTextingHours, reportError,
@@ -25328,21 +25541,30 @@ const GOOTEN = require('./tools/lib/gooten-orders').registerGooten(app, {
   mayUse: (method, route) => STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, method, route),
   staffId: attributedStaffId,
   moveToShipped: (code) => moveJobToStage(code, JOB_STAGES.findIndex((x) => x.key === 'out'), { keepLater: true, awaitNotify: true }),
-  /* Gooten blanks into the designer (tools/lib/gooten-designer.js): pictures to
-     Cloudinary, the product straight into the designer's MySQL, as the stock
-     check (supplier-stock.js) already does. */
-  designer: (() => {
-    const DB = require('./tools/lib/db');
-    return require('./tools/lib/gooten-designer').designerStore({
-      cloudinary, mysql: DB.mysqlAsync, url: DB.mysqlUrlFrom(process.env), client: !!DB.MYSQL,
-      cloudReady: !!((process.env.CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_NAME) && process.env.CLOUDINARY_API_KEY
-        && (process.env.CLOUDINARY_API_SECRET || process.env.CLUDINARY_API_SECRET)),
-    });
-  })(),
+  designer: GOOTEN_DESIGNER,
   /* A paid designer order, read fresh for its Send to Gooten page (plan step
      3). Both defined further down the file. */
   studioOrder: (id) => fetchStudioOrder(id),
   studioBase: () => STUDIO_BASE,
+});
+
+/* The Gooten product check (owner, 2026-12-26: "I want Ely to check all the
+   gooten products in the designer. give him access to approve and send me a
+   message for rejection"): tools/lib/gooten-checks.js. "Put every product
+   with an approved price on sale" switches on only what passed it. */
+require('./tools/lib/gooten-checks').registerChecks(app, {
+  pool, requireAdmin, adminPage, pageHeader, esc: escEmail, rawBody: express.raw,
+  back: (...a) => back(...a),
+  mayUse: (method, route) => STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, method, route),
+  designer: GOOTEN_DESIGNER,
+  chosen: require('./tools/data/gooten-chosen'),
+  studioBase: () => STUDIO_BASE,
+  /* Who decided, and the helpers who may be asked to check: the design back
+     end, as designsManagerHashes. */
+  actor: () => currentActor() || OWNER_ACTOR,
+  designHelpers: async () => (await staffRoster({ activeOnly: true }))
+    .filter((s) => !s.archived_at && STAFF.levelOf({ kind: 'staff', perms: s.perms }, 'designs.manage') === 'on')
+    .map((s) => ({ id: s.id, name: s.name })),
 });
 
 /* "See it in place" in the designer (owner, 2026-12-12): Gooten's photo of the
@@ -25354,6 +25576,14 @@ require('./tools/lib/gooten-preview').registerPreview(app, {
     cloudReady: !!((process.env.CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_NAME) && process.env.CLOUDINARY_API_KEY
       && (process.env.CLOUDINARY_API_SECRET || process.env.CLUDINARY_API_SECRET)),
   }),
+});
+
+/* Each Gooten side's full print size, for the designer's after-payment
+   enlarge and upscale (owner, 2026-12-26: "Big items still print soft").
+   tools/lib/gooten-print-size.js. */
+require('./tools/lib/gooten-print-size').registerPrintSize(app, {
+  requireInternalKey,
+  service: require('./tools/lib/gooten-print-size').printSizeService(),
 });
 
 app.get('/admin/customers', requireAdmin, async (_req, res) => {
@@ -26517,6 +26747,7 @@ async function renderBoard(VIEW, req, res) {
         bits.push('last message from us ' + dayShort(c.last_out));
       }
       if (c.last_in) bits.push('<b style="color:#166534">they replied ' + dayShort(c.last_in) + '</b>');
+      if (snoozeOf(q) !== 'none') bits.push('<b style="color:#6d28d9">snoozed until ' + dayShort(q.snoozed_until) + '</b>');
       return `<div class="muted" style="margin-top:4px;font-size:12.5px">${bits.join(' &middot; ')}</div>`;
     };
     /* The board's own follow-up: the same text and email as the automatic
@@ -26534,6 +26765,24 @@ async function renderBoard(VIEW, req, res) {
                   [q.email ? 'email' : null, q.phone ? 'text' : null].filter(Boolean).join(' and ')}?'))return false;var b=this.querySelector('button');setTimeout(function(){b.disabled=true},0);return true">
           <button type="submit" class="btn" style="padding:8px 16px;font-size:13px"${recent ? ' disabled title="Followed up in the last hour"' : ''}>${label}</button>
         </form>`;
+    };
+    /* Snooze to a date, or bring it back now. */
+    const snoozeOf = (q) => SNOOZE.state(q, contactBy.get(q.code), { today: shopToday(), dayOf: shopToday });
+    const snoozeForm = (q) => {
+      if (!STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'POST', '/admin/quote/:code/snooze')) return '';
+      const snoozeTo = `method="POST" action="/admin/quote/${q.code}/snooze"`;
+      const st = snoozeOf(q);
+      const wake = st === 'none' ? '' : `<form ${snoozeTo} style="display:inline;margin:0"><input type="hidden" name="wake" value="1">
+          <button type="submit" class="btn btn-ghost" style="padding:8px 16px;font-size:13px">${st === 'due' ? 'Done, back to the list' : 'Bring back now'}</button></form>`;
+      if (!SNOOZE.canSnooze(q)) return wake;
+      return `${wake}<details style="display:inline-block"><summary class="btn btn-ghost" style="padding:8px 16px;font-size:13px;list-style:none;cursor:pointer">${
+        st === 'none' ? 'Snooze' : 'Change the day'}</summary>
+          <form ${snoozeTo} style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-top:8px">
+            <label style="margin:0;font-size:12.5px">Bring it back on
+              <input type="date" name="until" required min="${SNOOZE.addDays(shopToday(), 1)}" max="${SNOOZE.addDays(shopToday(), SNOOZE.MAX_DAYS)}" style="padding:7px"></label>
+            <button type="submit" class="btn" style="padding:8px 16px;font-size:13px">Snooze</button>
+            <span class="muted" style="flex-basis:100%;font-size:12px">The automatic follow-up stays off for it: you contact them that day.</span>
+          </form></details>`;
     };
     const quoteCard = (q) => {
       const expired = q.status !== 'accepted' && q.valid_until && new Date(q.valid_until) < new Date(new Date().toDateString());
@@ -26630,6 +26879,7 @@ async function renderBoard(VIEW, req, res) {
           ${outstanding > 0 && q.accepted_at ? `<button type="button" class="btn btn-ghost" style="padding:8px 16px;font-size:13px"
              onclick="document.getElementById('st-${q.code}').style.display='block';this.style.display='none'">Settle &mdash; no more owed</button>` : ''}
           ${reinstateForm(q)}
+          ${snoozeForm(q)}
           ${q.cancelled_at ? `
           <form method="POST" action="/admin/quote/${q.code}/uncancel" style="display:inline"
                 onsubmit="return confirm('Put ${q.code} back on the board?')">
@@ -26837,7 +27087,14 @@ async function renderBoard(VIEW, req, res) {
     const isQuoteExpired = (q) => !q.accepted_at && (q.status === 'expired' ||
       (q.valid_until && new Date(q.valid_until) < new Date(new Date().toDateString())));
     const gAccepted = gOpen.filter((q) => !!q.accepted_at);
-    const gQuotes = gOpen.filter((q) => !q.accepted_at && !isQuoteExpired(q));
+    /* Snoozed ones first, expired or not: "call me in March" outlives most
+       quotes' good-through date. Taken out of every group below. */
+    const gDue = gOpen.filter((q) => snoozeOf(q) === 'due');
+    const gSnoozed = gOpen.filter((q) => snoozeOf(q) === 'snoozed')
+      .sort((a, b) => new Date(a.snoozed_until) - new Date(b.snoozed_until));
+    const showSnoozed = String(req.query.snoozed || '') === '1';
+    const onSnooze = new Set([...gDue, ...gSnoozed]);
+    const gQuotes = gOpen.filter((q) => !q.accepted_at && !isQuoteExpired(q) && !onSnooze.has(q));
     /* WAITING ON THE CUSTOMER, by where the follow-up stands (owner,
        2026-11-24: "I can't tell whats new and what not and who has been
        contacted"). One list of every unanswered quote is four:
@@ -26856,7 +27113,7 @@ async function renderBoard(VIEW, req, res) {
     const gNew = gLive.filter((q) => !followedUp(q) || q.status === 'changes');
     const gFollowed = gLive.filter((q) => !gNew.includes(q) && daysSince(q.followed_up_at) < QUIET_DAYS);
     const gQuiet = gLive.filter((q) => !gNew.includes(q) && daysSince(q.followed_up_at) >= QUIET_DAYS);
-    const gExpired = gOpen.filter((q) => !q.accepted_at && isQuoteExpired(q));
+    const gExpired = gOpen.filter((q) => !q.accepted_at && isQuoteExpired(q) && !onSnooze.has(q));
     const showExpired = String(req.query.expired || '') === '1';
     /* Not rendered on the board any more — kept for the count, so cancelled work
        is findable rather than silently vanished. */
@@ -26995,6 +27252,7 @@ async function renderBoard(VIEW, req, res) {
        waiting on a yes or a deposit. Right: only jobs with money in (owner,
        2026-10-19: "I only want to see whats paid on the order side"). */
     const laneLeft =
+      (gDue.length ? group('Back from snooze', 'their day is here, or they wrote back early: contact them today', gDue, null, { accent: '#6d28d9' }) : '') +
       group('New enquiries', 'from the website — no quote raised yet', leads, leadCard,
             { accent: '#b45309', action: clearOld }) +
       group('Unfinished carts', 'started a design, never checked out', carts, cartCard,
@@ -27006,6 +27264,11 @@ async function renderBoard(VIEW, req, res) {
       group('Followed up — no answer yet', 'chased in the last ' + QUIET_DAYS + ' days', gFollowed) +
       group('Gone quiet', 'followed up ' + QUIET_DAYS + '+ days ago, still no answer — one last try, or close it', gQuiet,
             null, { accent: '#6b7280' }) +
+      (showSnoozed ? group('Snoozed', 'each comes back to the top on its day', gSnoozed, null, { accent: '#6d28d9' }) : '') +
+      (gSnoozed.length ? `<p class="muted" style="margin:4px 0 0;font-size:12.5px">${showSnoozed
+        ? `<a href="?">Hide the ${gSnoozed.length} snoozed quote${gSnoozed.length === 1 ? '' : 's'}</a>`
+        : `${gSnoozed.length} quote${gSnoozed.length === 1 ? ' is' : 's are'} snoozed, the next until ${dayShort(gSnoozed[0].snoozed_until)} &middot;
+           <a href="?snoozed=1">show ${gSnoozed.length === 1 ? 'it' : 'them'}</a>`}</p>` : '') +
       (showExpired ? group('Expired', 'not accepted in time — Reinstate one to give them 14 more days at the same prices', gExpired) : '') +
       (gExpired.length ? `<p class="muted" style="margin:4px 0 0;font-size:12.5px">${showExpired
         ? `<a href="?">Hide the ${gExpired.length} expired quote${gExpired.length === 1 ? '' : 's'}</a>`
@@ -27244,7 +27507,19 @@ async function renderBoard(VIEW, req, res) {
           studio: studio.orders.filter((o) => studioLane(o) === i),
         }));
         const studioLive = cols.reduce((n, c) => n + c.studio.length, 0);
-        return `<div class="kanban">${cols.map(c => `
+        // Reuse only job IDs from the lanes already visible to this operator.
+        // The inner document and its order options need separate HTML escaping.
+        const runIds = cols.flatMap(c => [
+          ...c.jobs.map(q => 'Quote ' + q.code),
+          ...c.studio.map(o => 'Studio ' + o.id),
+        ]);
+        const printDesk = runIds.length ? `<details class="card">
+          <summary style="cursor:pointer">Build a mixed print run · DTF / screen print</summary>
+          <iframe title="Mixed print run" sandbox="allow-scripts allow-forms allow-downloads"
+            style="width:100%;height:78vh;border:0" loading="lazy"
+            srcdoc="${escEmail(require('./print-run')(runIds, escEmail))}"></iframe>
+        </details>` : '';
+        return `${printDesk}<div class="kanban">${cols.map(c => `
           <section class="kcol">
             <header class="kcol-head">
               <span>${c.label}</span>
@@ -34307,6 +34582,8 @@ async function sendQuoteFollowUps() {
       `SELECT * FROM quotes
         WHERE accepted_at IS NULL
           AND followed_up_at IS NULL
+          -- snoozed: they asked to hear from a person on a day
+          AND snoozed_until IS NULL
           AND status IN ('sent','viewed')
           -- never the first thing a customer hears: only a quote that was sent
           -- to them, or that they have opened (2026-10-06)
@@ -34321,7 +34598,7 @@ async function sendQuoteFollowUps() {
     for (const q of rows) {
       /* Mark first: a send that throws must not re-fire every hour. Claimed:
          the board's Follow up now may have sent it since the SELECT. */
-      const { rowCount } = await pool.query('UPDATE quotes SET followed_up_at=NOW() WHERE id=$1 AND followed_up_at IS NULL', [q.id]);
+      const { rowCount } = await pool.query('UPDATE quotes SET followed_up_at=NOW() WHERE id=$1 AND followed_up_at IS NULL AND snoozed_until IS NULL', [q.id]);
       if (!rowCount) continue;
       await sendQuoteFollowUp(q);
     }
@@ -37031,6 +37308,7 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT || p
       await step('reintro emails', sendCampaignEmails);
       await step('lead follow-ups', sendLeadFollowUps);
       await step('grad keyword replies', sendGradKeywordReplies);
+      await step('quote link replies', sendQuoteLinkReplies);
     }
     await step('reorder nudges', sendReorderNudges);
     await step('partner code uses', recordQuotePromos);
@@ -39820,10 +40098,10 @@ app.get('/admin/my-earnings', requireAdmin, async (req, res) => {
     const [e, incentives, guide] = await Promise.all([earningsFor(me), incentivesFor(me.id), payGuideHref()]);
     const tone = COMMISSION_TONE;
     res.send(adminPage('My earnings', `
-      ${pageHeader('My earnings', `${money(e.wages.rate)} an hour for every hour worked. On customers you found and registered as your leads (and their reorders for 12 months), ${e.pct}% of the price as well: the job's total before sales tax, less any refund, payable ${TEAM.HOLD_DAYS} days after the customer has paid in full. Shop leads you close are covered by your hourly wage.`)}
+      ${pageHeader('My earnings', `${money(e.wages.rate)} an hour for every hour worked. On your own leads (customers you found, or whose message on the shop's pages you answered and logged) and their reorders for 12 months, ${e.pct}% of the price as well: the job's total before sales tax, less any refund, payable ${TEAM.HOLD_DAYS} days after the customer has paid in full. Shop leads you close are covered by your hourly wage.`)}
       <div class="card"><b>How pay works.</b> <span class="muted">Wages, commission, when each is paid and what every status means, with examples.</span>
         <a class="btn btn-ghost" href="${guide}" style="float:right">Read the pay guide</a></div>
-      <div class="card"><b>How a sale becomes yours.</b> <span class="muted">Add the customer on Leads with "I found this customer" before you quote them. If the shop has already heard from them, it stays a shop lead. A customer who says you sent them waits for the owner's OK.</span></div>
+      <div class="card"><b>How a sale becomes yours.</b> <span class="muted">Add the customer on Leads before you quote them: "I found this customer" for your own outreach, or "A conversation I'm having" for a DM or comment on the shop's pages that you are answering. If the shop has already heard from them, it stays a shop lead. A customer who says you sent them waits for the owner's OK.</span></div>
       ${commissionStartNote(e, false)}
       ${earningsTiles(e)}
       <div class="card"><b>Wages</b>${wageRows(e)}</div>
@@ -40493,16 +40771,25 @@ app.post('/admin/leads/add', requireAdmin, (req, res) => finderAdd(res, '/admin/
     /* A helper says where it came from; the shop's records decide whether a
        "found" lead really is theirs (tools/lib/sales-credit.js). */
     const origin = found ? 'found' : String(b.origin || '');
-    if (isStaff && !['shop', 'found'].includes(origin)) {
-      return () => back(res, '/admin/leads', 'err', 'Say where the lead came from: they contacted the shop, or you found them.');
+    if (isStaff && !['shop', 'conversation', 'found'].includes(origin)) {
+      return () => back(res, '/admin/leads', 'err', 'Say where the lead came from: they contacted the shop, a conversation you are having, or you found them.');
     }
     const foundIt = isStaff && origin === 'found';
+    /* A DM or comment on the shop's pages that the helper is answering is
+       theirs, on the same checks as a find (owner, 2026-12-26: "If myra lists
+       it as a conversation myra gets credit"). Someone who wrote in another
+       way is on file already (the form, chat, a text or an email), so the
+       check below keeps them the shop's. */
+    const conversation = isStaff && origin === 'conversation';
     /* A website alone is enough only for a finder lead: its domain is checked
        below, and the owner confirms it like a profile-only lead. */
     if (foundIt && !email && !FRAUD.phoneKey(phone) && !profileId && !(found && websiteKey)) {
       return () => back(res, '/admin/leads', 'err', `A lead you found needs their email, phone or profile link (${CREDIT.PROFILE_HOSTS.slice(0, 3).join(', ')} and the like), so it can be checked against the shop’s leads.`);
     }
-    const known = foundIt ? (CREDIT.knownReason(await seenCustomer({ email, phone: checkPhone }), fmtDate)
+    if (conversation && !email && !FRAUD.phoneKey(phone) && !profileId) {
+      return () => back(res, '/admin/leads', 'err', `A conversation you log needs their email, phone or profile link (${CREDIT.PROFILE_HOSTS.slice(0, 3).join(', ')} and the like), so it can be checked against the shop’s leads.`);
+    }
+    const known = foundIt || conversation ? (CREDIT.knownReason(await seenCustomer({ email, phone: checkPhone }), fmtDate)
       || CREDIT.knownReason({ lead: await seenProfile(profileId) }, fmtDate)
       || CREDIT.knownReason({ lead: await seenWebsite(websiteKey) }, fmtDate)) : '';
     const savedName = name || (profileUrl ? 'Social lead' : 'Lead');
@@ -40513,12 +40800,15 @@ app.post('/admin/leads/add', requireAdmin, (req, res) => finderAdd(res, '/admin/
        send them to that lead, never refuse it. */
     const savedBefore = known && found ? await finderSavedLead(pool, found.run, found.idx) : null;
     if (savedBefore) return () => back(res, `/admin/leads#lead-${savedBefore.id}`, 'ok', 'That one is already on Leads.');
-    if (known) {
+    /* A conversation is real even with someone the shop knows: it is saved,
+       as a shop lead, like "They contacted the shop". */
+    if (known && !conversation) {
       logActivity(actor, 'found lead refused: already known', { type: 'lead', id: null }, { reason: known, name });
       return () => back(res, found ? `/admin/leads/find?run=${found.run}` : '/admin/leads', 'err', `Not added: ${known}. The shop already has them.`);
     }
-    const profileOnly = foundIt && !email && !FRAUD.phoneKey(phone) && !!(profileId || websiteKey);
-    const label = CREDIT.classifyLead({ by: isStaff ? 'staff' : 'owner', staffId: isStaff ? actor.id : null, foundIt, known, profileOnly });
+    const profileOnly = (foundIt && !email && !FRAUD.phoneKey(phone) && !!(profileId || websiteKey))
+      || (conversation && !email && !FRAUD.phoneKey(phone) && !!profileId);
+    const label = CREDIT.classifyLead({ by: isStaff ? 'staff' : 'owner', staffId: isStaff ? actor.id : null, foundIt, conversation, known, profileOnly });
     if (label.sale_type === 'pending' && websiteKey && !profileId) {
       label.reason = 'Found by the salesperson with the AI finder, known only by a website; waiting for the owner to check the shop does not already know them';
     }
@@ -40568,6 +40858,16 @@ app.post('/admin/leads/add', requireAdmin, (req, res) => finderAdd(res, '/admin/
         label.sale_type === 'rep' ? 'Registered as your lead. It counts once you contact them and log it.'
           : label.sale_type === 'pending' ? `Saved as your lead, waiting for June to confirm: with only a ${websiteKey && !profileId ? 'website' : 'profile'}, the shop cannot check its customers. Add their email or phone when you have it.`
           : `Saved as a shop lead: ${label.reason}.`);
+    }
+    if (conversation) {
+      logActivity(actor, label.sale_type === 'shop' ? 'conversation lead was already known' : 'lead registered as theirs',
+        { type: 'lead', id: l.id }, { reason: label.reason, origin: 'conversation' });
+      /* Always saved, so never shown as an error: a red banner reads as "not
+         saved" and gets the same conversation added twice (code review). */
+      return () => back(res, `/admin/leads#lead-${l.id}`, 'ok',
+        label.sale_type === 'rep' ? 'Saved as your lead: a conversation you are having. Log each message on the lead.'
+          : label.sale_type === 'pending' ? 'Saved as your lead, waiting for June to confirm: with only a profile, the shop cannot check its customers. Ask for their email or phone and add it on the lead, so June can check it.'
+          : `Saved, as a shop lead: ${label.reason}. The shop had heard from them before.`);
     }
     return () => res.redirect(`/admin/leads#lead-${l.id}`);
   } catch (err) {
@@ -40810,7 +41110,10 @@ function addLeadForm() {
         <legend style="font-size:13px;font-weight:600;padding:0 4px">Where did this lead come from?</legend>
         <label style="display:flex;gap:8px;align-items:flex-start;margin:4px 0;text-transform:none;letter-spacing:0;font-weight:400">
           <input type="radio" name="origin" value="shop" required style="width:auto;margin-top:3px">
-          <span><b>They contacted the shop</b> — a DM, call, email or walk-in to June's Tees. A shop lead.</span></label>
+          <span><b>They contacted the shop</b> — a call, email, text or walk-in, or a message someone else is answering. A shop lead.</span></label>
+        <label style="display:flex;gap:8px;align-items:flex-start;margin:4px 0;text-transform:none;letter-spacing:0;font-weight:400">
+          <input type="radio" name="origin" value="conversation" required style="width:auto;margin-top:3px">
+          <span><b>A conversation I'm having</b> — a DM or comment on the shop's pages that I am answering. Your lead, if the shop has not heard from them before. Give their email, phone or profile link so it can be checked.</span></label>
         <label style="display:flex;gap:8px;align-items:flex-start;margin:4px 0;text-transform:none;letter-spacing:0;font-weight:400">
           <input type="radio" name="origin" value="found" required style="width:auto;margin-top:3px">
           <span><b>I found this customer</b> — my own outreach. Your lead, if the shop has not heard from them before. Give their email, phone or social profile so it can be checked.</span></label>
@@ -42181,98 +42484,102 @@ async function syncGradSalesSteps() {
    afterwards is undone at the next boot; a project with no room for the new
    steps keeps its steps and is reported, once. */
 async function syncGradFunnel() {
-  const rev = PROJECTS.GRAD_2027_REVISION;
-  const lanes = [
-    { ref: 'mcal:graduation:2027', preset: PROJECTS.GRAD_2027_DESIGN, change: rev.design },
-    { ref: 'mcal:graduation:2027:sales', preset: PROJECTS.GRAD_2027_SALES, change: rev.sales },
-  ];
   let changed = 0;
-  for (const lane of lanes) {
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      const { rows: [p] } = await client.query(
-        `SELECT id, assigned_to, created_by, guide FROM task_projects
-          WHERE auto_ref = $1 AND archived_at IS NULL FOR UPDATE`, [lane.ref]);
-      const { rows: claim } = p ? await client.query(
-        'INSERT INTO once_fixes (name) VALUES ($1) ON CONFLICT DO NOTHING RETURNING 1', [`${rev.name}:${p.id}`]) : { rows: [] };
-      if (!claim.length) {
-        await client.query('ROLLBACK');
-        continue;
-      }
-      /* Untouched: not started, not done, no files and no mailbox
-         conversation. Every write below checks it again, row by row. */
-      const UNTOUCHED = `t.started_at IS NULL AND t.done_at IS NULL AND t.files = '[]'::jsonb
-                         AND NOT EXISTS (SELECT 1 FROM mail_threads m WHERE m.task_id = t.id)`;
-      const { rows: have } = await client.query(
-        `SELECT t.id, t.title, t.step_no, t.how_to, to_char(t.starts_on, 'YYYY-MM-DD') AS starts_on,
-                t.started_at IS NOT NULL AS started, t.done_at IS NOT NULL AS done, NOT (${UNTOUCHED}) AS touched
-           FROM staff_tasks t WHERE t.project_id = $1`, [p.id]);
-      const plan = PROJECTS.reviseSteps(have, lane.preset, lane.change, { today: PROJECTS.workdayOnOrAfter(shopToday()) });
-      const oldGuide = rev.guides.includes(PROJECTS.guideHash(p.guide));
-      const size = have.length - plan.remove.length + plan.add.length;
-      /* The steps change only on a project made from the old steps (plan.stale:
-         old words, the merged step, or the moved step on its old day), and
-         only if the new ones fit; the guide only while it is the old one. */
-      const steps = plan.stale && size <= PROJECTS.STEP_MAX;
-      if (plan.stale && !steps) {
-        reportError('grad-funnel-sync', new Error(`Grad Era project ${p.id} would have ${size} steps after the funnel pass (${PROJECTS.STEP_MAX} at most): its steps are left as they are`))
-          .catch(() => {});
-      }
-      let reworded = 0, goneIds = new Set();
-      const added = [];
-      if (steps) {
-        for (const u of plan.update) {
-          const { rowCount } = await client.query(
-            `UPDATE staff_tasks t SET description = $3, how_to = $4, brief = $5::jsonb,
-                    starts_on = COALESCE($6::date, t.starts_on), due_on = COALESCE($7::date, t.due_on)
-              WHERE t.id = $1 AND t.project_id = $2 AND ${UNTOUCHED}`,
-            [u.id, p.id, u.description || null, u.how_to || null, u.brief ? JSON.stringify(FLOW.shapeBrief(u.brief)) : null,
-              u.starts_on || null, u.due_on || null]);
-          reworded += rowCount;
+  /* Each pass in order, each once per project: the funnel pass, then no
+     schools (owner, 2026-12-26). A project made after a pass reads as not
+     stale for it and is only claimed. */
+  for (const rev of PROJECTS.GRAD_2027_REVISIONS || [PROJECTS.GRAD_2027_REVISION]) {
+    const lanes = [
+      { ref: 'mcal:graduation:2027', preset: PROJECTS.GRAD_2027_DESIGN, change: rev.design },
+      { ref: 'mcal:graduation:2027:sales', preset: PROJECTS.GRAD_2027_SALES, change: rev.sales },
+    ];
+    for (const lane of lanes) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const { rows: [p] } = await client.query(
+          `SELECT id, assigned_to, created_by, guide FROM task_projects
+            WHERE auto_ref = $1 AND archived_at IS NULL FOR UPDATE`, [lane.ref]);
+        const { rows: claim } = p ? await client.query(
+          'INSERT INTO once_fixes (name) VALUES ($1) ON CONFLICT DO NOTHING RETURNING 1', [`${rev.name}:${p.id}`]) : { rows: [] };
+        if (!claim.length) {
+          await client.query('ROLLBACK');
+          continue;
         }
-        const { rows: gone } = plan.remove.length ? await client.query(
-          `DELETE FROM staff_tasks t WHERE t.id = ANY($1::int[]) AND t.project_id = $2 AND ${UNTOUCHED} RETURNING t.id`,
-          [plan.remove, p.id]) : { rows: [] };
-        goneIds = new Set(gone.map((r) => r.id));
-        for (const st of plan.add) {
-          const { rows: [row] } = await client.query(
-            `INSERT INTO staff_tasks (title, assigned_to, business, description, how_to, goal, brief, project_id, step_no, starts_on, due_on, created_by)
-             VALUES ($1, $2, 'jtees', $3, $4, 'sales', $5::jsonb, $6, $7, $8::date, $9::date, $10) RETURNING id`,
-            [st.title, p.assigned_to, st.description || null, st.how_to || null, st.brief ? JSON.stringify(FLOW.shapeBrief(st.brief)) : null,
-              p.id, 100 + added.length, st.starts_on, st.due_on, p.created_by]);
-          added.push({ id: row.id, starts_on: st.starts_on });
+        /* Untouched: not started, not done, no files and no mailbox
+           conversation. Every write below checks it again, row by row. */
+        const UNTOUCHED = `t.started_at IS NULL AND t.done_at IS NULL AND t.files = '[]'::jsonb
+                           AND NOT EXISTS (SELECT 1 FROM mail_threads m WHERE m.task_id = t.id)`;
+        const { rows: have } = await client.query(
+          `SELECT t.id, t.title, t.step_no, t.how_to, to_char(t.starts_on, 'YYYY-MM-DD') AS starts_on,
+                  t.started_at IS NOT NULL AS started, t.done_at IS NOT NULL AS done, NOT (${UNTOUCHED}) AS touched
+             FROM staff_tasks t WHERE t.project_id = $1`, [p.id]);
+        const plan = PROJECTS.reviseSteps(have, lane.preset, lane.change, { today: PROJECTS.workdayOnOrAfter(shopToday()) });
+        const oldGuide = rev.guides.includes(PROJECTS.guideHash(p.guide));
+        const size = have.length - plan.remove.length + plan.add.length;
+        /* The steps change only on a project made from the old steps (plan.stale:
+           old words, the merged step, or the moved step on its old day), and
+           only if the new ones fit; the guide only while it is the old one. */
+        const steps = plan.stale && size <= PROJECTS.STEP_MAX;
+        if (plan.stale && !steps) {
+          reportError('grad-funnel-sync', new Error(`Grad Era project ${p.id} would have ${size} steps after ${rev.name} (${PROJECTS.STEP_MAX} at most): its steps are left as they are`))
+            .catch(() => {});
         }
-        /* Placed among the steps as they are now, after the writes (a step
-           started meanwhile is not jumped), then numbered 1..n. */
-        const newIds = added.map((a) => a.id);
-        const { rows: now } = await client.query(
-          `SELECT id, step_no, to_char(starts_on, 'YYYY-MM-DD') AS starts_on,
-                  started_at IS NOT NULL AS started, done_at IS NOT NULL AS done
-             FROM staff_tasks WHERE project_id = $1 AND NOT (id = ANY($2::int[]))`, [p.id, newIds]);
-        const order = PROJECTS.placeSteps(now, added);
-        await client.query(
-          `UPDATE staff_tasks t SET step_no = v.n
-             FROM unnest($1::int[], $2::int[]) AS v(id, n)
-            WHERE t.id = v.id AND t.project_id = $3 AND t.step_no IS DISTINCT FROM v.n`,
-          [order, order.map((_, i) => i + 1), p.id]);
+        let reworded = 0, goneIds = new Set();
+        const added = [];
+        if (steps) {
+          for (const u of plan.update) {
+            const { rowCount } = await client.query(
+              `UPDATE staff_tasks t SET description = $3, how_to = $4, brief = $5::jsonb,
+                      starts_on = COALESCE($6::date, t.starts_on), due_on = COALESCE($7::date, t.due_on)
+                WHERE t.id = $1 AND t.project_id = $2 AND ${UNTOUCHED}`,
+              [u.id, p.id, u.description || null, u.how_to || null, u.brief ? JSON.stringify(FLOW.shapeBrief(u.brief)) : null,
+                u.starts_on || null, u.due_on || null]);
+            reworded += rowCount;
+          }
+          const { rows: gone } = plan.remove.length ? await client.query(
+            `DELETE FROM staff_tasks t WHERE t.id = ANY($1::int[]) AND t.project_id = $2 AND ${UNTOUCHED} RETURNING t.id`,
+            [plan.remove, p.id]) : { rows: [] };
+          goneIds = new Set(gone.map((r) => r.id));
+          for (const st of plan.add) {
+            const { rows: [row] } = await client.query(
+              `INSERT INTO staff_tasks (title, assigned_to, business, description, how_to, goal, brief, project_id, step_no, starts_on, due_on, created_by)
+               VALUES ($1, $2, 'jtees', $3, $4, 'sales', $5::jsonb, $6, $7, $8::date, $9::date, $10) RETURNING id`,
+              [st.title, p.assigned_to, st.description || null, st.how_to || null, st.brief ? JSON.stringify(FLOW.shapeBrief(st.brief)) : null,
+                p.id, 100 + added.length, st.starts_on, st.due_on, p.created_by]);
+            added.push({ id: row.id, starts_on: st.starts_on });
+          }
+          /* Placed among the steps as they are now, after the writes (a step
+             started meanwhile is not jumped), then numbered 1..n. */
+          const newIds = added.map((a) => a.id);
+          const { rows: now } = await client.query(
+            `SELECT id, step_no, to_char(starts_on, 'YYYY-MM-DD') AS starts_on,
+                    started_at IS NOT NULL AS started, done_at IS NOT NULL AS done
+               FROM staff_tasks WHERE project_id = $1 AND NOT (id = ANY($2::int[]))`, [p.id, newIds]);
+          const order = PROJECTS.placeSteps(now, added);
+          await client.query(
+            `UPDATE staff_tasks t SET step_no = v.n
+               FROM unnest($1::int[], $2::int[]) AS v(id, n)
+              WHERE t.id = v.id AND t.project_id = $3 AND t.step_no IS DISTINCT FROM v.n`,
+            [order, order.map((_, i) => i + 1), p.id]);
+        }
+        const newGuide = oldGuide && lane.preset.guide;
+        if (newGuide) {
+          await client.query('UPDATE task_projects SET guide = $2 WHERE id = $1', [p.id, String(newGuide).slice(0, PROJECTS.GUIDE_MAX)]);
+        }
+        /* Claimed even when nothing changed (made from the new steps) or the
+           steps did not fit (reported once): it is looked at once. */
+        await client.query('COMMIT');
+        if (!steps && !newGuide) continue;
+        changed++;
+        console.log(`grad project ${p.id}: ${rev.name}, ${reworded} steps reworded, ${goneIds.size} taken out, ${added.length} added`
+          + `${plan.kept.length ? `, ${plan.kept.length} started step${plan.kept.length === 1 ? '' : 's'} kept` : ''}${newGuide ? ', guide updated' : ''}`);
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
       }
-      const newGuide = oldGuide && lane.preset.guide;
-      if (newGuide) {
-        await client.query('UPDATE task_projects SET guide = $2 WHERE id = $1', [p.id, String(newGuide).slice(0, PROJECTS.GUIDE_MAX)]);
-      }
-      /* Claimed even when nothing changed (made from the new steps) or the
-         steps did not fit (reported once): it is looked at once. */
-      await client.query('COMMIT');
-      if (!steps && !newGuide) continue;
-      changed++;
-      console.log(`grad project ${p.id}: funnel pass, ${reworded} steps reworded, ${goneIds.size} taken out, ${added.length} added`
-        + `${plan.kept.length ? `, ${plan.kept.length} started step${plan.kept.length === 1 ? '' : 's'} kept` : ''}${newGuide ? ', guide updated' : ''}`);
-    } catch (err) {
-      await client.query('ROLLBACK').catch(() => {});
-      throw err;
-    } finally {
-      client.release();
     }
   }
   return changed;
@@ -49647,9 +49954,10 @@ app.post('/admin/playbook', requireAdmin, playbookSave);
 app.post('/admin/playbook/:id', requireAdmin, playbookSave);
 
 /* ── The blog (tools/lib/blog.js) ─────────────────────────────────────────────
-   Posts written in the back office (owner, 2026-11-30: "I want Myra to run our
-   blog ... she doesn't have to write the code"). A helper with blog.write
-   writes, previews and sends a post; it waits on Approvals, and the owner's
+   Posts uploaded in the back office as whole .html pages (owner, 2026-11-30:
+   "I want Myra to run our blog"; 2026-12-23 and 2026-12-26: the upload is the
+   only way to write one). A helper with blog.write uploads, previews and
+   sends a post; it waits on Approvals, and the owner's
    Approve (or her own Publish on the post) puts it on the website ("she sends
    it, I publish"). While a post is live, every change waits in `pending` until
    it is published, so the page never changes before the owner has read it.
@@ -49702,7 +50010,7 @@ async function blogPublishLocked(client, post, facts = {}) {
             format = $9, css = $10,
             pending = NULL, status = 'published', published_at = COALESCE(published_at, NOW()), updated_at = NOW()
       WHERE id = $1`, [post.id, w.title, w.description, w.keyword, w.category, w.body, w.hero_url || null, w.hero_alt || null,
-      BLOG.isPage(w) ? 'html' : 'marks', BLOG.isPage(w) ? String(w.css || '') : '']);
+      'html', String(w.css || '')]);
   /* A request still waiting for this post is answered by this publish. */
   await client.query(`UPDATE staff_approvals SET status = 'approved', decided_at = NOW()
                         WHERE kind = 'blog' AND subject_id = $1 AND status = 'pending'`, [String(post.id)]);
@@ -49738,7 +50046,7 @@ async function blogLive() {
   if (blogCache.rows && Date.now() - blogCache.at < 60 * 1000) return blogCache.rows;
   const { rows } = await pool.query(
     `SELECT id, slug, title, description, keyword, category, body, hero_url, hero_alt, format, css, status, published_at, updated_at
-       FROM blog_posts WHERE status = 'published' ORDER BY published_at DESC, id DESC LIMIT 500`);
+       FROM blog_posts WHERE status = 'published' AND format = 'html' ORDER BY published_at DESC, id DESC LIMIT 500`);
   blogCache = { at: Date.now(), rows };
   return rows;
 }
@@ -49912,16 +50220,16 @@ app.get('/admin/blog', requireAdmin, async (req, res) => {
         <td>${p.status === 'published' ? `<a href="/blog/${escEmail(p.slug)}.html" target="_blank" rel="noopener">View</a>` : ''}</td></tr>`;
     };
     res.send(adminPage('Blog', `
-      ${pageHeader('Blog', 'Posts for jtees.net/blog. Write it here, check the list beside it, preview it, then send it to June. She publishes it.',
-        '<a class="btn" href="/admin/blog/new">Write a new post</a>')}
+      ${pageHeader('Blog', 'Posts for jtees.net/blog. Upload the page (.html), work through the quality check beside it, preview it, then send it to June. She publishes it.',
+        '<a class="btn" href="/admin/blog/new">Upload a new post</a>')}
       ${flash(req.query)}
       <div class="card"><b>This month:</b> ${Number(month.n)} of ${BLOG_GOAL} posts published.
         ${waiting.length ? ` &middot; ${waiting.length} waiting for June${isOwner() ? ': <a href="/admin/approvals">open Approvals</a>' : ''}.` : ''}
-        <div class="muted" style="margin-top:6px">How a post goes live: 1. Write and save a draft. 2. Work through "Before it can go live" and the quality check (uploaded pages) or the SEO list. 3. Preview it. 4. Send it to June. 5. June publishes it, or sends it back with a note.</div></div>
+        <div class="muted" style="margin-top:6px">How a post goes live: 1. Upload the page (.html). 2. Work through "Before it can go live" and the quality check. 3. Preview it. 4. Send it to June. 5. June publishes it, or sends it back with a note.</div></div>
       <div class="card" style="overflow-x:auto">${posts.length ? `<table class="dt" style="width:100%"><thead><tr><th>Post</th><th>Where it is</th><th>Written by</th><th></th><th></th></tr></thead>
         <tbody>${posts.map(row).join('')}</tbody></table>`
-        : emptyState('No posts written here yet. The 13 older posts on jtees.net/blog are page files; new ones are written here.',
-          '<a class="btn" href="/admin/blog/new">Write the first one</a>')}</div>`, 'blog'));
+        : emptyState('No posts uploaded here yet. The 13 older posts on jtees.net/blog are page files; new ones are uploaded here.',
+          '<a class="btn" href="/admin/blog/new">Upload the first one</a>')}</div>`, 'blog'));
   } catch (err) {
     console.error('blog list failed:', err.message);
     res.status(500).send(adminPage('Blog', '<div class="card"><div class="warn">Could not load the blog.</div></div>', 'blog'));
@@ -49938,14 +50246,14 @@ function blogQualityCard(q) {
 }
 
 /** The editor for post `p` (null: a new one). `ask`: its latest request to
- *  June. `facts`: blogQualityFacts for an uploaded page. */
+ *  June. `facts`: blogQualityFacts for its page. A post is only ever an
+ *  uploaded page (owner, 2026-12-26: "remove the older way of writing ...
+ *  completely"); a row typed the first way shows as one still to upload. */
 function blogEditor(p, ask, query, facts = {}) {
   const owner = isOwner();
   const cloud = QPHOTOS.cloudName();
   const w = p ? BLOG.working(p) : { title: '', slug: '', description: '', keyword: '', category: '', body: '', hero_url: '', hero_alt: '' };
-  /* A post is now an uploaded page (owner, 2026-12-23); one typed with the
-     marks before that keeps its editor. */
-  const page = !p || BLOG.isPage(w);
+  const page = BLOG.hasPage(w);
   const uploadUrl = p ? `/admin/blog/${Number(p.id)}/upload` : '/admin/blog/upload';
   const uploadBox = (label) => `<label class="btn${p ? ' btn-ghost' : ''}" style="cursor:pointer">${label}<input type="file" id="bl-page" data-url="${uploadUrl}" accept=".html,.htm,text/html" hidden></label>
         <span class="muted" id="bl-pgs" style="display:block;margin-top:6px"></span>`;
@@ -50001,11 +50309,9 @@ function blogEditor(p, ask, query, facts = {}) {
   const locked = waiting && !owner;
   const live = p && p.status === 'published';
   const slugFixed = Boolean(p && p.published_at);
-  const action = p ? `/admin/blog/${Number(p.id)}` : '/admin/blog';
+  const action = `/admin/blog/${Number(p.id)}`;
   const ro = locked ? ' readonly' : '';
   const ready = BLOG.readyErrors(w, { cloud, facts });
-  const checks = BLOG.seoChecks(w);
-  const okN = checks.filter((c) => c.ok).length;
   const q = page ? BLOG.quality(w, facts) : null;
   const small = (attrs) => `<form method="post" action="${action}" style="display:inline" onsubmit="this.querySelector('button').disabled=true">${attrs}</form>`;
   const notice = !p ? '' : waiting
@@ -50024,8 +50330,7 @@ function blogEditor(p, ask, query, facts = {}) {
       /* minmax(0, ...): a plain 1fr column grows to its widest field, past a phone's screen. */
       @media (max-width:900px){.bl-grid{grid-template-columns:minmax(0,1fr)}}
       .bl-f label{display:block;margin-top:12px;font-weight:600}.bl-f input,.bl-f select,.bl-f textarea{width:100%;font-weight:400;margin-top:4px}
-      .bl-f textarea[name=body]{font:15px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;min-height:520px}
-      .bl-help{font-size:13px;line-height:1.5}.bl-help code{background:#f3f4f6;padding:0 4px;border-radius:4px}
+      .bl-help{font-size:13px;line-height:1.5}
       .bl-ck{list-style:none;padding:0;margin:0}.bl-ck li{padding:6px 0;border-top:1px solid #eef0f4;font-size:14px}.bl-ck .t{color:#6b7280;font-size:12px}
       .bl-cover img{max-width:100%;border-radius:8px;margin-top:6px}</style>
     <div class="bl-grid">
@@ -50044,15 +50349,13 @@ function blogEditor(p, ask, query, facts = {}) {
         <input type="hidden" name="hero_url" value="${escEmail(w.hero_url || '')}">
         <div style="margin-top:6px">${photoBtn('bl-hero', 'Upload a cover photo')} <span class="muted" id="bl-hs"></span></div>
         <label>What the cover photo shows <input name="hero_alt" maxlength="${BLOG.MAX.alt}" value="${escEmail(w.hero_alt || '')}" placeholder="e.g. Family in matching pink Class of 2027 shirts at a graduation"${ro}></label>
-        ${page ? `<label>The page</label>
-        <div class="bl-page">${(() => {
+        <label>The page</label>
+        ${page ? `<div class="bl-page">${(() => {
           const n = BLOG.words(BLOG.textOf(w)), pics = BLOG.photosOf(w).length, hs = BLOG.headingsOf(w).length, ls = BLOG.linksOf(w).length;
           return `${n} words &middot; ${hs} heading${hs === 1 ? '' : 's'} &middot; ${pics} picture${pics === 1 ? '' : 's'} &middot; ${ls} link${ls === 1 ? '' : 's'} &middot; about ${BLOG.minutesOf(w)} min to read`;
-        })()}<div class="muted" style="margin-top:4px"><a href="/admin/blog/${Number(p.id)}/preview" target="_blank" rel="noopener">See it as it will look</a></div></div>
-        <div style="margin:8px 0">${locked ? '' : uploadBox('Upload a new version of the page')}</div>`
-        : `<label>The post <span class="muted" id="bl-wn"></span></label>
-        <div style="margin:4px 0">${photoBtn('bl-photo', 'Add a photo here')} <span class="muted" id="bl-ps"></span></div>
-        <textarea name="body" maxlength="${BLOG.MAX.body}" placeholder="Start with two or three sentences that tell the reader they are in the right place.&#10;&#10;## Your first section heading&#10;&#10;Write a paragraph. Leave an empty line between paragraphs."${ro}>${escEmail(w.body)}</textarea>`}
+        })()}<div class="muted" style="margin-top:4px"><a href="/admin/blog/${Number(p.id)}/preview" target="_blank" rel="noopener">See it as it will look</a></div></div>`
+        : '<div class="bl-page muted">No page uploaded yet. Upload the .html file of the post.</div>'}
+        <div style="margin:8px 0">${locked ? '' : uploadBox(page ? 'Upload a new version of the page' : 'Upload the page (.html)')}</div>
         <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">${locked ? '' : `
           <button type="submit" class="btn btn-ghost" value="save">Save draft</button>
           ${owner ? `<button type="submit" class="btn" value="publish">${live ? 'Publish the changes' : 'Publish to the website'}</button>`
@@ -50067,15 +50370,8 @@ function blogEditor(p, ask, query, facts = {}) {
         ${q && Array.isArray(p.upload_fixes) && p.upload_fixes.length ? `<div class="card"><b>Fixed for you on the last upload</b>
           <ul style="margin:8px 0 0 18px">${p.upload_fixes.map((f) => `<li>${escEmail(String(f))}</li>`).join('')}</ul>
           <div class="muted" style="margin-top:6px">Change them in the page and upload it again if any of them is not right.</div></div>` : ''}
-        ${q ? blogQualityCard(q) : `<div class="card"><b>SEO list</b> <span class="muted">${okN} of ${checks.length}</span>
-          <ul class="bl-ck">${checks.map((c) => `<li>${c.ok ? '✅' : '⬜'} ${escEmail(c.label)}${c.tip ? `<div class="t">${escEmail(c.tip)}</div>` : ''}</li>`).join('')}</ul></div>`}
-        ${page ? `<div class="card">${pageHelp}</div>` : `<div class="card bl-help"><b>Marks you can type</b><br>
-          <code>## Heading</code> a section &middot; <code>### Smaller heading</code><br>
-          <code>- item</code> a list &middot; <code>1. item</code> numbered<br>
-          <code>**bold**</code> &middot; <code>*slanted*</code> &middot; <code>&gt; quote</code><br>
-          <code>[words](/services/screen-printing.html)</code> a link: our pages start with /, others with https://<br>
-          A photo: use "Add a photo here". Then replace "Describe the photo" with what it shows.<br>
-          The title shows at the top of the page by itself: do not repeat it in the post.</div>`}
+        ${q ? blogQualityCard(q) : ''}
+        <div class="card">${pageHelp}</div>
         ${p ? `<div class="card">${waiting && !owner ? small(`<input type="hidden" name="action" value="takeback"><button type="submit" class="btn btn-ghost">Take it back to edit</button>`) : ''}
           ${live && p.pending && !locked ? small(`<input type="hidden" name="action" value="discard"><button type="submit" class="btn btn-ghost">Throw away the changes</button>`) : ''}
           ${owner && live ? small(`<input type="hidden" name="action" value="unpublish"><button type="submit" class="btn btn-ghost">Take it off the website</button>`) : ''}
@@ -50086,18 +50382,12 @@ function blogEditor(p, ask, query, facts = {}) {
     <script>
     (function(){
       var f = document.getElementById('blog-form'); if (!f) return;
-      var body = f.elements.body || null, desc = f.elements.description, title = f.elements.title;
-      /* As BLOG.plainText counts them: no photo lines, no marks, a link's words without its address. */
-      function words(s){ return (String(s).split('\\n').filter(function(l){ return !/^\\s*!\\[/.test(l); })
-        .map(function(l){ return l.replace(/^\\s*(#{1,3}\\s+|[-*]\\s+|\\d+\\.\\s+|>\\s?)/, ''); }).join(' ')
-        .replace(/\\[([^\\]]*)\\]\\([^)]*\\)/g, '$1').replace(/\\*\\*|\\*/g, '')
-        .match(/[A-Za-z0-9\\u00C0-\\u024F'\\u2019-]+/g) || []).length; }
+      var desc = f.elements.description, title = f.elements.title;
       function counts(){
-        if (body) document.getElementById('bl-wn').textContent = '(' + words(body.value) + ' words; at least ${BLOG.MIN_WORDS}, best 800 or more)';
         document.getElementById('bl-dn').textContent = '(' + desc.value.length + ' characters; 120 to 160 is best)';
         document.getElementById('bl-tn').textContent = '(' + title.value.length + ' characters; 30 to 60 is best)';
       }
-      [body, desc, title].forEach(function(el){ if (el) el.addEventListener('input', counts); }); counts();
+      [desc, title].forEach(function(el){ if (el) el.addEventListener('input', counts); }); counts();
       var dirty = false;
       /* Choosing a page to upload is not a change to this form (it saves itself). */
       f.addEventListener('input', function(e){ if (e.target && e.target.id === 'bl-page') return; dirty = true; f.setAttribute('data-dirty', '1'); });
@@ -50140,20 +50430,9 @@ function blogEditor(p, ask, query, facts = {}) {
         });
         hero.value = '';
       });
-      var photo = document.getElementById('bl-photo');
-      if (photo) photo.addEventListener('change', function(){
-        upload(photo.files[0], document.getElementById('bl-ps'), function(url){
-          /* Where the cursor is now: she may have typed on while it uploaded. */
-          var at = body.selectionStart != null ? body.selectionStart : body.value.length;
-          var add = '\\n\\n![${BLOG.PHOTO_PLACEHOLDER}](' + url + ')\\n\\n';
-          body.value = body.value.slice(0, at) + add + body.value.slice(at);
-          body.focus(); body.selectionStart = body.selectionEnd = at + add.length; counts();
-        });
-        photo.value = '';
-      });
     })();
     </script>
-    ${page ? uploadScript : ''}`;
+    ${uploadScript}`;
 }
 
 app.get('/admin/blog/:id', requireAdmin, async (req, res) => {
@@ -50205,7 +50484,8 @@ async function blogSave(req, res, id, upload = null) {
   const staffId = actor.kind === 'staff' ? actor.id : null;
   const here = id ? `/admin/blog/${id}` : '/admin/blog/new';
   if (['publish', 'unpublish', 'delete'].includes(action) && !owner) return back(res, here, 'err', 'Only June can do that.');
-  if (!id && !['save', 'send', 'publish'].includes(action)) return back(res, '/admin/blog', 'err', 'Save the post first.');
+  /* A post starts only from an uploaded page (owner, 2026-12-26). */
+  if (!id && !upload) return back(res, '/admin/blog/new', 'err', 'Upload the page (.html) to start a post.');
   /* The quality check's facts before any row is locked: the designer may take
      a few seconds. A page's words only change by an upload, so the stored
      ones are the ones checked. */
@@ -50260,17 +50540,18 @@ async function blogSave(req, res, id, upload = null) {
       return await finish(here, 'ok', 'Changes thrown away. The post is as it is on the website.');
     }
 
-    /* save, send or publish: the form is saved first, every time. An uploaded
-       page keeps its page when its form is saved: the form never carries one,
-       and nothing but the upload may set it. */
+    /* save, send or publish: the form is saved first, every time. A post
+       keeps its page when its form is saved: the form never carries one, and
+       nothing but the upload may set it (a row typed the first way keeps its
+       old words, unseen, until a page replaces them). */
     const cloud = QPHOTOS.cloudName();
-    let typed = upload ? upload.form : BLOG.fromForm(b, { cloud });
-    if (!upload && post && BLOG.isPage(BLOG.working(post))) {
+    let typed = upload ? upload.form : null;
+    if (!upload) {
       const w = BLOG.working(post);
-      typed = { ...typed, format: 'html', body: w.body, css: w.css || '' };
+      typed = { ...BLOG.fromForm(b, { cloud }), format: w.format, body: w.body, css: w.css || '' };
     }
     const form = BLOG.savable(typed);
-    const fmt = BLOG.isPage(form) ? 'html' : 'marks';
+    const fmt = BLOG.isPage(form) ? 'html' : String(form.format || 'marks');
     const css = fmt === 'html' ? String(form.css || '') : '';
     let note = upload ? upload.note : '';
     if (!post) {
@@ -50447,7 +50728,6 @@ app.post('/admin/blog/:id/upload', requireAdmin, (req, res) => {
   if (!id) return res.status(404).json({ error: 'That post no longer exists.' });
   return blogUpload(req, res, id);
 });
-app.post('/admin/blog', requireAdmin, (req, res) => blogSave(req, res, null));
 app.post('/admin/blog/:id', requireAdmin, (req, res) => {
   const id = intIn(req.params.id);
   if (!id) return res.redirect('/admin/blog');
@@ -50815,13 +51095,13 @@ const KB_ADDED = [
     tags: 'prospecting, new leads, find customers, outreach, quiet time, sales',
     body: `When no leads are waiting, find new ones. The aim is a few good prospects, not a long list.\n\n` +
 `**Who needs shirts soon**\n\n` +
-`- Schools, PTOs and booster clubs (spirit wear, field day, graduation)\n` +
+`- Booster clubs and parent groups (spirit wear, team events, graduation parties)\n` +
 `- Youth and adult sports leagues before a season starts\n` +
 `- Churches, camps and charity runs or walks\n` +
 `- Small businesses (staff shirts, uniforms, opening events)\n` +
 `- Family reunions, clubs, and Greek life\n\n` +
 `**Where to look**\n\n` +
-`- Google Maps and league or school websites near us\n` +
+`- Google Maps and league or club websites near us. Never a school, a district or school staff: we are not set up as a school vendor right now\n` +
 `- Local Facebook groups and events pages\n` +
 `- Past customers on Customers: a team that ordered last season will need shirts again\n\n` +
 `**What to do with each one**\n\n` +
@@ -50857,7 +51137,8 @@ const KB_ADDED = [
 `- No reply after 3 days: one short, friendly note. Any questions? The quote is good for 14 days. Then set the next follow-up date on the lead\n` +
 `- Never chase every day, and never offer a discount just to get a reply\n\n` +
 `**Spotting a bigger order**\n` +
-`- A business, school or team asking about one order often needs more: staff polos, embroidered jackets, new-hire kits, event shirts, reorders. Ask about them once, without pushing (/business)` },
+`- A business or team asking about one order often needs more: staff polos, embroidered jackets, new-hire kits, event shirts, reorders. Ask about them once, without pushing (/business)\n` +
+`- A school asking to buy from us: take their name and email and pass them to June. We are not set up as a school vendor right now` },
   { kind: 'faq', shortcut: 'wrongitems', title: 'Something is wrong with my order', needsReview: true,
     tags: 'mistake, wrong size, misprint, crooked, damaged, complaint, upset, fix',
     body: `Hi [name], I'm so sorry about this, especially with [their event/date] coming up. Let's get it fixed quickly.\n\n` +
@@ -50962,7 +51243,7 @@ const KB_ADDED = [
     body: `Two jobs that keep customers coming back.\n\n` +
 `**Reorders**\n` +
 `- The system already emails customers about a reorder about 90 days after they paid. When one replies, answer within the hour like any new enquiry, starting from their last order\n` +
-`- Go further for the best customers: schools, teams, churches and businesses that order every season. Check when they last ordered and what is coming up for them (a new season, a yearly event, new staff) and send a short personal note a few weeks before they need it (/reorder)\n` +
+`- Go further for the best customers: teams, churches and businesses that order every season. Check when they last ordered and what is coming up for them (a new season, a yearly event, new staff) and send a short personal note a few weeks before they need it (/reorder)\n` +
 `- Log every reorder conversation on the lead, with the next follow-up date\n\n` +
 `**Replying to reviews**\n` +
 `- Website reviews show on **Reviews**. Google reviews do not: check the Google Business profile each morning, paste a new one into **Reply to a Google review** on Reviews, then paste the reply back on Google. Reply to every one within two days\n` +
@@ -51022,7 +51303,7 @@ const KB_ADDED = [
     tags: 'quiet time, no messages, initiative, self-starter, what to do, follow up, leads, summary',
     body: `Nothing new, nothing assigned, June busy for a few hours? Here is a good way to spend it. Do the money first.\n\n` +
 `1. **Follow-ups (first 30 minutes).** Every open quote whose next follow-up is due (or older than 3 days with none set) gets a short friendly note and a new follow-up date; a quote you already followed up waits for its date. Most sales are won here\n` +
-`2. **New customers (about 90 minutes).** Youth sports leagues starting a season, schools and PTOs with events, churches, local businesses. Log each one on Leads with where you found them and why they need shirts now, then send a personal email to the best five. See "Finding new leads in quiet time"\n` +
+`2. **New customers (about 90 minutes).** Youth sports leagues starting a season, booster clubs and parent groups with events, churches, local businesses. Log each one on Leads with where you found them and why they need shirts now, then send a personal email to the best five. See "Finding new leads in quiet time"\n` +
 `3. **Social (about 40 minutes).** Answer comments and messages, and draft two posts from recent job photos for June to approve\n` +
 `4. **A summary for June (last 20 minutes).** Who you followed up, the leads you added, and anything waiting on her decision, so she starts with a clear list\n\n` +
 `Other good jobs: replying to Google reviews that have no reply yet (draft, then June approves), tidying lead records, learning a product you are unsure about.\n\n` +
@@ -51184,7 +51465,7 @@ const PAY_GUIDE_BODY_EASYPAY = `Everything you do for June's Tees happens here, 
 /* Owner, 2026-10-13: helpers clock in on the platform (the timeclock), keep
    TimeProof running alongside it, and are paid by Wise. The menu gained
    Schedule and My hours. The earlier text stays in `was`. */
-const PAY_GUIDE_BODY = PAY_GUIDE_BODY_EASYPAY
+const PAY_GUIDE_BODY_WISE = PAY_GUIDE_BODY_EASYPAY
   .replace("- **Design jobs** (designers): the jobs assigned to you, proofs and final art\n",
     "- **Design jobs** (designers): the jobs assigned to you, proofs and final art\n" +
     "- **Schedule**: every job in production, with its dates, files and messages. No prices\n" +
@@ -51195,11 +51476,21 @@ const PAY_GUIDE_BODY = PAY_GUIDE_BODY_EASYPAY
     "- 30 minutes with nothing happening on the site shows to the owner as a gap. The page asks at 25 minutes if you are still there. Working away from the screen (Photoshop, a call)? Say so in your clock-out note\n" +
     "- Each week the owner checks your clock hours against TimeProof and approves them. Approved hours are the hours you are paid\n")
   .replace("together through EasyPay, then records it here.", "together by **Wise**, then records it here. Wise sends it to your bank or Wise account in your own currency; set up a free Wise account and send the owner the email or details it asks for.");
+/* A conversation on the shop's pages is the helper's (owner, 2026-12-26: "If
+   myra lists it as a conversation myra gets credit. If they come from facebook
+   without an interaction with myra no credit"). */
+const PAY_GUIDE_BODY = PAY_GUIDE_BODY_WISE
+  .replace("They earn your commission, and so do their reorders for 12 months after your first sale to them\n",
+    "They earn your commission, and so do their reorders for 12 months after your first sale to them\n" +
+    "- **A conversation you log** (also yours): someone messages or comments on the shop's Facebook, Instagram or TikTok and you are the one answering. Add them on **Leads** and choose **\"A conversation I'm having\"**, with their email, phone or profile link, *before* you quote them. It is a rep lead, just like a customer you found. Ask for their email or phone in the conversation: known only by a profile, it waits for the owner's OK\n")
+  .replace("- **Shop lead**: anyone who came to the shop (the website, chat, ads, calls, messages, walk-ins) or that the shop already knew.",
+    "- **Shop lead**: anyone who came to the shop on their own, with no conversation with you (the website form or chat, ads, calls, emails, texts, walk-ins, someone who saw a post and filled in the form), or that the shop already knew.")
+  .replace("- If the shop has already heard from a customer you \"found\" (a quote", "- If the shop has already heard from a customer you \"found\" or log as a conversation (a quote");
 // tests/sales-credit.test.js checks every line replaced above is in the old text.
 KB_ADDED.push({ kind: 'sop', title: PAY_GUIDE_TITLE,
   tags: 'pay, wage, hourly, hours, commission, earnings, my earnings, how pay works, payday, timeproof, clock in, clock out, timeclock, my hours, wise, own lead, shop lead, reorder, platform, menu, getting started, rules',
   body: PAY_GUIDE_BODY,
-  was: [PAY_GUIDE_BODY_10PCT, PAY_GUIDE_BODY_EASYPAY], });
+  was: [PAY_GUIDE_BODY_10PCT, PAY_GUIDE_BODY_EASYPAY, PAY_GUIDE_BODY_WISE], });
 
 /* Every course lesson (tools/lib/courses), added once by title like the rest,
    so the owner's edits are kept. */
@@ -51259,6 +51550,23 @@ for (const [title, was, now] of [
     .replace('- Open **Details, photos & sizes**', '- Expand **Details, photos & sizes** below the item. Enter the garment color **Black**. The size boxes appear after the product is selected')
     .replace('- Tell the owner in Team chat: "Practice quote saved, total $___". The owner opens it, checks it, and signs off the step', '- After Save as draft, confirm the saved draft opens, copy its page link and tell June in Team chat: "Practice quote saved: [link]. Total $___; Qty 50; sizes total 50; front Screen Printing, 1 design color." June reviews the actual draft and signs off the step. If saving fails, keep the form open and send June the error; do not press Finish instead');
   a.was = [...(a.was || []), previous];
+}
+/* 2026-12-26: no schools (owner: "if have too become vendor then I dont have
+   the paperwork right now"). Unedited live copies of every older wording update. */
+for (const [title, was, now] of [
+  ['Finding new leads in quiet time', '- Schools, PTOs and booster clubs (spirit wear, field day, graduation)\n',
+    '- Booster clubs and parent groups (spirit wear, team events, graduation parties)\n'],
+  ['Finding new leads in quiet time', '- Google Maps and league or school websites near us\n',
+    '- Google Maps and league or club websites near us. Never a school, a district or school staff: we are not set up as a school vendor right now\n'],
+  ['Customer situations: what to do', '- A business, school or team asking about one order often needs more: staff polos, embroidered jackets, new-hire kits, event shirts, reorders. Ask about them once, without pushing (/business)',
+    '- A business or team asking about one order often needs more: staff polos, embroidered jackets, new-hire kits, event shirts, reorders. Ask about them once, without pushing (/business)\n- A school asking to buy from us: take their name and email and pass them to June. We are not set up as a school vendor right now'],
+  ['Reorders and replying to reviews', '- Go further for the best customers: schools, teams, churches and businesses that order every season.',
+    '- Go further for the best customers: teams, churches and businesses that order every season.'],
+  ['A quiet afternoon: a plan', 'Youth sports leagues starting a season, schools and PTOs with events, churches, local businesses.',
+    'Youth sports leagues starting a season, booster clubs and parent groups with events, churches, local businesses.'],
+]) {
+  const x = KB_ADDED.find((y) => y.title === title);
+  if (x && x.body.includes(now)) x.was = [...new Set([...(x.was || []).flatMap((w) => [w, w.split(now).join(was)]), x.body.split(now).join(was)])];
 }
 KB_ADDED.push(...TRAINING.lessonArticles());
 

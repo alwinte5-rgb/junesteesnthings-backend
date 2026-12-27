@@ -224,7 +224,7 @@ const CHRISTMAS_2026 = {
 
 /* Grad Era 2027 (owner, 2026-11-28): one project for the designer, who leads
    it, and one for the sales helper, with shared steps on the same days. */
-const { GRAD_2027_DESIGN, GRAD_2027_SALES, GRAD_2027_REVISION } = require('./grad-2027-projects')({ step, res, R, RULES_DONE, workDaysBetween });
+const { GRAD_2027_DESIGN, GRAD_2027_SALES, GRAD_2027_REVISION, GRAD_2027_REVISIONS } = require('./grad-2027-projects')({ step, res, R, RULES_DONE, workDaysBetween });
 
 /* The hand-written projects that stand in for a season's generic steps: the
    designer's (the calendar makes it from the season's prep date, ahead of
@@ -407,7 +407,13 @@ function reviseSteps(have, preset, rev, { today }) {
   }
   const titles = new Set(have.map((r) => r.title));
   const wanted = new Set(rev.added || []);
-  out.add = dateSteps(preset.steps.filter((s) => wanted.has(s.title) && !titles.has(s.title)), today);
+  /* A renamed step (`renamed`: new title -> old title) whose old step someone
+     has started stays as it is, and its new one is not added beside it: two
+     steps for one job, one saying the opposite (code review, 2026-12-26). */
+  const keptTitles = new Set(have.filter((r) => out.kept.includes(r.id)).map((r) => r.title));
+  const renamed = rev.renamed || {};
+  const stillOld = (t) => Object.hasOwn(renamed, t) && keptTitles.has(renamed[t]);
+  out.add = dateSteps(preset.steps.filter((s) => wanted.has(s.title) && !titles.has(s.title) && !stillOld(s.title)), today);
   return out;
 }
 
@@ -591,6 +597,6 @@ function ymdOf(v) {
 }
 
 module.exports = {
-  RULES, RULES_DONE, CHRISTMAS_2026, GRAD_2027_DESIGN, GRAD_2027_SALES, GRAD_2027_REVISION, SEASON_PRESETS, SALES_PRESETS, BLOG_PROJECT, blogProject, STEP_MAX, TITLE_MAX, GUIDE_MAX, guideHtml,
+  RULES, RULES_DONE, CHRISTMAS_2026, GRAD_2027_DESIGN, GRAD_2027_SALES, GRAD_2027_REVISION, GRAD_2027_REVISIONS, SEASON_PRESETS, SALES_PRESETS, BLOG_PROJECT, blogProject, STEP_MAX, TITLE_MAX, GUIDE_MAX, guideHtml,
   addWorkDays, workDaysBetween, workdayOnOrAfter, validDate, seasonSteps, seasonProject, dateSteps, placeSteps, reviseSteps, guideHash, stepStates, canStart, shapeStepEdit, timelineSvg, ymdOf, withDay,
 };

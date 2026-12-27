@@ -36,8 +36,14 @@ const { urlFromStdinJson, mysql, sq } = require('./lib/db');
 const { classify } = require('./lib/garments');
 const TREE = require('./data/category-tree');
 
-/** Tree category slugs a product belongs in: matching leaves and their group. */
-function treeSlugs(name) {
+const GOOTEN_SHELF = new Map(require('./data/gooten-chosen').map((c) => [String(c.id), c.shelf]));
+
+/** Tree category slugs a product belongs in: matching leaves and their group.
+ *  A Gooten product (gootenId = its supplier_style_id) goes only where the
+ *  owner's list puts it (tools/data/gooten-chosen.js), never by its name:
+ *  "Hooded Baby Towels" is not a hoodie. One not on the list goes nowhere. */
+function treeSlugs(name, gootenId = null) {
+  if (gootenId != null && gootenId !== '') return [...(GOOTEN_SHELF.get(String(gootenId)) || [])];
   const p = { name, cls: classify(name) };
   const out = [];
   for (const g of TREE) {
@@ -104,7 +110,7 @@ else process.stdin.on('end', async () => {
   }
 
   const products = mysql(url,
-    "SELECT id, name, IFNULL(supplier_style_id,'') sid FROM lumise_products WHERE active=1 ORDER BY id;",
+    "SELECT id, name, IFNULL(supplier_style_id,'') sid, IFNULL(supplier,'') supplier FROM lumise_products WHERE active=1 ORDER BY id;",
     { rows: true });
   const existing = new Set(mysql(url,
     "SELECT CONCAT(category_id,':',item_id) k FROM lumise_categories_reference WHERE type='products';",
@@ -139,6 +145,9 @@ else process.stdin.on('end', async () => {
     return id;
   };
   for (const g of TREE) {
+    /* A Gooten shelf is made by the Gooten page when it first puts a
+       product on it (gooten-shelves.js); kept in order here once it exists. */
+    if (g.gooten && !bySlug.get(g.slug)) continue;
     const gid = ensure(g.slug, g.name, 0, g.order);
     treeIds.set(g.slug, gid);
     /* In a dry run a new group has no id yet: its leaves are shown as new, unparented. */
@@ -154,7 +163,7 @@ else process.stdin.on('end', async () => {
     stmts.push('UPDATE lumise_categories SET active=0, updated=NOW() WHERE id=' + Number(susId) + ';');
   }
 
-  const managed = new Set([...TREE.filter((g) => !g.manual).flatMap((g) => [g.slug, ...(g.leaves || []).map((l) => l.slug)])]
+  const managed = new Set([...TREE.filter((g) => !g.manual && treeIds.has(g.slug)).flatMap((g) => [g.slug, ...(g.leaves || []).map((l) => l.slug)])]
     .map((sl) => String(treeIds.get(sl))));
   const held = mysql(url, "SELECT category_id, item_id FROM lumise_categories_reference WHERE type='products';", { rows: true });
   const backup = held.filter((r) => managed.has(String(r.category_id)));
@@ -170,7 +179,7 @@ else process.stdin.on('end', async () => {
     if (p.sid && sustainable.has(String(p.sid))) {
       if (add(susId || '<new>', p.id)) { nSus++; console.log('  sustainable  #' + String(p.id).padStart(3) + '  ' + p.name.slice(0, 52)); }
     }
-    const want = new Set(treeSlugs(p.name).map((sl) => String(treeIds.get(sl))));
+    const want = new Set(treeSlugs(p.name, p.supplier === 'gooten' ? p.sid : null).filter((sl) => treeIds.has(sl)).map((sl) => String(treeIds.get(sl))));
     if (!want.size) { unfiled.push(p); continue; }
     for (const id of want) { count[id] = (count[id] || 0) + 1; if (add(id, p.id)) nType++; }
     for (const r of backup) {

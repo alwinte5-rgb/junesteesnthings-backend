@@ -47,10 +47,15 @@ test('stage: edit zone in display pixels from the centre', () => {
   assert.strictEqual(st.source, 'uploads'); assert.strictEqual(st.image, 'https://res.cloudinary.com/c/image/upload/x.png');
   assert.deepStrictEqual(st.size, { width: 2538, height: 945, unit: 'px' }, 'the print file is drawn at Gooten’s print size');
   assert.strictEqual(st.orientation, 'portrait');
+  assert.deepStrictEqual(st.gooten_px, [2538, 945], 'small enough: the same as the size drawn');
   /* A 60x80 sherpa blanket (live 2026-12-08: 9375x12375) is drawn smaller, same shape. */
   const big = GD.printSize({ print: { x1: 0, y1: 0, x2: 9375, y2: 12375 } });
   assert.ok(big.width * big.height <= GD.PRINT_MAX_PX, 'a phone can draw it');
   assert.ok(Math.abs(big.width / big.height - 9375 / 12375) < 0.001, 'same shape');
+  /* ...but the stage keeps Gooten's real print box, for the designer's photo check. */
+  const bst = GD.stageOf({ ...s, W: 9375, H: 12375, print: { x1: 0, y1: 0, x2: 9375, y2: 12375 } }, 'https://res.cloudinary.com/c/image/upload/b.png');
+  assert.deepStrictEqual(bst.gooten_px, [9375, 12375]);
+  assert.deepStrictEqual({ width: bst.size.width, height: bst.size.height }, big);
 });
 
 test('pickSkus: one per size, white preferred, colour ignored, labels name only what differs', () => {

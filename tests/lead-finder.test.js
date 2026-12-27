@@ -190,11 +190,11 @@ test('a finder add reads the lead from the saved run, only the helper\'s own', (
   assert.doesNotMatch(helpers, /description = \$2|detail = \$2/, 'no matching by the text written from a result');
   assert.match(add, /const savedName = name \|\| \(profileUrl \? 'Social lead' : 'Lead'\);/);
   assert.match(add, /const savedBefore = known && found \? await finderSavedLead\(pool, found\.run, found\.idx\)/, 'looked for only when refusing, not on every add');
-  assert.ok(add.indexOf('const savedBefore = known && found') < add.indexOf('if (known) {'), 'an earlier save of it is linked, not refused as known');
+  assert.ok(add.indexOf('const savedBefore = known && found') < add.indexOf('if (known && !conversation) {'), 'an earlier save of it is linked, not refused as known');
   const claim = helpers.slice(helpers.indexOf('async function finderClaim('));
   assert.match(claim, /return \(\) => \(rowCount \? pool\.query\(FINDER_UNCLAIM_SQL, \[runId, String\(idx\), token\]\)/, "another add's live claim is left alone, and only this request's claim is given back");
   assert.match(add, /const phone = found \? '' :/, 'a phone found online is not saved');
-  assert.match(add, /if \(known\) \{/, 'a known customer is refused, not saved');
+  assert.match(add, /if \(known && !conversation\) \{/, 'a known customer is refused, not saved');
 });
 
 test('a new search adds to the list; a lead leaves it once contacted', () => {
