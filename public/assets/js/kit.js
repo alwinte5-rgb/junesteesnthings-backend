@@ -1042,7 +1042,9 @@
       btn.disabled = false;
       say(x.status === 400 && typeof d.error === 'string' ? d.error
         : x.status === 429 ? 'You have sent this a few times in the last hour. Please call or text us at (773) 900-4592 and we will finish your quote.'
-          : 'Your kit could not be sent just now. Please try again, or call or text us at (773) 900-4592.', true);
+          /* The staff preview: a helper may build and price a kit, but only the owner sends one (tools/lib/staff.js). */
+          : x.status === 403 && /^\/admin\//.test(API) ? 'Only the owner can send a kit from the staff preview. Everything above is priced as a customer sees it.'
+            : 'Your kit could not be sent just now. Please try again, or call or text us at (773) 900-4592.', true);
     }).catch(function () {
       ts.renew();
       btn.disabled = false;

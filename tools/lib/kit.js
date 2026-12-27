@@ -210,6 +210,13 @@ const FOR_OCCASION = {
   memorial: ['tee', 'hoodie', 'buttons', 'paddle_fans', 'banner_4x2', 'banner_6x3', 'tumbler', ...CANVAS],
 };
 const FAVORS_FOR_ADULTS = new Set(['wedding', 'birthday', 'family-reunion']);
+/* The grad page's school packages (its "Family" and "Prom and senior night"
+   groups: That's My GRAD!!, Prom Send-Off, Senior Night) are offered at the
+   school occasions only. Their products alone do not keep them there: an
+   occasion the designer adds (Christmas) offers every product, and a
+   birthday has Senior Night's banner, big heads and buttons. */
+const SCHOOL = new Set(['graduation', 'prom', 'senior-night']);
+const SCHOOL_PACKAGE_GROUPS = new Set(['Family', 'Prom and senior night']);
 const SCHOOL_OR_MEMORIAL = new Set(['graduation', 'prom', 'senior-night', 'memorial']);
 for (const [occ, keys] of Object.entries(FOR_OCCASION)) {
   for (const k of keys) if (!has(PRODUCT, k) || PRODUCT[k].favor) throw new Error(`kit: ${occ} offers ${k}, not a toolkit product`);
@@ -518,7 +525,8 @@ function payload(feed, env, spots) {
   return {
     occasions: occasions(feed).map((o) => {
       const mine = new Set(o.products);
-      return { ...o, packages: packs.filter((pk) => pk.items.every(([k]) => mine.has(k))).map((pk) => pk.id) };
+      return { ...o, packages: packs.filter((pk) => pk.items.every(([k]) => mine.has(k)) &&
+        (SCHOOL.has(o.key) || !SCHOOL_PACKAGE_GROUPS.has(pk.group))).map((pk) => pk.id) };
     }),
     designs: (feed && feed.designs) || [],
     packages: packs,

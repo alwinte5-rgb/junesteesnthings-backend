@@ -308,7 +308,8 @@ ${SITENAV.FEND}
 }
 
 /* Said on every staff preview: the preview's "Get my quote" is real. */
-const REAL_ORDER = '"Get my quote" here makes a real lead and quote and emails it to the address you type: use your own.';
+const REAL_ORDER = '"Get my quote" here makes a real lead and quote and emails it to the address you type: use your own. ' +
+  'Helpers can build and price a kit here; only the owner can send one.';
 
 /* The event pages that carry the kit (assets/data/occasion-pages.json
    `kit`), each with its staff preview address. */
