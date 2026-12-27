@@ -116,6 +116,7 @@ const STARTERTASKS = require('./tools/lib/task-starters');
 const PROJECTS = require('./tools/lib/task-projects');
 const PLANNER = require('./tools/lib/project-planner');
 const FOLLOWUPS = require('./tools/lib/followups');
+const SNOOZE = require('./tools/lib/quote-snooze');
 const INBOUND = require('./tools/lib/inbound-email');
 const JUNEMAIL = require('./tools/lib/june-mail');
 const IMAPLITE = require('./tools/lib/imap-lite');
@@ -763,6 +764,9 @@ async function initDB() {
        *_nudged_at / followed_up_at is stamped so the sweep passes them by,
        and this says nothing was actually sent. */
     "reminders_skipped TEXT[] DEFAULT '{}'",
+    /* Off the quotes board until this day (tools/lib/quote-snooze.js). */
+    'snoozed_until DATE',
+    'snoozed_at TIMESTAMPTZ',
     /* Job milestones. These exist so the intake checklist can be DERIVED rather
        than written down somewhere nobody opens — the steps the database can
        already answer (contact, job, deadline, quote, deposit, balance) are
@@ -24463,11 +24467,46 @@ app.post('/admin/quote/:code/follow-up', requireAdmin, async (req, res) => {
           : r.text === 'duplicate' ? 'that text was already sent' : null].filter(Boolean);
       return back(res, where, 'err', 'Nothing was sent' + (why.length ? ': ' + why.join(', ') : '') + '. Call or text them from your phone.');
     }
+    /* Contacted: a snooze on it is over. Only once something really went. */
+    await pool.query('UPDATE quotes SET snoozed_until = NULL, snoozed_at = NULL WHERE code = $1', [code])
+      .catch((e) => console.error(`clearing the snooze on ${code} failed:`, e.message));
     console.log(`quote ${code}: followed up by hand (${said.join(' + ')})`);
     return back(res, where, 'ok', `Followed up with ${rows[0].name || code} by ${said.join(' and ')}.`);
   } catch (err) {
     console.error('follow-up failed:', err.message);
     return back(res, where, 'err', 'Could not send the follow-up. Please try again.');
+  }
+});
+
+/* Snooze to a date (owner, 2026-12-27): off the board until that day, then
+   back at the top (tools/lib/quote-snooze.js). An empty `until` with
+   wake=1 brings it back now. */
+app.post('/admin/quote/:code/snooze', requireAdmin, async (req, res) => {
+  const code = String(req.params.code || '').toUpperCase();
+  if (!QUOTE_CODE_RE.test(code)) return res.redirect('/admin/quotes');
+  const body = req.body || {};
+  try {
+    if (body.wake === '1') {
+      const { rows } = await pool.query(
+        `UPDATE quotes SET snoozed_until = NULL, snoozed_at = NULL
+          WHERE code = $1 AND snoozed_until IS NOT NULL RETURNING name`, [code]);
+      return back(res, '/admin/quotes#q-' + code, 'ok',
+        rows.length ? `${rows[0].name || code} is off snooze.` : 'That quote is not snoozed any more.');
+    }
+    const day = SNOOZE.pick(body.until, shopToday());
+    if (!day.ok) return back(res, '/admin/quotes#q-' + code, 'err', day.error);
+    /* The same test as SNOOZE.canSnooze, on the row as it is now. */
+    const { rows } = await pool.query(
+      `UPDATE quotes SET snoozed_until = $2::date, snoozed_at = NOW()
+        WHERE code = $1 AND accepted_at IS NULL AND cancelled_at IS NULL AND COALESCE(paid_amount, 0) <= 0
+          AND status IN ('sent', 'viewed', 'expired')
+        RETURNING name, snoozed_until`, [code, day.until]);
+    if (!rows.length) return back(res, '/admin/quotes#q-' + code, 'err', 'Not snoozed: that quote is not waiting on the customer.');
+    return back(res, '/admin/quotes', 'ok',
+      `Snoozed ${rows[0].name || code} until ${dayShort(rows[0].snoozed_until)}. It comes back to the top of this page that day, or sooner if they write back.`);
+  } catch (err) {
+    console.error('snooze failed:', err.message);
+    return back(res, '/admin/quotes', 'err', 'Could not save the snooze. Please try again.');
   }
 });
 
@@ -26702,6 +26741,7 @@ async function renderBoard(VIEW, req, res) {
         bits.push('last message from us ' + dayShort(c.last_out));
       }
       if (c.last_in) bits.push('<b style="color:#166534">they replied ' + dayShort(c.last_in) + '</b>');
+      if (snoozeOf(q) !== 'none') bits.push('<b style="color:#6d28d9">snoozed until ' + dayShort(q.snoozed_until) + '</b>');
       return `<div class="muted" style="margin-top:4px;font-size:12.5px">${bits.join(' &middot; ')}</div>`;
     };
     /* The board's own follow-up: the same text and email as the automatic
@@ -26719,6 +26759,24 @@ async function renderBoard(VIEW, req, res) {
                   [q.email ? 'email' : null, q.phone ? 'text' : null].filter(Boolean).join(' and ')}?'))return false;var b=this.querySelector('button');setTimeout(function(){b.disabled=true},0);return true">
           <button type="submit" class="btn" style="padding:8px 16px;font-size:13px"${recent ? ' disabled title="Followed up in the last hour"' : ''}>${label}</button>
         </form>`;
+    };
+    /* Snooze to a date, or bring it back now. */
+    const snoozeOf = (q) => SNOOZE.state(q, contactBy.get(q.code), { today: shopToday(), dayOf: shopToday });
+    const snoozeForm = (q) => {
+      if (!STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'POST', '/admin/quote/:code/snooze')) return '';
+      const snoozeTo = `method="POST" action="/admin/quote/${q.code}/snooze"`;
+      const st = snoozeOf(q);
+      const wake = st === 'none' ? '' : `<form ${snoozeTo} style="display:inline;margin:0"><input type="hidden" name="wake" value="1">
+          <button type="submit" class="btn btn-ghost" style="padding:8px 16px;font-size:13px">${st === 'due' ? 'Done, back to the list' : 'Bring back now'}</button></form>`;
+      if (!SNOOZE.canSnooze(q)) return wake;
+      return `${wake}<details style="display:inline-block"><summary class="btn btn-ghost" style="padding:8px 16px;font-size:13px;list-style:none;cursor:pointer">${
+        st === 'none' ? 'Snooze' : 'Change the day'}</summary>
+          <form ${snoozeTo} style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-top:8px">
+            <label style="margin:0;font-size:12.5px">Bring it back on
+              <input type="date" name="until" required min="${SNOOZE.addDays(shopToday(), 1)}" max="${SNOOZE.addDays(shopToday(), SNOOZE.MAX_DAYS)}" style="padding:7px"></label>
+            <button type="submit" class="btn" style="padding:8px 16px;font-size:13px">Snooze</button>
+            <span class="muted" style="flex-basis:100%;font-size:12px">The automatic follow-up stays off for it: you contact them that day.</span>
+          </form></details>`;
     };
     const quoteCard = (q) => {
       const expired = q.status !== 'accepted' && q.valid_until && new Date(q.valid_until) < new Date(new Date().toDateString());
@@ -26815,6 +26873,7 @@ async function renderBoard(VIEW, req, res) {
           ${outstanding > 0 && q.accepted_at ? `<button type="button" class="btn btn-ghost" style="padding:8px 16px;font-size:13px"
              onclick="document.getElementById('st-${q.code}').style.display='block';this.style.display='none'">Settle &mdash; no more owed</button>` : ''}
           ${reinstateForm(q)}
+          ${snoozeForm(q)}
           ${q.cancelled_at ? `
           <form method="POST" action="/admin/quote/${q.code}/uncancel" style="display:inline"
                 onsubmit="return confirm('Put ${q.code} back on the board?')">
@@ -27022,7 +27081,14 @@ async function renderBoard(VIEW, req, res) {
     const isQuoteExpired = (q) => !q.accepted_at && (q.status === 'expired' ||
       (q.valid_until && new Date(q.valid_until) < new Date(new Date().toDateString())));
     const gAccepted = gOpen.filter((q) => !!q.accepted_at);
-    const gQuotes = gOpen.filter((q) => !q.accepted_at && !isQuoteExpired(q));
+    /* Snoozed ones first, expired or not: "call me in March" outlives most
+       quotes' good-through date. Taken out of every group below. */
+    const gDue = gOpen.filter((q) => snoozeOf(q) === 'due');
+    const gSnoozed = gOpen.filter((q) => snoozeOf(q) === 'snoozed')
+      .sort((a, b) => new Date(a.snoozed_until) - new Date(b.snoozed_until));
+    const showSnoozed = String(req.query.snoozed || '') === '1';
+    const onSnooze = new Set([...gDue, ...gSnoozed]);
+    const gQuotes = gOpen.filter((q) => !q.accepted_at && !isQuoteExpired(q) && !onSnooze.has(q));
     /* WAITING ON THE CUSTOMER, by where the follow-up stands (owner,
        2026-11-24: "I can't tell whats new and what not and who has been
        contacted"). One list of every unanswered quote is four:
@@ -27041,7 +27107,7 @@ async function renderBoard(VIEW, req, res) {
     const gNew = gLive.filter((q) => !followedUp(q) || q.status === 'changes');
     const gFollowed = gLive.filter((q) => !gNew.includes(q) && daysSince(q.followed_up_at) < QUIET_DAYS);
     const gQuiet = gLive.filter((q) => !gNew.includes(q) && daysSince(q.followed_up_at) >= QUIET_DAYS);
-    const gExpired = gOpen.filter((q) => !q.accepted_at && isQuoteExpired(q));
+    const gExpired = gOpen.filter((q) => !q.accepted_at && isQuoteExpired(q) && !onSnooze.has(q));
     const showExpired = String(req.query.expired || '') === '1';
     /* Not rendered on the board any more — kept for the count, so cancelled work
        is findable rather than silently vanished. */
@@ -27180,6 +27246,7 @@ async function renderBoard(VIEW, req, res) {
        waiting on a yes or a deposit. Right: only jobs with money in (owner,
        2026-10-19: "I only want to see whats paid on the order side"). */
     const laneLeft =
+      (gDue.length ? group('Back from snooze', 'their day is here, or they wrote back early: contact them today', gDue, null, { accent: '#6d28d9' }) : '') +
       group('New enquiries', 'from the website — no quote raised yet', leads, leadCard,
             { accent: '#b45309', action: clearOld }) +
       group('Unfinished carts', 'started a design, never checked out', carts, cartCard,
@@ -27191,6 +27258,11 @@ async function renderBoard(VIEW, req, res) {
       group('Followed up — no answer yet', 'chased in the last ' + QUIET_DAYS + ' days', gFollowed) +
       group('Gone quiet', 'followed up ' + QUIET_DAYS + '+ days ago, still no answer — one last try, or close it', gQuiet,
             null, { accent: '#6b7280' }) +
+      (showSnoozed ? group('Snoozed', 'each comes back to the top on its day', gSnoozed, null, { accent: '#6d28d9' }) : '') +
+      (gSnoozed.length ? `<p class="muted" style="margin:4px 0 0;font-size:12.5px">${showSnoozed
+        ? `<a href="?">Hide the ${gSnoozed.length} snoozed quote${gSnoozed.length === 1 ? '' : 's'}</a>`
+        : `${gSnoozed.length} quote${gSnoozed.length === 1 ? ' is' : 's are'} snoozed, the next until ${dayShort(gSnoozed[0].snoozed_until)} &middot;
+           <a href="?snoozed=1">show ${gSnoozed.length === 1 ? 'it' : 'them'}</a>`}</p>` : '') +
       (showExpired ? group('Expired', 'not accepted in time — Reinstate one to give them 14 more days at the same prices', gExpired) : '') +
       (gExpired.length ? `<p class="muted" style="margin:4px 0 0;font-size:12.5px">${showExpired
         ? `<a href="?">Hide the ${gExpired.length} expired quote${gExpired.length === 1 ? '' : 's'}</a>`
@@ -34504,6 +34576,8 @@ async function sendQuoteFollowUps() {
       `SELECT * FROM quotes
         WHERE accepted_at IS NULL
           AND followed_up_at IS NULL
+          -- snoozed: they asked to hear from a person on a day
+          AND snoozed_until IS NULL
           AND status IN ('sent','viewed')
           -- never the first thing a customer hears: only a quote that was sent
           -- to them, or that they have opened (2026-10-06)
@@ -34518,7 +34592,7 @@ async function sendQuoteFollowUps() {
     for (const q of rows) {
       /* Mark first: a send that throws must not re-fire every hour. Claimed:
          the board's Follow up now may have sent it since the SELECT. */
-      const { rowCount } = await pool.query('UPDATE quotes SET followed_up_at=NOW() WHERE id=$1 AND followed_up_at IS NULL', [q.id]);
+      const { rowCount } = await pool.query('UPDATE quotes SET followed_up_at=NOW() WHERE id=$1 AND followed_up_at IS NULL AND snoozed_until IS NULL', [q.id]);
       if (!rowCount) continue;
       await sendQuoteFollowUp(q);
     }
