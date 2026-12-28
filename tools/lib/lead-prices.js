@@ -36,6 +36,9 @@ const ON_THE_JOB = /\b(uniforms?|workwear|work\s*shirts?|on\s+the\s+job)\b/i;
 const isWorkOrder = (text) => UNIFORM.test(text) && (!EVENT.test(text) || ON_THE_JOB.test(text));
 /* Light tees are never offered: the shop does not sell them (lib/ssa-costs). */
 const { isLightTee: LIGHT_TEE } = require('./ssa-costs');
+/* The party favors, sold by the SET. There are 95, so only the ones an enquiry
+   asks for are listed (askedFavors), and never as a price per piece. */
+const FAV = require('./party-favors');
 /* A garment for a child: only the youth kind offers one. */
 const CHILD = /\b(youth|infant|toddler|kids?|girls?[’']?)\b/i;
 /* A women's cut, asked for and in a catalogue name (which writes Women's or Women’s).
@@ -134,6 +137,35 @@ function methodLines(m) {
   return extra
     ? [`${m.title}${min}, per piece:`, `  first location: ${main}`, `  each additional location: ${extra}`]
     : [`${m.title}${min}, per piece: ${main}`];
+}
+
+/* "party favors", "favors for her shower", "goodie bags": the whole list.
+   Never "do me a favor". */
+const FAVORS_ASK = /\b(party[\s-]+favou?rs?|favou?rs|goodie\s+bags?|goody\s+bags?)\b/i;
+const singular = (w) => w.replace(/ies$/, 'y').replace(/(ss|sh|ch|x)es$/, '$1').replace(/([^s])s$/, '$1');
+const wordsOf = (text) => new Set((String(text || '').toLowerCase().match(/[a-z0-9]+/g) || []).map(singular));
+
+/** The party favors an enquiry asks for, as catalogue price lists: all of them
+ *  when it says favors, else those whose every name word it uses ("chip bags",
+ *  "labels for water bottles"). */
+function askedFavors(methods, asked) {
+  const favors = (methods || []).filter((m) => FAV.favorOfMethod(m));
+  if (!favors.length || FAVORS_ASK.test(String(asked || ''))) return favors;
+  const said = wordsOf(asked);
+  return favors.filter((m) => {
+    const name = FAV.FAVORS[FAV.favorOfMethod(m)].product.split(' — ')[0];
+    /* "koozies" is enough: the "can" of Can Koozies is not a word they need say. */
+    return [...wordsOf(name)].every((w) => w === 'can' || said.has(w));
+  });
+}
+
+/** One favor, as a line of the price list: what a whole set costs. */
+function favorLine(m) {
+  const f = FAV.FAVORS[FAV.favorOfMethod(m)];
+  const band = ((m.positions || {}).front || [])[0];
+  const price = Number(band && band.price);
+  if (!(price > 0)) return '';
+  return `- ${f.product}: ${money(price)} ${f.pieces > 1 ? `for the whole set of ${f.pieces}` : 'each'}${f.signs365 ? '' : ' (made in our shop: no supplier delivery)'}`;
 }
 
 /** The garments the enquiry asks about: a style number they typed first, then
@@ -236,15 +268,22 @@ function priceSheet(catalog, asked, { blankTiers = [], screenFee = 0, addons = [
   lines.push('', 'Prints and other items (ranges are piece counts):');
   let screen = false;
   for (const m of methods) {
+    if (FAV.favorOfMethod(m)) continue;   // sold by the set: listed below
     const ml = methodLines(m);
     lines.push(...ml);
     if (ml.length && m.type === 'color') screen = true;
   }
   if (screen) lines.push('Screen printing: every garment gets a white base, so price a design one ink color up (a 1-color design uses the 2-color price).');
   if (screenFee > 0) lines.push(`Screens: ${money(screenFee)} per screen, once per order (one screen per ink color plus the white base, per location).`);
+  const favors = askedFavors(methods, asked).map(favorLine).filter(Boolean);
+  if (favors.length) {
+    const ship = (addons || []).find((a) => a && a.code === 'cutout_ship' && Number(a.rate) > 0);
+    lines.push('', 'Party favors (the price of a WHOLE SET, never per piece; printing and design included'
+      + (ship ? `; plus one ${money(ship.rate)} supplier delivery for the whole order` : '') + '):', ...favors);
+  }
   const extras = (addons || []).filter((a) => a && a.label && a.kind === 'per_piece' && Number(a.rate) > 0);
   if (extras.length) lines.push('', 'Add-ons per piece:', ...extras.map((a) => `- ${a.label}: ${money(a.rate)}${a.note ? ` (${a.note})` : ''}`));
   return lines.join('\n');
 }
 
-module.exports = { priceSheet, pickProducts, shopPick, colourList, productLink, ladder, methodLines, fabric, MAX_PRODUCTS, MAX_COLOURS };
+module.exports = { priceSheet, askedFavors, pickProducts, shopPick, colourList, productLink, ladder, methodLines, fabric, MAX_PRODUCTS, MAX_COLOURS };

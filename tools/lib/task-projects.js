@@ -12,10 +12,13 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { escHtml } = require('./html-escape');
 
 const DAY = 86400000;
-const STEP_MAX = 20;
+/* 20 until Myra's Grad Era project gained nine Challenge steps (owner,
+   2026-11-30: 29 in all); the owner's "Add a step" stops here. */
+const STEP_MAX = 30;
 const TITLE_MAX = 200;
 
 /* The campaign rules, shown at the top of every campaign project and checked
@@ -82,6 +85,17 @@ function addWorkDays(iso, n) {
     while (isWeekend(t)) t += DAY;
   }
   return ymd(t);
+}
+
+/** How many work days `toIso` is after `fromIso` (both moved off a weekend):
+ *  the offset that puts a step on that day. Never negative. */
+function workDaysBetween(fromIso, toIso) {
+  let t = workdayOnOrAfter(fromIso);
+  const end = workdayOnOrAfter(toIso);
+  if (t == null || end == null) throw new Error(`workDaysBetween: not a date (${fromIso}, ${toIso})`);
+  let n = 0;
+  while (t < end) { t = addWorkDays(t, 1); n += 1; }
+  return n;
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -208,8 +222,32 @@ const CHRISTMAS_2026 = {
   ],
 };
 
-/* The hand-written projects that stand in for a season's generic steps. */
-const SEASON_PRESETS = { 'christmas:2026': CHRISTMAS_2026 };
+/* Grad Era 2027 (owner, 2026-11-28): one project for the designer, who leads
+   it, and one for the sales helper, with shared steps on the same days. */
+const { GRAD_2027_DESIGN, GRAD_2027_SALES, GRAD_2027_REVISION, GRAD_2027_REVISIONS } = require('./grad-2027-projects')({ step, res, R, RULES_DONE, workDaysBetween });
+
+/* The hand-written projects that stand in for a season's generic steps: the
+   designer's (the calendar makes it from the season's prep date, ahead of
+   seasons with generic steps, once the designer has no open season project;
+   the owner can also make it from the Projects page), and a sales helper's,
+   made from the Projects page when the owner gives the season to someone not
+   on the design track. */
+const SEASON_PRESETS = { 'christmas:2026': CHRISTMAS_2026, 'graduation:2027': GRAD_2027_DESIGN };
+const SALES_PRESETS = { 'graduation:2027': GRAD_2027_SALES };
+
+/* The blog (owner, 2026-11-30): two posts a month, December to June, for
+   whoever runs it. Not a season of the calendar: started from Projects with
+   "Steps from: Run the blog" (blogProject). */
+const BLOG_PROJECT = require('./blog-project')({ step, res, R, workDaysBetween });
+
+/** The blog project for helper `assignedTo`: one per helper (its auto_ref). */
+function blogProject({ today: todayIso, now = new Date(), assignedTo }) {
+  const today = validDate(todayIso) || ymd(now);
+  const soonest = workdayOnOrAfter(today);
+  const first = BLOG_PROJECT.first > soonest ? BLOG_PROJECT.first : soonest;
+  return { title: BLOG_PROJECT.title, summary: BLOG_PROJECT.summary, guide: BLOG_PROJECT.guide, key_date: BLOG_PROJECT.key_date,
+    key_label: BLOG_PROJECT.key_label, auto_ref: `blog:2027:${Number(assignedTo)}`, steps: dateSteps(BLOG_PROJECT.steps, first) };
+}
 
 /** The steps for a season of the marketing calendar `e` (datesFor's shape:
  *  id, name, year, page, push, orderBy, ...), seven steps of about two hours. */
@@ -264,24 +302,39 @@ function seasonSteps(e, { longDate }) {
  *  the same day (about two hours of work). */
 function dateSteps(steps, firstIso) {
   return steps.map((s, i) => {
-    const day = addWorkDays(firstIso, Number.isInteger(s.offset) ? s.offset : Number.isInteger(s.day) ? s.day : i);
+    /* A step written for a fixed day (`on`: Grad Era 2027) keeps that day, so
+       steps shared by two projects stay on the same day and a "last call"
+       never slides past the last day to order; one whose day has gone by
+       moves to the first day instead. */
+    const fixed = validDate(s.on);
+    const day = fixed
+      ? workdayOnOrAfter(fixed > firstIso ? fixed : firstIso)
+      : addWorkDays(firstIso, Number.isInteger(s.offset) ? s.offset : Number.isInteger(s.day) ? s.day : i);
     return { title: s.title, description: s.description, how_to: s.how_to, brief: s.brief, step_no: i + 1, starts_on: day, due_on: day };
   });
 }
 
 /** The project the calendar makes for a season, or null for a season whose
  *  last order day has passed. `now` decides the first step's day: the preset's
- *  own first day, or the next work day when that has gone by. */
-function seasonProject(e, { now = new Date(), today: todayIso, longDate }) {
+ *  own first day, or the next work day when that has gone by. `lane` 'sales'
+ *  picks the season's sales project where one is written (its own auto_ref,
+ *  so it sits beside the designer's); otherwise the designer's steps, as
+ *  before. */
+function seasonProject(e, { now = new Date(), today: todayIso, longDate, lane = 'design' }) {
   /* `today` is the shop's own date (Chicago); UTC runs a day ahead every evening. */
   const today = validDate(todayIso) || ymd(now);
   if (ymd(e.orderBy) < today) return null;
-  const preset = SEASON_PRESETS[`${e.id}:${e.year}`];
+  const key = `${e.id}:${e.year}`;
+  const sales = lane === 'sales' && Object.hasOwn(SALES_PRESETS, key) ? SALES_PRESETS[key] : null;
+  const preset = sales || (Object.hasOwn(SEASON_PRESETS, key) ? SEASON_PRESETS[key] : null);
   const next = addWorkDays(today, 1);
   if (preset) {
-    const first = preset.first > next ? preset.first : next;
+    /* Fixed-day steps may start today (a shared kickoff made that morning
+       stays on its day); offset steps start the next work day, as before. */
+    const soonest = preset.steps.some((s) => validDate(s.on)) ? workdayOnOrAfter(today) : next;
+    const first = preset.first > soonest ? preset.first : soonest;
     return { title: preset.title, summary: preset.summary, guide: preset.guide || null, key_date: preset.key_date, key_label: preset.key_label,
-      auto_ref: `mcal:${e.id}:${e.year}`, steps: dateSteps(preset.steps, first) };
+      auto_ref: `mcal:${key}${sales ? ':sales' : ''}`, steps: dateSteps(preset.steps, first) };
   }
   return {
     title: `${e.name} ${e.year} campaign`,
@@ -289,6 +342,96 @@ function seasonProject(e, { now = new Date(), today: todayIso, longDate }) {
     key_date: ymd(e.orderBy), key_label: 'Last day to order', auto_ref: `mcal:${e.id}:${e.year}`,
     steps: dateSteps(seasonSteps(e, { longDate }), next),
   };
+}
+
+/** Steps added to a project that already exists, placed among its steps
+ *  without moving any of them: each new step (oldest day first) goes before
+ *  the first existing step dated after it that nobody has started, and never
+ *  ahead of a step that is started or done; with no such step, at the end.
+ *  `existing`: [{ id, step_no, starts_on ('YYYY-MM-DD' or null), started, done }],
+ *  `added`: [{ id, starts_on }]. Returns every id in its new order. */
+function placeSteps(existing, added) {
+  const list = [...existing].sort((a, b) => (a.step_no || 0) - (b.step_no || 0) || a.id - b.id)
+    .map((s) => ({ id: s.id, starts_on: s.starts_on || null, touched: Boolean(s.started || s.done), isNew: false }));
+  const byDay = [...added].sort((a, b) => String(a.starts_on || '9999').localeCompare(String(b.starts_on || '9999')) || a.id - b.id);
+  for (const n of byDay) {
+    const floor = list.reduce((at, s, i) => (s.touched ? i : at), -1) + 1;
+    let at = list.findIndex((s, i) => i >= floor && !s.isNew && !s.touched && s.starts_on && n.starts_on && s.starts_on > n.starts_on);
+    if (at === -1) at = list.length;
+    list.splice(at, 0, { id: n.id, starts_on: n.starts_on || null, touched: false, isNew: true });
+  }
+  return list.map((s) => s.id);
+}
+
+/** A written project's new version, worked out for a project made from an
+ *  earlier one (Grad Era 2027's funnel pass). `have`: the project's steps,
+ *  [{ id, title, how_to, starts_on ('YYYY-MM-DD' or null), touched }], touched meaning
+ *  started, done, or with files or a conversation on it. `rev`: { added,
+ *  removed, moved } (grad-2027-projects.js). Steps are matched by title only,
+ *  so a step the owner renamed, and one she added herself, are never changed.
+ *  A touched step is never changed or removed. An untouched step of the
+ *  preset gets the preset's words, and its new day only while it still has
+ *  the day it was moved from. Added steps not already there come dated, a
+ *  past day moving to `today`. Returns { update: [{ id, description, how_to,
+ *  brief, starts_on?, due_on? }], remove: [ids], kept: [touched ids the new
+ *  version leaves out], add: [dated steps], stale }. `stale`: the project
+ *  still shows the earlier version: a step of the preset with other words
+ *  (the owner cannot edit a step's words, only its title and days), a
+ *  removed step, or a moved step on its old day. That is how the caller
+ *  tells a project made before the change from one made after it, whose
+ *  steps the owner may already have renamed or moved. */
+function reviseSteps(have, preset, rev, { today }) {
+  if (!validDate(today)) throw new Error('reviseSteps needs today as YYYY-MM-DD');
+  const byTitle = new Map(preset.steps.map((s) => [s.title, s]));
+  const removed = new Set(rev.removed || []);
+  const moved = rev.moved || {};
+  const retitle = rev.retitle || {};
+  const out = { update: [], remove: [], kept: [], add: [], stale: false };
+  for (const row of have) {
+    /* `retitle`: an untouched step takes its new title and is then the
+       preset's step of that name. A started one keeps its own. */
+    const renamedTo = !row.touched && Object.hasOwn(retitle, row.title) ? retitle[row.title] : null;
+    const r = renamedTo ? { ...row, title: renamedTo } : row;
+    if (renamedTo) out.stale = true;
+    const mvFrom = Object.hasOwn(moved, r.title) ? moved[r.title].from : null;
+    const was = byTitle.get(r.title);
+    if (removed.has(r.title) || (mvFrom && r.starts_on === mvFrom)
+        || (was && typeof r.how_to === 'string' && r.how_to !== was.how_to)) out.stale = true;
+    if (removed.has(r.title)) {
+      (r.touched ? out.kept : out.remove).push(r.id);
+      continue;
+    }
+    const s = byTitle.get(r.title);
+    if (!s || r.touched) continue;
+    const u = { id: r.id, description: s.description, how_to: s.how_to, brief: s.brief };
+    if (renamedTo) u.title = renamedTo;
+    const mv = Object.hasOwn(moved, r.title) ? moved[r.title] : null;
+    if (mv && r.starts_on === mv.from && validDate(s.on)) {
+      u.starts_on = workdayOnOrAfter(s.on > today ? s.on : today);
+      u.due_on = u.starts_on;
+    }
+    out.update.push(u);
+  }
+  const titles = new Set(have.map((r) => r.title));
+  const wanted = new Set(rev.added || []);
+  /* `additive`: a pass that only puts steps in has nothing old to spot, so a
+     project without them is the one made before it. */
+  if (rev.additive && [...wanted].some((t) => !titles.has(t))) out.stale = true;
+  /* A renamed step (`renamed`: new title -> old title) whose old step someone
+     has started stays as it is, and its new one is not added beside it: two
+     steps for one job, one saying the opposite (code review, 2026-12-26). */
+  const keptTitles = new Set(have.filter((r) => out.kept.includes(r.id)).map((r) => r.title));
+  const renamed = rev.renamed || {};
+  const stillOld = (t) => Object.hasOwn(renamed, t) && keptTitles.has(renamed[t]);
+  out.add = dateSteps(preset.steps.filter((s) => wanted.has(s.title) && !titles.has(s.title) && !stillOld(s.title)), today);
+  return out;
+}
+
+/** A guide's fingerprint, to tell the guide a project was made with from one
+ *  the owner rewrote: SHA-256 of the text with line ends made \n and the ends
+ *  trimmed (saving the guide on the project page trims it). */
+function guideHash(text) {
+  return crypto.createHash('sha256').update(String(text == null ? '' : text).replace(/\r\n?/g, '\n').trim()).digest('hex');
 }
 
 /* ── Where each step stands ───────────────────────────────────────────────── */
@@ -464,6 +607,6 @@ function ymdOf(v) {
 }
 
 module.exports = {
-  RULES, RULES_DONE, CHRISTMAS_2026, SEASON_PRESETS, STEP_MAX, TITLE_MAX, GUIDE_MAX, guideHtml,
-  addWorkDays, workdayOnOrAfter, validDate, seasonSteps, seasonProject, dateSteps, stepStates, canStart, shapeStepEdit, timelineSvg, ymdOf, withDay,
+  RULES, RULES_DONE, CHRISTMAS_2026, GRAD_2027_DESIGN, GRAD_2027_SALES, GRAD_2027_REVISION, GRAD_2027_REVISIONS, SEASON_PRESETS, SALES_PRESETS, BLOG_PROJECT, blogProject, STEP_MAX, TITLE_MAX, GUIDE_MAX, guideHtml,
+  addWorkDays, workDaysBetween, workdayOnOrAfter, validDate, seasonSteps, seasonProject, dateSteps, placeSteps, reviseSteps, guideHash, stepStates, canStart, shapeStepEdit, timelineSvg, ymdOf, withDay,
 };

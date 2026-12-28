@@ -39,6 +39,7 @@ function extractConst(anchor) {
 
 globalThis.__studioBoardJOBS = require('../tools/lib/studio-jobs');
 globalThis.__studioBoardSTAFF = require('../tools/lib/staff');
+globalThis.__studioBoardRUSHFLAG = require('../tools/lib/rush-flag');
 const lib = vm.runInThisContext(`(function () {
   const STUDIO_BASE = 'https://design.example';
   const round2 = (n) => Math.round(Number(n) * 100) / 100;
@@ -50,6 +51,7 @@ const lib = vm.runInThisContext(`(function () {
   const parseFirstTouch = () => null;
   const STAFF = globalThis.__studioBoardSTAFF;
   const STUDIOJOBS = globalThis.__studioBoardJOBS;
+  const RUSHFLAG = globalThis.__studioBoardRUSHFLAG;
   const OWNER_ACTOR = { kind: 'owner', id: null, perms: null };
   let actor = null;
   const currentActor = () => actor;
@@ -116,9 +118,9 @@ test('under the board: only unpaid orders and left checkouts, with a way to reac
     abandoned: [{ id: 9, total: 55, created: '2026-11-04 10:00:00', name: 'Lee', email: 'lee@example.com', phone: '(773) 555-0199', items: [{ name: 'Tee', qty: 12 }] }],
   };
   const html = lib.studioOrdersSection(feed, { unpaidOnly: true });
-  assert.doesNotMatch(html, /Order #1</, 'a paid order is a lane card, not a list row');
-  assert.doesNotMatch(html, /Order #3</);
-  assert.match(html, /Order #2</);
+  assert.doesNotMatch(html, /order_id=1"/, 'a paid order is a lane card, not a list row');
+  assert.doesNotMatch(html, /order_id=3"/);
+  assert.match(html, /order_id=2"/);
   assert.match(html, /Not paid yet/);
   assert.match(html, /555-0100/);
   assert.match(html, /Left checkout/);
@@ -131,8 +133,8 @@ test('under the board: only unpaid orders and left checkouts, with a way to reac
 test('the All orders page still lists every studio order', () => {
   const feed = { error: null, orders: [order({ id: 1 }), order({ id: 3, status: 'shipped' })], abandoned: [{ id: 9, total: 1 }] };
   const html = lib.studioOrdersSection(feed, { heading: false });
-  assert.match(html, /Order #1</);
-  assert.match(html, /Order #3</);
+  assert.match(html, /order_id=1"/);
+  assert.match(html, /order_id=3"/);
   assert.doesNotMatch(html, /Left checkout/);
 });
 
@@ -145,7 +147,22 @@ test('a failed feed is said, not shown as "nothing waiting"', () => {
 test('the board puts studio cards in the lanes and counts them', () => {
   assert.match(src, /studio: studio\.orders\.filter\(\(o\) => studioLane\(o\) === i\)/);
   assert.match(src, /\$\{c\.jobs\.length \+ c\.studio\.length\}/);
-  assert.match(src, /c\.studio\.map\(\(o\) => studioCard\(o, disputes, boardSent\)\)/);
+  assert.match(src, /c\.studio\.map\(\(o\) => studioCard\(o, disputes, gootenOf, boardSent\)\)/);
+});
+
+test('a studio order with Gooten items: the button that sends them, and where they stand', () => {
+  const g = order({ gooten: { speed: 'fast', add: 12 } });
+  lib.as(null);
+  assert.match(lib.studioCard(g, null), /href="\/admin\/studio\/7\/gooten">Send to Gooten</, 'not sent yet: amber, Send to Gooten');
+  assert.match(lib.studioCard(g, null, new Map([['7', 'sent (test)']])), /href="\/admin\/studio\/7\/gooten">Gooten: sent \(test\)</);
+  assert.match(lib.studioCard(g, null, new Map([['7', '<b>']])), /Gooten: &lt;b&gt;/);
+  assert.doesNotMatch(lib.studioCard(order(), null), /\/gooten"/, 'no Gooten items, no button');
+  lib.as({ kind: 'staff', id: 3, perms: {} });
+  assert.doesNotMatch(lib.studioCard(g, null), /\/gooten"/, 'a helper without the Gooten toggle sees no button');
+  lib.as({ kind: 'staff', id: 3, perms: { 'gooten.send': { level: 'on' } } });
+  assert.match(lib.studioCard(g, null), /Send to Gooten/);
+  lib.as(null);
+  assert.match(src, /const gootenOf = await GOOTEN\.studioStates\(/);
 });
 
 test('Delivered goes through the studio, and the board says only fixed words', () => {
@@ -183,7 +200,7 @@ test('a shipped order from weeks ago is not waiting to arrive', () => {
   assert.strictEqual(lib.studioLane(order({ status: 'shipped', updated: old })), null);
   assert.strictEqual(lib.studioLane(order({ status: 'shipped', shipped_at: NOW })), OUT);
   const html = lib.studioOrdersSection({ error: null, orders: [order({ id: 4, status: 'shipped', shipped_at: old })], abandoned: [] }, { unpaidOnly: true });
-  assert.doesNotMatch(html, /Order #4</, 'nor is it listed under the board');
+  assert.doesNotMatch(html, /order_id=4"/, 'nor is it listed under the board');
 });
 
 test('money received wins over a pending status', () => {
@@ -198,10 +215,10 @@ test('nothing that needs someone falls off the board', () => {
     order({ id: 8, status: 'complete', paid: 0 }),
   ] };
   const html = lib.studioOrdersSection(feed, { unpaidOnly: true });
-  assert.match(html, /Order #5</, 'shipped but still owing');
-  assert.match(html, /Order #6</, 'refunded before it shipped');
+  assert.match(html, /order_id=5"/, 'shipped but still owing');
+  assert.match(html, /order_id=6"/, 'refunded before it shipped');
   assert.match(html, /don&rsquo;t produce/);
-  assert.doesNotMatch(html, /Order #8</, 'delivered is done');
+  assert.doesNotMatch(html, /order_id=8"/, 'delivered is done');
 });
 
 test('an unpaid order shows the phone the feed sends in ship_to', () => {
@@ -226,9 +243,9 @@ test('Remove: only on unpaid orders and left checkouts, and a removed one leaves
     orders: [order({ id: 2, status: 'pending', paid: 0 }), order({ id: 3, status: 'pending', paid: 0 }), order({ id: 6, refunded: 40 })],
     abandoned: [{ id: 9, total: 5, name: 'Lee' }, { id: 10, total: 5, name: 'Ann' }] };
   const html = lib.studioOrdersSection(feed, { unpaidOnly: true, hidden: new Set(['order:3', 'checkout:10', 'order:6']) });
-  assert.match(html, /Order #2</);
-  assert.doesNotMatch(html, /Order #3</);
-  assert.match(html, /Order #6</, 'a refunded paid order cannot be removed, so a stray hide never hides it');
+  assert.match(html, /order_id=2"/);
+  assert.doesNotMatch(html, /order_id=3"/);
+  assert.match(html, /order_id=6"/, 'a refunded paid order cannot be removed, so a stray hide never hides it');
   assert.match(html, /<b>#9<\/b>/);
   assert.doesNotMatch(html, /<b>#10<\/b>/);
   assert.match(html, /name="kind" value="order"><input type="hidden" name="id" value="2"/);
@@ -253,7 +270,7 @@ test('Remove is shown only to someone allowed to use it', () => {
   try {
     lib.as({ kind: 'staff', id: 4, perms: { 'quotes.view': 'on' } });
     assert.doesNotMatch(draw(), /studio\/hide/, 'a helper without leads.dismiss sees no Remove');
-    assert.match(draw(), /Order #2</, 'but still sees the order');
+    assert.match(draw(), /order_id=2"/, 'but still sees the order');
     lib.as({ kind: 'staff', id: 4, perms: { 'quotes.view': 'on', 'leads.dismiss': 'on' } });
     assert.match(draw(), /name="id" value="2"/);
     lib.as(null);

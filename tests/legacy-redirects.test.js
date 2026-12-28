@@ -39,8 +39,9 @@ test('old products land on the category that sells the same thing now', () => {
     '/product/mug/': cat(97),
     '/product/athletic-socks/': cat(58),
     '/product/julian-reunion-mask/': `${D}/collection.php?c=family-reunion`,
-    '/products/2023-graduation-cap-celebration-bundle': `${D}/collection.php?c=graduation`,
-    '/products/copy-of-2023-graduation-t-shirt-customizable': `${D}/collection.php?c=graduation`,
+    '/products/2023-graduation-cap-celebration-bundle': '/occasions/graduation-prom-chicago.html',
+    '/products/copy-of-2023-graduation-t-shirt-customizable': '/occasions/graduation-prom-chicago.html',
+    '/products/prom-squad-shirt': '/occasions/graduation-prom-chicago.html',
     '/products/jesus-did-it-t-shirt': `${D}/collection.php?c=church-groups`,
     '/products/copy-of-tiktok-birthday-shirt-customizable': `${D}/collection.php?c=birthday`,
     '/products/business-cards-500-60-bonus-paint-1': '/services/graphic-design.html',
@@ -52,6 +53,20 @@ test('old products land on the category that sells the same thing now', () => {
 test('an old product that matches nothing goes to all products, never a 404', () => {
   assert.strictEqual(legacyRedirect('/products/pies-before-guys'), `${D}/products.php`);
   assert.strictEqual(legacyRedirect('/products/cruise-squad'), `${D}/products.php`);
+});
+
+test('old category and tag pages land on the matching category (live 404s, 2026-12-22)', () => {
+  const want = {
+    '/product-category/apparel': `${D}/products.php`,
+    '/product-category/home-goods/': cat(98),
+    '/product-category/apparel/hoodies/': cat(53),
+    '/product-category/t-shirts/page/2/': cat(52),
+    '/product-category': `${D}/products.php`,
+    '/product-tag/mugs': cat(97),
+    '/product-category/%2F%2Fevil.com': `${D}/products.php`,
+  };
+  for (const [from, to] of Object.entries(want)) assert.strictEqual(legacyRedirect(from), to, from);
+  assert.strictEqual(legacyRedirect('/product-categoryx/a'), null);
 });
 
 test('old store pages land on their equivalent', () => {

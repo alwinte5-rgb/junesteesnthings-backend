@@ -328,7 +328,7 @@ function card() {
 test('a studio order to ship: its weight form, prefilled, and no buy button until there are prices', () => {
   const html = card()({ kind: 'studio', o: Object.assign(studio(), { state: 'to-ship', waitingDays: 50, balance: 0 }) }, null);
   assert.match(html, /id="studio-10"/);
-  assert.match(html, /Studio order #10/);
+  assert.match(html, />Pat Doe<\/a>/);
   assert.match(html, /waiting 50 days/);
   assert.match(html, /action="\/admin\/shipping#studio-10"/);
   assert.match(html, /name="rates" value="studio-10"/);
@@ -419,7 +419,7 @@ test('the new-order email opens with SHIP or PICKUP, and a pickup is told it is 
   const shipped = route("app.post('/api/order-shipped'");
   assert.match(shipped, /if \(status === 'shipped' && pickup\) await sendClientEmail\(\{/);
   assert.match(shipped, /is ready for pickup 🎉/);
-  assert.match(shipped, /pickup \? SMS\.studioOrderReady\(\{ orderId: b\.order_id \}\)/);
+  assert.match(shipped, /pickup \? SMS\.studioOrderReady\(\{ first: name \}\)/);
 });
 
 test('a quote job shipped with a label bought here links the carrier’s tracking page', () => {

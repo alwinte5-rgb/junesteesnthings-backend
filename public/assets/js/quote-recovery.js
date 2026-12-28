@@ -65,6 +65,8 @@
         while (container.children.length > 1) container.lastElementChild.remove();
         options.reindex();
         while (container.children.length < saved.lines.length) options.addLine();
+        /* A line's product list may be narrowed to one Category; open it first. */
+        if (options.beforeFill) options.beforeFill();
         /* Product/decoration choices build sizes and extras. Restore those choices
            first, then fill the generated controls, including unnamed size boxes. */
         for (var pass = 0; pass < 3; pass++) {

@@ -41,6 +41,7 @@ const SINALITE = require('./tools/lib/sinalite');
 const SERVICES = require('./tools/lib/services');
 const LEADMAIL = require('./tools/lib/lead-email');
 const LEADFU = require('./tools/lib/lead-followups');
+const LEADBOARD = require('./tools/lib/lead-board');
 const REINTRO = require('./tools/lib/reintro');
 const PARTNERS = require('./tools/lib/partners');
 /* Wholesale connector (docs/wholesale-api-v1.md): off until JT_WHOLESALE=on. */
@@ -53,6 +54,30 @@ const MKT_CAL = require('./tools/lib/marketing-calendar');
 const FUNNEL = require('./tools/lib/funnel-health');
 const METACAPI = require('./tools/lib/meta-capi');
 let metaCapiReportedAt = 0;
+/* A new enquiry as a Meta Lead from the server (tools/lib/meta-capi.js). The
+   page sends the pixel's Lead with this same id, so Meta keeps one. Not
+   awaited: Meta being slow must not hold up the customer's answer. Callers
+   send only a human-checked enquiry: an unverified one is not a lead to
+   optimise for. Used by /submit (the quote form) and the kit (tools/lib/kit.js).
+   It never throws: the enquiry is already saved when it runs, and a failure
+   here must not turn the customer's answer into an error. */
+function sendMetaLead(eventId, s, req, where) {
+  const failed = (err) => {
+    console.error('Meta CAPI lead failed:', err.message);
+    // A dead token fails every lead; once an hour is enough to be told.
+    if (Date.now() - metaCapiReportedAt > 60 * 60 * 1000) {
+      metaCapiReportedAt = Date.now();
+      reportError(`${where}:meta-capi`, err).catch(() => {});
+    }
+  };
+  try {
+    METACAPI.sendEvents([METACAPI.buildLeadEvent({
+      eventId, email: s.email, phone: s.phone,
+      ip: clientIp(req), userAgent: req.get('user-agent'),
+      sourceUrl: req.get('referer'), cookie: req.headers.cookie,
+    })], { post: axios.post }).catch(failed);
+  } catch (err) { failed(err); }
+}
 const { T: SMS, plain: smsPlain, short: smsShort, PICKUP: SMS_PICKUP, PICKUP_ADDRESS, PICKUP_HOURS, PICKUP_STEPS } = require('./tools/lib/sms-templates');
 
 /** Where and how to pick up, for an email: the address, the hours and the
@@ -62,6 +87,11 @@ function pickupHowHtml() {
     <ol style="padding-left:20px;margin:6px 0 12px">${PICKUP_STEPS.map((st) => `<li>${escEmail(st)}.</li>`).join('')}</ol>`;
 }
 const { verifyTwilioSignature, classifyInbound } = require('./tools/lib/twilio-webhook');
+const GRADKW = require('./tools/lib/grad-keyword');
+const QLINK = require('./tools/lib/quote-link');
+const BLOG = require('./tools/lib/blog');
+const BLOGPAGE = require('./tools/lib/blog-html');
+const BLOGQ = require('./tools/lib/blog-quality');
 const VOICE = require('./tools/lib/voice');
 const TAXCERT = require('./tools/lib/tax-certificates');
 const QPRINT = require('./tools/lib/quote-print');
@@ -69,6 +99,11 @@ const QPHOTOS = require('./tools/lib/quote-photos');
 const LEADFILES = require('./tools/lib/lead-files');
 const SHOPDIGEST = require('./tools/lib/shop-digest');
 const QPICKS = require('./tools/lib/quote-picks');
+const GRADPKG = require('./tools/lib/grad-packages');
+const KIT = require('./tools/lib/kit');
+const SPOTS = require('./tools/lib/spots');
+const KITENH = require('./tools/lib/kit-enhance');
+const PARTYFAVORS = require('./tools/lib/party-favors');
 const ZIPSTREAM = require('./tools/lib/zip-stream');
 const { Readable, pipeline } = require('node:stream');
 const REVREPLY = require('./tools/lib/review-replies');
@@ -81,8 +116,12 @@ const STARTERTASKS = require('./tools/lib/task-starters');
 const PROJECTS = require('./tools/lib/task-projects');
 const PLANNER = require('./tools/lib/project-planner');
 const FOLLOWUPS = require('./tools/lib/followups');
+const SNOOZE = require('./tools/lib/quote-snooze');
 const INBOUND = require('./tools/lib/inbound-email');
 const STUDIOJOBS = require('./tools/lib/studio-jobs');
+const JUNEMAIL = require('./tools/lib/june-mail');
+const IMAPLITE = require('./tools/lib/imap-lite');
+const MIMELITE = require('./tools/lib/mime-lite');
 const RELAY = require('./tools/lib/text-relay');
 const TMEDIA = require('./tools/lib/text-media');
 
@@ -99,6 +138,13 @@ const CLOUDINARY_UPLOAD_MAX = 10 * 1024 * 1024;
 const CLD_UPLOAD_FN = `function jtCldUpload(cloud, fd, name){
               var ext = (String(name || '').split('.').pop() || '').toLowerCase();
               var img = ['jpg','jpeg','png','gif','webp','heic','heif'].indexOf(ext) >= 0;
+              /* An ending storage would not keep as it is ("cut.v2 final") goes up
+                 plain; the message keeps the file's real name. */
+              var end = String(name || '').indexOf('.') < 0 ? '' : ext;
+              if (/[^a-z0-9]/.test(ext) || ext.length > 20) {
+                end = end.replace(/[^a-z0-9]/g, '').slice(0, 20);
+                fd.set('file', fd.get('file'), 'file' + (end ? '.' + end : ''));
+              }
               function go(kind){
                 /* A stalled upload must fail, not hang: a pending upload keeps
                    the form's submit disabled (Codex #34, fixed 2026-10-10). */
@@ -121,13 +167,19 @@ const TRAINING_GUIDE = require('./tools/lib/training-guidance');
 const TOUR = require('./tools/lib/tour');
 const QEXAM = require('./tools/lib/quote-exam');
 const RUSH = require('./tools/lib/rush');
+const RUSHFLAG = require('./tools/lib/rush-flag');
 const CONTRACTS = require('./tools/lib/contracts');
 const CHAN = require('./tools/lib/team-channels');
 const MB = require('./tools/lib/mailbox');
+const MAILPURGE = require('./tools/lib/mailbox-purge');
 const CLOCKNOTE = require('./tools/lib/clockin-note');
 const NOTIFY = require('./tools/lib/notifications');
 const OWNER_ALERTS = require('./tools/lib/owner-alerts');
+const BOOKSFEED = require('./tools/lib/books-feed');
+const STATEMENTS = require('./tools/lib/statements-reminder');
+const BOOKSCARD = require('./tools/lib/books-card');
 const FLOW = require('./tools/lib/task-flow');
+const SHIFT_GUIDE = require('./tools/lib/shift-guide');
 const { NEXT_PRESET, CHANNEL_TRACKS, TRACKS: JOB_TRACKS } = require('./tools/lib/tracks');
 const CHATFILES = require('./tools/lib/team-chat-files');
 const JOBNOTES = require('./tools/lib/job-notes');
@@ -136,6 +188,8 @@ const HIRING = require('./tools/lib/hiring');
 const HIRE_POSTING = require('./tools/lib/hiring-posting');
 const PROOFS = require('./tools/lib/job-proofs');
 const ART = require('./tools/lib/art-pipeline');
+const ART_FIX = require('./tools/lib/art-fix');
+const CUTFILES = require('./tools/lib/cut-files');
 const WELCOME = require('./tools/lib/staff-welcome');
 const AGREEMENT = require('./tools/lib/staff-agreement');
 const MSGFILES = require('./tools/lib/message-files');
@@ -151,7 +205,7 @@ const crypto     = require('crypto');
 /* Runs the shared pricing source (quotePricingSource) so the server prices a
    line with the same characters the browser does. See that function. */
 const vm         = require('vm');
-const { Pool }   = require('pg');
+const { Pool, Client } = require('pg');
 const { Resend } = require('resend');
 const axios      = require('axios');
 const cloudinary = require('cloudinary').v2;
@@ -276,8 +330,46 @@ app.use('/api/wholesale', (err, _req, res, next) => {
   res.status(big ? 413 : 400).json({ error: { code: big ? 'body_too_large' : 'invalid_body',
     message: big ? 'Request body over 256 KB.' : 'Send a JSON object.' } });
 });
+/* "See it in place" (tools/lib/gooten-preview.js): the designer sends each
+   side's art as a PNG, up to 10 of them. The shop's key is checked BEFORE the
+   body is read, so nobody else can make this server read 24 MB. The designer
+   draws the art to fit (app.js jt_inplace_art: each area gets its share of
+   24 MB, never over the 6 MB one picture may be). */
+app.use('/api/gooten/preview', requireInternalKey, express.json({ limit: '24mb' }));
+app.use('/api/gooten/preview', (err, _req, res, next) => {
+  const status = err && err.type ? Number(err.status || err.statusCode) || 0 : 0;
+  if (!(status >= 400 && status < 500)) return next(err);
+  res.set('Cache-Control', 'no-store');
+  res.status(status).json({ ok: false, error: status === 413 ? 'Your design is too large to preview.' : 'Your design could not be read. Please try again.' });
+});
 /* A customer's email, parsed by Brevo: long HTML threads run past 1mb. */
 app.use('/webhooks/brevo/inbound', express.json({ limit: '8mb' }));
+/* A blog post uploaded as a whole page carries its pictures inside it, up to
+   15 MB (tools/lib/blog-html.js). Read only for someone already signed in:
+   the staff sign-in is checked BEFORE the body is read, and requireAdmin then
+   checks the rest (their permission) on the route itself. */
+const BLOG_UPLOAD_PATHS = ['/admin/blog/upload', '/admin/blog/:id/upload'];
+app.use(BLOG_UPLOAD_PATHS, staffSignedInFirst, express.json({ limit: '16mb' }));
+app.use(BLOG_UPLOAD_PATHS, (err, _req, res, next) => {
+  const status = err && err.type ? Number(err.status || err.statusCode) || 0 : 0;
+  if (!(status >= 400 && status < 500)) return next(err);
+  res.set('Cache-Control', 'no-store');
+  res.status(status).json({ error: status === 413 ? 'That page is over 15 MB. Make its pictures smaller and try again.' : 'That upload could not be read. Try again.' });
+});
+/* The occasion toolkit's prices take a short list of picks (tools/lib/kit.js). */
+app.use(['/api/kit', '/admin/api/kit'], express.json({ limit: '32kb' }));
+/* A body it refused (too large, not JSON) is the caller's mistake: a 400 or
+   413 in the toolkit's own shape, never a 500 in the error digest (the
+   wholesale API's rule above). */
+app.use(['/api/kit', '/admin/api/kit'], (err, _req, res, next) => {
+  /* Only the parser's own 4xx answers (body-parser sets type + status);
+     anything else is ours to report, so it goes on to the error handler. */
+  const status = err && err.type ? Number(err.status || err.statusCode) || 0 : 0;
+  if (!(status >= 400 && status < 500)) return next(err);
+  res.set('Cache-Control', 'no-store');
+  res.status(status).json({ error: status === 413 ? 'Too many picks in one request.'
+    : err.type === 'entity.parse.failed' ? 'Send the picks as JSON.' : 'That request could not be read.' });
+});
 app.use(express.json({
   limit: '1mb',
   verify: (req, _res, buf) => {
@@ -298,8 +390,12 @@ app.use((req, res, next) => {
   return res.redirect(301, 'https://www.jtees.net' + req.originalUrl);
 });
 
-// Grad season pages are retired — redirect old links home.
-app.get(['/grad', '/grad/', '/grad/*'], (_req, res) => res.redirect(302, '/'));
+/* The graduation and prom page, on short addresses for the Instagram bio,
+   flyers and texts (owner, 2026-11-28: "build the graduation landing page").
+   The old /grad season pages land there too. Fixed destination, never taken
+   from the request. */
+app.get(['/grad', '/grad/', '/grad/*', '/graduation', '/graduation/', '/prom', '/prom/'],
+  (_req, res) => res.redirect(301, '/occasions/graduation-prom-chicago.html'));
 // One customer gallery for current links and old Design Ideas bookmarks.
 app.get(['/design-ideas.html','/design-ideas'], (_req,res)=>res.redirect(301,'/shop-designs'));
 /* A garment's page in the designer, on a jtees.net address: lead replies link
@@ -364,8 +460,12 @@ try {
   const sitemapFile = path.join(__dirname, 'public', 'sitemap.xml');
   const sitemap = PARTNERS.sitemapXml(require('node:fs').readFileSync(sitemapFile, 'utf8'));
   const sitemapModified = require('node:fs').statSync(sitemapFile).mtime.toUTCString();
-  app.get('/sitemap.xml', (_req, res) => {
-    res.set('Last-Modified', sitemapModified).type('application/xml').send(sitemap);
+  /* Plus each blog post published from the back office (blogLive). */
+  app.get('/sitemap.xml', async (_req, res) => {
+    const posts = await blogLive().catch((e) => { console.error('sitemap blog posts:', e.message); return []; });
+    const newest = posts.reduce((t, p) => Math.max(t, new Date(p.updated_at || p.published_at).getTime() || 0), 0);
+    const modified = newest > Date.parse(sitemapModified) ? new Date(newest).toUTCString() : sitemapModified;
+    res.set('Last-Modified', modified).type('application/xml').send(BLOG.withSitemap(sitemap, posts));
   });
 } catch (err) {
   console.error('sitemap.xml could not be read:', err.message);
@@ -393,6 +493,12 @@ try {
    starts and ends on its own day. A page today leaves untouched goes on to
    the static files as before. The routes that send a page themselves
    (/contact, /partners, the 404) use sendPage() too. */
+/* The blog list with the posts published from the back office first
+   (blogIndexPage); with none, the page goes on as it always has. */
+app.get(['/blog/', '/blog/index.html'], (req, res, next) => (req.path === '/blog' ? next() : blogIndexPage(req, res, next)));
+/* A post published from the back office (blogPostPage); any other address
+   goes on to the page files. */
+app.get('/blog/:file', blogPostPage);
 app.use((req, res, next) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') return next();
   let rel = req.path === '/' ? 'index.html' : req.path.replace(/^\/+/, '');
@@ -435,11 +541,17 @@ app.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
    month, and expired quotes hours before the shop's day ended. TIMESTAMPTZ
    values themselves are absolute and unaffected; only calendar grouping moves.
    Same zone the app already uses for business days (JT_TIMEZONE). */
-const pool = new Pool({
+const PG_CONFIG = {
   connectionString: process.env.DATABASE_URL,
   ssl: { rejectUnauthorized: false },
   options: `-c TimeZone=${(process.env.JT_TIMEZONE || 'America/Chicago').replace(/[^A-Za-z0-9_/+-]/g, '')}`,
-});
+};
+/* PG_CONFIG is also used by the one job that needs a connection of its own
+   (ensureMailMentionIndex), so both connect with the same settings; that
+   job adds a connect time limit of its own. */
+const pool = new Pool(PG_CONFIG);
+/* What helpers send back, for Claude to fix (owner, 2026-12-27). */
+const SENDBACKS = require('./tools/lib/send-backs');
 /* Every delivery booking is made, moved and freed through this one store,
    whichever checkout asked (tools/lib/delivery-store.js). */
 const DELIVERY = createDeliveryStore(pool);
@@ -655,6 +767,9 @@ async function initDB() {
        *_nudged_at / followed_up_at is stamped so the sweep passes them by,
        and this says nothing was actually sent. */
     "reminders_skipped TEXT[] DEFAULT '{}'",
+    /* Off the quotes board until this day (tools/lib/quote-snooze.js). */
+    'snoozed_until DATE',
+    'snoozed_at TIMESTAMPTZ',
     /* Job milestones. These exist so the intake checklist can be DERIVED rather
        than written down somewhere nobody opens — the steps the database can
        already answer (contact, job, deadline, quote, deposit, balance) are
@@ -1321,6 +1436,46 @@ async function initDB() {
 
   await initStaffTables();
   await backfillTaskBriefs().catch((e) => console.error('task briefs backfill failed:', e.message));
+  await syncGradSalesSteps().catch((e) => {
+    console.error('grad sales steps sync failed:', e.message);
+    reportError('grad-sales-sync', e).catch(() => {});
+  });
+  /* After the Challenges, so a project made before both gets both. */
+  await syncGradFunnel().catch((e) => {
+    console.error('grad funnel sync failed:', e.message);
+    reportError('grad-funnel-sync', e).catch(() => {});
+  });
+  /* The blog written in the back office (tools/lib/blog.js; owner approved
+     the table 2026-11-30). A post's live words are its columns; pending holds
+     a helper's changes to a published post until the owner approves them, so
+     the live page never changes before she has read it. status: draft,
+     published or unpublished (taken down). */
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS blog_posts (
+      id            SERIAL PRIMARY KEY,
+      slug          TEXT NOT NULL UNIQUE,
+      title         TEXT NOT NULL,
+      description   TEXT NOT NULL DEFAULT '',
+      keyword       TEXT NOT NULL DEFAULT '',
+      category      TEXT NOT NULL DEFAULT '',
+      body          TEXT NOT NULL DEFAULT '',
+      hero_url      TEXT,
+      hero_alt      TEXT,
+      status        TEXT NOT NULL DEFAULT 'draft',
+      pending       JSONB,
+      author_id     INTEGER,
+      created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      published_at  TIMESTAMPTZ
+    )`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS blog_posts_live_idx ON blog_posts (published_at DESC) WHERE status = 'published'`);
+  /* A post uploaded as a whole page (tools/lib/blog-html.js, owner
+     2026-12-23): format 'html' with the page's cleaned content in body and
+     its styles in css; 'marks' is a post typed here. */
+  await pool.query(`ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS format TEXT NOT NULL DEFAULT 'marks'`);
+  await pool.query(`ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS css TEXT NOT NULL DEFAULT ''`);
+  /* What the quality check fixed on the latest upload, in words (blog-quality.js autoFix). */
+  await pool.query(`ALTER TABLE blog_posts ADD COLUMN IF NOT EXISTS upload_fixes JSONB NOT NULL DEFAULT '[]'::jsonb`);
 
   console.log('Database ready.');
 }
@@ -1755,7 +1910,9 @@ async function initStaffTables() {
     )`);
   /* The Mailbox (tools/lib/mailbox.js): conversations about one order or one
      task, beside Team chat. Readers are 'owner' or 'staff:<id>', as in chat.
-     Nothing here is ever deleted; Done is a status, and a reply reopens it. */
+     Done is a status, and a reply reopens it. Only the owner deletes, and a
+     Delete only hides it (deleted_at) until tools/lib/mailbox-purge.js erases
+     it MB.PURGE_AFTER_DAYS later. */
   await pool.query(`
     CREATE TABLE IF NOT EXISTS mail_threads (
       id               SERIAL PRIMARY KEY,
@@ -1772,6 +1929,29 @@ async function initStaffTables() {
   await pool.query('CREATE INDEX IF NOT EXISTS mail_threads_status_idx ON mail_threads (status, last_message_at DESC)');
   await pool.query('CREATE INDEX IF NOT EXISTS mail_threads_quote_idx ON mail_threads (quote_code) WHERE quote_code IS NOT NULL');
   await pool.query('CREATE INDEX IF NOT EXISTS mail_threads_task_idx ON mail_threads (task_id) WHERE task_id IS NOT NULL');
+  /* The project a conversation is about (owner, 2026-11-28: "all
+     communication about a selected project should follow that project";
+     column OK'd by the owner 2026-11-29): picked when it is started, or later
+     on the conversation; set on its own when it is started from one of the
+     project's steps. project_id is the only record of it, so taking one off
+     its project takes it off (code review, 2026-11-29). When the column is
+     new, conversations already started from a project's step are put under
+     that project, once: never again on a later start, or one the owner took
+     off would come back. */
+  const { rows: hadProjectCol } = await pool.query(
+    `SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'mail_threads' AND column_name = 'project_id'`);
+  await pool.query('ALTER TABLE mail_threads ADD COLUMN IF NOT EXISTS project_id INTEGER');
+  if (!hadProjectCol.length) {
+    await pool.query(`UPDATE mail_threads t SET project_id = s.project_id FROM staff_tasks s
+                       WHERE s.id = t.task_id AND t.project_id IS NULL AND s.project_id IS NOT NULL`);
+  }
+  await pool.query('CREATE INDEX IF NOT EXISTS mail_threads_project_idx ON mail_threads (project_id) WHERE project_id IS NOT NULL');
+  /* When the owner deleted it (owner, 2026-11-29: "hidden but kept ... they
+     delete permanently after 45 days"; column OK'd by the owner). Set: it is
+     off every list for everyone but the owner's Deleted folder, until the
+     hourly sweep erases it. */
+  await pool.query('ALTER TABLE mail_threads ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ');
+  await pool.query('CREATE INDEX IF NOT EXISTS mail_threads_deleted_idx ON mail_threads (deleted_at) WHERE deleted_at IS NOT NULL');
   await pool.query(`
     CREATE TABLE IF NOT EXISTS mail_participants (
       thread_id  INTEGER NOT NULL,
@@ -1792,6 +1972,8 @@ async function initStaffTables() {
       created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )`);
   await pool.query('CREATE INDEX IF NOT EXISTS mail_messages_thread_idx ON mail_messages (thread_id, id)');
+  /* mail_messages_body_trgm_idx is made after listening, not here
+     (ensureMailMentionIndex). */
   await pool.query(`
     CREATE TABLE IF NOT EXISTS mail_seen (
       message_id  BIGINT NOT NULL,
@@ -2246,6 +2428,23 @@ async function initStaffTables() {
        commission is on the price now. Unused, kept so the column reads. */
     'ALTER TABLE quotes ADD COLUMN IF NOT EXISTS costs_final_at TIMESTAMPTZ',
   ]) await pool.query(sql);
+  await letGoOldContactsOnce();
+  await restorePendingQuoteLeadsOnce();
+  /* Once (owner, 2026-11-24: "All shop leads are always the shops. We paid
+     for those leads"): shop sales credited to the helper who built them go
+     to the shop. Left alone: rep and pending sales, anything with commission
+     paid, and any credit the owner set by hand on the job page. */
+  await pool.query(
+    `WITH claim AS (INSERT INTO once_fixes (name) VALUES ('shop-sales-credit-shop') ON CONFLICT DO NOTHING RETURNING 1)
+     UPDATE quotes q SET credited_to = 0
+      WHERE EXISTS (SELECT 1 FROM claim) AND q.sale_type = 'shop' AND (q.credited_to > 0 OR q.credited_to IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM commission_payouts c WHERE c.quote_code = q.code)
+        AND NOT EXISTS (SELECT 1 FROM staff_activity a WHERE a.subject_id = q.code
+                          AND (a.action = 'POST /admin/quote/:code/credit'
+                               -- the owner's pick on the quote form (setSalesCredit)
+                               OR (a.action = 'sales credit' AND a.staff_id IS NULL)))`)
+    .then((r) => { if (r.rowCount) console.log(`sales credit: ${r.rowCount} shop sale(s) credited to the shop (once)`); })
+    .catch((e) => console.error('shop sales credit fix failed:', e.message));
   /* Hours entered before wages were paid here were paid outside it. Marked
      paid (with no rate, "paid outside") so the first payout does not pay them
      again. Once only. */
@@ -2325,6 +2524,8 @@ async function initStaffTables() {
   /* Wholesale connector: partners, their production requests, the audit/event
      log and the webhook outbox (tools/lib/wholesale-routes.js). */
   await WHOLESALE.ensureTables(pool);
+  await require('./tools/lib/gooten-orders').ensureTables(pool);
+  await SENDBACKS.ensureTable(pool);
   await repairSentAsDelivered().catch((e) => console.error('sent-as-delivered repair failed:', e.message));
   /* After the server is listening: it calls Twilio and Cloudinary. */
   setTimeout(() => repairTextPictures().catch((e) => console.error('text picture repair failed:', e.message)), 30 * 1000).unref();
@@ -2430,8 +2631,10 @@ async function initStaffTables() {
     )`);
   /* Sales credit not yet decided falls to the helper who sent or built it.
      0 (the owner's own sale) is a decision, so it is never overwritten. */
+  /* Not a shop sale: those are the shop's (owner, 2026-11-24). */
   await pool.query(`UPDATE quotes SET credited_to = COALESCE(sent_by, created_by)
-                     WHERE credited_to IS NULL AND COALESCE(sent_by, created_by) IS NOT NULL`);
+                     WHERE credited_to IS NULL AND COALESCE(sent_by, created_by) IS NOT NULL
+                       AND COALESCE(sale_type, 'shop') <> 'shop'`);
   await seedPlaybook();
   await addPlaybookArticles();
   /* Local delivery (tools/lib/delivery.js): zones, windows, bookings. The fee
@@ -3048,16 +3251,15 @@ async function brevoCanSend(apiKey) {
   }
 }
 
-/* The text sign-up offer on every customer email for the rest of 2026
-   (owner, 2026-10-05; "we'll start fresh in the new year"). Never to the
-   shop, the owner or staff, never to someone already signed up, and never
-   allowed to stop an email going out. Callers that must stay plain (sign-in
-   codes, the code email itself, delivery partners) pass promo: false. */
-const TEXTS_INVITE_UNTIL = new Date('2027-01-01T06:00:00Z');   // midnight in Chicago
-async function withTextsInvite(to, html, now = new Date()) {
+/* The text sign-up offer at the bottom of every customer email, with no end
+   date (owner, 2026-11-27, replacing the Jan 1 2027 stop set 2026-10-05).
+   Never to the shop, the owner or staff, never to someone already signed up,
+   and never allowed to stop an email going out. Callers that must stay plain
+   (sign-in codes, the code email itself, delivery partners) pass promo: false. */
+async function withTextsInvite(to, html) {
   try {
     const email = String(to || '').trim().toLowerCase();
-    if (now >= TEXTS_INVITE_UNTIL || !email || !html) return html;
+    if (!email || !html) return html;
     const shop = [NOTIFY_EMAIL, SHOP_EMAIL, ...String(process.env.OWNER_EMAILS || '').split(',')]
       .map((e) => String(e || '').trim().toLowerCase()).filter(Boolean);
     if (shop.includes(email) || email.endsWith('@jtees.net')) return html;
@@ -4042,6 +4244,25 @@ function isOwner() {
   const a = currentActor();
   return !a || a.kind === 'owner';
 }
+/** May the signed-in person run the design back end (Design library,
+ *  Designer controls)? The owner, or a helper with designs.manage on. */
+function mayManageDesigns() {
+  return actorLevel('designs.manage') === 'on';
+}
+/** The helpers with designs.manage on, as sha256 of their lowercased email:
+ *  design.jtees.net matches its signed-in customer against them
+ *  (jt-promote.php jt_is_designs_manager). Active, not archived and the
+ *  current staff agreement signed: what a back-office sign-in needs too
+ *  (requireAdmin). */
+async function designsManagerHashes() {
+  const { rows } = await pool.query(
+    `SELECT s.email, s.perms FROM staff s
+      WHERE s.active AND s.archived_at IS NULL AND s.email IS NOT NULL
+        AND EXISTS (SELECT 1 FROM staff_agreements a WHERE a.staff_id = s.id AND a.version = $1)`, [AGREEMENT.VERSION]);
+  return [...new Set(rows
+    .filter((s) => STAFF.levelOf({ kind: 'staff', perms: s.perms }, 'designs.manage') === 'on')
+    .map((s) => crypto.createHash('sha256').update(String(s.email).trim().toLowerCase()).digest('hex')))].sort();
+}
 
 /* Every change made in the back office, and by whom. Written when the response
    finishes, so the status and where it redirected (which is how most handlers
@@ -4304,7 +4525,9 @@ function logMutationOnFinish(req, res, actor) {
       : params.id ? { type: 'record', id: params.id } : {};
     const detail = { status: res.statusCode };
     const loc = res.get('Location');
-    if (loc) detail.location = String(loc).slice(0, 200);
+    /* An address into the Mailbox without the text that can name a
+       conversation (MB.logLocation). */
+    if (loc) detail.location = MB.logLocation(loc).slice(0, 200);
     for (const k of ['step', 'stage', 'channel', 'decision', 'outcome', 'kind']) {
       if (req.body && typeof req.body[k] === 'string') detail[k] = req.body[k].slice(0, 60);
     }
@@ -4415,6 +4638,15 @@ const sizeRateLimit      = makeRateLimit(60, 60 * 60 * 1000);
    size link): their own budget, so tidying a size list cannot use up the
    order limit that Accept and Pay share. */
 const quoteToolRateLimit = makeRateLimit(60, 60 * 60 * 1000);
+/* The grad page's package prices: its own budget, so reading the page never
+   uses up the quote form's limits. The answer is cached for 5 minutes. */
+const gradPriceRateLimit = makeRateLimit(120, 60 * 60 * 1000);
+/* The occasion toolkit re-prices as a customer builds a kit, so more than a
+   page of package cards does. */
+const kitRateLimit = makeRateLimit(300, 60 * 60 * 1000);
+/* A kit ORDER makes a lead and a quote and emails the customer: the quote
+   form's own pace, a few an hour. */
+const kitOrderRateLimit = makeRateLimit(6, 60 * 60 * 1000);
 
 /* One day's distinct rows per kind are capped, so a flood of made-up paths
    cannot grow the table without limit; the count on an existing row still
@@ -4524,7 +4756,12 @@ app.post('/submit', countFormFailures('quote'), makeRateLimit(4, 60 * 60 * 1000)
   const typed = description == null ? '' : String(description).trim();
   /* A ticked "Need it sooner?" goes first, so a rush is the first thing read. */
   const rush = QPICKS.rushLine(QPICKS.parseRush(req.body));
-  const fullDescription = [rush, QPICKS.picksLine(picks), typed].filter(Boolean).join('\n\n');
+  /* The grad questions (quote-picks.js GRAD_QUESTIONS_ON, off until the owner
+     switches them on): one line after any rush, with a package named from the
+     page data, never from the request. */
+  const grad = QPICKS.gradLine(QPICKS.parseGrad(req.body,
+    { packages: QPICKS.GRAD_QUESTIONS_ON ? GRADPKG.packageNames() : [] }));
+  const fullDescription = [rush, grad, QPICKS.picksLine(picks), typed].filter(Boolean).join('\n\n');
   const s = { name: name.trim(), phone: phone.trim(), email: email.trim().toLowerCase(), description: fullDescription, photo_url,
               first_touch: parseFirstTouch(req.headers.cookie) };
   /* "How did you hear about us?" (optional). Naming a salesperson makes the
@@ -4616,6 +4853,13 @@ app.post('/submit', countFormFailures('quote'), makeRateLimit(4, 60 * 60 * 1000)
     return res.json({ ok: true, duplicate: true });
   }
 
+  /* They were texted the quote link (tools/lib/quote-link.js): the text lead it
+     answered closes, with what they texted copied onto this lead. After the
+     duplicate checks, so it never points at a lead that was just deleted; not
+     for a form that skipped the human check, so a stranger typing someone's
+     number cannot close their lead. */
+  if (req.humanCheck !== 'missing') await closeQuoteLinkLead(s.phone, submissionId);
+
   /* Clover is the in-store till and is rarely used (owner, 2026-09-26), so an
      enquiry no longer becomes a Clover customer unless CLOVER_SYNC_LEADS=1.
      With its token rejected it failed on every enquiry, and a digest line per
@@ -4692,25 +4936,10 @@ app.post('/submit', countFormFailures('quote'), makeRateLimit(4, 60 * 60 * 1000)
     ).catch(err => console.error('Clover ID update failed:', err.message));
   }
 
-  /* The quote as a Meta Lead from the server (tools/lib/meta-capi.js). The
-     page sends the pixel's Lead with this same id, so Meta keeps one. Not
-     awaited: Meta being slow must not hold up the customer's "We got it".
-     An unverified (no human check) enquiry is not a lead to optimise for. */
+  /* The quote as a Meta Lead from the server (sendMetaLead). An unverified
+     (no human check) enquiry is not a lead to optimise for. */
   const leadEventId = 'quote-' + submissionId;
-  if (!unverified) {
-    METACAPI.sendEvents([METACAPI.buildLeadEvent({
-      eventId: leadEventId, email: s.email, phone: s.phone,
-      ip: clientIp(req), userAgent: req.get('user-agent'),
-      sourceUrl: req.get('referer'), cookie: req.headers.cookie,
-    })], { post: axios.post }).catch(err => {
-      console.error('Meta CAPI lead failed:', err.message);
-      // A dead token fails every quote; once an hour is enough to be told.
-      if (Date.now() - metaCapiReportedAt > 60 * 60 * 1000) {
-        metaCapiReportedAt = Date.now();
-        reportError('submit:meta-capi', err).catch(() => {});
-      }
-    });
-  }
+  if (!unverified) sendMetaLead(leadEventId, s, req, 'submit');
 
   res.json({ ok: true, lead_event_id: unverified ? undefined : leadEventId });
 });
@@ -5219,8 +5448,8 @@ async function studioJobFor({ phone = '', email = '' }) {
       `SELECT MAX(GREATEST(s.created_at, COALESCE((SELECT MAX(n.created_at) FROM lead_notes n
                 WHERE n.submission_id = s.id AND n.kind IN ('text', 'email', 'call')), s.created_at))) AS at
          FROM submissions s
-        WHERE ${byPhone ? SAME_PHONE_SQL : 'lower(trim(email)) = $1'} AND (s.dismissed_at IS NULL OR s.dismiss_reason = $2)
-          AND NOT EXISTS (SELECT 1 FROM quotes q2 WHERE q2.from_submission_id = s.id)`, [key, LEADFU.LET_GO_REASON]);
+        WHERE ${byPhone ? SAME_PHONE_SQL : 'lower(trim(email)) = $1'} AND (s.dismissed_at IS NULL OR s.dismiss_reason = ANY($2))
+          AND NOT EXISTS (SELECT 1 FROM quotes q2 WHERE q2.from_submission_id = s.id)`, [key, LEADFU.REOPEN_REASONS]);
     const active = Math.max(new Date(s.active || s.at || 0).getTime(), m && m.quote_code === code ? new Date(m.created_at).getTime() : 0);
     if (l && l.at && new Date(l.at).getTime() > active) return '';
     const picked = STUDIOJOBS.pickJob({ studio: { code, at: s.at }, quote: q || null, lastOut: m ? m.quote_code : '' });
@@ -5259,17 +5488,20 @@ async function textToLead(from, text, sid) {
      filed as a brand-new lead. The lead texted from most recently wins. */
   const { rows: open } = await pool.query(
     `SELECT s.id FROM submissions s
-      WHERE ${samePhone} AND (s.dismissed_at IS NULL OR s.dismiss_reason = $2)
+      WHERE ${samePhone} AND (s.dismissed_at IS NULL OR s.dismiss_reason = ANY($2))
         AND ((s.source = 'text' AND s.created_at > NOW() - INTERVAL '14 days')
+          /* Let go in the old-contacts clean-up: quiet 15+ days by definition, so
+             the 14-day windows can never hold; their number is enough. */
+          OR s.dismiss_reason = $3
           OR EXISTS (SELECT 1 FROM lead_notes n WHERE n.submission_id = s.id AND n.kind = 'text'
                         AND (n.body LIKE 'You texted:%' OR n.body LIKE 'You replied:%') AND n.created_at > NOW() - INTERVAL '14 days'))
       ORDER BY GREATEST(s.created_at, COALESCE((SELECT MAX(n.created_at) FROM lead_notes n
                  WHERE n.submission_id = s.id AND n.kind = 'text' AND (n.body LIKE 'You texted:%' OR n.body LIKE 'You replied:%')), s.created_at)) DESC
-      LIMIT 1`, [digits, LEADFU.LET_GO_REASON]);
+      LIMIT 1`, [digits, LEADFU.REOPEN_REASONS, LEADFU.OLD_CONTACT_REASON]);
   if (open.length) {
-    /* Let go by the follow-ups and now texting back: on Leads again. */
+    /* Let go by the follow-ups (or the old-contacts clean-up) and now texting back: on Leads again. */
     const back = await pool.query(`UPDATE submissions SET dismissed_at = NULL, dismiss_reason = NULL, outcome = NULL
-                       WHERE id = $1 AND dismiss_reason = $2`, [open[0].id, LEADFU.LET_GO_REASON]);
+                       WHERE id = $1 AND dismiss_reason = ANY($2)`, [open[0].id, LEADFU.REOPEN_REASONS]);
     /* 'text_in': their text, as 'email_in' is their email (lead follow-ups,
        2026-11-12). A text the shop logs or sends stays 'text'. */
     await pool.query(`INSERT INTO lead_notes (submission_id, kind, body) VALUES ($1, 'text_in', $2)`,
@@ -5289,7 +5521,189 @@ async function textToLead(from, text, sid) {
      ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
      RETURNING id`,
     [String(name).slice(0, 200), from, String(text).slice(0, 2000), 'sms:' + (sid || digits + ':' + Date.now())]);
-  return rows.length ? { lead: rows[0].id } : {};
+  /* created: a brand-new enquiry, the one that may get the quote link (QLINK). */
+  return rows.length ? { lead: rows[0].id, created: true } : {};
+}
+
+/* "Text us GRAD" (Grad Era 2027, tools/lib/grad-keyword.js): the grad
+   questions go back once a season to whoever texted the keyword in the last
+   day, unless a person has answered them since (GRADKW.ANSWERED_BY: an
+   automatic reminder does not count). The webhook calls it for one phone in
+   texting hours, with the lead textToLead gave it; the hourly sweep sends the
+   rest from 9am. Sent under the owner's lead rule, as the lead follow-ups are:
+   a phone given is consent, only a STOP stops it. The reply lands where
+   textToLead put their text: on the job they have on the go, or as a note on
+   their lead ("You texted:", so their answer comes back onto it; auto, so the
+   lead still waits for a person). A number Twilio refuses is tried
+   GRADKW.MAX_TRIES times, each one reported. */
+async function sendGradKeywordReplies({ phone = null, leadId = null } = {}) {
+  const { rows } = await pool.query(
+    `SELECT DISTINCT ON (m.phone) m.phone FROM sms_messages m
+      WHERE m.kind = 'inbound' AND m.template = 'reply' AND m.created_at > NOW() - INTERVAL '1 day'
+        AND upper(regexp_replace(m.body, '[^A-Za-z]', '', 'g')) = ANY($1::text[])
+        AND ($2::text IS NULL OR m.phone = $2::text)
+        AND NOT EXISTS (SELECT 1 FROM sms_messages o
+                         WHERE o.phone = m.phone AND o.template = ANY($3::text[]) AND o.status <> 'failed'
+                           AND o.created_at > m.created_at)
+        AND (SELECT COUNT(*) FROM sms_messages f
+              WHERE f.phone = m.phone AND f.template = 'grad-keyword' AND f.status = 'failed'
+                AND f.created_at > m.created_at) < $4::int
+      ORDER BY m.phone, m.created_at DESC`, [GRADKW.WORDS, phone, GRADKW.ANSWERED_BY, GRADKW.MAX_TRIES]);
+  let sent = 0;
+  for (const { phone: to } of rows) {
+    const digits = String(to).replace(/\D/g, '').slice(-10);
+    const { rows: [job] } = await pool.query(
+      `SELECT code FROM quotes WHERE ${SAME_PHONE_SQL} AND created_at > NOW() - INTERVAL '120 days'
+        ORDER BY created_at DESC LIMIT 1`, [digits]);
+    const status = await sendCustomerSms({ phone: to, kind: 'transactional', staffSent: true, quote: job ? job.code : null,
+      ref: GRADKW.ref(), msg: { template: 'grad-keyword', body: GRADKW.REPLY } });
+    if (status !== 'sent') {
+      /* 'no-consent' (a STOP) and 'duplicate' (already sent) are the rule working. */
+      if (status === 'failed') reportError('grad-keyword', new Error('the grad reply was not accepted by Twilio'), to).catch(() => {});
+      /* Texting is off: nobody else can be sent either, and nothing is kept
+         to count tries by, so one report a sweep (one fault in the digest). */
+      if (status === 'unconfigured') {
+        reportError('grad-keyword', new Error('the grad reply was not sent: texting is not set up'), to).catch(() => {});
+        break;
+      }
+      continue;
+    }
+    sent++;
+    if (job) continue;
+    const body = `You texted: ${GRADKW.REPLY}`;
+    const noted = await (leadId && phone
+      ? pool.query(`INSERT INTO lead_notes (submission_id, kind, body, auto) VALUES ($1, 'text', $2::text, TRUE)`, [leadId, body])
+      : pool.query(
+        `INSERT INTO lead_notes (submission_id, kind, body, auto)
+         SELECT id, 'text', $2::text, TRUE FROM submissions WHERE ${SAME_PHONE_SQL} AND dismissed_at IS NULL
+          ORDER BY created_at DESC LIMIT 1`, [digits, body]))
+      .catch((e) => { reportError('grad-keyword', e, `note for ${to}`).catch(() => {}); return null; });
+    /* Sent with no open lead to hold it (their text was not kept as one):
+       said, so nobody asks them the questions again. */
+    if (noted && !noted.rowCount) {
+      reportError('grad-keyword', new Error('the grad reply went, but no open lead holds it'), to).catch(() => {});
+    }
+  }
+  return sent ? `${sent} sent` : '';
+}
+
+/* The quote link (tools/lib/quote-link.js, owner 2026-12-26): the first text
+   from a number the shop has not heard from (the text that made a new lead,
+   matched by its message id) gets the quote form's address back, once in
+   QLINK.REPEAT_DAYS, unless someone has texted them since or they reached us
+   another way in that time. Not a GRAD text (that has its own reply). The
+   webhook calls it for one phone in texting hours; the hourly sweep sends the
+   rest from 9am. Sent as the GRAD reply is: a phone given is consent, only a
+   STOP stops it. Noted on their lead as "You texted:" (auto), so their answer
+   comes back onto it and the lead still waits for a person. dryRun: only
+   whether one would go (the webhook's at-night check). */
+async function sendQuoteLinkReplies({ phone = null, dryRun = false } = {}) {
+  const { rows } = await pool.query(
+    `SELECT DISTINCT ON (m.phone) m.phone, s.id AS lead_id FROM sms_messages m
+       JOIN submissions s ON s.dedupe_key = 'sms:' || m.twilio_sid AND s.source = 'text' AND s.dismissed_at IS NULL
+      WHERE m.kind = 'inbound' AND m.template = 'reply' AND m.created_at > NOW() - INTERVAL '1 day'
+        AND upper(regexp_replace(m.body, '[^A-Za-z]', '', 'g')) <> ALL($1::text[])
+        AND ($2::text IS NULL OR m.phone = $2::text)
+        AND NOT EXISTS (SELECT 1 FROM sms_messages o
+                         WHERE o.phone = m.phone AND o.template = ANY($3::text[]) AND o.status <> 'failed'
+                           AND o.created_at > m.created_at)
+        AND NOT EXISTS (SELECT 1 FROM sms_messages q
+                         WHERE q.phone = m.phone AND q.template = $4::text AND q.status <> 'failed'
+                           AND q.created_at > NOW() - make_interval(days => $5::int))
+        -- any other enquiry from this number, however old (a form, a call logged on Leads, an earlier text): a person answers them
+        AND NOT EXISTS (SELECT 1 FROM submissions o
+                         WHERE o.id <> s.id
+                           AND right(regexp_replace(COALESCE(o.phone, ''), '\\D', '', 'g'), 10) = right(regexp_replace(m.phone, '\\D', '', 'g'), 10))
+        -- a customer, however long ago: a person answers them (textToLead only looks back 120 days)
+        AND NOT EXISTS (SELECT 1 FROM quotes j
+                         WHERE right(regexp_replace(COALESCE(j.phone, ''), '\\D', '', 'g'), 10) = right(regexp_replace(m.phone, '\\D', '', 'g'), 10))
+        -- a number the shop has texted before (an order update, a reply, a promo): not new to us
+        AND NOT EXISTS (SELECT 1 FROM sms_messages p
+                         WHERE p.phone = m.phone AND p.kind <> 'inbound' AND p.template <> $4::text
+                           AND p.created_at < m.created_at)
+        AND (SELECT COUNT(*) FROM sms_messages f
+              WHERE f.phone = m.phone AND f.template = $4::text AND f.status = 'failed'
+                AND f.created_at > m.created_at) < $6::int
+      ORDER BY m.phone, m.created_at DESC`,
+    [GRADKW.WORDS, phone, [...GRADKW.ANSWERED_BY, QLINK.TEMPLATE], QLINK.TEMPLATE, QLINK.REPEAT_DAYS, QLINK.MAX_TRIES]);
+  if (dryRun) return rows.length > 0;
+  let sent = 0;
+  for (const { phone: to, lead_id: leadId } of rows) {
+    const body = QLINK.reply();
+    const status = await sendCustomerSms({ phone: to, kind: 'transactional', staffSent: true,
+      ref: QLINK.ref(), msg: { template: QLINK.TEMPLATE, body } });
+    if (status !== 'sent') {
+      /* 'no-consent' (a STOP) and 'duplicate' (already sent today) are the rule working. */
+      if (status === 'failed') reportError('quote-link', new Error('the quote link text was not accepted by Twilio'), to).catch(() => {});
+      /* The sweep: the webhook held their text back from the owner's phone at
+         night for this link. It did not go, so the text goes to her now. */
+      if (!phone && status !== 'duplicate' && status !== 'unconfigured') {
+        await forwardHeldText(to, leadId).catch((e) => { reportError('quote-link', e, `forward for ${to}`).catch(() => {}); });
+      }
+      if (status === 'unconfigured') {
+        reportError('quote-link', new Error('the quote link was not sent: texting is not set up'), to).catch(() => {});
+        break;
+      }
+      continue;
+    }
+    sent++;
+    await pool.query(`INSERT INTO lead_notes (submission_id, kind, body, auto) VALUES ($1, 'text', $2::text, TRUE)`,
+      [leadId, `You texted: ${body}`])
+      .catch((e) => { reportError('quote-link', e, `note for ${to}`).catch(() => {}); });
+  }
+  return sent ? `${sent} sent` : '';
+}
+
+/* A night text held back from the owner's phone for the quote link, which
+   then could not go (a STOP, Twilio refusing the number): forwarded to her as
+   the webhook would have, once per lead, while the lead is still open. */
+async function forwardHeldText(phone, leadId) {
+  const { rows: [l] } = await pool.query(
+    `SELECT s.id, s.description FROM submissions s
+      WHERE s.id = $1 AND s.dismissed_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM owner_text_forwards f WHERE f.lead_id = s.id)`, [leadId]);
+  if (!l) return false;
+  const sent = await sendOwnerSms(`Text from ${phone} (new enquiry L${Number(l.id)}): "${smsPlain(l.description || '', 400)}" `
+    + `The quote link could not go to them. Reply here to answer them. ${PUBLIC_BASE_URL}/admin/leads#lead-${Number(l.id)}`);
+  if (sent) {
+    await pool.query(`INSERT INTO owner_text_forwards (phone, quote_code, lead_id, name) VALUES ($1, NULL, $2, NULL)`, [phone, l.id])
+      .catch((e) => console.error('forward not recorded:', e.message));
+  }
+  return sent;
+}
+
+/* The quote form came in from a phone that was texted the quote link: the
+   text lead it made is closed, so nobody answers the same person twice. Only
+   a text lead that got the link and nothing more (no quote, no outcome, no
+   note a person wrote). Never throws: the form's own lead is already saved. */
+async function closeQuoteLinkLead(phone, formLeadId) {
+  const digits = String(phone || '').replace(/\D/g, '').slice(-10);
+  if (digits.length !== 10 || !formLeadId) return 0;
+  try {
+    const { rows } = await pool.query(
+      `UPDATE submissions s SET dismissed_at = NOW(), dismiss_reason = $2
+        WHERE s.source = 'text' AND s.dismissed_at IS NULL AND s.outcome IS NULL AND s.id <> $3
+          AND right(regexp_replace(COALESCE(s.phone, ''), '\\D', '', 'g'), 10) = $1
+          AND s.created_at > NOW() - make_interval(days => $4::int)
+          AND NOT EXISTS (SELECT 1 FROM quotes q WHERE q.from_submission_id = s.id)
+          -- the link went to this phone after the text: read from the text itself, not its note
+          AND EXISTS (SELECT 1 FROM sms_messages q WHERE q.template = $5 AND q.kind <> 'inbound' AND q.status <> 'failed'
+                        AND right(regexp_replace(q.phone, '\\D', '', 'g'), 10) = $1 AND q.created_at >= s.created_at)
+          AND NOT EXISTS (SELECT 1 FROM lead_notes n WHERE n.submission_id = s.id AND NOT n.auto AND n.kind <> 'text_in')
+        RETURNING s.id, s.description`,
+      [digits, QLINK.CLOSED_REASON, formLeadId, QLINK.CLOSE_WITHIN_DAYS, QLINK.TEMPLATE]);
+    for (const r of rows) {
+      await pool.query(`INSERT INTO lead_notes (submission_id, kind, body, auto) VALUES ($1, 'note', $2, TRUE)`,
+        [r.id, `${QLINK.CLOSED_REASON}: lead L${Number(formLeadId)}.`]).catch(() => {});
+      /* What they texted stays in front of whoever answers the form. */
+      await pool.query(`INSERT INTO lead_notes (submission_id, kind, body, auto) VALUES ($1, 'note', $2, TRUE)`,
+        [formLeadId, `They texted first (lead L${Number(r.id)}): ${String(r.description || '').slice(0, 1500)}`]).catch(() => {});
+    }
+    return rows.length;
+  } catch (e) {
+    reportError('quote-link', e, 'closing the text lead').catch(() => {});
+    return 0;
+  }
 }
 
 /** Copy the pictures and files a text carried from Twilio to Cloudinary.
@@ -5339,10 +5753,11 @@ async function addCustomerFile(code, url, name) {
 
 /** Upload bytes into one Cloudinary folder: a picture as an image, anything
  *  else as a raw file under a random name that keeps its extension. */
-function uploadBuffer(buf, { folder, image, ext }) {
+function uploadBuffer(buf, { folder, image, ext, format, publicId }) {
   return new Promise((resolve, reject) => cloudinary.uploader.upload_stream(
     { folder, resource_type: image ? 'image' : 'raw',
-      ...(image ? {} : { public_id: crypto.randomBytes(10).toString('hex') + '.' + ext }) },
+      ...(image ? { ...(format ? { format } : {}), ...(publicId ? { public_id: publicId, overwrite: false, unique_filename: false } : {}) }
+        : { public_id: crypto.randomBytes(10).toString('hex') + '.' + ext }) },
     (err, res) => (err ? reject(new Error(err.message || 'upload failed')) : resolve(res))).end(buf));
 }
 
@@ -5355,7 +5770,7 @@ async function carryLeadFiles(code, leadId) {
   const cloud = QPHOTOS.cloudName();
   if (!cloud || !leadId) return 0;
   const [{ rows: [lead] }, { rows: [q] }] = await Promise.all([
-    pool.query('SELECT photo_url, phone, email, created_at FROM submissions WHERE id = $1', [leadId]),
+    pool.query('SELECT photo_url, phone, email, created_at, source, description FROM submissions WHERE id = $1', [leadId]),
     pool.query('SELECT phone, email FROM quotes WHERE code = $1', [code])]);
   if (!lead || !q) return 0;
   /* The customer sees these on their quote page: only the same person's files. */
@@ -5369,10 +5784,22 @@ async function carryLeadFiles(code, leadId) {
       WHERE phone = $1 AND quote_code IS NULL AND status = 'received' AND media IS NOT NULL
         AND created_at >= $2::timestamptz - INTERVAL '1 day'
       ORDER BY created_at LIMIT 20`, ['+1' + digits, lead.created_at]) : { rows: [] };
-  if (lead.photo_url && !LEADFILES.sourceOf(lead.photo_url, cloud, LEADFILES.LEAD_FOLDERS)) {
+  let n = 0;
+  /* An occasion kit's photos are already quote-page files (tools/lib/kit.js
+     leadPhotos): added as they are, nothing to copy. The kit's own quote
+     has them already (kit.js addPhotos), so this matters for a quote staff
+     make from a kit lead by hand; adding one twice is a no-op. */
+  /* The kit's photos and its uploaded answers (the school mascot). */
+  const kitPhotos = lead.source === 'kit' ? KIT.leadFiles(lead.description, cloud) : [];
+  for (const p of kitPhotos) {
+    try { if (await addCustomerFile(code, p.url, p.name)) n++; } catch (err) {
+      console.error(`kit photo not carried to ${code}:`, err.message);
+      reportError('lead-files', err, code).catch(() => {});
+    }
+  }
+  if (lead.photo_url && !kitPhotos.some((p) => p.url === lead.photo_url) && !LEADFILES.sourceOf(lead.photo_url, cloud, LEADFILES.LEAD_FOLDERS)) {
     console.error(`lead ${leadId} photo not carried to ${code} (not a kind the job's files take):`, String(lead.photo_url).slice(0, 200));
   }
-  let n = 0;
   for (const f of LEADFILES.leadFiles({ lead, texts: texts.map((t) => t.media), cloud })) {
     try {
       const r = await fetch(cloudinary.utils.private_download_url(f.publicId, f.format, { resource_type: f.type, type: 'upload' }),
@@ -5495,7 +5922,7 @@ async function relayOwnerReply(text, sid, ownerMedia = []) {
     else if (own.lead_id) to = { ...to, lead_id: own.lead_id, name: own.name || '' };
   }
   const code = RELAY.codeOf(to);
-  const label = `${to.name || VOICE.pretty(normalizeUsPhone(to.phone) || to.phone)}${code ? ` (${code})` : ''}`;
+  const label = `${to.name || VOICE.pretty(normalizeUsPhone(to.phone) || to.phone)}${code && !to.quote_code ? ` (${code})` : ''}`;
   const words = smsPlain(String(pick.body).replace(/^\s*june['\u2019]?s\s+tees\s*(&\s*things\s*)?[:,-]\s*/i, ''), 600);
   if (!words && !ownerMedia.length) return sendOwnerSms(`Not sent to ${label}: the message was empty.`);
   /* A website chat (its forward has no phone): answered by email and text. */
@@ -5602,22 +6029,48 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
          lead (2026-10-05), so the shop can quote it from Leads like any other. */
       const lead = await textToLead(from, text, sid)
         .catch((e) => { console.error('text lead not saved:', e.message); return {}; });
+      /* Texted GRAD from the grad campaign: the grad questions go back at once
+         in texting hours (else the hourly sweep sends them from 9am). */
+      const gradSent = GRADKW.isKeyword(text) && inTextingHours()
+        ? await sendGradKeywordReplies({ phone: from, leadId: lead.lead || null })
+          .catch((e) => { reportError('grad-keyword', e, from).catch(() => {}); return ''; })
+        : '';
+      /* At night: the sweep will send them, unless they already had them this season. */
+      const gradLater = !gradSent && GRADKW.isKeyword(text) && !inTextingHours()
+        && await pool.query(`SELECT 1 FROM sms_messages WHERE phone = $1 AND ref = $2 AND template = 'grad-keyword' AND status <> 'failed' LIMIT 1`,
+          [from, GRADKW.ref()]).then((r) => !r.rows.length, () => false);
+      /* A brand-new enquiry gets the quote form's address back (tools/lib/quote-link.js):
+         at once in texting hours, else from 9am by the sweep. */
+      const newEnquiry = lead.created && !GRADKW.isKeyword(text);
+      const linkSent = newEnquiry && inTextingHours()
+        ? await sendQuoteLinkReplies({ phone: from })
+          .catch((e) => { reportError('quote-link', e, from).catch(() => {}); return ''; })
+        : '';
+      /* A number that texted STOP never gets it: their text reaches the owner now. */
+      const linkLater = !linkSent && newEnquiry && !inTextingHours()
+        && !(await saidStop(from).catch(() => true))
+        && await sendQuoteLinkReplies({ phone: from, dryRun: true }).catch(() => false);
       /* And to the owner's phone as a text (owner, 2026-10-06), with who it is
          and a link to their job or lead. Not when the owner's own phone wrote,
          or every test would loop back. A failed forward is reported; the
          email below still goes. */
       const owner = String(process.env.TWILIO_TO_NUMBER || '').replace(/\D/g, '').slice(-10);
-      if (owner && from.replace(/\D/g, '').slice(-10) !== owner) {
+      /* Not when the quote link answered them (owner, 2026-12-26: "I dont have to
+         answer 30 text messages"): it is on Leads and in the email below, and
+         their next text comes to her as usual. */
+      if (owner && from.replace(/\D/g, '').slice(-10) !== owner && !linkSent && !linkLater) {
         const who = lead.quote ? await (STUDIOJOBS.idOf(lead.quote)
           ? pool.query('SELECT name FROM studio_jobs WHERE order_id = $1', [STUDIOJOBS.idOf(lead.quote)])
           : pool.query('SELECT name FROM quotes WHERE code = $1', [lead.quote]))
           .then((r) => (r.rows[0] && r.rows[0].name) || '').catch(() => '') : '';
         const link = lead.quote ? `${PUBLIC_BASE_URL}${STUDIOJOBS.adminPath(lead.quote)}#messages`
           : lead.lead ? `${PUBLIC_BASE_URL}/admin/leads#lead-${Number(lead.lead)}` : '';
-        const tag = lead.quote ? lead.quote : lead.reopened ? 'lead L' + Number(lead.lead) + ', let go by the follow-ups, back on Leads'
+        const tag = lead.quote ? 'order' : lead.reopened ? 'lead L' + Number(lead.lead) + ', let go automatically, back on Leads'
           : lead.lead ? 'new enquiry L' + Number(lead.lead) : 'new enquiry';
         const sent = await sendOwnerSms(`Text from ${smsPlain(who, 40) || from}${who ? ' ' + from : ''} (${tag}): ` +
-          `"${smsPlain(said, 400)}" Reply here to answer them.${link ? ' ' + link : ''}`, pictures)
+          `"${smsPlain(said, 400)}"${gradSent ? ' We texted them the grad questions.'
+            : gradLater ? ' The grad questions go to them after 9am unless you text them first.' : ''
+          } Reply here to answer them.${link ? ' ' + link : ''}`, pictures)
           .catch((e) => { console.error('text forward to owner failed:', e.message); reportError('twilio:forward', e).catch(() => {}); return false; });
         if (sent && (lead.quote || lead.lead)) {
           await pool.query(`INSERT INTO owner_text_forwards (phone, quote_code, lead_id, name) VALUES ($1, $2, $3, $4)`,
@@ -5637,6 +6090,7 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
           ${media.length && lead.quote && !STUDIOJOBS.idOf(lead.quote) ? '<p>It is saved with their files on the job.</p>' : ''}
           ${lead.quote ? `<p><a href="${PUBLIC_BASE_URL}${STUDIOJOBS.adminPath(lead.quote)}">Open their job</a></p>`
             : lead.lead ? `<p><a href="${PUBLIC_BASE_URL}/admin/leads#lead-${Number(lead.lead)}">It is in Leads</a>, ready to quote.</p>` : ''}
+          ${linkSent ? '<p>We texted them the quote form link.</p>' : linkLater ? '<p>The quote form link goes to them after 9am unless you text them first.</p>' : ''}
           <p style="color:#6b7280">Call or text them back at this number. Replies to this email do not reach them.</p>`,
       });
     }
@@ -5786,8 +6240,9 @@ async function keepInboundEmail(m) {
   if (!quote && !leadRow && !otherSender && !otherStudio && !autoReply && m.from) {
     const { rows } = await pool.query(
       `SELECT id, dismissed_at, dismiss_reason FROM submissions WHERE lower(trim(email)) = $1
-          AND (dismissed_at IS NULL OR dismiss_reason = $2)
-          AND created_at > NOW() - INTERVAL '60 days' ORDER BY created_at DESC LIMIT 1`, [m.from, LEADFU.LET_GO_REASON]);
+          AND (dismissed_at IS NULL OR dismiss_reason = ANY($2))
+          AND (created_at > NOW() - INTERVAL '60 days' OR dismiss_reason = $3)
+          ORDER BY created_at DESC LIMIT 1`, [m.from, LEADFU.REOPEN_REASONS, LEADFU.OLD_CONTACT_REASON]);
     if (rows.length) leadRow = rows[0];
   }
   if (leadRow) lead = leadRow.id;
@@ -5827,10 +6282,10 @@ async function keepInboundEmail(m) {
      by hand stays let go; the reply is kept on it and the alert says so. */
   let reopened = false, closed = false;
   if (fresh && leadRow && leadRow.dismissed_at) {
-    if (leadRow.dismiss_reason === LEADFU.LET_GO_REASON) {
+    if (LEADFU.REOPEN_REASONS.includes(leadRow.dismiss_reason)) {
       const r = await pool.query(
         `UPDATE submissions SET dismissed_at = NULL, dismiss_reason = NULL, outcome = NULL
-          WHERE id = $1 AND dismiss_reason = $2`, [lead, LEADFU.LET_GO_REASON]);
+          WHERE id = $1 AND dismiss_reason = ANY($2)`, [lead, LEADFU.REOPEN_REASONS]);
       reopened = r.rowCount > 0;
     } else closed = true;
   }
@@ -5847,7 +6302,7 @@ async function keepInboundEmail(m) {
       ${m.files.length ? `<p>&#128206; ${m.files.map((f) => escEmail(f.name)).join(', ')}${quote ? ' (on the job page)' : ''}</p>` : ''}
       ${quote ? `<p><a href="${PUBLIC_BASE_URL}${jobPath(quote)}#messages">Open their job</a>. It is in the Messages list there, with Ask Claude for a suggested reply.</p>`
         : lead ? `<p><a href="${PUBLIC_BASE_URL}/admin/leads?status=all#lead-${lead}">Open their lead</a>. ${
-          reopened ? 'The follow-ups had let it go; their reply put it back on Leads.'
+          reopened ? 'It had been let go automatically; their reply put it back on Leads.'
           : closed ? 'It was let go, so it is under All on Leads; quote it from there if it is back on.'
           : 'It is kept there, and its automatic follow-ups wait for your answer.'}</p>`
         : otherSender ? `<p>It was sent to <a href="${PUBLIC_BASE_URL}/admin/leads?status=all#lead-${otherSender}">lead #${otherSender}</a>'s reply address from a different email, so it was not put on the lead. If it is them, log it there as &ldquo;Their email&rdquo;: that pauses the lead's automatic follow-ups.</p>`
@@ -5859,6 +6314,300 @@ async function keepInboundEmail(m) {
   return true;
 }
 const recentInbound = new Set();
+
+// ── Emails to june@ onto Leads (tools/lib/june-mail.js, 2026-12-23) ────────────
+/* The shop's own mailbox, read every few minutes: a customer's email becomes a
+   lead (or a note on theirs, or a message on their job), and the owner's own
+   reply from june@ marks that lead answered. Read-only, and reading it emails
+   and texts nobody; an answered lead then gets the usual automatic lead
+   follow-ups, as any answered lead does. Off until JUNE_IMAP_PASSWORD is set
+   on Railway. */
+const JUNE_MAIL = JUNEMAIL.configFrom(process.env);
+const JUNE_MAIL_PORT = Math.min(65535, Math.max(1, parseInt(process.env.JUNE_IMAP_PORT || '993', 10) || 993));
+let juneMailRunning = false;
+
+async function juneMailState() {
+  const { rows: [r] } = await pool.query('SELECT value FROM shop_settings WHERE key = $1', [JUNEMAIL.SETTINGS_KEY]);
+  return (r && r.value && typeof r.value === 'object') ? r.value : {};
+}
+async function saveJuneMailState(state) {
+  await pool.query(
+    `INSERT INTO shop_settings (key, value) VALUES ($1, $2::jsonb)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+    [JUNEMAIL.SETTINGS_KEY, JSON.stringify(state)]);
+}
+
+/** A customer's email in the inbox. Returns what happened: 'lead' (a new
+ *  lead), 'note' (on their open lead), 'job' (on their order's messages),
+ *  'skipped' (not a customer, or a machine) or 'seen' (kept before). */
+async function keepJuneEmail(msg, key) {
+  const from = msg.from.address;
+  if (!from || JUNEMAIL.isShopAddress(from) || JUNEMAIL.isAutomated(msg)) return 'skipped';
+  /* The owner's own addresses and the team's: never a customer. */
+  const own = [NOTIFY_EMAIL, SHOP_EMAIL, ...String(process.env.OWNER_EMAILS || '').split(',')]
+    .map((e) => String(e || '').trim().toLowerCase()).filter(Boolean);
+  if (own.includes(from)) return 'skipped';
+  /* Read again after a crash or a redeploy: already kept, nothing to ask. */
+  const { rows: seen } = await pool.query(
+    `SELECT 'seen' AS k FROM submissions WHERE dedupe_key = $1
+     UNION ALL SELECT 'seen' FROM lead_notes WHERE inbound_id = $1
+     UNION ALL SELECT 'seen' FROM client_emails WHERE inbound_id = $1
+     UNION ALL SELECT 'skipped' FROM staff WHERE lower(trim(email)) = $2 LIMIT 1`, [key, from]);
+  if (seen.length) return seen[0].k;
+  const body = MIMELITE.stripQuoted(msg.text);
+  /* Their lead, as keepInboundEmail finds it: open, or let go by the
+     follow-ups or the old-contacts clean-up (their email brings it back);
+     never one the shop let go by hand. And their order from the last four
+     months. Both from before this email: an old email read late is never
+     put on something that did not exist when it was written. */
+  const { rows: [lead] } = await pool.query(
+    `SELECT id, created_at, dismissed_at, dismiss_reason FROM submissions WHERE lower(trim(email)) = $1
+        AND (dismissed_at IS NULL OR dismiss_reason = ANY($2))
+        AND (created_at > $4::timestamptz - INTERVAL '60 days' OR dismiss_reason = $3)
+        AND created_at <= $4::timestamptz
+      ORDER BY created_at DESC LIMIT 1`, [from, LEADFU.REOPEN_REASONS, LEADFU.OLD_CONTACT_REASON, msg.at]);
+  const { rows: [job] } = await pool.query(
+    `SELECT code, created_at FROM quotes WHERE lower(trim(email)) = $1 AND cancelled_at IS NULL
+        AND created_at > $2::timestamptz - INTERVAL '120 days' AND created_at <= $2::timestamptz
+      ORDER BY created_at DESC LIMIT 1`, [from, msg.at]);
+  /* Whichever came last is what they are writing about. A lead that was
+     quoted has its job after it, so their email goes on the job, where the
+     job page and the dashboard's waiting replies show it (a quoted lead is
+     off "To answer"). A new enquiry after an old order is the lead. */
+  const onLead = !!lead && (!job || new Date(lead.created_at) > new Date(job.created_at));
+  /* Every email is sorted, theirs too: a phishing email from an address that
+     once asked for a quote is still phishing, and a plain thank-you does not
+     put them back on "To answer". Claude is told who they are. */
+  const sorted = await JUNEMAIL.classify(msg, body, {
+    context: onLead ? 'the sender already has an open enquiry with the shop'
+      : job ? `the sender has an order with the shop (job ${job.code})` : '' });
+  console.log(`june mailbox: ${from} sorted as ${sorted.kind}${sorted.newRequest ? ' (new request)' : ''}: ${
+    sorted.reason.replace(/\s+/g, ' ').slice(0, 120)}`);
+  if (!JUNEMAIL.isCustomer(sorted.kind)) return 'skipped';
+  const thanks = sorted.kind === 'no_answer';
+  /* Each change below is made before the email is kept, and is safe to make
+     twice: once kept, a re-read stops at "seen" above, so anything left for
+     after it would never happen if the run stopped in between. */
+  if (onLead) {
+    if (!thanks && lead.dismissed_at) {
+      await pool.query(
+        `UPDATE submissions SET dismissed_at = NULL, dismiss_reason = NULL, outcome = NULL
+          WHERE id = $1 AND dismiss_reason = ANY($2)`, [lead.id, LEADFU.REOPEN_REASONS]);
+    }
+    /* 'email_in' (their email): it pauses the automatic follow-ups and the
+       lead waits for an answer. A thank-you is kept as a plain note, so the
+       conversation reads whole but nobody is asked to answer it. */
+    const { rowCount } = await pool.query(
+      `INSERT INTO lead_notes (submission_id, kind, body, inbound_id, created_at) VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (inbound_id) WHERE inbound_id IS NOT NULL DO NOTHING`,
+      [lead.id, thanks ? 'note' : 'email_in', thanks ? `No reply needed. ${JUNEMAIL.inboundNote(msg, body)}` : JUNEMAIL.inboundNote(msg, body), key, msg.at]);
+    return rowCount ? 'note' : 'seen';
+  }
+  if (job && !sorted.newRequest) {
+    /* A thank-you is on the job's messages but not waiting for an answer:
+       what "No reply needed" on the job page does. */
+    if (thanks) {
+      await pool.query(
+        `UPDATE quotes SET replies_handled_at = $2 WHERE code = $1 AND (replies_handled_at IS NULL OR replies_handled_at < $2)`,
+        [job.code, msg.at]);
+    }
+    const files = msg.files.length ? `\n\nAttached: ${msg.files.join(', ')} (in the june@ inbox)` : '';
+    const { rowCount } = await pool.query(
+      `INSERT INTO client_emails (quote_code, kind, to_email, subject, preview, status, inbound_id, created_at)
+       VALUES ($1, 'reply', $2, $3, $4, 'received', $5, $6)
+       ON CONFLICT (inbound_id) WHERE inbound_id IS NOT NULL DO NOTHING`,
+      [job.code, from, msg.subject.slice(0, 300), (body.slice(0, 5000 - files.length) + files) || '(no text)', key, msg.at]);
+    return rowCount ? 'job' : 'seen';
+  }
+  /* A thank-you from someone with no lead and no order: nothing to answer. */
+  if (thanks) return 'skipped';
+  const { rows: made } = await pool.query(
+    `INSERT INTO submissions (name, phone, email, description, dedupe_key, source, created_at)
+     VALUES ($1, '', $2, $3, $4, 'email', $5)
+     ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
+     RETURNING id`, [JUNEMAIL.leadName(msg), from, JUNEMAIL.leadText(msg, body), key, msg.at]);
+  return made.length ? 'lead' : 'seen';
+}
+
+/** The owner's own email from june@ (the Sent folder). A lead it went to is
+ *  answered: the email is kept on it as hers, and it leaves "To answer" until
+ *  they write back. A job's waiting replies from before it are answered too.
+ *  Returns 'answered' or 'skipped'. */
+async function keepJuneSent(msg, key) {
+  const to = msg.to.filter((a) => !JUNEMAIL.isShopAddress(a)).slice(0, 10);
+  if (!to.length) return 'skipped';
+  const body = MIMELITE.stripQuoted(msg.text);
+  let answered = 0;
+  for (const addr of to) {
+    /* Their newest open lead from before this email. */
+    const { rows: [lead] } = await pool.query(
+      `SELECT id FROM submissions WHERE lower(trim(email)) = $1 AND dismissed_at IS NULL
+          AND created_at <= $2::timestamptz AND created_at > $2::timestamptz - INTERVAL '60 days'
+        ORDER BY created_at DESC LIMIT 1`, [addr, msg.at]);
+    if (lead) {
+      /* The owner's answer (first_response_by stays empty: hers), dated when
+         she sent it, so the follow-ups count from then and not from now.
+         Stamped before the note and on every read of this email, so a run
+         that stops between the two still leaves the lead answered. */
+      await pool.query(`UPDATE submissions SET first_response_at = $2 WHERE id = $1 AND first_response_at IS NULL`, [lead.id, msg.at]);
+      /* One note per lead per email (the same email can go to two leads). */
+      const { rowCount } = await pool.query(
+        `INSERT INTO lead_notes (submission_id, kind, body, inbound_id, created_at) VALUES ($1, 'email', $2, $3, $4)
+         ON CONFLICT (inbound_id) WHERE inbound_id IS NOT NULL DO NOTHING`,
+        [lead.id, JUNEMAIL.sentNote(msg, body), `${key}:${lead.id}`, msg.at]);
+      if (rowCount) answered++;
+    }
+    const { rows: [job] } = await pool.query(
+      `SELECT code FROM quotes WHERE lower(trim(email)) = $1 AND cancelled_at IS NULL
+          AND created_at <= $2::timestamptz AND created_at > $2::timestamptz - INTERVAL '120 days'
+        ORDER BY created_at DESC LIMIT 1`, [addr, msg.at]);
+    if (job) {
+      const r = await pool.query(
+        `UPDATE quotes SET replies_handled_at = $2 WHERE code = $1 AND (replies_handled_at IS NULL OR replies_handled_at < $2)`,
+        [job.code, msg.at]);
+      answered += r.rowCount;
+    }
+  }
+  return answered ? 'answered' : 'skipped';
+}
+
+/* Tries on one message before it is passed over (and reported), so one email
+   the code cannot keep never holds up every email after it. */
+const JUNE_MAIL_MAX_TRIES = 10;
+
+/** Read one folder from where the last run stopped. Returns true when it is
+ *  caught up (nothing left for a later run). */
+async function readJuneFolder(conn, folder, dir, state, counts, deadline) {
+  const box = await conn.examine(folder);
+  const fstate = state.folders[folder];
+  const uids = await JUNEMAIL.uidsToRead(fstate, box, (c) => conn.uidSearch(c));
+  if (!fstate || fstate.validity !== box.validity) {
+    state.folders[folder] = { validity: box.validity, last: uids.length ? uids[0] - 1 : Math.max(0, (box.uidNext || 1) - 1) };
+  }
+  const batch = uids.slice(0, JUNEMAIL.PER_RUN);
+  let read = 0;
+  for (const uid of batch) {
+    /* A run has a time limit, so a first read of a busy month is spread over
+       a few runs rather than holding one for many minutes. */
+    if (Date.now() > deadline) return false;
+    read++;
+    try {
+      const f = await conn.fetchMessage(uid);
+      if (f && f.body && !f.flags.some((x) => /^\\(deleted|draft)$/i.test(x))) {
+        const msg = MIMELITE.parseMessage(f.body);
+        /* When it arrived; never in the future, which would sort it above
+           everything said after it. */
+        const at = f.internalDate || msg.date || new Date();
+        msg.at = at > new Date() ? new Date() : at;
+        const key = JUNEMAIL.messageKey(msg, folder, box.validity, uid);
+        const what = dir === 'in' ? await keepJuneEmail(msg, key) : await keepJuneSent(msg, key);
+        counts[what] = (counts[what] || 0) + 1;
+      }
+    } catch (err) {
+      /* The connection failed, or Claude could not be reached: the run stops
+         here and the next one starts from this email again, however long
+         that takes. Neither is this email's fault, so it is never passed over. */
+      if ((err instanceof IMAPLITE.ImapError && err.kind === 'connect') || err.claude || JUNEMAIL.isTransient(err)) throw err;
+      const stuck = state.stuck && state.stuck.folder === folder && state.stuck.uid === uid ? state.stuck : { folder, uid, tries: 0 };
+      stuck.tries++;
+      if (stuck.tries < JUNE_MAIL_MAX_TRIES) {
+        state.stuck = stuck;
+        await saveJuneMailState(state);
+        throw err;   // tried again next run (Claude down, say)
+      }
+      reportError('june-mailbox', err, `${folder} message ${uid} passed over after ${stuck.tries} tries`).catch(() => {});
+      counts.passed = (counts.passed || 0) + 1;
+    }
+    delete state.stuck;
+    state.folders[folder] = { validity: box.validity, last: uid };
+    await saveJuneMailState(state);
+  }
+  return uids.length <= read;
+}
+
+/** One read of the mailbox. A refused password is never tried again until it
+ *  changes; a failed connection waits an hour (Purelymail blocks an address
+ *  after repeated failures, and that block locks the owner's own Mac out). */
+async function readJuneMailbox(cfg, { connectImpl } = {}) {
+  const state = await juneMailState();
+  const blocked = JUNEMAIL.blockedBy(state, cfg);
+  if (blocked) return blocked === 'auth' ? 'not read: the password was refused; waiting for a new one on Railway' : '';
+  let conn;
+  try {
+    conn = await IMAPLITE.connect({ host: cfg.host, port: JUNE_MAIL_PORT, connectImpl });
+  } catch (err) {
+    state.connectFailAt = new Date().toISOString();
+    state.lastError = String(err.message).slice(0, 200);
+    await saveJuneMailState(state);
+    throw err;
+  }
+  const counts = {};
+  try {
+    try {
+      await conn.login(cfg.user, cfg.pass);
+    } catch (err) {
+      if (err.kind === 'auth') {
+        state.authFail = { fp: JUNEMAIL.passwordPrint(cfg.pass), at: new Date().toISOString() };
+        state.lastError = 'the password was refused';
+        await saveJuneMailState(state);
+        throw new Error(`Purelymail refused the june@ password, so the mailbox is not read again until JUNE_IMAP_PASSWORD changes (${err.message})`);
+      }
+      state.connectFailAt = new Date().toISOString();
+      state.lastError = String(err.message).slice(0, 200);
+      await saveJuneMailState(state);
+      throw err;
+    }
+    delete state.authFail;
+    delete state.connectFailAt;
+    state.folders = state.folders && typeof state.folders === 'object' ? state.folders : {};
+    /* The inbox first, all of it: the owner's replies are matched to the
+       leads its emails make, so Sent waits until those leads exist. */
+    const deadline = Date.now() + JUNEMAIL.RUN_MS;
+    if (await readJuneFolder(conn, 'INBOX', 'in', state, counts, deadline)) {
+      const sent = (await conn.specialUse('\\Sent').catch(() => null)) || 'Sent';
+      try {
+        await readJuneFolder(conn, sent, 'sent', state, counts, deadline);
+        delete state.sentMissing;
+      } catch (err) {
+        /* No Sent folder by that name: the inbox is still read; answered
+           leads are then marked by hand. Said once, not every run. */
+        if (!(err instanceof IMAPLITE.ImapError && err.kind === 'no')) throw err;
+        if (!state.sentMissing) reportError('june-mailbox', err, `the Sent folder "${sent}" could not be opened`).catch(() => {});
+        state.sentMissing = sent;
+      }
+    }
+    state.lastOkAt = new Date().toISOString();
+    delete state.lastError;
+    await saveJuneMailState(state);
+  } catch (err) {
+    if (!state.authFail) {
+      state.lastError = String(err.message).slice(0, 200);
+      await saveJuneMailState(state).catch(() => {});
+    }
+    throw err;
+  } finally {
+    await conn.logout();
+  }
+  const said = Object.entries(counts).filter(([k]) => k !== 'seen' && k !== 'skipped').map(([k, n]) => `${n} ${k}`);
+  return said.length ? said.join(', ') : '';
+}
+
+/** The scheduled read: one at a time, across every copy of the server. */
+async function pollJuneMailbox(opts = {}) {
+  if (!JUNE_MAIL || juneMailRunning) return '';
+  juneMailRunning = true;
+  let lock = null;
+  try {
+    lock = await pool.connect();
+    const { rows: [{ got }] } = await lock.query(`SELECT pg_try_advisory_lock(hashtext('june-mailbox')) AS got`);
+    if (!got) return '';
+    try { return await readJuneMailbox(JUNE_MAIL, opts); }
+    finally { await lock.query(`SELECT pg_advisory_unlock(hashtext('june-mailbox'))`).catch(() => {}); }
+  } finally {
+    if (lock) lock.release();
+    juneMailRunning = false;
+  }
+}
 
 app.post('/webhooks/brevo/inbound/:secret', async (req, res) => {
   const given = Buffer.from(String(req.params.secret || ''));
@@ -8244,17 +8993,21 @@ app.post('/q/:code/proof/approve', quoteToolRateLimit, async (req, res) => {
   if (name.length < 2) return back('name');
   try {
     const proofId = parseInt(req.body && req.body.proof, 10);
-    const { rows: pf } = await pool.query(
-      `SELECT id, sent_at FROM job_proofs WHERE quote_code = $1 AND sent_at IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1`, [code]);
-    /* Only the latest sent proof can be approved: a page open on an older one
-       must not approve artwork the shop has since replaced. */
-    if (!pf.length || pf[0].id !== proofId) return res.redirect(303, `/q/${code}#proofs`);
-    const { rows } = await pool.query(
-      /* An approval counts for the proof it was given on: a proof sent after
-         it (a fixed typo) needs approving again. */
-      `UPDATE quotes SET proof_ok_at = NOW(), proof_ok_by = $2
-        WHERE code = $1 AND (proof_ok_at IS NULL OR proof_ok_at < $3) AND cancelled_at IS NULL AND status NOT IN ('held', 'draft')
-        RETURNING code, name, email`, [code, name, pf[0].sent_at]);
+    const rows = await withProofLock(code, async (db) => {
+      const { rows: pf } = await db.query(
+        `SELECT id, sent_at FROM job_proofs WHERE quote_code = $1 AND sent_at IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1`, [code]);
+      /* Only the latest sent proof can be approved: a page open on an older one
+         must not approve artwork the shop has since replaced. */
+      if (!pf.length || pf[0].id !== proofId) return null;
+      const result = await db.query(
+        /* An approval counts for the proof it was given on: a proof sent after
+           it (a fixed typo) needs approving again. */
+        `UPDATE quotes SET proof_ok_at = NOW(), proof_ok_by = $2
+          WHERE code = $1 AND (proof_ok_at IS NULL OR proof_ok_at < $3) AND cancelled_at IS NULL AND status NOT IN ('held', 'draft')
+          RETURNING code, name, email`, [code, name, pf[0].sent_at]);
+      return result.rows;
+    });
+    if (!rows) return res.redirect(303, `/q/${code}#proofs`);
     if (!rows.length) return back('approved');
     await pool.query(`INSERT INTO lead_notes (quote_code, kind, body) VALUES ($1, 'note', $2)`,
       [code, `Proof approved on the quote page by "${name}" (proof #${proofId}, from ${clientIp(req) || 'unknown'}).`]).catch(() => {});
@@ -8790,12 +9543,24 @@ app.post('/api/brevo-event', requireInternalKey, capPerRecipient('brevo-event', 
 });
 
 // Cart-recovery sequence email (stage 1-5: immediate/4h/24h/3d/7d), triggered
-// by the designer at capture time and by its hourly sweep. Empty carts
-// (exit-popup leads with no items) get the welcome/discount variant.
+// by the designer at capture time (checkout's email box, which says so) and by
+// its hourly sweep. Empty carts get nothing; the first-order code is on stage 3
+// only, for an address the designer marks first_order.
 // Dedup guard: the PHP sweep is supposed to send each stage once, but overlapping
 // sweeps or retries must not double-email a customer.
 const recentCartEmails = new Map(); // "email|stage" -> timestamp
 const CART_EMAIL_DEDUP_MS = 6 * 60 * 60 * 1000;
+/* Gooten sizes the owner approved, for /api/pricing-rules (tools/lib/
+   gooten-prices.js saleTable), read before the route so the route stays
+   synchronous: Express 4 answers 500 for a throw there, but would leave a
+   rejected async handler hanging. Unreadable, they are left out and the
+   designer sells no Gooten item; the rest of the rules still go out. */
+const gootenForSale = (req, _res, next) => {
+  require('./tools/lib/gooten-prices').saleTable(pool).then((t) => t, (e) => {
+    console.error('pricing-rules gooten:', e.message);
+    return null;
+  }).then((t) => { req.gootenForSale = t; next(); }, next);
+};
 /* The pricing rules the designer needs to charge what a quote would.
  *
  * The garment volume curve lived only in server.js, so the same 250 shirts cost
@@ -8806,7 +9571,7 @@ const CART_EMAIL_DEDUP_MS = 6 * 60 * 60 * 1000;
  * the shop actually edits, and the designer reads it. A copy in the designer
  * would be correct on the day it was written and wrong at the next change,
  * which is exactly how the two drifted in the first place. */
-app.get('/api/pricing-rules', requireInternalKey, (_req, res) => {
+app.get('/api/pricing-rules', requireInternalKey, gootenForSale, (req, res) => {
   res.set('Cache-Control', 'no-store');
   res.json({
     blank_tiers: BLANK_TIERS,
@@ -8840,9 +9605,23 @@ app.get('/api/pricing-rules', requireInternalKey, (_req, res) => {
        as a sign family, shipping inside each price, each with its minimum and
        the date SinaLite's (sale) prices were read. */
     sinalite: SINALITE.table(),
+    gooten: req.gootenForSale,
+    /* "Have us design it" in the designer (owner, 2026-12-26: "designing it
+       themselves is free, and a 'Have us design it' button carries the $30
+       or $60 fee ... this is how all designing should be priced that [is]
+       not embroidery"): the two fees it names, from the add-ons staff put on
+       the quote, so the button and the quote cannot disagree. */
+    design_fees: designFeeRates(),
     generated: new Date().toISOString(),
   });
 });
+
+/** The design fees the designer names: the quote form's setup fee and new
+ *  design (ADDONS design_setup, design_commission), each null if gone. */
+function designFeeRates() {
+  const rate = (code) => { const a = ADDONS.find((x) => x.code === code); return a && Number(a.rate) > 0 ? Number(a.rate) : null; };
+  return { setup: rate('design_setup'), commission: rate('design_commission') };
+}
 
 app.post('/api/abandoned-cart-email', requireInternalKey, capPerRecipient('abandoned-cart-email', 5), async (req, res) => {
   try {
@@ -8862,24 +9641,29 @@ app.post('/api/abandoned-cart-email', requireInternalKey, capPerRecipient('aband
     if (recentCartEmails.size > 5000) {
       for (const [k, t] of recentCartEmails) if (Date.now() - t > CART_EMAIL_DEDUP_MS) recentCartEmails.delete(k);
     }
+    /* Owner 2026-12-09: a cart email goes only to a cart with something in it
+       (a sign-in or an empty cart is nobody asking for mail), and the
+       first-order code rides on reminder 3 only, when the designer has checked
+       the address has never paid and was never sent it (first_order). The
+       other reminders carry no code. */
+    if (count < 1) return res.json({ ok: true, skipped: 'empty cart' });
+    const firstOrder = req.body.first_order === true || req.body.first_order === 1 || req.body.first_order === '1';
     const promoCode = activePromoCode();
     const offer = promoOffer();
     const cartLine = `Your cart at June's Tees &amp; Things has <strong>${count} item${count === 1 ? '' : 's'}</strong>${total ? ` (about $${total.toFixed(2)})` : ''} — including your custom design work. It's saved and ready whenever you are.`;
-    const copy = count > 0 ? {
-      1: { subject: `Your cart is saved + here's ${offer.off} ✅`, heading: `We saved your cart!`, body: `${cartLine} This link works on any device, whenever you're ready — and code <strong style="color:#F0275A;">${promoCode}</strong> takes ${offer.off} orders of ${offer.floor} or more at checkout.`, cta: `Pick Up Where I Left Off →` },
+    const copy = {
+      1: { subject: `Your cart is saved ✅`, heading: `We saved your cart!`, body: `${cartLine} This link works on any device, whenever you're ready.`, cta: `Pick Up Where I Left Off →` },
       2: { subject: `Your custom design is waiting for you 🎨`, heading: `You left something great behind!`, body: cartLine, cta: `Pick Up Where I Left Off →` },
-      3: { subject: `Take ${offer.off} and finish your order 🎉`, heading: `Here's a little something to help`, body: `${cartLine} Use code <strong style="color:#F0275A;">${promoCode}</strong> at checkout for ${offer.off} an order of ${offer.floor} or more.`, cta: `Finish My Order →` },
+      3: firstOrder
+        ? { subject: `Take ${offer.off} your first order 🎉`, heading: `Here's a little something to help`, body: `${cartLine} It's your first order with us, so use code <strong style="color:#F0275A;">${promoCode}</strong> at checkout for ${offer.off} an order of ${offer.floor} or more.`, cta: `Finish My Order →` }
+        : { subject: `Your design is still saved`, heading: `Ready when you are`, body: `${cartLine} Your sizes, colors and artwork are all there, so finishing takes a minute.`, cta: `Finish My Order →` },
       4: { subject: `Still thinking it over? Your design is safe`, heading: `No rush — it's all saved`, body: `${cartLine} Want a hand with sizing, colors, or bulk pricing? Just reply to this email or text us.`, cta: `See My Saved Cart →` },
-      5: { subject: `Last call — your saved cart expires soon ⏳`, heading: `Don't lose your design`, body: `${cartLine} Saved carts are cleared after a while, so grab it before it's gone — code <strong style="color:#F0275A;">${promoCode}</strong> still gets you ${offer.off} an order of ${offer.floor} or more.`, cta: `Rescue My Cart →` },
-    } : {
-      1: { subject: `Welcome to June's Tees — here's ${offer.off} 🎁`, heading: `Thanks for stopping by!`, body: `Ready when you are: design custom tees, hoodies, hats and more in minutes. Use code <strong style="color:#F0275A;">${promoCode}</strong> for ${offer.off} your order of ${offer.floor} or more.`, cta: `Start Designing →` },
-      2: { subject: `Ready to create something custom?`, heading: `Your ideas, printed`, body: `Custom apparel for teams, events, businesses and birthdays — designed by you, printed with love in Chicago. Your ${offer.off} code <strong style="color:#F0275A;">${promoCode}</strong> is waiting.`, cta: `Start Designing →` },
-      3: { subject: `Your ${offer.off} code is still waiting 🎉`, heading: `Don't forget your discount`, body: `Code <strong style="color:#F0275A;">${promoCode}</strong> takes ${offer.off} any order of ${offer.floor} or more you design — tees, hoodies, hats, tote bags and more.`, cta: `Browse Products →` },
-      4: { subject: `Need ideas? Custom apparel made easy`, heading: `From idea to printed in days`, body: `Family reunions, team uniforms, memorials, birthdays, business merch — tell us what you're planning and we'll help you design it. Reply to this email or text us anytime.`, cta: `Get Started →` },
-      5: { subject: `Last call for your ${offer.off} ⏳`, heading: `Your discount is about to expire`, body: `This is the last reminder for code <strong style="color:#F0275A;">${promoCode}</strong> — ${offer.off} your custom order of ${offer.floor} or more. We'd love to make something great with you.`, cta: `Use My Discount →` },
+      5: { subject: `Last call — your saved cart expires soon ⏳`, heading: `Don't lose your design`, body: `${cartLine} Saved carts are cleared after a while, so grab it before it's gone.`, cta: `Rescue My Cart →` },
     };
     const c = copy[stage];
     recentCartEmails.set(dedupKey, Date.now());
+    /* A failed send must not leave the dedup mark, or the designer's retry is
+       answered "deduped" and that reminder (reminder 3 carries the code) never goes. */
     await sendEmail({
       to: email,
       marketing: true,
@@ -8894,7 +9678,7 @@ app.post('/api/abandoned-cart-email', requireInternalKey, capPerRecipient('aband
           <p style="color:#374151;">Questions or want a hand? Just reply, or call/text <a href="tel:+17739004592">(773) 900-4592</a>.</p>
           <p style="color:#999;font-size:12px;margin-top:24px;">June's Tees &amp; Things · Chicago, IL</p>
         </div>`,
-    });
+    }).catch((e) => { recentCartEmails.delete(dedupKey); throw e; });
     res.json({ ok: true });
   } catch (err) {
     console.error('abandoned-cart-email error:', err.message);
@@ -9043,11 +9827,6 @@ const TAX_RATE   = Number(process.env.JT_TAX_RATE || 0.1025);   // Chicago combi
 const CARD_FEE   = Number(process.env.JT_CARD_FEE || 0.04);     // 4% card surcharge
 const DEPOSIT_PC = Number(process.env.JT_DEPOSIT_PCT || 0.5);   // 50% deposit
 const DEPOSIT_FULL_UNDER = Number(process.env.JT_DEPOSIT_FULL_UNDER || 100); // pay in full below this
-const ZELLE_HANDLE = process.env.JT_ZELLE || '(773) 849-1854';
-/* Zelle shows the ACCOUNT HOLDER's name at confirmation, which is the legal
-   name, not the shop name. Saying so up front stops customers stalling when
-   "Andrea Winters" appears instead of "June" or "June's Tees". */
-const ZELLE_NAME = process.env.JT_ZELLE_NAME || 'Andrea Winters';
 // When the remaining balance is expected. Wording only — nothing enforces it.
 const BALANCE_WHEN = process.env.JT_BALANCE_WHEN || 'on pickup or before delivery';
 
@@ -10166,7 +10945,13 @@ const SUPPLIER_PRODUCT_RE = /^(big head cutout|full body cutout|vinyl banner|ret
 /* The Signs365 products that carry its delivery charge. Not the full body
    cutout: a full 48x96 board always ships oversized, and that freight is
    already inside its price (tools/lib/signage.js, boardFreight). */
-const SIGNS365_FREIGHT_RE = /^(big head cutout|vinyl banner|retractable banner stand|poster|window graphic|wall graphic|vehicle graphic|vehicle magnet|acrylic panel|canvas print|business cards|flyers)\b/i;
+/* The Signs365 party favors (tools/lib/party-favors.js) carry it too: their
+   prints come from Signs365 with the order's other Signs365 items. Their
+   price-list names come from that file, so a favor added there carries the
+   delivery without a second list to keep in step (the koozies, made in the
+   shop, do not). */
+const SIGNS365_FREIGHT_RE = new RegExp('^(big head cutout|vinyl banner|retractable banner stand|poster|window graphic|wall graphic|vehicle graphic|vehicle magnet|acrylic panel|canvas print|business cards|flyers|all-in — (?:' +
+  PARTYFAVORS.signs365Prefixes().join('|') + '))\\b', 'i');
 const DIGITIZING_METHOD_RE = /digitiz/i;
 
 /** The digitizing fees the catalogue offers, cheapest first. */
@@ -10291,7 +11076,9 @@ const ADDONS = [
   { code: 'design_tweak', label: 'Design — tweak', appliesTo: ANY_METHOD_RE,
     kind: 'once', rate: 10, runShared: true,
     note: 'A small change to print-ready artwork: resize, recolour, swap a name, centre it, or convert the file. No revision rounds — it is one edit.' },
-  { code: 'design_setup', label: 'Design — setup', appliesTo: ANY_METHOD_RE,
+  /* "Setup fee" (owner, 2026-12-12: "Call the $30 a setup fee"): the name
+     the customer reads on the quote. The code stays design_setup. */
+  { code: 'design_setup', label: 'Setup fee', appliesTo: ANY_METHOD_RE,
     kind: 'once', rate: 30, runShared: true,
     note: 'Usable artwork that needs work before it can print: background removal, redrawing a low-resolution logo, laying out a name and number list, or building a simple text design from a description. Includes one round of revisions.' },
   { code: 'design_commission', label: 'Design — commission', appliesTo: ANY_METHOD_RE,
@@ -10300,6 +11087,13 @@ const ADDONS = [
   { code: 'design_revision', label: 'Design — extra revision round', appliesTo: ANY_METHOD_RE,
     kind: 'once', rate: 25, runShared: true,
     note: 'One round of changes beyond those included above. Add it once per additional round.' },
+  /* DESIGN FOR PARTY FAVORS: no add-on. It is inside every favor set's own
+     price, $8 a set (owner, 2026-12-12: "add a small fee inside the party
+     favors so that they are paid for each time even if ordered individual
+     they cost too much with a $30 fee"; tools/lib/party-favors.js
+     DESIGN_FEE). It replaced a $30 favor_design charge once an order
+     (2026-12-09 to 2026-12-12); tools/add-party-favors.js had not been run,
+     so no favor was on the quote form while that charge was. */
 
   /* Cutout freight. `once`, and that is the whole point of it being here rather
      than inside the four size ladders: Signs365 charges shipping once an ORDER,
@@ -10351,6 +11145,18 @@ const ADDONS = [
    ADDONS by code so a quote saved before a flag existed follows it too. */
 const IN_ITEM_PRICE_CODES = ADDONS.filter((a) => a.inItemPrice).map((a) => a.code);
 const ORDER_SHARED_CODES = ADDONS.filter((a) => a.orderShared).map((a) => a.code);
+/* An add-on as the save route puts it on a line. `runShared` must come along:
+   priceLine() reads it to bill a run's screens once. Copied without it, every
+   line of a run saved its own screens while the form showed them once
+   (quote JJ8W4RNFNB, 2026-12-22: $50 too much). */
+const lineAddonOf = (a) => ({ code: a.code, label: a.label, kind: a.kind, rate: a.rate, runShared: !!a.runShared });
+/* ONE Signs365 delivery an order (owner's rule: "one delivery charge an
+   order"). A sized sign takes it as its own freight (quote-signs.js), a
+   cutout or a party favor as one of these add-ons; whichever comes first on
+   the quote carries it and the other side skips it, on the save and in the
+   form alike. Before 2026-12-08 the two were counted apart, so a quote with a
+   yard sign and a big head paid $10 twice. */
+const S365_SHIP_CODES = ['cutout_ship', 'cutout_ship_sat', 'cutout_ship_large'];
 
 /* NO RUSH OPTION, and this is a deliberate decision rather than a gap.
    A tier list used to sit here — "Rush — 2 business days" for a flat $15, on
@@ -11896,17 +12702,87 @@ async function brevoQuoteResync() {
   const { rows: again } = await pool.query(
     `SELECT * FROM quotes WHERE brevo_resync_at IS NOT NULL AND brevo_resync_at < NOW() - interval '10 minutes'
       ORDER BY brevo_resync_at LIMIT 10`).catch(() => ({ rows: [] }));
+  let sent = 0;
   for (const q of again) {
     const ids = await syncQuoteToBrevo(q, { note: false }).catch((e) => ({ error: e }));
     if (!ids.error) {
+      sent++;
       await keepBrevoIds(q.id, ids);
       await pool.query('UPDATE quotes SET brevo_resync_at = NULL WHERE id = $1', [q.id]);
-    } else if (Date.now() - new Date(q.brevo_resync_at).getTime() > 3 * 86400000) {
+    } else if (!brevoDealsFull(ids.error) && Date.now() - new Date(q.brevo_resync_at).getTime() > 3 * 86400000) {
       reportError('brevo-quote-resync', ids.error, `quote ${q.code} update given up after 3 days`).catch(() => {});
       await pool.query('UPDATE quotes SET brevo_resync_at = NULL WHERE id = $1', [q.id]);
     }
   }
-  return again.length ? `${again.length} re-sent` : '';
+  return again.length ? `${sent} of ${again.length} re-sent` : '';
+}
+
+/* Brevo turning down a deal because the account is full: about the plan, not
+   the quote ("check plan: max limit reached", 2026-12-22). */
+function brevoDealsFull(err) { return /max limit reached/i.test(String(err?.response?.data?.message || err?.message || '')); }
+
+/* Deals still open in Brevo for quotes that are finished, closed every hour.
+   The plan allows 50 OPEN deals. Expiring a quote never told Brevo, so every
+   expired quote kept a slot until, in December 2026, new quotes were refused.
+   This reads Brevo's own open deals rather than waiting to be told, so it also
+   covers a stage update that failed and the second and third deals made for
+   one quote before 2026-09-28. A deal is closed, never deleted: a finished
+   quote's as won or lost, a spare one as lost. A deal whose name carries no
+   quote code, or a code no quote has, is not ours to touch.
+   tests/brevo-deal-tidy.test.js. */
+async function brevoDealTidy() {
+  if (!process.env.BREVO_API_KEY) return '';
+  const open = new Map();
+  try {
+    for (const stage of [BREVO_STAGE.new, BREVO_STAGE.qualifying, BREVO_STAGE.pending]) {
+      for (let page = 0; page < 20; page++) {
+        const { data } = await brevo.get('/crm/deals', { params: {
+          'filters[attributes.pipeline]': BREVO_PIPELINE, 'filters[attributes.deal_stage]': stage, limit: 50, offset: page * 50 } });
+        const items = (data && data.items) || [];
+        for (const d of items) {
+          const a = d.attributes || {};
+          const m = /\(([A-Z0-9]{6}|[A-Z0-9]{10})\)\s*$/.exec(String(a.deal_name || ''));
+          /* Made in the last hour: the quote may not hold its id yet. */
+          const fresh = Date.now() - new Date(a.created_at || 0).getTime() < 3600000;
+          if (m && a.deal_stage === stage && !fresh) open.set(String(d.id), m[1]);
+        }
+        if (items.length < 50) break;
+      }
+    }
+  } catch (err) {
+    if (err.response && err.response.status === 401) return '';   // brevoBreachCheck reports it
+    throw err;
+  }
+  if (!open.size) return '';
+  const { rows } = await pool.query(
+    `SELECT code, status, total, paid_amount, accepted_at, cancelled_at, brevo_deal_id FROM quotes WHERE code = ANY($1)`,
+    [[...new Set(open.values())]]);
+  const byCode = new Map(rows.map((q) => [q.code, q]));
+  let closed = 0, failed = 0;
+  for (const [id, code] of open) {
+    const q = byCode.get(code);
+    if (!q) continue;
+    const spare = q.brevo_deal_id && String(q.brevo_deal_id) !== id;
+    const stage = spare ? 'lost' : quoteStage(q);
+    if (stage !== 'won' && stage !== 'lost') continue;
+    try {
+      await brevo.patch(`/crm/deals/${id}`, { attributes: { pipeline: BREVO_PIPELINE, deal_stage: BREVO_STAGE[stage] } });
+      closed++;
+    } catch (err) {
+      failed++;
+      console.error(`brevo deal not closed for ${code}:`, err.response?.data?.message || err.message);
+    }
+  }
+  /* There is room again: live quotes given up on while a full account still
+     counted as a try get another go. Only those made before that changed. */
+  if (closed) {
+    await pool.query(
+      `UPDATE quotes SET brevo_attempts = 0
+        WHERE brevo_deal_id IS NULL AND brevo_attempts >= $1 AND cancelled_at IS NULL
+          AND status NOT IN ('held', 'draft', 'expired', 'cancelled')
+          AND created_at >= $2 AND created_at < '2026-12-25'`, [BREVO_CATCH_UP_TRIES, BREVO_QUOTE_CATCH_UP_SINCE]);
+  }
+  return closed || failed ? `${closed} closed${failed ? `, ${failed} refused` : ''}` : '';
 }
 
 async function brevoQuoteCatchUp() {
@@ -11918,7 +12794,7 @@ async function brevoQuoteCatchUp() {
              OR length(regexp_replace(COALESCE(phone, ''), '\\D', '', 'g')) >= 10)
         AND created_at >= $1 AND created_at < NOW() - interval '10 minutes'
       ORDER BY created_at LIMIT 20`, [BREVO_QUOTE_CATCH_UP_SINCE, BREVO_CATCH_UP_TRIES]);
-  let synced = 0;
+  let synced = 0, full = null;
   for (const q of rows) {
     const ids = await syncQuoteToBrevo(q);
     await keepBrevoIds(q.id, ids);
@@ -11931,6 +12807,7 @@ async function brevoQuoteCatchUp() {
     if (err && err.response && err.response.status === 401) {
       return `${synced} synced; Brevo is refusing the server (401), ${rows.length - synced} waiting`;
     }
+    if (brevoDealsFull(err)) { full = err; continue; }   // tried again next hour, uncounted
     const { rows: [r] } = await pool.query(
       `UPDATE quotes SET brevo_attempts = COALESCE(brevo_attempts, 0) + 1
         WHERE id = $1 RETURNING brevo_attempts`, [q.id]);
@@ -11939,7 +12816,10 @@ async function brevoQuoteCatchUp() {
         `quote ${q.code} given up after ${BREVO_CATCH_UP_TRIES} tries`).catch(() => {});
     }
   }
-  return synced ? `${synced} synced` : '';
+  if (full) {
+    reportError('brevo-deals-full', full, 'Brevo has no room for another open deal: close old deals there, or raise the plan. Quotes are safe here and are tried again hourly.').catch(() => {});
+  }
+  return synced || full ? `${synced} synced${full ? '; Brevo is out of open deals' : ''}` : '';
 }
 
 /** Push the lead into the Lumise Customers page (separate database, reached
@@ -12095,6 +12975,7 @@ form:has(>.step-row){display:block}
 .kcard{background:#fff;border:1px solid #e3e8f2;border-radius:10px;padding:9px;margin-bottom:8px;
   box-shadow:0 1px 2px rgba(12,28,60,.05)}
 .kcard-risk{border-color:#f5c6c0;background:#fffaf9}
+${RUSHFLAG.RUSH_CSS}
 .kcard-top{display:flex;justify-content:space-between;gap:6px;align-items:baseline}
 .kcard-name{font-weight:700;font-size:13px;color:#0B1F4B;text-decoration:none}
 .kcard-name:hover{color:#1848B8;text-decoration:underline}
@@ -12178,6 +13059,7 @@ form:has(>.step-row){display:block}
    links in mail already in June's inbox for no gain. /admin, the old enquiries
    page, forwards to /admin/leads for the same reason. */
 const ADMIN_NAV = [
+  { key: 'quest',      href: '/admin/quest', label: 'JTees Quest', icon: 'check' },
   { key: 'myday',      href: '/admin/my-day',        label: 'My Day',     icon: 'check',  staffOnly: true, badge: 'pinned' },
   { key: 'design',     href: '/admin/design',        label: 'Design jobs', icon: 'layers', staffOnly: true, badge: 'design' },
   { key: 'schedule',   href: '/admin/schedule',      label: 'Schedule',   icon: 'clock',  staffOnly: true },
@@ -12187,14 +13069,16 @@ const ADMIN_NAV = [
   { key: 'myschedule', href: '/admin/work-schedule', label: 'My schedule', icon: 'clock', staffOnly: true },
   { key: 'studio-controls', href: '/admin/studio-controls', label: 'Designer controls', icon: 'edit' },
   { key: 'artwork', href: '/admin/artwork', label: 'Artwork workspace', icon: 'edit' },
-  { key: 'studio-products', href: '/admin/studio-controls?tab=products', label: 'Products & print areas', icon: 'edit', ownerOnly: true },
+  { key: 'studio-products', href: '/admin/studio-controls?tab=products', label: 'Products & print areas', icon: 'edit' },
   { key: 'studio-pricing', href: '/admin/studio-controls?tab=pricing', label: 'Decoration pricing', icon: 'edit', ownerOnly: true },
-  { key: 'studio-fonts', href: '/admin/studio-controls?tab=fonts', label: 'Fonts', icon: 'edit', ownerOnly: true },
-  { key: 'studio-collections', href: '/admin/studio-controls?tab=collections', label: 'Collections & clipart', icon: 'edit', ownerOnly: true },
+  { key: 'studio-fonts', href: '/admin/studio-controls?tab=fonts', label: 'Fonts', icon: 'edit' },
+  { key: 'studio-collections', href: '/admin/studio-controls?tab=collections', label: 'Collections & clipart', icon: 'edit' },
   { key: 'studio-ai', href: '/admin/studio-controls?tab=ai', label: 'AI usage', icon: 'edit', ownerOnly: true },
-  { key: 'studio-uploads', href: '/admin/studio-controls?tab=uploads', label: 'Upload artwork', icon: 'edit', ownerOnly: true },
+  { key: 'studio-uploads', href: '/admin/studio-controls?tab=uploads', label: 'Upload artwork', icon: 'edit' },
   { key: 'design-requests', href: '/admin/design-requests', label: 'Design requests', icon: 'layers' },
   { key: 'design-library', href: '/admin/design-library', label: 'Design library', icon: 'layers' },
+  { key: 'gooten-check', href: '/admin/gooten/check', label: 'Gooten product check', icon: 'check' },
+  { key: 'send-backs', href: '/admin/send-backs', label: 'Sent back', icon: 'check', ownerOnly: true },
   { key: 'dashboard',  href: '/admin/dashboard',     label: 'Dashboard',  icon: 'grid',   badge: 'jobnotes' },
   { key: 'tasks',      href: '/admin/tasks',         label: 'Tasks',      icon: 'check' },
   { key: 'leads',      href: '/admin/leads',         label: 'Leads',      icon: 'inbox',  badge: 'leads' },
@@ -12202,13 +13086,14 @@ const ADMIN_NAV = [
   { key: 'production', href: '/admin/production',    label: 'Production', icon: 'layers', badge: 'late' },
   { key: 'orders',     href: '/admin/orders',        label: 'Orders',     icon: 'box' },
   { key: 'shipping',   href: '/admin/shipping',      label: 'Shipping',   icon: 'truck',  badge: 'shipping' },
-  { key: 'cutsheets',  href: '/admin/cut-sheets',    label: 'Cut sheet maker', icon: 'edit', ownerOnly: true },
+  { key: 'gooten',     href: '/admin/gooten',        label: 'Gooten',     icon: 'box' },
   { key: 'delivery',   href: '/admin/delivery',      label: 'Delivery',   icon: 'clock' },
   { key: 'deliveryset', href: '/admin/delivery/settings', label: 'Delivery settings', icon: 'edit' },
   { key: 'customers',  href: '/admin/customers',     label: 'Customers',  icon: 'users' },
   { key: 'softleads',  href: '/admin/software-leads', label: 'Software leads', icon: 'inbox' },
   { key: 'reviews',    href: '/admin/reviews', label: 'Reviews',    icon: 'star',   badge: 'reviews' },
   { key: 'money',      href: FINANCES_PATH,    label: 'Finances',   icon: 'dollar' },
+  { key: 'costs',      href: '/admin/cost-review',   label: 'Cost check', icon: 'tag', ownerOnly: true },
   { key: 'certificates', href: '/admin/certificates', label: 'Certificates', icon: 'cert', badge: 'certificates' },
   { key: 'exports',    href: '/admin/exports',       label: 'Exports',    icon: 'file' },
   { key: 'pay',        href: '/admin/commission',    label: 'Staff pay',  icon: 'card' },
@@ -12216,8 +13101,10 @@ const ADMIN_NAV = [
   { key: 'partners',   href: '/admin/partners',      label: 'Partners',   icon: 'users', when: () => PARTNERS.on() },
   { key: 'calendar',   href: '/admin/marketing-calendar', label: 'Marketing calendar', icon: 'clock' },
   { key: 'campaign',   href: '/admin/campaign',      label: 'Reintro campaign', icon: 'mail' },
+  { key: 'blog',       href: '/admin/blog',          label: 'Blog',       icon: 'edit' },
   /* No badge here: the bell carries the count, and a Today total would count messages twice. */
   { key: 'notifications', href: '/admin/notifications', label: 'Notifications', icon: 'bell' },
+  { key: 'shiftreports', href: '/admin/shift-reports', label: 'Shift Reports', icon: 'clock' },
   { key: 'mailbox',    href: '/admin/mailbox',       label: 'Mailbox',    icon: 'mail',   badge: 'mail' },
   { key: 'chat',       href: '/admin/team-chat',     label: 'Team chat',  icon: 'chat',   badge: 'chat' },
   { key: 'playbook',   href: '/admin/playbook',      label: 'Playbook',   icon: 'book' },
@@ -12244,14 +13131,14 @@ const ADMIN_NAV = [
    tests/admin-nav-sections.test.js fails when a page or an entry has no home. */
 const ADMIN_SECTIONS = [
   { key: 'mine',      label: 'My work',   icon: 'check',  items: ['myday', 'design', 'schedule', 'earnings', 'mystats', 'clock', 'myschedule'] },
-  { key: 'today',     label: 'Today',     icon: 'grid',   items: ['dashboard', 'notifications', 'tasks', 'mailbox', 'chat'] },
+  { key: 'today',     label: 'Today',     icon: 'grid',   items: ['dashboard', 'notifications', 'tasks', 'shiftreports', 'mailbox', 'chat'] },
   { key: 'sales',     label: 'Sales',     icon: 'inbox',  items: ['leads', 'quotes', 'customers', 'softleads'] },
-  { key: 'jobs',      label: 'Jobs',      icon: 'layers', items: ['production','orders','cutsheets','shipping','delivery','deliveryset'] },
+  { key: 'jobs',      label: 'Jobs',      icon: 'layers', items: ['production','orders','shipping','gooten','gooten-check','send-backs','delivery','deliveryset'] },
   { key: 'designs', label: 'Designs & studio', icon: 'edit', items: ['artwork','design-library','design-requests','studio-controls','studio-products','studio-pricing','studio-fonts','studio-collections','studio-ai','studio-uploads'] },
-  { key: 'marketing', label: 'Marketing', icon: 'star',   items: ['reviews', 'discounts', 'partners', 'calendar', 'campaign'] },
-  { key: 'money',     label: 'Money',     icon: 'dollar', items: ['money', 'certificates', 'exports', 'pay'] },
+  { key: 'marketing', label: 'Marketing', icon: 'star',   items: ['reviews', 'discounts', 'partners', 'calendar', 'campaign', 'blog'] },
+  { key: 'money',     label: 'Money',     icon: 'dollar', items: ['money', 'costs', 'certificates', 'exports', 'pay'] },
   { key: 'team',      label: 'Team',      icon: 'team',   items: ['team', 'approvals', 'activity', 'timeclock', 'workschedule', 'staff', 'agreement', 'hiring'] },
-  { key: 'learn',     label: 'Knowledge', icon: 'book',   items: ['playbook', 'resources', 'training', 'paths'] },
+  { key: 'learn',     label: 'Knowledge', icon: 'book',   items: ['playbook', 'resources', 'training', 'paths', 'quest'] },
 ];
 /* Ordered the way a shop is actually worked, not the way the routes grew: what
    needs you today, the enquiries that might become work, the work in hand, the
@@ -12655,6 +13542,7 @@ function adminNav(active) {
       <datalist id="adm-pages">${offered.map((n) => `<option value="${escEmail(n.label)}">`).join('')}</datalist>
     </form>
     <nav class="adm-nav">${sections.map(section).join('')}
+      <a class="adm-link" href="${staff ? '/games' : '/admin/games'}" target="_blank" rel="noopener noreferrer"><span>JTees Games ↗</span></a>
     </nav>
     <div class="adm-foot">
       ${!staff || STAFF.mayUseRoute(staff, 'GET', '/admin/quote/new|/admin/quote/:code/edit')
@@ -12843,7 +13731,8 @@ function leadPhotoTile(url, cloud) {
 function quoteReferenceCard({ lead, quote }) {
   const cloud = QPHOTOS.cloudName();
   const files = quote ? QPHOTOS.photosOf(quote, cloud) : [];
-  const carried = files.some((p) => /^Photo sent with the enquiry/.test(String(p.name || '')));
+  /* Carried as a copy (named so), or the very file (an occasion kit's photo). */
+  const carried = files.some((p) => /^Photo sent with the enquiry/.test(String(p.name || '')) || (lead && p.url === lead.photo_url));
   const leadPhoto = lead && !carried ? leadPhotoTile(lead.photo_url, cloud) : null;
   const text = lead && lead.description ? String(lead.description).slice(0, 2000) : '';
   if (!files.length && !leadPhoto && !text) return '';
@@ -12897,7 +13786,7 @@ function contractPicker(eItems, canPrice) {
   const contractPickHtml = contractChoices.length ? `
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 10px">
           <label for="contractpick" style="margin:0">Contract pricing</label>
-          <select name="contract" id="contractpick" style="width:auto;padding:5px 7px;font-size:13px"${
+          <select name="contract" id="contractpick" style="width:auto;max-width:100%;box-sizing:border-box;padding:5px 7px;font-size:13px"${
             canPrice ? '' : ' disabled title="Only the owner can pick a contract price"'}>
             <option value="">None — price list</option>
             ${contractChoices.map((c) => `<option value="${val(c.key)}" data-emails="${val(c.emails.join(','))}"${
@@ -12999,7 +13888,16 @@ app.get(['/admin/quote/new', '/admin/quote/:code/edit'], requireAdmin, async (re
      or paid; they still see the ideas, without the Apply button. */
   const upLocked = isEdit && !isOwner() && !!(existing.accepted_at || Number(existing.paid_amount || 0) > 0);
   const goLabel = exam ? 'Check my quote' : isDraft ? 'Finish & get the message' : isEdit ? 'Save changes' : 'Create quote & get the message';
-  const eItems = (E.items && E.items.length) ? E.items : [null];
+  /* Agreed or paid: its lines open as they were agreed, and the all-in rule
+     covers only items added to it since. Otherwise a line holding a retired
+     item opens as what replaced it (the SinaLite mug is the shop's own mug
+     now, at the designer's price). */
+  const agreed = isEdit && !!(existing.accepted_at || Number(existing.paid_amount || 0) > 0);
+  const ALL_IN = allInMethods(catalog, agreed ? E.items : null);
+  /* Packages on the form (packagesFor): none while they are off. */
+  const { deals: pkgDeals, pick: pkgPick } = packagesFor(catalog);
+  const eItems = ((E.items && E.items.length) ? E.items : [null])
+    .map((it) => (agreed ? it : withoutRetired(it, catalog)));
   const val = (v) => v == null ? '' : escEmail(String(v));
   const [eFirst, ...eRest] = String(E.name || '').trim().split(/\s+/);
 
@@ -13015,22 +13913,51 @@ app.get(['/admin/quote/new', '/admin/quote/:code/edit'], requireAdmin, async (re
 /** Staff-only services: design fees, folding. Never shown in the shop. */
 const SERVICE_GROUP = 'Services (not in shop)';
 
+/** The party favors (tools/lib/party-favors.js), 95 sets: a section of their
+ *  own, and one "All categories" leaves out (owner, 2026-12-15: "add a seperate
+ *  section. I dont want to flood the quote form with all these snacks"). Picked
+ *  in the Category box to see them. */
+const FAVOR_GROUP = 'Party Favors';
+
 /** Which group a product belongs to. Everything lands somewhere. */
 function productGroupOf(name) {
   for (const [label, re] of PRODUCT_GROUPS) if (re.test(String(name || ''))) return label;
   return 'Everything else';
 }
 
+  /* A favor is sold by the set: "for one" beside "set of 12" reads as a price a wrapper. */
+  const favorUnit = (p) => {
+    const f = PARTYFAVORS.FAVORS[PARTYFAVORS.favorOfProduct(p)];
+    return !f ? '' : f.pieces > 1 ? `for the set of ${f.pieces}` : 'each';
+  };
+  /* The price beside a product's name. $0.00 beside a sign or a 3in button
+     reads as free: its price comes from the size, or from the decoration. */
+  const priceBeside = (p) => (ALL_IN[String(p.id)] ? `${money(allInEach(p, ALL_IN[String(p.id)]))} ${favorUnit(p) || 'for one, printing included'}`
+    : Number(p.price) > 0 || p.service ? money(p.price)
+      : sizedKindOf(p) ? 'priced by size'
+        : (p.printing_ids || []).length ? 'priced by its decoration' : money(p.price));
   const prodOpts = (sel, cutSel) => {
     const opt = (p) =>
-      `<option value="${escEmail(String(p.id))}"${String(p.id) === String(sel) ? ' selected' : ''}>` +
-      `${escEmail(p.name)} — ${money(p.price)}</option>`;
+      `<option value="${escEmail(String(p.id))}"${String(p.id) === String(sel) ? ' selected' : ''}${retiredSinalite(p) ? ' data-retired="1"' : ''}>` +
+      `${escEmail(p.name)} — ${priceBeside(p)}</option>`;
 
     const bucket = new Map(PRODUCT_GROUPS.map(([label]) => [label, []]));
     bucket.set('Everything else', []);
+    /* Favors by their exact names, before the name rules: "Photo Magnets" would
+       land in Signs, "Chip Bags" in Bags and "Water Bottle Labels" in Drinkware. */
+    bucket.set(FAVOR_GROUP, []);
     /* Services by flag, not name: "Business Card Design" would land in Signs. */
     bucket.set(SERVICE_GROUP, []);
-    for (const p of catalog.products) bucket.get(p.service ? SERVICE_GROUP : productGroupOf(p.name)).push(p);
+    /* A retired SinaLite item (the mug, owner 2026-11-25) is not offered for
+       a new pick; only an agreed quote's line still holds it. */
+    for (const p of catalog.products) {
+      if (retiredSinalite(p) && String(p.id) !== String(sel)) continue;
+      /* Its price is the "Full Body Cutout" under Cutouts & signs below. The
+         product is in the feed for the kit and the packages (owner,
+         2026-12-21), and picked here it has no price: the line saved at $0. */
+      if (p.name === 'Full Body Cutouts' && String(p.id) !== String(sel)) continue;
+      bucket.get(p.service ? SERVICE_GROUP : PARTYFAVORS.favorOfProduct(p) ? FAVOR_GROUP : productGroupOf(p.name)).push(p);
+    }
 
     /* A group with nothing in it is not rendered — an empty heading is worse
        than no heading. Within a group the catalogue's own order is kept. */
@@ -13074,13 +14001,17 @@ function productGroupOf(name) {
   /* The decorations a print location can take: everything quotable except
      cutout packs. A line already saved with a method since retired keeps it
      selectable, so re-saving an old quote never silently drops its printing. */
+  /* A party favor's price list belongs to that favor alone, and there are 95:
+     listed on a line that holds one, and put on by allInSync() when a favor is
+     picked, never offered to a tee. */
   const decoOpts = (sel, loc) => {
-    const list = quotable.filter((m) => !SUPPLIER_PRODUCT_RE.test(m.title || ''));
+    const list = quotable.filter((m) => !SUPPLIER_PRODUCT_RE.test(m.title || '') && !PARTYFAVORS.favorOfMethod(m));
     const kept = sel != null && sel !== '' && !list.some((m) => String(m.id) === String(sel))
       ? catalog.methods.find((m) => String(m.id) === String(sel)) : null;
+    const retired = kept && !(quotable.includes(kept) && PARTYFAVORS.favorOfMethod(kept));
     return (kept ? [kept] : []).concat(list)
-      .map((m) => `<option value="${m.id}"${String(m.id) === String(sel) ? ' selected' : ''}>` +
-        `${escEmail(decoLabel(m, loc))}${m === kept ? ' (retired)' : ''}</option>`).join('');
+      .map((m) => `<option value="${m.id}"${String(m.id) === String(sel) ? ' selected' : ''}${m === kept && !retired ? ' data-own="1"' : ''}>` +
+        `${escEmail(decoLabel(m, loc))}${m === kept && retired ? ' (retired)' : ''}</option>`).join('');
   };
 
   /* Embroidery run rates are excluded on purpose (the shop prices embroidery
@@ -13348,11 +14279,11 @@ function productGroupOf(name) {
 
 
   res.send(quotePage('New quote', `
-    <h1>${isEdit ? 'Edit quote ' + escEmail(existing.code)
+    <h1>${isEdit ? 'Edit quote for ' + escEmail(existing.name || 'customer')
         : lead ? 'New quote for ' + escEmail(lead.name || 'this enquiry')
-        : reorderOf ? 'Reorder of ' + escEmail(reorderOf.code) : 'New quote'}</h1>
+        : reorderOf ? 'Reorder for ' + escEmail(reorderOf.name || 'customer') : 'New quote'}</h1>
     ${lead ? `<div class="sub">From the website enquiry on ${fmtDate(lead.created_at)}</div>` : ''}
-    ${reorderOf ? `<div class="sub">The lines from <a href="/admin/production/${escEmail(reorderOf.code)}">${escEmail(reorderOf.code)}</a>
+    ${reorderOf ? `<div class="sub">The lines from <a href="/admin/production/${escEmail(reorderOf.code)}">the previous order</a>
       (${fmtDate(reorderOf.created_at)}), copied across. Lines priced from the price list use today's prices, so check sizes, quantities and the total, then save.</div>` : ''}
     <div class="sub">${exam ? 'Practice only: enter this scenario, then press Check my quote. No quote is saved or sent.' : isEdit
       ? 'Their link stays the same — it updates the moment you save.'
@@ -13436,7 +14367,17 @@ function productGroupOf(name) {
         ${catalogNote}
         ${CP.contractPickHtml}
         <div id="lines">${eItems.map((it, ix) => lineHtml(ix, it)).join('')}</div>
+        <!-- The whole product list, once: an item's Category box rebuilds its
+             list from this (pcatApply). Inert, so never posted or matched. -->
+        <template id="pmaster">${prodOpts(null, null)}</template>
         <button type="button" class="btn btn-ghost" style="padding:9px 18px;font-size:14px" onclick="addLine()">+ Add another item</button>
+        ${pkgPick.length ? `<select id="addpkg" aria-label="Add a package"
+                style="width:auto;max-width:calc(100% - 8px);box-sizing:border-box;margin:6px 0 0 8px;padding:8px 10px;font-size:14px">
+          <option value="">+ Add a package</option>${[...new Set(pkgPick.map((p) => p.group))].map((g) =>
+            `<optgroup label="${escEmail(g)}">${pkgPick.filter((p) => p.group === g).map((p) =>
+              `<option value="${escEmail(p.id)}">${escEmail(p.name)}${p.pct ? ` (${p.pct}% off the items)` : ''}</option>`).join('')}</optgroup>`).join('')}
+        </select>
+        <p id="pkgmsg" role="status" style="display:none;margin:6px 0 0;font-size:13px;color:#b45309"></p>` : ''}
         <table style="width:100%;margin-top:14px;border-top:1px solid #e3e8f2;padding-top:10px">
           <!-- Screens are a one-time setup cost, not part of the per-piece
                price, and a customer who cannot see them reads the whole job as
@@ -13490,7 +14431,19 @@ function productGroupOf(name) {
               <input name="discount_note" value="${val(E.discount_note)}" maxlength="120"
                      placeholder="Reason — they see this"
                      style="flex:1 1 130px;min-width:110px;padding:5px 7px;font-size:13px">
-            </div></td>
+              <!-- "package" when the discount is a package price the form filled
+                   in itself (pkgSync); typing in any discount box clears it. -->
+              <input type="hidden" name="discount_auto" value="${/^Package prices?: /.test(String(E.discount_note || '')) ? 'package' : ''}">
+            </div>
+            <div id="pkghint" style="display:none;font-size:11.5px;margin-top:3px;text-transform:none;letter-spacing:0;color:#166534"></div>${
+              /* The quote's package price switch (owner, 2026-12-12), shown
+                 while packages are on; package_box says the box was here
+                 (the save keeps the quote's setting when it was not). */
+              !agreed && pkgDeals.length ? `
+            <input type="hidden" name="package_box" value="1">
+            <label style="display:flex;align-items:center;gap:6px;margin:4px 0 0;font-size:12px;text-transform:none;letter-spacing:0;font-weight:400">
+              <input type="checkbox" name="package_off" value="1" ${eItems.some((it) => it && it.no_package === true) ? 'checked' : ''}${
+                canPrice ? '' : ' disabled title="Only the owner can change prices"'} style="width:auto;margin:0"> No package price on this quote</label>` : ''}</td>
             <td class="num" id="disc" style="color:#166534">—</td></tr>
           <tr><td class="muted"><label style="display:inline;margin:0;text-transform:none;letter-spacing:0;font-size:14px;font-weight:400">
             <input type="checkbox" name="taxable" value="1" ${(!isEdit && !reorderOf) || quoteTaxable(E) ? 'checked' : ''} style="width:auto;margin-right:6px" onchange="calc()"${
@@ -13591,30 +14544,101 @@ function productGroupOf(name) {
          the server, which is also what prices the save. */
       var SIGN_KIND = ${JSON.stringify(Object.fromEntries(catalog.products
         .map((p) => [String(p.id), sizedKindOf(p)]).filter((x) => x[1])))};
+      /* Items sold at one all-in price, by product: the decoration that carries it. */
+      var ALL_IN = ${JSON.stringify(Object.fromEntries(Object.entries(ALL_IN).map(([pid, m]) => [pid, String(m.id)])))};
+      var ALL_IN_IDS = Object.keys(ALL_IN).map(function(k){ return ALL_IN[k]; });
+      /* Put the item's own all-in decoration on the line, once: the price covers
+         the printing, so no other place is charged (as in the designer). What it
+         replaced is kept on the row and put back when the product changes to one
+         that is not all-in. The save does the same. */
+      /* A favor's price list is in no item's decoration list (decoOpts): the
+         option comes on with its favor and goes when the favor does. Touches
+         the list only when something changes, because the recovery takes any
+         change to #lines as unfinished work. */
+      function ownOption(pm, want){
+        Array.prototype.slice.call(pm.querySelectorAll('option[data-own]')).forEach(function(o){
+          if (o.value !== want) o.parentNode.removeChild(o);
+        });
+        if (!want || Array.prototype.some.call(pm.options, function(o){ return o.value === want; })) return;
+        var m = CAT.methods.filter(function(x){ return String(x.id) === want; })[0];
+        if (!m) return;
+        var o = document.createElement('option');
+        o.value = want; o.textContent = m.title; o.setAttribute('data-own', '1');
+        pm.appendChild(o);
+      }
+      function allInSync(L, prod){
+        if (!prod) return;
+        var want = ALL_IN[String(prod.id)] || '';
+        var rows = Array.prototype.slice.call(L.querySelectorAll('.ploc[data-loc]'));
+        function on(r){ return r.querySelector('.pon').checked; }
+        if (want && rows.length) {
+          var keep = rows.filter(function(r){ return on(r) && r.querySelector('.pm').value === want; })[0] || rows.filter(on)[0] || rows[0];
+          rows.forEach(function(r){
+            var cb = r.querySelector('.pon'), pm = r.querySelector('.pm');
+            if (r.dataset.was === undefined && ALL_IN_IDS.indexOf(pm.value) < 0) r.dataset.was = (cb.checked ? '1:' : '0:') + pm.value;
+            cb.checked = r === keep;
+            ownOption(pm, r === keep ? want : '');
+            pm.value = r === keep ? want : '';
+          });
+          return;
+        }
+        rows.forEach(function(r){
+          var cb = r.querySelector('.pon'), pm = r.querySelector('.pm');
+          if (r.dataset.was !== undefined) {
+            cb.checked = r.dataset.was.charAt(0) === '1';
+            ownOption(pm, '');
+            pm.value = r.dataset.was.slice(2);
+            delete r.dataset.was;
+          } else if (ALL_IN_IDS.indexOf(pm.value) > -1) { pm.value = ''; ownOption(pm, ''); }
+        });
+      }
       var SIGN_OPTS = ${JSON.stringify(QSIGNS.sizerOptions())};
-      function isSignProduct(prod){ return !!(prod && SIGN_RE.test(String(prod.name || ''))); }
+      /* PACKAGES (tools/lib/grad-packages.js): the discounted ones a quote can
+         be priced as, the list "Add a package" offers, and the matcher the
+         save route runs too, as its own source, so the two cannot disagree.
+         Empty while packages are off, and on an agreed quote. */
+      var PKG_DEALS = ${JSON.stringify(agreed ? [] : pkgDeals).replace(/</g, '\\u003c')};
+      var PKG_PICK = ${JSON.stringify(agreed ? [] : pkgPick).replace(/</g, '\\u003c')};
+      var matchDeals = ${GRADPKG.matchDeals.toString()};
+      /* A shop product is never a sign (server.js sizedKindOf): the party
+         favors' names ("Photo Magnets") read like one. */
+      function isSignProduct(prod){ return !!(prod && prod.supplier !== 'shop' && SIGN_RE.test(String(prod.name || ''))); }
 
       /* CATEGORY, THEN PRODUCT (owner, 2026-10-15). The product list is long,
          so each line gets a Category box built from the list's own headed
-         sections (PRODUCT_GROUPS). Picking one hides the other sections; the
-         options stay in the list, so a copied line or a restored quote can
-         still set any product, and "All categories" shows everything again.
+         sections (PRODUCT_GROUPS). Picking one takes the other sections out
+         of that line's list, and "All categories" puts every one back from
+         the page's master copy (#pmaster) but the party favors: 95 sets, shown
+         when their own section is picked (FAVOR_GROUP).
          Delegated, because addLine() clones lines without their listeners. */
       function pcatGroupOf(sel){
         var o = sel.options[sel.selectedIndex];
         return o && o.parentNode && o.parentNode.tagName === 'OPTGROUP' ? o.parentNode.label : '';
       }
+      var FAVORS_LABEL = ${JSON.stringify(FAVOR_GROUP)};
+      /* label: a section's name; '' for all of them but the favors; '*' for
+         every one, for code about to set a product that could be a favor. */
       function pcatApply(sel, label){
-        /* hidden + display:none filters the list on desktop; iOS Safari and some
-           Android pickers ignore both inside a native select, so the other
-           sections are also DISABLED there (greyed, not pickable). The
-           selected product's own section is never disabled. */
-        var mine = pcatGroupOf(sel);
-        Array.prototype.forEach.call(sel.querySelectorAll('optgroup'), function(g){
-          var off = !!label && g.label !== label && g.label !== mine;
-          g.hidden = off;
-          g.style.display = off ? 'none' : '';
-          g.disabled = off;
+        /* REMOVED, not hidden (owner, 2026-12-07: "the product list on the
+           quote don't sort on a phone"). iOS Safari and Android pickers ignore
+           hidden and display:none inside a native select, and disabling only
+           greyed the sections out, so a phone still scrolled the whole list.
+           The selected product's own section is kept as it is, so the choice
+           (and a retired item an agreed quote still holds) stays; every other
+           section comes fresh from #pmaster, in the master's order. */
+        var master = document.getElementById('pmaster');
+        if (!sel || !master || !master.content) return;
+        var o = sel.options[sel.selectedIndex];
+        var keep = o && o.parentNode && o.parentNode.tagName === 'OPTGROUP' ? o.parentNode : null;
+        Array.prototype.slice.call(sel.querySelectorAll('optgroup')).forEach(function(g){
+          if (g !== keep) g.parentNode.removeChild(g);
+        });
+        var passed = !keep;
+        Array.prototype.forEach.call(master.content.querySelectorAll('optgroup'), function(g){
+          if (keep && g.label === keep.label) { passed = true; return; }
+          if (label === '*' ? false : label ? g.label !== label : g.label === FAVORS_LABEL) return;
+          var c = g.cloneNode(true);
+          if (passed) sel.appendChild(c); else sel.insertBefore(c, keep);
         });
       }
       /* A product set by code (a restored quote, a copied line) fires no change
@@ -13648,12 +14672,28 @@ function productGroupOf(name) {
             var o = document.createElement('option');
             o.value = g.label; o.textContent = g.label;
             box.appendChild(o);
+            if (g.label === FAVORS_LABEL) all.textContent = 'All categories but ' + FAVORS_LABEL;
           });
           sel.parentNode.insertBefore(box, sel);
         }
         box.value = pcatGroupOf(sel);
         box.dataset.for = sel.value;
         pcatApply(sel, box.value);
+      }
+      /* The unfinished-quote recovery (quote-recovery.js) refills each line's
+         Category box and product. A product can only be put back while its
+         section is in the list, so every list is opened up before it fills
+         (beforeFill) and narrowed again to the Category it put back after each
+         pass (recalculate). Done here, not on page load: rebuilding a list is a
+         change to #lines, which the recovery would save as unfinished work. */
+      function pcatEach(label){
+        /* dataset.for is left alone, so the calc() that follows still moves a
+           box that disagrees with its restored product (pcatSyncAll). */
+        Array.prototype.forEach.call(document.querySelectorAll('#lines .line select.p'), function(sel){
+          var box = sel.previousElementSibling;
+          if (!box || !box.classList.contains('pcat')) return;
+          pcatApply(sel, label === undefined ? box.value : label);
+        });
       }
       document.addEventListener('change', function(e){
         var t = e.target;
@@ -13806,7 +14846,11 @@ function productGroupOf(name) {
               }
             }
           }
-          /* Another print place, in the same method. */
+          /* Another print place, in the same method. Never on an all-in item
+             (mugs, stoles, party favors): its one price already includes the
+             printing, so a "back print" would charge it twice and take a
+             favor out of its package (found 2026-12-12). */
+          if (ALL_IN[String(x.prod.id)]) return;
           var locs = x.prints.map(function(p){ return p.loc; });
           var first = x.prints[0];
           var opts = first.method.colour_options || [];
@@ -14038,9 +15082,10 @@ ${quotePricingSource()}
             /* SinaLite: the runs it sells, and that its shipping to the shop is
                already in the price (owner asked both, 2026-10-15). */
             (o.supplier === 'sinalite' && o.runs && o.runs.length ? '<div class="slruns" style="font-size:12px;color:#3f4a5f;margin:4px 0 0">' +
-              (o.any_qty ? 'Any quantity from ' + o.min.toLocaleString() + '. SinaLite prices: ' : 'SinaLite runs: ') +
+              (o.any_qty || o.typed_qty ? 'Any quantity from ' + o.min.toLocaleString() + '. SinaLite ' + (o.any_qty ? 'prices: ' : 'runs: ') : 'SinaLite runs: ') +
               o.runs.map(function(q){ return q.toLocaleString(); }).join(' · ') +
-              (o.any_qty ? ' (in between, never more than the next one up)' : ' (only these quantities can be quoted)') +
+              (o.any_qty ? ' (in between, never more than the next one up)'
+                : o.typed_qty ? ' (in between, priced as the runs that cover it)' : ' (only these quantities can be quoted)') +
               '. Shipping to the shop is included in the price.</div>' : '') +
             /* No SinaLite table, or one that cannot be read: said where the
                price is made, not only in the morning email. Prices are fixed,
@@ -14156,6 +15201,11 @@ ${quotePricingSource()}
           if (from[i].type === 'checkbox' || from[i].type === 'radio') to[i].checked = from[i].checked;
           else to[i].value = from[i].value;
         }
+        /* A duplicate is a new line: a retired item (the SinaLite mug) is not
+           copied onto it; the copy starts with no product. */
+        copy.querySelectorAll('select.p option[data-retired]').forEach(function(o){
+          if (o.selected) { var ps = o.parentNode.closest('select'); o.remove(); if (ps) ps.value = ''; } else o.remove();
+        });
         /* Listeners do not come with a clone: clear the marks that say they
            were bound, and let bind() and the sizer attach their own. */
         copy.querySelectorAll('[data-qty-bound]').forEach(function(el){ delete el.dataset.qtyBound; });
@@ -14197,11 +15247,17 @@ ${quotePricingSource()}
           /* Tick boxes are UNTICKED, never blanked: a blank value posts "" when
              ticked again, which read as unticked, and every item added after
              was copied from this one (2026-09-30: Optional silently lost). */
+          /* Cleared, the line is a new one: no retired item on offer. */
+          only.querySelectorAll('select.p option[data-retired]').forEach(function(o){ o.remove(); });
+          only.querySelectorAll('.ploc[data-was]').forEach(function(r){ delete r.dataset.was; });
+          only.querySelectorAll('.pm option[data-own]').forEach(function(o){ o.remove(); });
           only.querySelectorAll('input,select').forEach(function(el){
             if (el.type === 'checkbox' || el.type === 'radio') el.checked = false;
             else el.value = '';
           });
           only.querySelector('.thumbs').innerHTML = '';
+          /* Its Category box now reads "All categories": so does its list. */
+          pcatApply(only.querySelector('select.p'), '');
           only.querySelectorAll('.pc').forEach(function(pc){ pc.dataset.v = ''; pc.dataset.for = ''; });
           var fr = only.querySelector('.ploc[data-loc="front"] .pon');
           if (fr) fr.checked = true;
@@ -14407,6 +15463,10 @@ ${quotePricingSource()}
            must not bill it twice. Tracked across the whole pass rather than
            inside a line, because a line cannot know it is the second one. */
         var orderSharedSeen = {};
+        /* One Signs365 delivery an order, shared with the signs (server.js S365_SHIP_CODES). */
+        var S365_SHIP = ${JSON.stringify(S365_SHIP_CODES)};
+        /* Not on a quote already accepted or paid: it keeps the delivery it was agreed at. */
+        var SHARE_S365 = ${agreed ? 'false' : 'true'};
         /* A Saturday or large-format supplier rate replaces the standard
            delivery charge: ticked on a required item, for the whole order; on
            an optional item, for that item only (the customer may decline it). */
@@ -14476,6 +15536,7 @@ ${quotePricingSource()}
           var signKind = signKindOf(prod);
           var sgn = L.querySelector('.signnote');
           if (sgn) sgn.style.display = isSign && !signKind ? '' : 'none';
+          if (!cutMeth && !noPrint) allInSync(L, prod);
           var prints = [];
           var firstM = '';
           L.querySelectorAll('.ploc[data-loc]').forEach(function(row){
@@ -14531,7 +15592,9 @@ ${quotePricingSource()}
             L.querySelector('.sm').value = '';
           }
 
-          if (signSizer(L, signKind, !signFreightTaken) && !isOpt) signFreightTaken = true;
+          if (signSizer(L, signKind, !signFreightTaken && !(SHARE_S365 && (freightUpgraded || S365_SHIP.some(function(c){ return orderSharedSeen[c]; })))) && !isOpt) {
+            signFreightTaken = true; if (SHARE_S365) orderSharedSeen.cutout_ship = true;
+          }
 
           var boxes = L.querySelectorAll('.sz');
           var mix = {}, sizeQty = 0, upTotal = 0;
@@ -14598,7 +15661,9 @@ ${quotePricingSource()}
                 '<select class="dtier" name="designtier' + L.dataset.n + '" style="flex:1">' +
                 '<option value="">None — customer supplied artwork</option>' +
                 tiers.map(function(a){
-                  return '<option value="' + a.code + '">' + a.label.replace(/^Design — /, '') +
+                  /* "Tweak", "Setup fee", "Commission": one way of writing them. */
+                  var nm = a.label.replace(/^Design — /, '');
+                  return '<option value="' + a.code + '">' + nm.charAt(0).toUpperCase() + nm.slice(1) +
                          ' — $' + a.rate.toFixed(2) + '</option>';
                 }).join('') +
                 '</select></label>'
@@ -14713,7 +15778,7 @@ ${quotePricingSource()}
             /* An option keeps its own copy of a charge no required line pays;
                applyOptionChoice() drops it if another ticked line has it. A
                group carries it once, on its first line. */
-            if (!isOpt) { orderSharedSeen[a.code] = true; return true; }
+            if (!isOpt) { orderSharedSeen[a.code] = true; if (SHARE_S365 && S365_SHIP.indexOf(a.code) !== -1) signFreightTaken = true; return true; }
             if (grp) {
               var gs = optGroupSeen[grp] || (optGroupSeen[grp] = {});
               if (gs[a.code]) return false;
@@ -14760,7 +15825,7 @@ ${quotePricingSource()}
               bpNote.textContent = 'Catalogue has ' + m2(prod.price) + ' — using your ' + m2(parseFloat(bpEl.value) || 0);
               bpNote.style.color = '#b45309';
             } else {
-              bpNote.textContent = 'Catalogue: ' + m2(prod.price) + ' each' +
+              bpNote.textContent = ALL_IN[String(prod.id)] ? 'One price, printing included' : 'Catalogue: ' + m2(prod.price) + ' each' +
                 (r.blank !== prod.price ? ' → ' + m2(r.blank) + ' at this quantity' : '');
               bpNote.style.color = '#6b7280';
             }
@@ -14934,6 +15999,8 @@ ${quotePricingSource()}
         /* Mirrors quoteDiscount() on the server, clamps included. If these two
            ever disagree the form shows one number and the customer is charged
            another, so keep them in step. */
+        /* A package's price goes into the discount before it is read. */
+        try { pkgSync(upInfo); } catch (e) { console.error('package price', e); }
         var dk = document.querySelector('[name=discount_kind]').value;
         var dv = parseFloat(document.querySelector('[name=discount_value]').value);
         if (!isFinite(dv) || dv <= 0) dv = 0;
@@ -14997,8 +16064,141 @@ ${quotePricingSource()}
         var ocEl = document.getElementById('optcount');
         if (ocEl) ocEl.textContent = optCount === 1 ? '1 item' : optCount + ' items';
       }
+      /* PACKAGE PRICE (owner, 2026-12-09: "they should auto calculate"). The
+         quote's required lines, read as the save route reads them
+         (dealLineOf), through the same matchDeals. A saving goes into the
+         discount unless one was typed there; it follows the lines as they
+         change, and goes when they stop holding a package. */
+      function pkgSync(info){
+        var auto = document.querySelector('[name=discount_auto]');
+        var hint = document.getElementById('pkghint');
+        if (!auto || !PKG_DEALS.length) return;
+        var lines = [];
+        info.forEach(function(x){
+          /* A line priced on a contract is its own deal, never part of a
+             package (the save does the same: on_contract). */
+          if (x.isOpt || !(x.lt > 0) || !(x.qty > 0) || (x.r && x.r.contract)) return;
+          var once = 0;
+          ((x.r && x.r.addonLines) || []).forEach(function(a){ if (a.kind === 'once') once += Number(a.total) || 0; });
+          var ms = [];
+          if (x.cutMeth) ms.push(x.cutMeth.id);
+          (x.prints || []).forEach(function(p){ if (p && p.method) ms.push(p.method.id); });
+          var mf = x.L.querySelector('.m');
+          if (mf && mf.value) ms.push(mf.value);
+          lines.push({ product: x.prod ? x.prod.id : null, methods: ms, qty: x.qty, value: Math.round((x.lt - once) * 100) / 100 });
+        });
+        var pk = matchDeals(lines, PKG_DEALS);
+        var dk = document.querySelector('[name=discount_kind]'), dv = document.querySelector('[name=discount_value]'),
+            dn = document.querySelector('[name=discount_note]');
+        /* "No package price on this quote": a package price the form filled
+           in goes; a typed discount stands (the save's rule, applyPackagePrice). */
+        var offBox = document.querySelector('[name=package_off]');
+        var off = !!(offBox && offBox.checked);
+        var typed = auto.value !== 'package' && parseFloat(dv.value) > 0;
+        if (pk.saving > 0 && !typed && !off) {
+          dk.value = 'amt'; dv.value = pk.saving.toFixed(2); dn.value = pk.note; auto.value = 'package';
+        } else if ((off || !(pk.saving > 0)) && auto.value === 'package') {
+          dv.value = ''; dn.value = ''; auto.value = '';
+        }
+        if (hint) {
+          hint.style.display = pk.saving > 0 ? '' : 'none';
+          hint.textContent = !(pk.saving > 0) ? ''
+            : off ? 'These items make ' + pk.names.join(', ') + ': no package price, it is switched off for this quote.'
+            : typed ? 'These items make ' + pk.names.join(', ') + ': the package price would be ' + m2(pk.saving) +
+                      ' off. The discount typed here is used instead; clear it to use the package price.'
+            : 'Package price, worked out from the items: ' + m2(pk.saving) + ' off.';
+        }
+      }
+      ['discount_kind', 'discount_value', 'discount_note'].forEach(function(nm){
+        var el = document.querySelector('[name=' + nm + ']');
+        if (!el) return;
+        var typedIn = function(){ var a = document.querySelector('[name=discount_auto]'); if (a) a.value = ''; };
+        el.addEventListener('input', typedIn);
+        el.addEventListener('change', typedIn);
+      });
+      /* ADD A PACKAGE: its items as lines, each picked as staff would pick it,
+         so the form prices them as any line. A package's $30 setup fee goes on
+         its first item that is not a favor (a favor's design is inside its
+         price), and only when the quote has no design work yet: once for the
+         whole grad order however many packages are added (owner, 2026-12-12). */
+      function addPackage(id){
+        var pk = PKG_PICK.filter(function(p){ return p.id === id; })[0];
+        if (!pk) return;
+        var box = document.getElementById('lines');
+        var msg = document.getElementById('pkgmsg');
+        /* All or nothing (code review): an item the product list does not
+           offer would be skipped, leaving part of a package and no word of it.
+           The page's whole list (#pmaster) is what every line can pick from. */
+        var master = document.getElementById('pmaster');
+        var list = master ? master.content : box.querySelector('select.p');
+        var missing = !list ? [] : pk.lines.filter(function(ln){
+          return !Array.prototype.some.call(list.querySelectorAll('option'), function(o){ return o.value === String(ln.p); });
+        });
+        if (msg) {
+          msg.style.display = missing.length ? '' : 'none';
+          msg.textContent = missing.length ? pk.name + ' was not added: ' + missing.map(function(ln){ return ln.name; }).join(', ') +
+            (missing.length === 1 ? ' is' : ' are') + ' not on the product list. Add the items by hand.' : '';
+        }
+        if (missing.length) return;
+        /* A setup or a commission already on the quote covers the package's
+           design; a $10 tweak does not. */
+        var designed = Array.prototype.some.call(box.querySelectorAll('.line'), function(L){
+          var t = L.querySelector('.dtier');
+          return /^design_(setup|commission)$/.test(t ? t.value : '') || /(^|,)design_(setup|commission)(,|$)/.test(L.dataset.savedAddons || '');
+        });
+        /* A line that still cannot take its product is named, never dropped
+           without a word. */
+        var skipped = [];
+        pk.lines.forEach(function(ln){
+          var L = box.lastElementChild;
+          var blank = box.children.length === 1 && !L.querySelector('.p').value &&
+            !String(L.querySelector('.d').value || '').trim();
+          if (!blank) { addLine(); L = box.lastElementChild; }
+          var sel = L.querySelector('.p');
+          var cat = sel.previousElementSibling;
+          /* Every section while it is picked, the favors too; then the list
+             goes back to all but the favors (a favor keeps its own section). */
+          if (cat && cat.classList && cat.classList.contains('pcat')) cat.value = '';
+          pcatApply(sel, '*');
+          sel.value = ln.p;
+          var took = sel.value === ln.p;
+          pcatApply(sel, '');
+          if (!took) { skipped.push(ln.name); return; }
+          if (ln.sign) { var bs = L.querySelector('.bsz'); if (bs) { bs.dataset.sign = JSON.stringify(ln.sign); delete bs.dataset.kind; } }
+          if (ln.design && !designed) L.dataset.savedAddons = ln.design;
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+          if (ln.method) {
+            var pm = L.querySelector('.ploc[data-loc="front"] .pm');
+            if (pm) { pm.value = ln.method; pm.dispatchEvent(new Event('change', { bubbles: true })); }
+          }
+          var q = L.querySelector('.q');
+          if (q) { q.value = String(ln.qty); q.dispatchEvent(new Event('input', { bubbles: true })); }
+        });
+        if (msg && skipped.length) {
+          msg.style.display = '';
+          msg.textContent = 'Part of ' + pk.name + ' could not be added: ' + skipped.join(', ') + '. Add ' +
+            (skipped.length === 1 ? 'it' : 'them') + ' by hand.';
+        }
+        calc();
+        box.lastElementChild.scrollIntoView({ block: 'center' });
+      }
+      /* A listener, not an onchange attribute: the form gives every input and
+         select onchange = calc as it starts, which replaced the attribute and
+         left the picker doing nothing (found by the browser run, 2026-12-12). */
+      (function(){
+        var ap = document.getElementById('addpkg');
+        if (ap) ap.addEventListener('change', function(){ var id = ap.value; ap.value = ''; if (id) addPackage(id); });
+      })();
       function addLine(){
         var tpl = document.getElementById('lines').firstElementChild.cloneNode(true);
+        /* A retired item kept on the line it was copied from is not offered
+           on a new one (the SinaLite mug, owner 2026-11-25). Removed before the
+           values are cleared, so the copy starts on no product, not the first. */
+        tpl.querySelectorAll('select.p option[data-retired]').forEach(function(o){ o.remove(); });
+        /* Nor the price list of the favor on it (ownOption). */
+        tpl.querySelectorAll('.pm option[data-own]').forEach(function(o){ o.remove(); });
+        /* The printing an all-in item replaced belongs to the line it was copied from. */
+        tpl.querySelectorAll('.ploc[data-was]').forEach(function(r){ delete r.dataset.was; });
         tpl.querySelectorAll('input,select').forEach(function(el){
           /* \\d, not \d — this whole script lives inside a template literal, so a
              single backslash is eaten before the browser ever sees it. It was,
@@ -15021,8 +16221,8 @@ ${quotePricingSource()}
            bound" mark would leave the new item's selects with none. */
         tpl.querySelectorAll('[data-qty-bound]').forEach(function(el){ delete el.dataset.qtyBound; });
         /* The copied item's Category filter is cleared above (its box reads
-           "All categories"); show every section of its product list again. */
-        tpl.querySelectorAll('select.p optgroup').forEach(function(g){ g.hidden = false; g.style.display = ''; g.disabled = false; });
+           "All categories"); give it every section of the product list again. */
+        pcatApply(tpl.querySelector('select.p'), '');
         var oh = tpl.querySelector('.opthelp');
         if (oh) oh.open = false;
         tpl.querySelector('.lt').textContent = '—';
@@ -15072,8 +16272,9 @@ ${quotePricingSource()}
         if (!/^[0-9]{1,9}$/.test(want)) return;
         /* Once: a reload must not add the fee again. */
         try { var u = new URL(location.href); u.searchParams.delete('design'); history.replaceState(null, '', u.toString()); } catch (e) {}
-        var first = document.querySelector('#lines .p');
-        if (!first || !first.querySelector('option[value="' + want + '"]')) return;
+        /* Looked up in the whole list: item 1's may be narrowed to its category. */
+        var master = document.getElementById('pmaster');
+        if (!master || !master.content.querySelector('option[value="' + want + '"]')) return;
         addLine();
         var L = document.getElementById('lines').lastElementChild;
         var sel = L.querySelector('.p');
@@ -15383,11 +16584,12 @@ ${uploadStatusScript()}
       document.forms[0].phone.addEventListener('input', lookup);
       document.forms[0].email.addEventListener('input', lookup);
     </script>
-    ${exam ? '' : `<script src="/assets/js/quote-recovery.js?v=20261110"></script>
+    ${exam ? '' : `<script src="/assets/js/quote-recovery.js?v=20261207"></script>
     <script>JTQuoteRecovery({
       scope: ${JSON.stringify((currentActor() || OWNER_ACTOR).kind + ':' + ((currentActor() || OWNER_ACTOR).id || 'owner') + ':' + (isEdit ? existing.code : 'new:' + (lead ? lead.id : reorderOf ? reorderOf.code : cartEmail || '')))},
       addLine: addLine, reindex: reindex, bind: bind,
-      recalculate: function(){ calc(); rushSync(false); }
+      beforeFill: function(){ pcatEach('*'); },
+      recalculate: function(){ pcatEach(); calc(); rushSync(false); }
     }); lookup();</script>`}
 
   `));
@@ -15452,12 +16654,15 @@ async function getShopFeed() {
   }
 }
 
-/** Everything known about one customer, matched across phone and email so a
- *  person quoted by text and one who ordered online resolve to the same record.
+/** Everything known about one customer. An email search matches that email
+ *  only; a phone search matches the phone on any quote, whatever email it
+ *  carries, so a person quoted by text is found with their online quotes.
  *  Phone matching uses the last 10 digits, since formatting varies wildly. */
 async function customerHistory(q) {
   const email = String(q || '').includes('@') ? String(q).trim().toLowerCase() : '';
-  const digits = String(q || '').replace(/\D/g, '').slice(-10);
+  /* Phone match for a phone search only: jane85@gmail.com's "85" matched
+     other customers' quotes (owner, 2026-12-14). */
+  const digits = email ? '' : String(q || '').replace(/\D/g, '').slice(-10);
   if (!email && digits.length < 10) return null;
 
   const { rows } = await pool.query(
@@ -15524,7 +16729,9 @@ app.post('/admin/api/sign-price', requireAdmin, (req, res) => {
 app.get('/admin/api/quotes/prior', requireAdmin, async (req, res) => {
   const q = String(req.query.q || '').trim();
   if (q.length < 5) return res.json({ found: false });
-  const rawDigits = q.replace(/\D/g, '');
+  /* A phone match only for a phone: an email's own digits are not a phone
+     number (customerHistory, 2026-12-14). */
+  const rawDigits = q.includes('@') ? '' : q.replace(/\D/g, '');
   const digits = rawDigits.length >= 10 ? rawDigits.slice(-10) : '';
   try {
     const { rows: drafts } = await pool.query(
@@ -15585,7 +16792,11 @@ app.get('/admin/api/quotes/prior', requireAdmin, async (req, res) => {
 });
 
 /* Create a quote, then show the ready-to-send message. */
-app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (req, res) => {
+app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, saveQuoteRoute);
+/* The quote form's save, named so a quote the server writes itself goes
+   through it too (saveQuoteInternally, after it): one path prices and stores
+   every quote. */
+async function saveQuoteRoute(req, res) {
   try {
     const b = req.body || {};
     /* ONE FORM, ONE QUOTE (tools/lib/quote-form-key.js): a new-quote form
@@ -15642,8 +16853,11 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
        2026-10-20) still saves unchanged, so fixing a typo never forces the
        customer's agreed quantity to move (code review). */
     const priorSizedQty = new Set();
+    /* An accepted or paid quote's lines, which stand as agreed; null otherwise. */
+    let agreedItems = null;
     if (QUOTE_CODE_RE.test(String(req.params.code || '').toUpperCase())) {
-      const { rows: [pq] } = await pool.query('SELECT items FROM quotes WHERE code = $1', [String(req.params.code).toUpperCase()]);
+      const { rows: [pq] } = await pool.query('SELECT items, accepted_at, paid_amount FROM quotes WHERE code = $1', [String(req.params.code).toUpperCase()]);
+      if (pq && (pq.accepted_at || Number(pq.paid_amount || 0) > 0)) agreedItems = Array.isArray(pq.items) ? pq.items : [];
       for (const it of (pq && Array.isArray(pq.items) ? pq.items : [])) {
         if (it && it.sign && it.sign.kind) priorSizedQty.add(it.sign.kind + '|' + (Number(it.qty) || 0));
       }
@@ -15739,12 +16953,28 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
     const upgradedAt = (i) => String(one(b[`addon_cutout_ship_sat${i}`]) || '') === '1' ||
       String(one(b[`addon_cutout_ship_large${i}`]) || '') === '1';
     const freightUpgraded = [...Array(40).keys()].some((i) => !isOptional(i) && upgradedAt(i));
+    /* One Signs365 delivery an order (S365_SHIP_CODES), on a quote not yet
+       accepted or paid: an agreed quote keeps the delivery it was agreed at,
+       so re-saving it never moves the customer's price. */
+    const shareS365 = agreedItems === null;
 
+    /* The shop's all-in items; an agreed quote's own lines stand as agreed. */
+    const allIn = allInMethods(catalog, agreedItems);
+    const allInIds = new Set(Object.values(allIn).map((m) => String(m.id)));
     for (const i of lineOrder) {
-      const desc = String(one(b['description' + i]) || '').trim();
+      let desc = String(one(b['description' + i]) || '').trim();
       const qty = parseInt(one(b['qty' + i]), 10) || 0;
       const optional = isOptional(i);
-      const prod = catalog.products.find(p => String(p.id) === String(one(b['product' + i])));
+      let prod = catalog.products.find(p => String(p.id) === String(one(b['product' + i])));
+      /* A retired item (the SinaLite mug) posted by a form left open since
+         before it was retired: the line becomes what replaced it, at the
+         designer's price. With no replacement to be found it is refused, never
+         priced from the retired table. */
+      if (retiredSinalite(prod) && !(agreedItems || []).some((it) => it && String(it.product_id) === String(prod.id))) {
+        const next = retiredReplacement(prod, catalog);
+        if (next && allIn[String(next.id)]) { desc = desc.replace(prod.name, next.name); prod = next; }
+        else signErrors.push({ line: i + 1, what: desc || prod.name, error: 'This item is no longer sold. Pick another product.' });
+      }
       /* PRINT LOCATIONS (the form since 2026-10-06): one row per place —
          front, back, left sleeve, right sleeve — each ticked or not, with its
          own method and ink count. Methods resolve against the CATALOGUE and a
@@ -15763,14 +16993,22 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
         prints.push({ loc, method: pm, colours: colourCount(pm, one(b[`pr_c_${loc}${i}`])) });
       }
       if (isService) prints.length = 0;
+      /* An all-in item carries its own decoration, once, as allInSync() puts it
+         on the form; another all-in item's decoration never prices this product. */
+      const ownAllIn = prod ? allIn[String(prod.id)] : null;
+      const notItsOwn = (m) => !!(m && prod && allInIds.has(String(m.id)) && !(ownAllIn && String(m.id) === String(ownAllIn.id)));
+      if (ownAllIn) {
+        const at = prints.find((p) => String(p.method.id) === String(ownAllIn.id)) || prints[0];
+        prints.splice(0, prints.length, { loc: at ? at.loc : 'front', method: ownAllIn, colours: colourCount(ownAllIn, '') });
+      } else for (let k = prints.length - 1; k >= 0; k--) if (notItsOwn(prints[k].method)) prints.splice(k, 1);
       const usePrints = prints.length > 0;
       /* Without locations, the line is priced the way it always was: a cutout
          pack (method alone), a plain typed line, or an older client. */
       const method = isService ? undefined : usePrints ? prints[0].method
-        : catalog.methods.find(m => String(m.id) === String(one(b['method' + i])));
+        : catalog.methods.find(m => String(m.id) === String(one(b['method' + i])) && !notItsOwn(m));
       /* The second decoration on the same garment, for a line without
          locations. Resolved against the CATALOGUE like the first. */
-      const method2 = (usePrints || isService) ? undefined : catalog.methods.find(m => String(m.id) === String(one(b['method2' + i])));
+      const method2 = (usePrints || isService) ? undefined : catalog.methods.find(m => String(m.id) === String(one(b['method2' + i])) && !notItsOwn(m));
       /* Count a row as real if ANY field was filled in. Previously a line with
          only a price (or only a size mix) was silently dropped, which for a
          single-line quote produced "Add at least one item" and lost the work. */
@@ -15813,11 +17051,12 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
           w: one(b['sgw' + i]), h: one(b['sgh' + i]), size: String(one(b['sgsize' + i]) || '').slice(0, 20),
           mat: String(one(b['sgm' + i]) || '').slice(0, 30), hang: String(one(b['sghang' + i]) || '').slice(0, 30),
           up: String(one(b['sgup' + i]) || '').split(',').map((x) => x.trim()).filter(Boolean).slice(0, 10),
-        }, q, !signFreightTaken, { grandfather: priorSizedQty.has(signKind + '|' + q) });
+        }, q, !signFreightTaken && !(shareS365 && (freightUpgraded || S365_SHIP_CODES.some((c) => orderSharedSeen.has(c)))),
+          { grandfather: priorSizedQty.has(signKind + '|' + q) });
         if (!r.ok) signErrors.push({ line: i + 1, what: desc || prod.name, error: r.error });
         else {
           sign = r;
-          if (r.freight && !r.oversized && !optional) signFreightTaken = true;
+          if (r.freight && !r.oversized && !optional) { signFreightTaken = true; if (shareS365) orderSharedSeen.add('cutout_ship'); }
         }
       } else if (!signKind && prod && prod.supplier === 'sinalite') {
         /* A SinaLite row (catalogue price 0) the price table does not know —
@@ -15831,6 +17070,13 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
            and skip the minimum, typed price or not (code review, 2026-10-15). */
         signErrors.push({ line: i + 1, what: desc || prod.name,
           error: `Pick the ${SINALITE.table().families[signKind].label.toLowerCase()} size and material.` });
+      } else if (!signKind && prod && !prod.service && !(Number(prod.price) > 0) && (prod.printing_ids || []).length && !method && !priceTyped
+        && !(agreedItems || []).some((it) => it && String(it.product_id) === String(prod.id))) {
+        /* 3in Buttons: the price is in which button it is (every one
+           different, or one design repeated), so with none picked the line
+           would save free. A typed price stands, and so does a line an
+           agreed quote already holds (code review). */
+        signErrors.push({ line: i + 1, what: desc || prod.name, error: 'Pick its decoration: that is what carries its price.' });
       }
       if (priceTyped) typedPrices.push({ kind: 'unit', value: round2(Number(rawUnit)), what: desc || (prod ? prod.name : `Line ${i + 1}`) });
       /* No price typed: the sign's own price is the line's price. */
@@ -15881,7 +17127,7 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
            combine them). The page unticks the other; a body that sends both
            keeps the first, so the quote never sells what cannot be ordered. */
         if (a.group) { if (groupsTaken.has(a.group)) continue; groupsTaken.add(a.group); }
-        lineAddons.push({ code: a.code, label: a.label, kind: a.kind, rate: a.rate });
+        lineAddons.push(lineAddonOf(a));
       }
       /* Screens are not a choice — a screen-print job burns them whether or not
          anyone ticked a box, and the garment color decides how many. Note the
@@ -15892,7 +17138,7 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
         if (a.code === 'screens' && !SCREEN_FEES_LIVE) continue;
         /* A typed price is all-in, like the price the form shows. */
         if (a.code === 'cutout_ship' && (freightUpgraded || upgradedAt(i) || priceTyped)) continue;
-        lineAddons.push({ code: a.code, label: a.label, kind: a.kind, rate: a.rate });
+        lineAddons.push(lineAddonOf(a));
       }
 
       /* Second print location: the posted stage must be one this method really
@@ -15935,13 +17181,17 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
       const runGroup = runOf(i);
       for (let k = lineAddons.length - 1; k >= 0; k--) {
         const a = lineAddons[k];
-        if (!a || !a.orderShared) continue;
+        /* By CODE: the add-ons above are copied without their flags, so
+           `a.orderShared` was never set here and every line carrying the
+           delivery paid it, while the form (which keeps the flag) showed it
+           once (found 2026-12-09; there since 2026-09-23). */
+        if (!a || !ORDER_SHARED_CODES.includes(a.code)) continue;
         if (orderSharedSeen.has(a.code)) lineAddons.splice(k, 1);
         /* An option keeps its own copy of a charge no required line pays: it is
            priced as if taken on its own, and applyOptionChoice() drops the copy
            when another ticked line already carries it. Within a group, only
            the group's first line carries it. */
-        else if (!optional) orderSharedSeen.add(a.code);
+        else if (!optional) { orderSharedSeen.add(a.code); if (shareS365 && S365_SHIP_CODES.includes(a.code)) signFreightTaken = true; }
         else if (runGroup) {
           const seen = (optGroupSeen[runGroup] ||= new Set());
           if (seen.has(a.code)) lineAddons.splice(k, 1);
@@ -16251,9 +17501,9 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
         error: 'Sticker and label prices already include the $25 design. Remove this design line, or the customer pays for design twice.' });
     }
     if (signErrors.length) {
-      return res.status(400).send(quotePage('A sign size cannot be made', `
+      return res.status(400).send(quotePage('An item cannot be priced', `
         <div class="card">
-          <div class="warn">Nothing was saved — ${signErrors.length === 1 ? 'a sized item' : 'some sized items'} could not be priced.</div>
+          <div class="warn">Nothing was saved — ${signErrors.length === 1 ? 'one item' : 'some items'} could not be priced.</div>
           <ul class="muted" style="margin:8px 0 0;padding-left:18px">
             ${signErrors.map((o) => `<li>Line ${o.line} — ${escEmail(String(o.what))}: ${escEmail(o.error)}</li>`).join('')}
           </ul>
@@ -16321,11 +17571,11 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
        lines later re-applies the same deal; the dollar figure is derived here
        and again in quoteTotals(), which is what the customer page, the deposit
        and the Stripe charge all read. */
-    const discountKind = one(b.discount_kind) === 'pct' ? 'pct' : 'amt';
+    let discountKind = one(b.discount_kind) === 'pct' ? 'pct' : 'amt';
     let discountValue = Number(one(b.discount_value));
     if (!Number.isFinite(discountValue) || discountValue < 0) discountValue = 0;
     if (discountKind === 'pct') discountValue = Math.min(discountValue, 100);
-    const discountNote = String(one(b.discount_note) || '').trim().slice(0, 120);
+    let discountNote = String(one(b.discount_note) || '').trim().slice(0, 120);
 
     /* Rush, as agreed on this quote. The tier table only SUGGESTS a figure —
        what is stored is what the person quoting accepted, so clearing the box
@@ -16374,7 +17624,7 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
         <div class="card">
           <div class="warn">Nothing was saved — we do not take same-day or next-day orders${rushKind ? ', and embroidery or orders of 50 or more pieces need at least 3 business days' : ''}.</div>
           <p class="muted" style="margin-top:8px">Pick a later needed-by date, or ask June about this one.</p>
-          <p style="margin-top:12px"><a class="btn" href="${backTo}">Go back</a></p>
+          <p style="margin-top:12px"><a class="btn" href="${backToForm}">Go back</a></p>
         </div>`));
         }
         rushPct = (was && wasDate === wantDate && (rushOk || !wasRushOk) && rushKind === wasKind)
@@ -16384,9 +17634,6 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
     }
     const rush = round2(subtotal * rushPct / 100);
     const gross = round2(subtotal + rush);
-
-    const discount = quoteDiscount(gross, discountKind, discountValue);
-    const net = round2(gross - discount);
 
     /* The quote as it stands, for a helper's tax and the edit locks below. */
     const saver = currentActor() || OWNER_ACTOR;
@@ -16406,6 +17653,41 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
     };
     const reorderOf = reorderSrc && sameCustomer(reorderSrc, { email, phone }) ? reorderSrc : null;
     const basis = prior || reorderOf;
+    /* PACKAGE PRICES (owner, 2026-12-09: "they should auto calculate or allow
+       a package to be added"). A quote holding every item of a discounted
+       package is priced as the package, however its lines got there: the
+       saving is worked out HERE, from the lines just priced and the page's
+       packages (GRADPKG.matchDeals, the source the form runs too), never
+       taken from the posted figure, and stored in the quote's ordinary
+       discount, which every total, the deposit and the Stripe charge read.
+       The form marks a discount it filled in itself discount_auto=package;
+       one the owner typed instead stands. An agreed quote keeps what it was
+       agreed at. Being the owner's own price rule, it is no helper's price
+       change (the lock below).
+       The rule is GRADPKG.applyPackagePrice: only while packages are on and
+       the catalogue loaded (a package quote re-saved while they are off
+       keeps the discount it was sent with), and a line priced on a contract
+       is its own deal, never part of a package (code review).
+       NO PACKAGE PRICE (owner, 2026-12-12: a switch on each quote to turn the
+       package price off, "yes"). Kept on the quote's lines (no_package on
+       every line), as the contract is, so it needs no column of its own and
+       reopens ticked. Only someone who may change prices changes it, and only
+       from the form that showed the box (package_box): a helper's save, an
+       agreed quote, or a save while packages are off keeps what it was. */
+    const agreedQuote = !!(prior && (prior.accepted_at || Number(prior.paid_amount || 0) > 0));
+    const mayPrice = !(saver.kind === 'staff' && STAFF.levelOf(saver, 'quotes.price') !== 'on');
+    const priorOff = ((basis && Array.isArray(basis.items)) ? basis.items : []).some((it) => it && it.no_package === true);
+    const packageOff = (agreedQuote || !mayPrice || String(one(b.package_box) || '') !== '1')
+      ? priorOff : String(one(b.package_off) || '') === '1';
+    if (packageOff) for (const it of items) it.no_package = true;
+    let packagePriced = false;
+    if (!agreedQuote) {
+      const p = GRADPKG.applyPackagePrice(items.filter((it) => !it.optional && !it.on_contract).map(dealLineOf), packageDeals(catalog),
+        String(one(b.discount_auto) || '') === 'package', { kind: discountKind, value: discountValue, note: discountNote }, packageOff);
+      discountKind = p.kind; discountValue = p.value; discountNote = p.note; packagePriced = p.priced;
+    }
+    const discount = quoteDiscount(gross, discountKind, discountValue);
+    const net = round2(gross - discount);
     /* PRICE LOCK (owner, 2026-10-08: "no price changes only me unless I grant
        full access to the helper"). Without quotes.price a helper cannot type
        an each price, change the garment cost or give a discount. Re-saving a
@@ -16426,7 +17708,7 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
       const priorContract = (priorItems.find((it) => it && it.contract) || {}).contract || '';
       const contractChanged = !!contractKey && contractKey !== priorContract;
       const priorDiscount = prior ? round2(Number(prior.discount_value || 0)) : 0;
-      const discountChanged = round2(Number(discountValue) || 0) > 0 &&
+      const discountChanged = !packagePriced && round2(Number(discountValue) || 0) > 0 &&
         (round2(Number(discountValue) || 0) !== priorDiscount || String(discountKind) !== String((prior && prior.discount_kind) || discountKind));
       if (changed.length || discountChanged || contractChanged) {
         logActivity(saver, 'price change refused', { type: 'quote', id: priorCode || null },
@@ -16575,7 +17857,10 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
        button (so releasing is always a deliberate act), and a helper's keeps
        it held when their limits still say so. A helper SENDING a draft goes
        through the same gate as a new quote. */
-    const keepHeld = (wasHeld && (actor.kind === 'owner' || gate.held)) || (wasDraft && !draft && gate.held);
+    /* The owner's save is her decision (owner, 2026-11-24: "Mine overrides
+       hers as she is still training"): a held quote she saves comes out of
+       held, the same as Approve; the page then asks how to send it. */
+    const keepHeld = (wasHeld && gate.held) || (wasDraft && !draft && gate.held);
     if (existingQuote && !wasHeld && !wasDraft && gate.held) {
       /* The customer already has this one, so an edit would reach them the
          moment it saved. A helper whose changes need approval leaves a note
@@ -16673,6 +17958,8 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
 
     const q = rows[0];
     const code = q.code;
+    /* The quote a server-written save made (saveQuoteInternally). */
+    if (typeof req.onQuoteSaved === 'function') req.onQuoteSaved(q);
     /* A recovery copy survives failed submissions; only a confirmed write
        acknowledges it. The random token cannot name somebody else's draft. */
     const recoveryToken = QFORM.formKeyOf(one(b.recovery_token));
@@ -16754,7 +18041,9 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
          "my own sale" and would take it away unseen. The owner can change it
          on the job page afterwards. */
       const want = actor.kind === 'owner' && !derivedCredit ? String(one(b.credit_to) || '').trim() : '';
-      const r = await setSalesCredit(code, want || (staffId && q.credited_to == null ? String(staffId) : ''), actor)
+      /* A helper takes an undecided sale only when it is not the shop's
+         (owner, 2026-11-24); a failed label leaves it for the owner. */
+      const r = await setSalesCredit(code, want || (staffId && q.credited_to == null && derivedCredit ? String(staffId) : ''), actor)
         .catch((e) => ({ ok: false, msg: e.message }));
       if (r.ok && r.to !== undefined) q.credited_to = r.to;
       else if (!r.ok && want) console.warn(`sales credit on ${code} not changed: ${r.msg}`);
@@ -16776,7 +18065,7 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
       }
       logActivity(actor, 'quote held for approval', { type: 'quote', id: code }, { total, reasons: gate.reasons });
       return res.send(adminPage('Waiting for approval', `
-        ${pageHeader(`Quote ${code} is waiting for approval`, `${escEmail(name || email || phone || '')} &middot; ${money(total)}`)}
+        ${pageHeader(`Quote waiting for approval`, `${escEmail(name || email || phone || '')} &middot; ${money(total)}`)}
         <div class="card">
           <p>The customer cannot see it yet. ${actor.kind === 'owner'
             ? 'Release it from Approvals when it is ready.'
@@ -16795,7 +18084,7 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
       logActivity(actor, 'quote draft saved', { type: 'quote', id: code }, { total });
       if (upsellReturn) return res.redirect(303, `/admin/quote/${code}/edit?up=1`);
       return res.send(adminPage('Draft saved', `
-        ${pageHeader(`Draft ${code} saved`, `${escEmail(name || email || phone || 'No contact yet')} &middot; ${money(total)}`)}
+        ${pageHeader(`Draft saved`, `${escEmail(name || email || phone || 'No contact yet')} &middot; ${money(total)}`)}
         <div class="card">
           <p><b>The customer cannot see it yet.</b> Nothing was sent, and it is not counted in your figures.</p>
           <p class="muted" style="margin-top:6px">When it is ready, open it and press <b>Finish &amp; get the message</b>.
@@ -16855,8 +18144,8 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
     const askDesign = ask.fees;
 
     res.send(quotePage('Quote ready', `
-      <h1>Quote ${escEmail(code)}${q.revision > 1 ? ` <span class="muted" style="font-size:14px">rev ${q.revision}</span>` : ''}</h1>
-      <div class="sub">${escEmail(name || phone || email || 'No contact on file')} &middot; ${money(total)}
+      <h1>Quote for ${escEmail(name || "customer")}${q.revision > 1 ? ` <span class="muted" style="font-size:14px">rev ${q.revision}</span>` : ''}</h1>
+      <div class="sub">${money(total)}
         &middot; deposit ${money(deposit)} &middot; good through ${fmtDate(validUntil)}</div>
       ${emailed ? (emailed.ok
         ? `<div class="card"><div class="ok">Emailed to ${escEmail(emailed.to)}.</div></div>`
@@ -16927,7 +18216,51 @@ app.post(['/admin/api/quotes', '/admin/api/quotes/:code'], requireAdmin, async (
       `<div class="card"><div class="warn">The quote could not be saved. Please try again.</div>
        <a class="btn btn-ghost" href="/admin/quote/new">Back</a></div>`));
   }
-});
+}
+
+/* The quote form's own save, for a quote the server writes itself: the
+   occasion toolkit's kit (tools/lib/kit.js placeOrder). It is handed the very
+   fields the form posts, so the quote is priced, stored, labelled and synced
+   exactly as one typed in the back office, and a later edit saves it at the
+   same price. Nothing priced is posted (no typed prices, only catalogue
+   picks), so it runs with the owner's limits under `actor`, whose name the
+   activity log reads. Resolves { ok: true, quote } once the quote is saved,
+   or { ok: false, status, why } with the refusal the form would have shown. */
+function saveQuoteInternally(body, actor) {
+  return new Promise((resolve) => {
+    let saved = null, done = false;
+    const finish = (status, page) => {
+      if (done) return;
+      done = true;
+      const why = String(page || '').replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/g, ' ')
+        .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 400);
+      /* Once the quote row is written it stands, even if a step after it
+         failed (the form would show an error page for a quote it saved):
+         the caller gets it, with the failure as a warning. */
+      if (saved) resolve(status < 400 ? { ok: true, quote: saved } : { ok: true, quote: saved, warning: `${status}: ${why || 'error'}` });
+      else resolve({ ok: false, status, why: why || 'not saved' });
+    };
+    /* A server-made request: no browser, no cookies, no headers of its own. */
+    const req = { body, params: {}, query: {}, headers: {}, cookies: {}, secure: true, ip: '', socket: { remoteAddress: '' }, method: 'POST', path: '/admin/api/quotes',
+      get() { return ''; }, header() { return ''; }, onQuoteSaved: (q) => { saved = q; } };
+    const res = {
+      statusCode: 200, headersSent: false, locals: {},
+      status(c) { this.statusCode = c; return this; },
+      set() { return this; }, setHeader() { return this; }, header() { return this; }, append() { return this; },
+      get() { return undefined; }, getHeader() { return undefined; },
+      type() { return this; }, cookie() { return this; }, clearCookie() { return this; }, vary() { return this; },
+      once() { return this; }, on() { return this; },
+      send(page) { this.headersSent = true; finish(this.statusCode, page); return this; },
+      json(o) { this.headersSent = true; finish(this.statusCode, JSON.stringify(o)); return this; },
+      sendStatus(c) { this.statusCode = c; this.headersSent = true; finish(c, ''); return this; },
+      redirect(a, b) { this.headersSent = true; finish(typeof a === 'number' ? a : 302, String(b || a)); return this; },
+      end() { this.headersSent = true; finish(this.statusCode, ''); return this; },
+    };
+    actorStore.run(actor || OWNER_ACTOR, () => saveQuoteRoute(req, res))
+      .then(() => finish(res.statusCode, ''))
+      .catch((err) => finish(500, err && err.message));
+  });
+}
 
 /** What has gone back to the customer on a quote, for its printable copy: its
  *  card refunds (refund rows, less any refund that failed and came back), what
@@ -17037,7 +18370,6 @@ function quotePrintModel(q, ctx) {
     : !accepted ? [`To order, accept this quote online: ${quoteLink(q.code)}. You then choose how to pay the deposit.`]
     : [
       `Online by card: ${quoteLink(q.code)} (${money(round2(due + cardFee(due)))} with the ${round2(CARD_FEE * 100)}% card fee)`,
-      `Zelle ${money(due)} to ${ZELLE_HANDLE} (${ZELLE_NAME}) with ${q.code} in the memo`,
       `Cash at pickup. Any balance is due ${BALANCE_WHEN}.`,
     ];
   return {
@@ -17280,6 +18612,60 @@ function customerLinePricing(items, catalog) {
   });
 }
 
+/** A SinaLite product no longer offered (tools/sinalite-assemble.js
+ *  `retired`; the mug, owner 2026-11-25). An agreed quote keeps it as agreed;
+ *  anywhere else the line becomes its replacement. */
+function retiredSinalite(prod) {
+  return !!prod && prod.supplier === 'sinalite' && !!(SINALITE.table().families[sizedKindOf(prod)] || {}).retired;
+}
+
+/** The catalogue product a retired SinaLite item is replaced by (the shop's
+ *  own mug, priced as the designer prices it; owner, 2026-11-25), or null. */
+function retiredReplacement(prod, catalog) {
+  if (!retiredSinalite(prod)) return null;
+  const name = SINALITE.table().families[sizedKindOf(prod)].replaced_by;
+  return (name && ((catalog && catalog.products) || []).find((p) => p.name === name)) || null;
+}
+
+/** The shop's own items sold at ONE all-in price, printing included
+ *  (tools/add-shop-mugs.js): { product id: method }. Each is a $0 product whose
+ *  single decoration carries the whole price, which is what the designer
+ *  charges. The quote form and the save both put that decoration on the line,
+ *  so a mug is never quoted at $0 or at the plain sublimation price.
+ *  `agreedItems`: an accepted or paid quote's lines. Their items are left out,
+ *  so what was agreed stands and only newly added items follow the rule. */
+function allInMethods(catalog, agreedItems = null) {
+  const out = {};
+  const agreed = new Set((agreedItems || []).filter((it) => it && it.product_id).map((it) => String(it.product_id)));
+  for (const p of (catalog && catalog.products) || []) {
+    if (agreed.has(String(p.id)) || p.supplier !== 'shop' || Number(p.price) > 0 || !Array.isArray(p.printing_ids) || p.printing_ids.length !== 1) continue;
+    const m = ((catalog && catalog.methods) || []).find((x) => String(x.id) === String(p.printing_ids[0]));
+    if (m && m.active && m.use_for_quoting && /^All-in\b/.test(String(m.title || '')) &&
+        Object.keys(m.positions || {}).length) out[String(p.id)] = m;
+  }
+  return out;
+}
+
+/** What one of an all-in item costs, from the engine that prices the line. */
+function allInEach(prod, method) {
+  return priceLine({ product: prod, qty: 1, addons: [], blankTiers: BLANK_TIERS,
+    prints: [{ loc: 'front', method, colours: '' }] }).unit;
+}
+
+/** A saved line as the edit form opens it: one holding a retired item becomes
+ *  its replacement. A price typed on the line stays the price. */
+function withoutRetired(it, catalog) {
+  const old = it && it.product_id ? ((catalog && catalog.products) || []).find((p) => String(p.id) === String(it.product_id)) : null;
+  const next = retiredReplacement(old, catalog);
+  const m = next ? allInMethods(catalog)[String(next.id)] : null;
+  if (!m) return it;   // no price for the replacement: the save refuses the retired item
+  return { ...it, product_id: next.id, method_id: m.id, sign: null, sign_priced: false,
+    prints: [{ loc: 'front', method_id: m.id }], details: it.sign ? (it.details_note || '') : it.details,
+    /* A price the size table gave is not a typed one. */
+    ...(it.sign_priced ? { manual: false, unit_override: null } : {}),
+    description: String(it.description || '').replace(old.name, next.name) };
+}
+
 /** A catalogue product's sized kind. A row tagged supplier = 'sinalite' is
  *  priced ONLY by its exact SinaLite name: on a cold start without the table,
  *  or after a rename, "Wall Calendars" would otherwise fall through to the
@@ -17287,6 +18673,10 @@ function customerLinePricing(items, catalog) {
  *  refuses it. */
 function sizedKindOf(prod) {
   if (!prod) return null;
+  /* Made in the shop, never bought printed by size: "Photo Magnets — set of
+     6" reads like a custom magnet by name, but it is an all-in item priced by
+     its own price list (tools/lib/party-favors.js). */
+  if (prod.supplier === 'shop') return null;
   if (prod.supplier === 'sinalite') return SINALITE.kindOf(prod.name, { aliases: true });
   return QSIGNS.signKindOf(prod.name);
 }
@@ -17357,7 +18747,7 @@ function sinaliteRunsOf(it) {
   const from = Number(fam.sell_from) || 0;
   const sells = Array.isArray(lad) && !(Number(it.qty) < from) ? lad.filter(([q]) => q >= from) : lad;
   return Array.isArray(sells) && sells.length
-    ? { ladder: sells, any: !!fam.any_qty, design: fam.design_in || 0, qty: Number(it.qty) || 0, saved: Number(it.unit_price) || null } : null;
+    ? { ladder: sells, any: !!fam.any_qty, typed: !!fam.typed_qty, design: fam.design_in || 0, qty: Number(it.qty) || 0, saved: Number(it.unit_price) || null } : null;
 }
 
 app.get('/q/:code', async (req, res) => {
@@ -17573,11 +18963,11 @@ app.get('/q/:code', async (req, res) => {
     const proofsCard = !sentProofs.length ? '' : `
       <div class="card" id="proofs">
         <h1 style="font-size:18px">Your proof${sentProofs.length > 1 ? 's' : ''}</h1>
-        <p class="muted" style="margin:4px 0 12px">Check spelling, colors and placement. We print exactly what you approve.</p>
+        <p class="muted" style="margin:4px 0 12px">The gray grid shows transparent areas and will not print. Check spelling, colors and placement. We print exactly what you approve.</p>
         <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px">${sentProofs.map((r, i) =>
           `<a href="${escEmail(r.url)}" target="_blank" rel="noopener" style="text-decoration:none;color:inherit">
             <img src="${escEmail(PROOFS.thumbOf(r.url, proofCloud))}" alt="Proof ${sentProofs.length - i}"
-              style="width:100%;aspect-ratio:1;object-fit:contain;border:1px solid #e3e8f2;border-radius:10px;background:#fff">
+              style="width:100%;aspect-ratio:1;object-fit:contain;border:1px solid #e3e8f2;border-radius:10px;background:#535966 repeating-conic-gradient(#535966 0 25%,#69717e 0 50%) 0 0/20px 20px">
             <span class="muted" style="font-size:12.5px">${i === 0 ? 'Latest · ' : ''}sent ${fmtDate(r.sent_at)}</span></a>`).join('')}</div>
         ${proofKey === 'approved' ? '<p style="margin:12px 0 0;color:#166534;font-weight:600">Thank you! Your approval is recorded and the job moves on.</p>'
           : proofKey === 'changes' ? '<p style="margin:12px 0 0;color:#166534;font-weight:600">Got it. We will send a new proof.</p>'
@@ -18111,13 +19501,6 @@ app.get('/q/:code', async (req, res) => {
         </a>
         <p class="muted" style="margin:-4px 0 14px;font-size:12px">Includes the ${Math.round(CARD_FEE*100)}% card processing fee (${money(cardFee(balanceDue))}).</p>
 
-        <div style="border:1px solid #e3e8f2;border-radius:10px;padding:12px;margin-bottom:10px">
-          <b>Zelle — ${money(balanceDue)}</b>
-            <span style="background:#1a9c6b;color:#fff;border-radius:20px;padding:2px 10px;font-size:11px;font-weight:700;letter-spacing:.04em">SAVE ${money(cardFee(balanceDue))}</span>
-            <span class="muted" style="display:block;margin-top:4px;font-size:12.5px">No ${Math.round(CARD_FEE*100)}% card fee.</span>
-          <p class="muted" style="margin-top:4px">Send to <b>${escEmail(ZELLE_HANDLE)}</b>, memo <b>${escEmail(q.code)}</b>.<br>
-            It will show as <b>${escEmail(ZELLE_NAME)}</b> — that's us.</p>
-        </div>
         <div style="border:1px solid #e3e8f2;border-radius:10px;padding:12px">
           <b>Cash on pickup — ${money(balanceDue)}</b> <span class="muted">(no fee)</span>
         </div>
@@ -18142,20 +19525,8 @@ app.get('/q/:code', async (req, res) => {
           <p class="muted" style="margin:4px 0 8px;font-size:12.5px">Nothing left to pay at pickup.</p>
           <a class="btn-ghost" style="display:block;text-align:center;padding:9px"
              href="/q/${q.code}/pay/full">Pay in full by card — ${money(round2(t.total + cardFee(t.total)))}</a>
-          <p class="muted" style="margin:8px 0 0;font-size:12px">Or send the full ${money(t.total)} by Zelle
-            to <b>${escEmail(ZELLE_HANDLE)}</b>, memo <b>${escEmail(q.code)}</b> — no card fee.</p>
         </div>` : ''}
 
-        <div style="border:2px solid #1a9c6b;border-radius:10px;padding:12px;margin-bottom:10px;background:#f2fbf7">
-          <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap">
-            <b>Zelle — ${money(t.deposit)}</b>
-            <span style="background:#1a9c6b;color:#fff;border-radius:20px;padding:2px 10px;font-size:11px;font-weight:700;letter-spacing:.04em">SAVE ${money(cardFee(t.deposit))}</span>
-          </div>
-          <p class="muted" style="margin-top:5px">No ${Math.round(CARD_FEE*100)}% card fee — you pay the quoted
-            ${money(t.deposit)} instead of ${money(round2(t.deposit + cardFee(t.deposit)))}.</p>
-          <p class="muted" style="margin-top:6px">Send to <b>${escEmail(ZELLE_HANDLE)}</b> and put <b>${escEmail(q.code)}</b> in the memo.<br>
-            It will show as <b>${escEmail(ZELLE_NAME)}</b> — that's us.</p>
-        </div>
         <div style="border:1px solid #e3e8f2;border-radius:10px;padding:12px">
           <b>Cash in person — ${money(t.deposit)}</b> <span class="muted">(no fee)</span>
           <p class="muted" style="margin-top:4px">Text ${SHOP_SIGNER} at ${SHOP_PHONE} to arrange.</p>
@@ -18232,7 +19603,7 @@ app.get('/q/:code', async (req, res) => {
         <div style="border-top:1px solid #e3e8f2;margin-top:14px;padding-top:12px">
           <div class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px">How you can pay</div>
           <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap">
-            <span><b>Zelle or cash</b> — <span id="qpayz">${money(t.deposit)}</span></span>
+            <span><b>Cash in person</b> — <span id="qpayz">${money(t.deposit)}</span></span>
             <span style="background:#1a9c6b;color:#fff;border-radius:20px;padding:2px 10px;font-size:11px;font-weight:700;letter-spacing:.04em">SAVE <span id="qpaysave">${money(cardFee(t.deposit))}</span></span>
           </div>
           <div class="muted" style="margin-top:6px">Card or Apple&nbsp;Pay — <span id="qpayc">${money(round2(t.deposit + cardFee(t.deposit)))}</span>
@@ -18351,7 +19722,10 @@ ${quotePricingSource()}
          2026-10-20), so the estimate names the next run up and prices it,
          as it does the minimum. The saved quantity keeps its saved price. */
       function slNext(L, qty){
+        /* typed (brochures, 2026-11-24): any quantity up to the top run is
+           priced as the runs that cover it, exactly as the save prices it. */
         if (!L.runs || L.runs.any || !(qty > 0) || qty === L.runs.qty || slUnder(L, qty)) return null;
+        if (L.runs.typed && qty <= L.runs.ladder[L.runs.ladder.length - 1][0]) return null;
         var lad = L.runs.ladder;
         for (var i = 0; i < lad.length; i++) if (lad[i][0] === qty) return null;
         for (var j = 0; j < lad.length; j++) if (lad[j][0] > qty) return lad[j];
@@ -18715,7 +20089,7 @@ app.get(['/q/:code/pay/card', '/q/:code/pay/balance', '/q/:code/pay/full'], asyn
         <div class="card">
           <div class="warn">This quote totals ${money(t.total)}, which is below the ${money(0.5)} minimum
             a card payment can process.</div>
-          <p class="muted">Zelle to <b>${escEmail(ZELLE_HANDLE)}</b> or cash works for an amount this small,
+          <p class="muted">Cash in person works for an amount this small,
              or ask ${SHOP_SIGNER} to update the quote.</p>
           <p style="margin-top:12px"><a class="btn btn-ghost" href="/q/${q.code}">Back to the quote</a></p>
         </div>`));
@@ -18788,10 +20162,10 @@ app.get(['/q/:code/pay/card', '/q/:code/pay/balance', '/q/:code/pay/full'], asyn
       console.error('stripe session failed:', d.error ? d.error.message : r.status);
       /* 200, not 502 — Cloudflare swaps any 5xx for its own error page, so a
          customer clicking "Pay by card" would see a raw gateway error instead
-         of being pointed at Zelle. */
+         of being told how else to pay. */
       return res.status(200).send(quotePage('Card payment unavailable', `
         <div class="card"><div class="warn">Card payment isn't available right now.</div>
-        <p class="muted">Zelle to <b>${escEmail(ZELLE_HANDLE)}</b> works, or text ${SHOP_SIGNER} at ${SHOP_PHONE}.</p>
+        <p class="muted">Please try again in a few minutes, or text ${SHOP_SIGNER} at ${SHOP_PHONE}.</p>
         <p style="margin-top:12px"><a class="btn btn-ghost" href="/q/${q.code}">Back to the quote</a></p></div>`));
     }
 
@@ -20160,7 +21534,7 @@ async function bookChargeNow(charge, via = 'webhook') {
      ${why}
      <p>It is in the books as a payment that belongs to no quote, with its sales tax not known yet.</p>
      <p><b>If it is for a quote:</b> open that quote on the <a href="${PUBLIC_BASE_URL}/admin/quotes">Quotes board</a>,
-        press <b>Record a payment</b>, and apply this payment there. Do not record it again as Zelle, cash or
+        press <b>Record a payment</b>, and apply this payment there. Do not record it again as cash or
         other: that counts the same money twice.</p>
      <p><b>If it is not for a quote:</b> settle its sales tax on the
         <a href="${PUBLIC_BASE_URL}${FINANCES_PATH}#settle-tax">Finances page</a>.</p>
@@ -20612,7 +21986,7 @@ app.post('/q/:code/accept', orderRateLimit, async (req, res) => {
     let choice = null;
     const q0 = cur[0];
     if (q0 && !q0.cancelled_at && !['held', 'draft'].includes(q0.status))
-      await saveCustomerQuoteNote(code, rb.customer_note);
+      if (await saveCustomerQuoteNote(code, rb.customer_note)) emailCustomerNote(code, rb.customer_note);
     if (q0 && !q0.accepted_at && (q0.items || []).some((i) => i && i.optional)) {
       const rev = Number(q0.revision) || 1;
       if (parseInt(rb.rev, 10) !== rev) return res.redirect(`/q/${code}?e=changed#accept`);
@@ -20792,8 +22166,6 @@ app.post('/q/:code/accept', orderRateLimit, async (req, res) => {
           <p style="margin:0 0 6px"><b>${tt.deposit >= tt.total ? 'Payment due' : 'Deposit to start (50%)'}: ${money(tt.deposit)}</b></p>
           <p style="margin:0;color:#6b7280;font-size:14px">
             Card or Apple Pay: <a href="${quoteLink(q.code)}">${quoteLink(q.code)}</a> (adds ${Math.round(CARD_FEE*100)}% processing)<br>
-            Zelle to <b>${escEmail(ZELLE_HANDLE)}</b>, memo <b>${q.code}</b> — no fee
-              <span style="color:#9ca3af">(shows as ${escEmail(ZELLE_NAME)})</span><br>
             Cash in person — no fee
           </p>
         </div>`;
@@ -20923,8 +22295,33 @@ async function saveCustomerQuoteNote(code, raw) {
        SELECT code, 'customer_note', $2::text FROM quotes
        WHERE code = $1 AND status NOT IN ('held', 'draft') AND cancelled_at IS NULL
        AND NOT EXISTS (SELECT 1 FROM lead_notes WHERE quote_code = $1 AND kind = 'customer_note'
-         AND body = $2::text AND created_at > NOW() - INTERVAL '5 minutes') RETURNING id`, [code, note]);
+         AND body = $2::text AND created_at > NOW() - INTERVAL '1 day') RETURNING id`, [code, note]);
   return !!rows.length;
+}
+
+/** Email the shop a note a customer just left on their quote. Until
+ *  2026-12-22 a note was only saved, so one left after accepting was found by
+ *  chance. Urgent: a customer wrote, so it never waits for the daily summary. */
+async function emailCustomerNote(code, note) {
+  try {
+    const { rows: [q] } = await pool.query('SELECT name, email, phone, accepted_at FROM quotes WHERE code = $1', [code]);
+    if (!q) return;
+    /* The page is public: past five notes in an hour the rest are on the job
+       and the dashboard, not in the inbox. */
+    const { rows: [c] } = await pool.query(
+      `SELECT COUNT(*)::int AS n FROM lead_notes WHERE quote_code = $1 AND kind = 'customer_note' AND created_at > NOW() - INTERVAL '1 hour'`, [code]);
+    if (c && c.n > 5) return;
+    const who = text(String(q.name || q.phone || 'customer').replace(/\s+/g, ' '), 60);
+    await sendEmail({ to: SHOP_EMAIL, urgent: true, replyTo: isValidEmail(q.email || '') ? q.email : undefined,
+      subject: `📝 Customer note — quote ${code} (${who})`,
+      html: `<div style="font-family:system-ui,sans-serif;max-width:560px;margin:0 auto">
+        <h2 style="color:#1848B8">They left you a note</h2>
+        <p style="color:#374151"><b>${escEmail(q.name || '')}</b> ${escEmail(q.phone || '')} ${escEmail(q.email || '')}</p>
+        ${q.accepted_at ? '<p style="color:#b45309"><b>They have already accepted this quote.</b></p>' : ''}
+        <blockquote style="border-left:3px solid #1848B8;padding-left:12px;color:#374151;white-space:pre-wrap">${escEmail(String(note).trim().slice(0, 2000))}</blockquote>
+        <p style="margin-top:16px"><a href="${PUBLIC_BASE_URL}/admin/production/${code}#customer-notes"
+           style="background:#1848B8;color:#fff;padding:12px 24px;border-radius:100px;text-decoration:none;font-weight:700">Open the job →</a></p></div>` });
+  } catch (e) { console.error(`customer note email ${code} failed:`, e.message); }
 }
 
 app.post('/q/:code/note', quoteToolRateLimit, async (req, res) => {
@@ -20936,7 +22333,7 @@ app.post('/q/:code/note', quoteToolRateLimit, async (req, res) => {
   try {
     const { rows } = await pool.query(`SELECT code FROM quotes WHERE code=$1 AND status NOT IN ('held', 'draft') AND cancelled_at IS NULL`, [code]);
     if (!rows.length) return res.status(404).send('Quote not found');
-    await saveCustomerQuoteNote(code, note);
+    if (await saveCustomerQuoteNote(code, note)) emailCustomerNote(code, note);
     return res.redirect(303, `/q/${code}?note=saved#customer-notes`);
   } catch (err) {
     console.error('customer quote note failed:', err.message);
@@ -21102,8 +22499,10 @@ app.post('/q/:code/changes', orderRateLimit, async (req, res) => {
   res.redirect('/q/' + code + (res.locals.quoteEvent === 'changes' ? '?ev=changes&r=' + Date.now().toString(36) : ''));
 });
 
-/* Record a payment that arrived outside Stripe — Zelle, cash, a bank transfer.
-   Without this a customer who pays by Zelle stays "unpaid" forever, the deposit
+/* Record a payment that arrived outside Stripe — cash, a bank transfer.
+   (Zelle is no longer offered, owner 2026-12-12; 'zelle' is still accepted so
+   a page opened before then records what it says.)
+   Without this a customer who pays in cash stays "unpaid" forever, the deposit
    reminder keeps chasing them, and the balance never reflects reality. */
 app.post('/admin/quote/:code/mark-paid', requireAdmin, async (req, res) => {
   const code = String(req.params.code || '').toUpperCase();
@@ -21386,7 +22785,8 @@ async function expenseMonths(year) {
   const { rows } = await pool.query(
     `SELECT to_char(date_trunc('month', spent_on), 'YYYY-MM') AS period,
             COALESCE(SUM(amount),0) AS total,
-            COALESCE(SUM(amount) FILTER (WHERE category = 'Contract labor'),0) AS staff
+            COALESCE(SUM(amount) FILTER (WHERE category = 'Contract labor'),0) AS staff,
+            COALESCE(SUM(amount) FILTER (WHERE category = 'Marketing'),0) AS marketing
        FROM expenses WHERE EXTRACT(YEAR FROM spent_on) = $1
       GROUP BY 1`, [year]);
   return rows;
@@ -21414,7 +22814,7 @@ async function moneyThisAndLast() {
     const staff = round2(Number(ex.staff || 0));
     const out = { costs: round2(Number(fm.costs || 0)), staff, overheads: round2(Number(ex.total || 0) - staff) };
     out.total = round2(out.costs + out.staff + out.overheads);
-    return { ym, label: EXP.monthLabel(ym), in: { quotes, other: round2(total - quotes), total }, out, kept: round2(total - out.total) };
+    return { ym, marketing: round2(Number(ex.marketing || 0)), label: EXP.monthLabel(ym), in: { quotes, other: round2(total - quotes), total }, out, kept: round2(total - out.total) };
   };
   return { now: month(ymNow), last: month(ymLast) };
 }
@@ -21441,6 +22841,13 @@ app.get(FINANCES_PATH, requireAdmin, async (req, res) => {
     const { year, month } = view;
     const viewQS = EXP.viewQuery(view);
     const viewName = month ? EXP.monthLabel(month) : String(year);
+    /* The bank's own figures from Books, owner only (they include personal
+       accounts' statement gaps). Started now so it runs beside the queries
+       below; it answers from memory, and never takes longer than 8 seconds. */
+    const bankRange = month ? { from: month, to: month } : { from: `${year}-01`, to: `${year}-12` };
+    const bankP = canEdit
+      ? booksFeed.read(bankRange).catch((e) => ({ data: null, error: e.message, off: false, stale: false, at: null }))
+      : Promise.resolve(null);
 
     /* What counts, and why (the owner, 2026-09-30: "this is wrong" — the page
        said $12,183.66 of sales and $10,170 profit on $3,963.72 collected):
@@ -21577,6 +22984,8 @@ app.get(FINANCES_PATH, requireAdmin, async (req, res) => {
         ${sub ? `<div class="muted" style="font-size:11.5px;margin-top:2px">${sub}</div>` : ''}</div>`;
 
     const monthChoices = EXP.monthOptions([...months.map((m) => m.period), ...Object.keys(expByPeriod)], year, thisYm, month);
+    const bank = await bankP;
+    const bankCard = bank ? BOOKSCARD.financeCard(bank, { ...bankRange, name: viewName, booksUrl: booksFeed.url, esc: escEmail, money }) : '';
     res.send(adminPage('Books', `<h1>Books — ${viewName}${month === thisYm ? ' <span class="pill pill-blue" style="font-size:12px;vertical-align:middle">this month</span>' : ''}</h1>
       <div class="sub" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         <form method="GET" action="${FINANCES_PATH}" style="margin:0;display:inline-flex;gap:6px;align-items:center">
@@ -21629,7 +23038,9 @@ app.get(FINANCES_PATH, requireAdmin, async (req, res) => {
         ${S.taxUnknown > 0 ? `<br><b style="color:#b45309">* ${S.taxUnknown} payment${S.taxUnknown === 1 ? '' : 's'} this month ${S.taxUnknown === 1 ? 'has' : 'have'} no sales tax worked out yet (<a href="#settle-tax" style="color:#b45309">settle</a>).</b>` : ''}
       </div>` : ''}
 
-      ${month ? '' : `<div class="card">
+      ${bankCard}
+
+      ${month ? '' : `<div class="card"${bankCard ? ' style="margin-top:14px"' : ''}>
         <h2 style="margin:0 0 8px;font-size:16px">Month by month</h2>
         <table style="width:100%;border-collapse:collapse;font-size:13px">
           <tr style="color:#6b7280;font-size:11px;letter-spacing:.05em;text-transform:uppercase">
@@ -21969,7 +23380,7 @@ app.get(FINANCES_PATH, requireAdmin, async (req, res) => {
           <tr style="border-top:1px solid #e5e7eb">
             <td style="padding:7px 4px;white-space:nowrap">${new Date(u.created_at).toISOString().slice(0, 10)}</td>
             <td style="padding:7px 4px">
-              ${u.order_ref ? `design studio order #${escEmail(String(u.order_ref))}`
+              ${u.order_ref ? `Studio order`
                 : u.client_ref ? escEmail(String(u.client_ref))
                 : `<span class="muted">${escEmail(String(u.stripe_pi || 'unknown'))}</span>`}
               ${u.customer_name ? `<span class="muted"> — ${escEmail(String(u.customer_name))}</span>` : ''}
@@ -23049,6 +24460,12 @@ async function applyQuoteCancel(code, reason, { ip = null, facts = null, by = 'Y
   /* Its delivery seat is freed now, not when someone next opens the
      delivery board (Codex #143). */
   await DELIVERY.cancelRef('quote:' + code, 'system', 'quote cancelled').catch(() => {});
+  /* A held quote's approval request is moot once it is cancelled: left open,
+     it sat on the Approvals page with nothing to approve. One interrupted
+     mid-decision counts too, as Approvals shows it. */
+  await pool.query(`UPDATE staff_approvals SET status = 'withdrawn', decided_at = NOW()
+                     WHERE kind = 'quote' AND subject_id = $1 AND ${APPROVAL_OPEN_SQL}`, [code])
+    .catch((e) => console.error(`approval request for cancelled ${code} not closed:`, e.message));
   /* Every cancelled job comes to the owner to follow up (owner, 2026-10-06),
      whoever cancelled it: win it back, refund it, or let it go. */
   // A helper's request to cancel this job is answered by cancelling it.
@@ -23075,12 +24492,14 @@ app.post('/admin/quote/:code/uncancel', requireAdmin, async (req, res) => {
     const { rows } = await pool.query(
       `UPDATE quotes SET cancelled_at = NULL, cancel_reason = NULL,
               status = CASE WHEN accepted_at IS NOT NULL OR COALESCE(paid_amount, 0) > 0
-                            THEN 'accepted' ELSE 'sent' END,
+                            THEN 'accepted' WHEN held_at IS NOT NULL THEN 'held' ELSE 'sent' END,
               accepted_at = CASE WHEN accepted_at IS NULL AND COALESCE(paid_amount, 0) > 0
                                  THEN NOW() ELSE accepted_at END
         WHERE code = $1 AND status <> 'held' RETURNING *`, [code]);
     /* Never out of 'held': that is the owner's Approve, not a Restore, or a
-       helper could release a quote their limits held back. */
+       helper could release a quote their limits held back. One cancelled while
+       held goes back to held, on Approvals: held_at is cleared only when the
+       owner (or a helper's own limits) releases it. */
     // And back out of lost, to the stage its own state says.
     if (rows.length) syncDealStage(rows[0]).catch(() => {});
   } catch (err) {
@@ -23103,7 +24522,7 @@ function reinstateForm(q, back = '') {
   /* Only for an account that may use it, like every other control. */
   if (!STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'POST', '/admin/quote/:code/reinstate')) return '';
   return `<form method="POST" action="/admin/quote/${escEmail(q.code)}/reinstate" style="display:inline;margin:0"
-      onsubmit="if(!confirm('Reinstate ${escEmail(q.code)} at the same prices, good for 14 more days?'))return false;var b=this.querySelector('button');b.disabled=true;b.textContent='Reinstating…';return true">
+      onsubmit="if(!confirm('Reinstate this quote at the same prices, good for 14 more days?'))return false;var b=this.querySelector('button');b.disabled=true;b.textContent='Reinstating…';return true">
     <input type="hidden" name="back" value="${back === 'job' ? 'job' : ''}">
     <button type="submit" class="btn btn-ghost" style="padding:8px 16px;font-size:13px">Reinstate (14 days)</button></form>`;
 }
@@ -23113,6 +24532,101 @@ function reinstateForm(q, back = '') {
    opened it), and out of "lost" on the deal. Editing and re-saving did this
    too, but re-priced every line on the way. Never a held or draft quote, an
    accepted or a cancelled one (Restore is for those). */
+/* "Follow up now" on the quotes board (owner, 2026-11-24: "is there any way to
+   followup with the quotes after they are sent"). Sends the same follow-up as
+   the automatic one, by text and email, and stamps followed_up_at so the
+   automatic one does not repeat it. Claimed in one UPDATE, so a double click
+   or two people at once send it once; at most one an hour per quote. */
+app.post('/admin/quote/:code/follow-up', requireAdmin, async (req, res) => {
+  const code = String(req.params.code || '').toUpperCase();
+  if (!QUOTE_CODE_RE.test(code)) return res.redirect('/admin/quotes');
+  const where = '/admin/quotes#q-' + code;
+  try {
+    const { rows: [prev] } = await pool.query('SELECT followed_up_at, reminders_skipped FROM quotes WHERE code = $1', [code]);
+    if (!prev) return back(res, '/admin/quotes', 'err', 'No such quote.');
+    const { rows } = await pool.query(
+      /* A follow-up sent by hand is a real one: an earlier "skip" of the
+         automatic one no longer describes it (code review). */
+      `UPDATE quotes SET followed_up_at = NOW(),
+              reminders_skipped = array_remove(COALESCE(reminders_skipped, '{}'), 'follow-up')
+        WHERE code = $1 AND accepted_at IS NULL AND cancelled_at IS NULL
+          AND status IN ('sent', 'viewed')
+          AND (sent_to_customer_at IS NOT NULL OR status = 'viewed')
+          AND (valid_until IS NULL OR valid_until >= CURRENT_DATE)
+          AND (email <> '' OR COALESCE(phone, '') <> '')
+          AND (followed_up_at IS NULL OR followed_up_at < NOW() - INTERVAL '1 hour'
+               OR 'follow-up' = ANY(COALESCE(reminders_skipped, '{}')))
+        RETURNING *, followed_up_at::text AS claimed_at`, [code]);
+    if (!rows.length) return back(res, where, 'err',
+      'Not sent: that quote is not waiting on the customer, has no email or phone, or was followed up in the last hour.');
+    const r = await sendQuoteFollowUp(rows[0], { again: !!prev.followed_up_at });
+    const said = [r.email === 'sent' ? 'email' : null, r.text === 'sent' ? 'text' : null].filter(Boolean);
+    if (!said.length) {
+      /* Nothing went out: put the stamp back, so the board does not claim a
+         follow-up that never happened. */
+      /* Only if the stamp is still this attempt's: a sweep or another click
+         that did send in the meantime keeps its own (code review). */
+      await pool.query(`UPDATE quotes SET followed_up_at = $2, reminders_skipped = $4
+                         WHERE code = $1 AND followed_up_at::text = $3`,
+        /* Compared as Postgres's own text: a JS Date drops the microseconds
+           NOW() keeps, and would never match (code review). */
+        [code, prev.followed_up_at, rows[0].claimed_at, prev.reminders_skipped || []]);
+      const why = [r.email === 'opted-out' ? 'their email is unsubscribed' : r.email === 'failed' ? 'the email failed' : null,
+        r.text === 'no-consent' ? 'they have not agreed to texts' : r.text === 'failed' ? 'the text failed'
+          : r.text === 'unconfigured' ? 'texting is not set up'
+          : r.text === 'no-phone' ? 'their phone number is not a valid US number'
+          : r.text === 'duplicate' ? 'that text was already sent' : null].filter(Boolean);
+      return back(res, where, 'err', 'Nothing was sent' + (why.length ? ': ' + why.join(', ') : '') + '. Call or text them from your phone.');
+    }
+    /* Contacted: a snooze on it is over. Only once something really went. */
+    await pool.query('UPDATE quotes SET snoozed_until = NULL, snoozed_at = NULL WHERE code = $1', [code])
+      .catch((e) => console.error(`clearing the snooze on ${code} failed:`, e.message));
+    console.log(`quote ${code}: followed up by hand (${said.join(' + ')})`);
+    return back(res, where, 'ok', `Followed up with ${rows[0].name || code} by ${said.join(' and ')}.`);
+  } catch (err) {
+    console.error('follow-up failed:', err.message);
+    return back(res, where, 'err', 'Could not send the follow-up. Please try again.');
+  }
+});
+
+/* Snooze to a date (owner, 2026-12-27): off the board until that day, then
+   back at the top (tools/lib/quote-snooze.js). An empty `until` with
+   wake=1 brings it back now. */
+app.post('/admin/quote/:code/snooze', requireAdmin, async (req, res) => {
+  const code = String(req.params.code || '').toUpperCase();
+  if (!QUOTE_CODE_RE.test(code)) return res.redirect('/admin/quotes');
+  const body = req.body || {};
+  try {
+    if (body.wake === '1') {
+      const { rows } = await pool.query(
+        /* A person has it from here: "Done" often follows a phone call, and the
+           automatic follow-up must not text them an hour later. Recorded as a
+           skip, as Reinstate does, so the board says so. */
+        `UPDATE quotes SET snoozed_until = NULL, snoozed_at = NULL,
+                followed_up_at = COALESCE(followed_up_at, NOW()),
+                reminders_skipped = CASE WHEN followed_up_at IS NULL
+                  THEN array_append(COALESCE(reminders_skipped, '{}'), 'follow-up') ELSE reminders_skipped END
+          WHERE code = $1 AND snoozed_until IS NOT NULL RETURNING name`, [code]);
+      return back(res, '/admin/quotes#q-' + code, 'ok',
+        rows.length ? `${rows[0].name || code} is off snooze.` : 'That quote is not snoozed any more.');
+    }
+    const day = SNOOZE.pick(body.until, shopToday());
+    if (!day.ok) return back(res, '/admin/quotes#q-' + code, 'err', day.error);
+    /* The same test as SNOOZE.canSnooze, on the row as it is now. */
+    const { rows } = await pool.query(
+      `UPDATE quotes SET snoozed_until = $2::date, snoozed_at = NOW()
+        WHERE code = $1 AND accepted_at IS NULL AND cancelled_at IS NULL AND COALESCE(paid_amount, 0) <= 0
+          AND status IN ('sent', 'viewed', 'expired')
+        RETURNING name, snoozed_until`, [code, day.until]);
+    if (!rows.length) return back(res, '/admin/quotes#q-' + code, 'err', 'Not snoozed: that quote is not waiting on the customer.');
+    return back(res, '/admin/quotes', 'ok',
+      `Snoozed ${rows[0].name || code} until ${dayShort(rows[0].snoozed_until)}. It comes back to the top of this page that day, or sooner if they write back.`);
+  } catch (err) {
+    console.error('snooze failed:', err.message);
+    return back(res, '/admin/quotes', 'err', 'Could not save the snooze. Please try again.');
+  }
+});
+
 app.post('/admin/quote/:code/reinstate', requireAdmin, async (req, res) => {
   const code = String(req.params.code || '').toUpperCase();
   if (!QUOTE_CODE_RE.test(code)) return res.redirect('/admin/quotes');
@@ -23131,7 +24645,11 @@ app.post('/admin/quote/:code/reinstate', requireAdmin, async (req, res) => {
       `UPDATE quotes SET valid_until = CURRENT_DATE + 14,
               status = CASE WHEN change_request IS NOT NULL AND change_request <> '' THEN 'changes'
                             WHEN viewed_at IS NOT NULL THEN 'viewed' ELSE 'sent' END,
-              followed_up_at = COALESCE(followed_up_at, NOW())
+              followed_up_at = COALESCE(followed_up_at, NOW()),
+              /* Stamped only to hold the automatic one back: recorded as a
+                 skip, so the board does not read it as a follow-up sent. */
+              reminders_skipped = CASE WHEN followed_up_at IS NULL
+                THEN array_append(COALESCE(reminders_skipped, '{}'), 'follow-up') ELSE reminders_skipped END
         WHERE code = $1 AND accepted_at IS NULL AND cancelled_at IS NULL AND status NOT IN ('held', 'draft')
           AND (status = 'expired' OR valid_until < CURRENT_DATE)
         RETURNING *`, [code]);
@@ -23269,14 +24787,121 @@ const studioFetch = (url, init) => fetch(url, Object.assign({}, init, {
   signal: AbortSignal.timeout((init && init.timeoutMs) || 8000),
 }));
 
-require('./tools/lib/artwork-workspace').registerArtworkWorkspace(app,{requireAdmin,isOwner,actorLevel,adminPage,pageHeader,esc:escEmail,studioFetch,rawBody:express.raw,invalidate:()=>{_shopCache.at=0;}});
-require('./tools/lib/studio-controls').registerStudioControls(app,{requireAdmin,isOwner,adminPage,pageHeader,esc:escEmail,studioFetch,rawBody:express.raw,pool,invalidate:()=>{_catCache.at=0;_shopCache.at=0;}});
-require('./tools/lib/design-library').registerDesignLibrary(app, {
-  requireAdmin, isOwner, adminPage, pageHeader, esc: escEmail, studioFetch, getCatalog,
+require('./tools/lib/artwork-workspace').registerArtworkWorkspace(app,{requireAdmin,isOwner,mayManageDesigns,actorLevel,adminPage,pageHeader,esc:escEmail,studioFetch,rawBody:express.raw,invalidate:()=>{_shopCache.at=0;}});
+require('./tools/lib/studio-controls').registerStudioControls(app,{requireAdmin,isOwner,mayManageDesigns,adminPage,pageHeader,esc:escEmail,studioFetch,rawBody:express.raw,pool,invalidate:()=>{_catCache.at=0;_shopCache.at=0;}});
+/* Grad packages (owner, 2026-12-07): priced by the quote form's own engine.
+   /admin/grad-packages shows the owner the math now; /api/grad-packages
+   answers only once the graduation page's packages block is switched on. */
+GRADPKG.register(app, { requireAdmin, isOwner, adminPage, pageHeader, getCatalog, priceLine, addonsFor, blankTiers: BLANK_TIERS,
+  design: ADDONS.find((a) => a.code === 'design_setup'), rateLimit: gradPriceRateLimit });
+
+/* THE OCCASION TOOLKIT (tools/lib/kit.js, owner 2026-12-12): occasion cards,
+   the designer's designs for each, a kit of products priced by the quote
+   form's own engine. The public routes answer 404 until kit.js KIT_ON; the
+   owner previews at /admin/api/kit. */
+const getOccasionFeed = KIT.feedCache({
+  fetch: (url) => studioFetch(url),
+  report: (err) => { reportError('occasion-feed', err).catch(() => {}); },
+  hasKey: () => !!process.env.JT_INTERNAL_KEY,
+});
+/* Product spots (tools/lib/spots.js): each product's photo and print box, so
+   a design can be shown on any product (the homepage's "One design, every
+   product" strip and the toolkit's product cards). Public on the designer. */
+const getSpots = SPOTS.spotsCache({
+  fetch: (url) => studioFetch(url),
+  report: (err) => { reportError('product-spots', err).catch(() => {}); },
+});
+/* A kit's quote is written by the toolkit, not a person: its own name in the
+   activity log, the owner's limits (nothing typed is priced). */
+const KIT_ACTOR = Object.freeze({ ...OWNER_ACTOR, name: 'Occasion kit (online)' });
+KIT.register(app, { requireAdmin, rateLimit: kitRateLimit, getCatalog, getFeed: getOccasionFeed, getSpots,
+  env: (catalog) => ({ catalog, priceLine, addonsFor, blankTiers: BLANK_TIERS,
+    design: ADDONS.find((a) => a.code === 'design_setup'), commission: ADDONS.find((a) => a.code === 'design_commission'),
+    deals: packageDeals(catalog), isCut: (m) => SUPPLIER_PRODUCT_RE.test(String(m.title || '')) }),
+  /* The order (tools/lib/kit.js placeOrder): the quote form's own enquiry
+     guards and save, and the quote email staff send with "Email it". */
+  order: {
+    guard: [countFormFailures('kit'), kitOrderRateLimit, rejectBots, allowMissingTurnstile, verifyTurnstile],
+    pool, isValidEmail, reportError, clientIp, parseFirstTouch, parseSmsConsent, recordSmsConsent,
+    metaLead: (eventId, s, req) => sendMetaLead(eventId, s, req, 'kit'),
+    saveQuote: (fields) => saveQuoteInternally(fields, KIT_ACTOR),
+    emailQuote, quoteSendRefusal, syncToBrevo,
+    notifyShop: sendNotificationEmail, confirmCustomer: sendCustomerConfirmationEmail,
+    leadLabel: () => CREDIT.classifyLead({ by: 'public' }),
+    /* The date they need it by on the quote form's own ladder, picked as the
+       save picks it (rushKind): 50 or more pieces or any embroidery take
+       their own. */
+    rushCheck: (date, lines) => RUSH.rushFor(businessDaysUntil(date), RUSH_TIERS, RUSH.rushKind(lines), RUSH_RULE),
+    signProduct: (kind, catalog) => {
+      const p = ((catalog && catalog.products) || []).find((x) => sizedKindOf(x) === kind);
+      return p ? p.id : null;
+    },
+    isCut: (m) => SUPPLIER_PRODUCT_RE.test(String(m.title || '')),
+    /* Photos: the quote page's own folder and check (tools/lib/quote-photos.js). */
+    cloudName: () => QPHOTOS.cloudName(),
+  } });
+
+/* PACKAGES ON THE QUOTE FORM (tools/lib/grad-packages.js). Both only while
+   the graduation page's packages are switched on, and worked out once a
+   catalogue (the catalogue and the page data are both cached objects). */
+let packageCache = { catalog: null, blk: null, deals: [], pick: [] };
+function packagesFor(catalog) {
+  try {
+    const blk = GRADPKG.block();
+    if (packageCache.catalog === catalog && packageCache.blk === blk) return packageCache;
+    const on = !!(blk && blk.live === true && !GRADPKG.validate(blk).length && catalog && !catalog.failed);
+    const isCut = (m) => SUPPLIER_PRODUCT_RE.test(String(m.title || ''));
+    const signProduct = (kind) => {
+      const p = (catalog.products || []).find((x) => sizedKindOf(x) === kind);
+      return p ? p.id : null;
+    };
+    packageCache = { catalog, blk,
+      deals: on ? GRADPKG.dealsFor(blk.list, catalog, isCut) : [],
+      pick: on ? GRADPKG.pickerFor(blk.list, catalog, { isCut, signProduct }) : [] };
+    return packageCache;
+  } catch (err) {
+    console.error('packages on the quote form:', err.message);
+    return { deals: [], pick: [] };
+  }
+}
+/** The discounted packages a quote can be priced as (GRADPKG.dealsFor). */
+function packageDeals(catalog) { return packagesFor(catalog).deals; }
+/** A saved quote line as GRADPKG.matchDeals reads it: its product, every
+ *  decoration on it, its pieces, and its total less the once-an-order
+ *  charges (delivery, design) no package discounts. */
+function dealLineOf(it) {
+  const methods = [it.method_id, it.method2_id, ...(Array.isArray(it.prints) ? it.prints.map((p) => p && p.method_id) : [])]
+    .filter((m) => m != null);
+  const once = (Array.isArray(it.addons) ? it.addons : [])
+    .filter((a) => a && a.kind === 'once').reduce((s, a) => s + (Number(a.total) || 0), 0);
+  return { product: it.product_id == null ? null : it.product_id, methods, qty: Number(it.qty) || 0,
+    value: round2(Number(it.line_total || 0) - once) };
+}
+/* The homepage's Staff picks shelf (tools/lib/home-picks.js): bound below,
+   once the library's own reader exists. */
+let HOMEPICKS = null;
+const LIBRARY = require('./tools/lib/design-library').registerDesignLibrary(app, {
+  homeShelf: (items) => (HOMEPICKS ? HOMEPICKS.homeShelf(items) : null),
+  requireAdmin, isOwner, mayManageDesigns, designsManagerHashes, adminPage, pageHeader, esc: escEmail, studioFetch, getCatalog,
   requireInternalKey, notifyAdd, sendEmail, NOTIFY_EMAIL, pool, rawBody: express.raw,
+  designChanges: { pool, designersOnRoster, isValidEmail, pinEmail, esc: escEmail, notifyNow },
+  actor: () => currentActor() || OWNER_ACTOR,
   /* A design decided here leaves the owner's alert list at once, not on the
      next 5-minute library read. */
-  invalidate: () => { _shopCache.at = 0; libraryWaitingCache.at = 0; ownerAlertsCache = null; },
+  invalidate: () => { _shopCache.at = 0; libraryWaitingReset(); ownerAlertsCache = null; },
+});
+HOMEPICKS = require('./tools/lib/home-picks').registerHomePicks(app, {
+  requireAdmin, adminPage, pageHeader, esc: escEmail, pool, currentActor, read: LIBRARY.publicRead, notifyNow,
+  afterDone: (staffId) => taskFlowFor(staffId, { now: true }),
+});
+/* The quarterly cost check (owner, 2026-12-15): tools/lib/cost-review.js. */
+const COSTREVIEW = require('./tools/lib/cost-review').registerCostReview(app, {
+  pool, requireAdmin, adminPage, pageHeader, esc: escEmail, sendEmail, NOTIFY_EMAIL, publicBase: PUBLIC_BASE_URL,
+  back: (...a) => back(...a),   // defined further down the file
+  catalog: (sql) => {
+    const DB = require('./tools/lib/db');
+    return DB.mysqlAsync(DB.mysqlUrlFrom(process.env), sql, { rows: true });
+  },
 });
 app.get('/shop-designs', (_req, res) => res.sendFile(require('path').join(__dirname, 'public', 'shop-designs.html')));
 
@@ -23345,6 +24970,7 @@ app.get('/admin/discounts', requireAdmin, async (req, res) => {
             c.partner_only ? 'Business Partners only' : '',
             c.once_per_business ? 'one per business' : '',
             c.returning_only ? 'returning customers only' : '',
+            c.new_only ? 'new customers only' : '',
             c.starts_at ? 'from ' + fmtDate(c.starts_at) : '',
           ].filter(Boolean);
           return r.length ? `<div class="muted" style="font-size:11.5px">${r.join(' &middot; ')}</div>` : '';
@@ -23368,7 +24994,7 @@ app.get('/admin/discounts', requireAdmin, async (req, res) => {
             starts_at: c.starts_at || '', min_items: c.min_items || '',
             max_discount: c.max_discount || '', locked_to_customer: !!c.locked_to_customer,
             partner_only: !!c.partner_only, once_per_business: !!c.once_per_business,
-            returning_only: !!c.returning_only,
+            returning_only: !!c.returning_only, new_only: !!c.new_only,
           })).replace(/"/g, '&quot;')})">Edit</button>
         ${live(c) ? `
         <button type="button" class="btn btn-ghost" style="padding:5px 10px;font-size:12.5px"
@@ -23419,8 +25045,13 @@ app.get('/admin/discounts', requireAdmin, async (req, res) => {
     <tr style="border-top:1px solid #eef1f8">
       <td style="padding:9px 6px"><b style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace">${escEmail(c.code)}</b>
         <div class="muted" style="font-size:12.5px">${escEmail(c.note || '')}</div></td>
-      <td style="padding:9px 6px;white-space:nowrap"><b>${c.value}% off</b>
-        ${c.once_per_customer ? '<div class="muted" style="font-size:11.5px">one per customer</div>' : ''}</td>
+      <td style="padding:9px 6px;white-space:nowrap"><b>${escEmail(worth(c))}</b>${
+        /* The weekly code is dollars off over a floor (it read "15% off"). */
+        (() => {
+          const r = [c.min_order > 0 ? 'on ' + money(c.min_order) + '+' : '', c.once_per_customer ? 'one per customer' : '',
+            c.new_only ? 'new customers only' : ''].filter(Boolean);
+          return r.length ? `<div class="muted" style="font-size:11.5px">${r.join(' &middot; ')}</div>` : '';
+        })()}</td>
       <td style="padding:9px 6px;white-space:nowrap;font-size:12.5px" class="muted">${
         c.rotates ? 'rotates ' + fmtDate(c.rotates) : 'until you remove it'}</td>
       <td style="padding:9px 6px;white-space:nowrap">
@@ -23513,8 +25144,16 @@ app.get('/admin/discounts', requireAdmin, async (req, res) => {
             <input type="checkbox" name="once_per_business" value="1" style="width:auto">
             One per business
           </label>
+          <!-- Owner 2026-12-09: codes are for first-time customers unless the
+               code says otherwise, so a new code starts with this ticked. -->
+          <label style="flex:0 1 270px;font-size:13px;display:flex;align-items:center;gap:6px;padding-bottom:8px">
+            <input type="checkbox" name="new_only" value="1" checked style="width:auto"
+                   onchange="if(this.checked&&this.form.returning_only)this.form.returning_only.checked=false">
+            New customers only (never paid for an order)
+          </label>
           <label style="flex:0 1 250px;font-size:13px;display:flex;align-items:center;gap:6px;padding-bottom:8px">
-            <input type="checkbox" name="returning_only" value="1" style="width:auto">
+            <input type="checkbox" name="returning_only" value="1" style="width:auto"
+                   onchange="if(this.checked&&this.form.new_only)this.form.new_only.checked=false">
             Only customers who have paid before
           </label>
         </div>
@@ -23547,6 +25186,8 @@ app.get('/admin/discounts', requireAdmin, async (req, res) => {
           if (f.partner_only) f.partner_only.checked = !!c.partner_only;
           if (f.once_per_business) f.once_per_business.checked = !!c.once_per_business;
           if (f.returning_only) f.returning_only.checked = !!c.returning_only;
+          /* An existing code shows the rule it has; only a NEW code starts ticked. */
+          if (f.new_only) f.new_only.checked = !!c.new_only;
           f.starts_at.value = c.starts_at ? String(c.starts_at).slice(0,10) : '';
           f.min_items.value = c.min_items || '';
           f.max_discount.value = c.max_discount || '';
@@ -23652,6 +25293,23 @@ app.post('/admin/discounts', requireAdmin, async (req, res) => {
   if (b.partner_only) form.set('partner_only', '1');
   if (b.once_per_business) form.set('once_per_business', '1');
   if (b.returning_only) form.set('returning_only', '1');
+  if (b.new_only) form.set('new_only', '1');
+  if (b.new_only && b.returning_only) {
+    return res.redirect('/admin/discounts?err=' + encodeURIComponent('A code cannot be for new customers only and for customers who have paid before. Pick one.'));
+  }
+  /* "New customers only" starts ticked, so a thank-you code picked for a past
+     customer would be saved new-only and refused at their own checkout. Said
+     here, while it can still be unticked. If the list cannot be read the save
+     goes ahead: the studio still applies the rule at checkout. */
+  const sendTo = String(b.send_to || '').trim().toLowerCase();
+  if (b.new_only && sendTo) {
+    let paid = null;
+    try { paid = (await allCustomers()).people.find((p) => p.email === sendTo && p.spent > 0); }
+    catch (e) { console.error('discount new-only check failed:', e.message); }
+    if (paid) {
+      return res.redirect('/admin/discounts?err=' + encodeURIComponent(`${sendTo} has paid for an order before, so a "New customers only" code would be refused at their checkout. Untick New customers only to send it to them.`));
+    }
+  }
   try {
     const r = await studioFetch(PROMO_ADMIN(), { method: 'POST', body: form });
     const d = await r.json().catch(() => ({}));
@@ -23973,6 +25631,80 @@ const wholesaleDeps = {
 };
 WHOLESALE.mount(app, wholesaleDeps);
 
+/* Send to Gooten (owner, 2026-11-25): tools/lib/gooten-orders.js. */
+/* Gooten blanks into the designer (tools/lib/gooten-designer.js): pictures to
+   Cloudinary, the product straight into the designer's MySQL, as the stock
+   check (supplier-stock.js) already does. */
+const GOOTEN_DESIGNER = (() => {
+  const DB = require('./tools/lib/db');
+  return require('./tools/lib/gooten-designer').designerStore({
+    cloudinary, mysql: DB.mysqlAsync, url: DB.mysqlUrlFrom(process.env), client: !!DB.MYSQL,
+    cloudReady: !!((process.env.CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_NAME) && process.env.CLOUDINARY_API_KEY
+      && (process.env.CLOUDINARY_API_SECRET || process.env.CLUDINARY_API_SECRET)),
+  });
+})();
+const GOOTEN = require('./tools/lib/gooten-orders').registerGooten(app, {
+  pool, requireAdmin, adminPage, pageHeader, esc: escEmail, quoteCodeRe: QUOTE_CODE_RE,
+  SHIP, ART, PHOTOS: QPHOTOS, quoteTotals, balanceOf, inTextingHours, reportError,
+  /* Defined further down the file, so reached when a request needs them. */
+  back: (...a) => back(...a), money: (n) => money(n),
+  shop: { name: SHOP_NAME, street1: '3047 N Lincoln Ave', street2: '', city: 'Chicago', state: 'IL', zip: '60657',
+          phone: SHOP_PHONE, email: SHOP_EMAIL },
+  mayUse: (method, route) => STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, method, route),
+  staffId: attributedStaffId,
+  moveToShipped: (code) => moveJobToStage(code, JOB_STAGES.findIndex((x) => x.key === 'out'), { keepLater: true, awaitNotify: true }),
+  designer: GOOTEN_DESIGNER,
+  /* A paid designer order, read fresh for its Send to Gooten page (plan step
+     3). Both defined further down the file. */
+  studioOrder: (id) => fetchStudioOrder(id),
+  studioBase: () => STUDIO_BASE,
+  /* Which Gooten products have a finished product page (owner, 2026-12-27). */
+  finishedPages: async () => {
+    const r = await studioFetch(`${STUDIO_BASE}/jt-gooten-pages-ready.php`, { timeoutMs: 15000 });
+    if (!r.ok) throw new Error(`designer jt-gooten-pages-ready.php answered ${r.status}`);
+    return r.json();
+  },
+});
+
+/* The Gooten product check (owner, 2026-12-26: "I want Ely to check all the
+   gooten products in the designer. give him access to approve and send me a
+   message for rejection"): tools/lib/gooten-checks.js. "Put every product
+   with an approved price on sale" switches on only what passed it. */
+require('./tools/lib/send-backs').registerSendBacks(app, { pool, requireAdmin, adminPage, pageHeader, esc: escEmail, back: (...a) => back(...a) });
+require('./tools/lib/gooten-checks').registerChecks(app, {
+  pool, requireAdmin, adminPage, pageHeader, esc: escEmail, rawBody: express.raw, notifyAdd,
+  back: (...a) => back(...a),
+  mayUse: (method, route) => STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, method, route),
+  designer: GOOTEN_DESIGNER,
+  chosen: require('./tools/data/gooten-chosen'),
+  studioBase: () => STUDIO_BASE,
+  /* Who decided, and the helpers who may be asked to check: the design back
+     end, as designsManagerHashes. */
+  actor: () => currentActor() || OWNER_ACTOR,
+  designHelpers: async () => (await staffRoster({ activeOnly: true }))
+    .filter((s) => !s.archived_at && STAFF.levelOf({ kind: 'staff', perms: s.perms }, 'designs.manage') === 'on')
+    .map((s) => ({ id: s.id, name: s.name })),
+});
+
+/* "See it in place" in the designer (owner, 2026-12-12): Gooten's photo of the
+   customer's design on the product. tools/lib/gooten-preview.js. */
+require('./tools/lib/gooten-preview').registerPreview(app, {
+  requireInternalKey,
+  service: require('./tools/lib/gooten-preview').previewService({
+    cloudinary,
+    cloudReady: !!((process.env.CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_NAME) && process.env.CLOUDINARY_API_KEY
+      && (process.env.CLOUDINARY_API_SECRET || process.env.CLUDINARY_API_SECRET)),
+  }),
+});
+
+/* Each Gooten side's full print size, for the designer's after-payment
+   enlarge and upscale (owner, 2026-12-26: "Big items still print soft").
+   tools/lib/gooten-print-size.js. */
+require('./tools/lib/gooten-print-size').registerPrintSize(app, {
+  requireInternalKey,
+  service: require('./tools/lib/gooten-print-size').printSizeService(),
+});
+
 app.get('/admin/customers', requireAdmin, async (_req, res) => {
   try {
     const { people, studio } = await allCustomers();
@@ -24055,16 +25787,89 @@ app.get('/admin/find', requireAdmin, async (req, res) => {
 });
 
 app.get('/admin/customer', requireAdmin, async (req, res) => {
-  const q = String(req.query.q || '').trim();
+  const q = String(Array.isArray(req.query.q) ? '' : req.query.q || '').trim().slice(0, 254);
   if (!q) return res.redirect('/admin/quotes');
   try {
-    const h = await customerHistory(q);
-    if (!h) {
+    const found = await customerHistory(q);
+    /* Their studio orders (design.jtees.net) belong on the same profile: a
+       customer who only ordered online had no page at all, and one who did
+       both saw only their quotes (owner, 2026-12-01). Found by email; for a
+       phone search, by the email on their quotes, else by the phone on the
+       studio's recent orders. */
+    const email = q.includes('@') ? q.toLowerCase() : String((found && found.email) || '').trim().toLowerCase();
+    /* Studio orders only for someone allowed to see them (orders.view, the
+       permission behind /admin/orders): a helper who may see customers but
+       not studio orders gets the quotes alone, as before. */
+    const seeStudio = STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'GET', '/admin/orders');
+    let studio = { orders: [], error: null };
+    /* A phone search also matches the phone on the studio's recent orders
+       (the main feed: newest 100 plus unshipped paid), so an order placed
+       under another email still shows; older ones are found by email only,
+       and the page says so when no email was known. */
+    let recentOnly = false;
+    if (seeStudio) {
+      const digits = q.includes('@') ? '' : q.replace(/\D/g, '').slice(-10);
+      const [byEmail, feed] = await Promise.all([
+        email ? fetchStudioOrdersFor(email) : Promise.resolve({ orders: [], error: null }),
+        digits.length === 10 ? fetchStudioOrders().catch((e) => ({ orders: [], error: e.message })) : Promise.resolve(null),
+      ]);
+      const tel = (o) => String(o.phone || (o.ship_to && o.ship_to.phone) || '').replace(/\D/g, '').slice(-10);
+      const seen = new Set();
+      const orders = [...byEmail.orders, ...(feed ? (feed.orders || []).filter((o) => tel(o) === digits) : [])]
+        .filter((o) => !seen.has(Number(o.id)) && seen.add(Number(o.id)))
+        .sort((a, b) => Number(b.id) - Number(a.id));
+      studio = { orders, error: byEmail.error || (feed && feed.error) || null };
+      recentOnly = !email && !!feed;
+    }
+    const sOrders = studio.orders;
+    const studioWarn = studio.error && studio.error !== 'JT_INTERNAL_KEY not set';
+    if (!found && !sOrders.length) {
       return res.send(quotePage('Not found', `
         <div class="card"><h1>No history for that customer</h1>
         <p class="muted" style="margin-top:8px">${escEmail(q)}</p>
+        ${studioWarn ? '<p class="muted" style="margin-top:8px">No quotes. Their studio orders could not be checked right now, so try again in a minute.</p>' : ''}
         <p style="margin-top:12px"><a class="btn btn-ghost" href="/admin/quotes">All quotes</a></p></div>`));
     }
+    const first = sOrders[0] || {};
+    const h = found || { name: first.name || '', email: first.email || '', phone: (first.ship_to && first.ship_to.phone) || '',
+      quotes: [], count: 0, accepted: 0, quoted: 0, spent: 0, byYear: {} };
+    if (!h.name && first.name) h.name = first.name;
+    if (!h.phone && first.ship_to && first.ship_to.phone) h.phone = first.ship_to.phone;
+    /* Studio money joins the totals the way the Customers list counts it:
+       an order's total as quoted, and what was paid less refunds as spent. */
+    const studioNet = (o) => round2(Number(o.paid || 0) - Number(o.refunded || 0));
+    const studioQuoted = round2(sOrders.reduce((a, o) => a + Number(o.total || 0), 0));
+    const studioSpent = round2(sOrders.reduce((a, o) => a + studioNet(o), 0));
+    for (const o of sOrders) {
+      const y = String(o.created || '').slice(0, 4);
+      if (!/^\d{4}$/.test(y)) continue;
+      h.byYear[y] = h.byYear[y] || { quoted: 0, spent: 0, count: 0 };
+      h.byYear[y].quoted += Number(o.total || 0);
+      h.byYear[y].spent += studioNet(o);
+      h.byYear[y].count++;
+    }
+    const allQuoted = round2(h.quoted + studioQuoted);
+    const allSpent = round2(h.spent + studioSpent);
+    const studioPaid = sOrders.filter((o) => Number(o.paid || 0) > 0).length;
+    const studioRows = sOrders.map((o) => {
+      const id = Number(o.id);
+      const paid = round2(Number(o.paid || 0));
+      const owed = round2(Math.max(0, Number(o.total || 0) - paid));
+      const state = studioFullyRefunded(o) ? `refunded ${money(o.refunded)}`
+        : !(paid > 0) ? 'not paid'
+        : owed > 0 ? `paid ${money(paid)}, ${money(owed)} due` : 'paid in full';
+      const items = (Array.isArray(o.items) ? o.items : []).slice(0, 3)
+        .map((l) => `${Number(l.qty) || 1} &times; ${escEmail(String(l.name || '').slice(0, 60))}`).join(', ');
+      return `
+        <tr>
+          <td><a href="${STUDIO_BASE}/admin.php?lumise-page=order&order_id=${encodeURIComponent(id)}" target="_blank" rel="noopener">${escEmail(o.name || 'Studio customer')}</a>
+            ${RUSHFLAG.rushChip(RUSHFLAG.rushOfStudio(o))}
+            <div class="muted" style="font-size:12px">${items || 'no items listed'}</div></td>
+          <td class="num">${fmtDate(o.created)}</td>
+          <td class="num">${money(o.total)}</td>
+          <td class="num" style="font-size:12.5px;color:${paid > 0 ? '#166534' : '#6b7280'}">${escEmail(studioStage(o.status, o.paid).label)} &middot; ${state}</td>
+        </tr>`;
+    }).join('');
 
     const years = Object.keys(h.byYear).sort().reverse();
     const maxY = Math.max(...years.map(y => h.byYear[y].quoted), 1);
@@ -24077,6 +25882,10 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
         WHERE p.quote_code = ANY($1) ORDER BY p.created_at DESC`,
       [h.quotes.map(r => r.code)]);
     const payTotal = round2(payHistory.reduce((a, r) => a + Number(r.amount), 0));
+    /* What they wrote on their quote pages, across all their jobs. */
+    const { rows: theirNotes } = await pool.query(
+      `SELECT quote_code, body, created_at FROM lead_notes WHERE kind = 'customer_note' AND quote_code = ANY($1)
+        ORDER BY created_at DESC, id DESC LIMIT 5`, [h.quotes.map((r) => r.code)]);
 
     /* Only a job they actually ordered (accepted or paid, not cancelled) is
        offered as a reorder; a quote that expired unanswered is not one. */
@@ -24091,7 +25900,7 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
         : (r.accepted_at ? 'accepted, unpaid' : r.status);
       return `
         <tr>
-          <td><a href="/admin/production/${r.code}">${escEmail(r.code)}</a> <a class="muted" style="font-size:12px" href="/q/${r.code}?staff=1" target="_blank" rel="noopener">customer view</a>
+          <td><a href="/admin/production/${r.code}">${escEmail(r.name || 'Open job')}</a> <a class="muted" style="font-size:12px" href="/q/${r.code}?staff=1" target="_blank" rel="noopener">customer view</a>
             ${isOrdered(r) ? `&middot; <a style="font-size:12px" href="/admin/quote/new?reorder=${encodeURIComponent(r.code)}">reorder</a>` : ''}
             <div class="muted" style="font-size:12px">${escEmail(quoteSummary(r.items))}</div></td>
           <td class="num">${fmtDate(r.created_at)}</td>
@@ -24125,8 +25934,11 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
       </div>
       <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px">
         <a class="btn" href="/admin/quote/new?customer=${encodeURIComponent(q)}">New quote for them</a>
-        ${lastOrder ? `<a class="btn btn-ghost" href="/admin/quote/new?reorder=${encodeURIComponent(lastOrder.code)}">Reorder ${escEmail(lastOrder.code)}</a>` : ''}
+        ${lastOrder ? `<a class="btn btn-ghost" href="/admin/quote/new?reorder=${encodeURIComponent(lastOrder.code)}">Repeat last order</a>` : ''}
       </div>
+      ${theirNotes.length ? `<div class="card" id="customer-notes" style="border-color:#c7d7fb;background:#f7faff;margin-top:12px"><b>Notes from the customer</b>
+        ${theirNotes.map((n) => `<div style="margin-top:8px;white-space:pre-wrap"><span class="muted" style="font-size:12.5px">${escEmail(whenShort(n.created_at))} &middot;
+          <a href="/admin/production/${escEmail(n.quote_code)}#customer-notes">${escEmail(h.quotes.find(r => r.code === n.quote_code)?.name || "Open job")}</a></span><br>${escEmail(n.body)}</div>`).join('')}</div>` : ''}
 
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin:14px 0">
         <div class="card" style="flex:1 1 150px;margin:0;text-align:center">
@@ -24135,14 +25947,19 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
           <div class="muted" style="font-size:12px">${h.accepted} accepted</div>
         </div>
         <div class="card" style="flex:1 1 150px;margin:0;text-align:center">
+          <div class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em">Studio orders</div>
+          <div class="tot" style="font-size:22px">${sOrders.length}</div>
+          <div class="muted" style="font-size:12px">${studioPaid} paid</div>
+        </div>
+        <div class="card" style="flex:1 1 150px;margin:0;text-align:center">
           <div class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em">Quoted</div>
-          <div class="tot" style="font-size:22px">${money(h.quoted)}</div>
-          <div class="muted" style="font-size:12px">lifetime</div>
+          <div class="tot" style="font-size:22px">${money(allQuoted)}</div>
+          <div class="muted" style="font-size:12px">lifetime, quotes and studio orders</div>
         </div>
         <div class="card" style="flex:1 1 150px;margin:0;text-align:center;border-color:#b7e0c4;background:#f6fbf7">
           <div class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em">Spent</div>
-          <div class="tot" style="font-size:22px;color:#166534">${money(h.spent)}</div>
-          <div class="muted" style="font-size:12px">${h.quoted > 0 ? Math.round(h.spent / h.quoted * 100) : 0}% of quoted</div>
+          <div class="tot" style="font-size:22px;color:#166534">${money(allSpent)}</div>
+          <div class="muted" style="font-size:12px">${allQuoted > 0 ? Math.round(allSpent / allQuoted * 100) : 0}% of quoted</div>
         </div>
       </div>
 
@@ -24185,7 +26002,7 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
           <thead><tr><th>Date</th><th>Quote</th><th>How</th><th class="num">Amount</th></tr></thead>
           <tbody>${payHistory.map(pmt => `<tr>
             <td class="muted" style="white-space:nowrap">${dayShort(pmt.created_at)}</td>
-            <td><a href="/admin/production/${escEmail(pmt.quote_code)}" style="color:#1848B8">${escEmail(pmt.quote_code)}</a></td>
+            <td><a href="/admin/production/${escEmail(pmt.quote_code)}" style="color:#1848B8">${escEmail(pmt.name || 'Open job')}</a></td>
             <td class="muted">${escEmail(pmt.method)}${pmt.kind !== 'payment' ? ` · <i>${escEmail(pmt.kind)}</i>` : ''}${
               Number(pmt.fee) > 0 ? ` · fee ${money(pmt.fee)}` : ''}</td>
             <td class="num" style="color:${Number(pmt.amount) < 0 ? '#b91c1c' : '#111827'}">${money(pmt.amount)}</td>
@@ -24193,13 +26010,26 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
         </table>
       </div>` : ''}
 
+      ${studioWarn ? `<div class="warn" style="margin-bottom:10px">Their studio orders could not be loaded right now, so some may be missing here. (${escEmail(studio.error)})</div>` : ''}
+      ${sOrders.length ? `
+      <div class="card" id="studio-orders">
+        <b style="color:#0B1F4B">Studio orders</b>
+        <div class="muted" style="font-size:12px;margin-bottom:6px">Placed online at design.jtees.net. Each opens in the studio.${
+          recentOnly ? ' Found by phone among recent orders: search their email to see every order.' : ''}</div>
+        <table class="items" style="margin-top:8px">
+          <thead><tr><th>Order</th><th class="num">Date</th><th class="num">Total</th><th class="num">Status</th></tr></thead>
+          <tbody>${studioRows}</tbody>
+        </table>
+      </div>` : ''}
+
+      ${h.count ? `
       <div class="card">
         <b style="color:#0B1F4B">Quote history</b>
         <table class="items" style="margin-top:8px">
           <thead><tr><th>Quote</th><th class="num">Date</th><th class="num">Total</th><th class="num">Status</th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
-      </div>
+      </div>` : ''}
 
       <p><a class="btn btn-ghost" href="/admin/quotes">← All quotes</a>
          <a class="btn btn-ghost" href="/admin/quote/new?customer=${encodeURIComponent(q)}">New quote for them</a></p>
@@ -24500,6 +26330,23 @@ app.post('/admin/quote/:code/stage', requireAdmin, async (req, res) => {
    shows a visible note, never an empty lane — an empty lane reads as "no
    orders", which is a lie the old setup already told for weeks. */
 const STUDIO_BASE = (process.env.JT_DESIGNER_URL || 'https://design.jtees.net').replace(/\/+$/, '');
+
+/* Books (books.jtees.net): the bank statements, sorted. Totals only, for the
+   owner: the "From the bank" card on Finances, the "Books" lines on the
+   dashboard and the monthly statements email (tools/lib/books-feed.js).
+   BOOKS_FEED_KEY is optional on purpose: unset, the feed is simply off and
+   every reader says so; it is never replaced with a default. */
+const booksFeed = BOOKSFEED.makeBooksFeed({
+  fetch: (url, init) => fetch(url, init),
+  key: () => String(process.env.BOOKS_FEED_KEY ?? '').trim(),
+  ua: JT_SERVER_UA,
+});
+/** Today in the shop's time zone: { date: 'YYYY-MM-DD', month: 'YYYY-MM', day, hour }.
+ *  From SHOPDAYS.shopClock, which keeps midnight at hour 0 on every ICU build. */
+function booksClock(at = new Date()) {
+  const c = SHOPDAYS.shopClock(at, SHOP_TZ);
+  return { date: c.ymd, month: c.ymd.slice(0, 7), day: Number(c.ymd.slice(8, 10)), hour: Math.floor(c.min / 60) };
+}
 let _studioCache = { at: 0, orders: [], carts: [], abandoned: [], error: null };
 
 /** Keep who placed each order (studio_jobs), and put when the shop started it
@@ -24557,6 +26404,50 @@ async function fetchStudioOrders() {
     return (_studioCache = { at: Date.now(), orders: _studioCache.orders,
       carts: _studioCache.carts || [], abandoned: _studioCache.abandoned || [], error: e.message });
   }
+}
+
+/** Every studio order of one customer, for their profile (orders_feed.php
+ *  ?email=, since 2026-12-01). The main feed holds only the newest 100 orders
+ *  plus unshipped paid ones, so a profile read from it would leave older
+ *  orders out. Filtered by email here too: a studio still running the older
+ *  feed ignores ?email= and answers with everyone's orders, and those must
+ *  never land on this person's page. A failure says so (`error`), so the
+ *  profile never shows "no studio orders" for orders it could not read. */
+async function fetchStudioOrdersFor(email) {
+  const want = String(email || '').trim().toLowerCase();
+  /* The studio's own check (orders_feed.php): one @, no spaces or control
+     characters, 254 at most. Anything else is not looked up, so it never
+     reads as the studio being down. */
+  if (!want || want.length > 254 || !/^[^@\s\x00-\x1f\x7f]+@[^@\s\x00-\x1f\x7f]+$/.test(want)) return { orders: [], error: null };
+  if (!process.env.JT_INTERNAL_KEY) return { orders: [], error: 'JT_INTERNAL_KEY not set' };
+  try {
+    const r = await studioFetch(`${STUDIO_BASE}/orders_feed.php?email=${encodeURIComponent(want)}`);
+    if (!r.ok) throw new Error(`feed answered ${r.status}`);
+    const d = await r.json();
+    const orders = (Array.isArray(d.orders) ? d.orders : [])
+      .filter((o) => o && String(o.email || '').trim().toLowerCase() === want);
+    return { orders, error: null };
+  } catch (e) {
+    console.error('studio orders for a customer failed:', e.message);
+    return { orders: [], error: e.message };
+  }
+}
+
+/** One studio order by id, with its Gooten lines' print files (orders_feed.php
+ *  ?order=, since 2026-12-08), never cached: what Gooten is sent is read at
+ *  that moment. null when the studio has no such order. A studio still on the
+ *  older feed ignores ?order= and answers with its list: that is an error,
+ *  never "not found" and never some other order. */
+async function fetchStudioOrder(id) {
+  if (!/^[1-9]\d{0,8}$/.test(String(id || ''))) return null;
+  if (!process.env.JT_INTERNAL_KEY) throw new Error('JT_INTERNAL_KEY not set');
+  const r = await studioFetch(`${STUDIO_BASE}/orders_feed.php?order=${encodeURIComponent(id)}`);
+  if (!r.ok) throw new Error(`feed answered ${r.status}`);
+  const d = await r.json();
+  if (!d || !Object.hasOwn(d, 'order')) throw new Error('the studio feed does not read one order yet (older deploy)');
+  if (d.order === null) return null;
+  if (!d.order || Number(d.order.id) !== Number(id)) throw new Error('the studio feed answered with another order');
+  return d.order;
 }
 
 /** Map an order's single status onto the board's vocabulary. Deliberately
@@ -24676,9 +26567,16 @@ function studioBoardNote(query) {
 /** A paid studio order as a Production card. Its moves go through the
  *  studio (studioShip): shipping happens on the Shipping page, where the label
  *  and the customer's email are, and Delivered is the board's own button. */
-function studioCard(o, disputes, sent = new Map()) {
+function studioCard(o, disputes, gootenOf = null, sent = new Map()) {
   const lane = studioLane(o);
   const id = Number(o.id);
+  /* Items made by Gooten (plan step 3): the page that sends them, and where
+     they stand. A paid order nobody has sent yet says so in amber. */
+  const gst = gootenOf && gootenOf.get(String(id));
+  const gooten = o.gooten && STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'GET', '/admin/studio/:id/gooten')
+    ? `<a class="kbtn kbtn-link" style="display:block;text-align:center;text-decoration:none;margin-top:4px${gst ? '' : ';background:#fff8ed;color:#8a5a00'}"
+         href="/admin/studio/${id}/gooten">${gst ? `Gooten: ${escEmail(gst)}` : 'Send to Gooten'}</a>` : '';
+  const rush = RUSHFLAG.rushOfStudio(o);
   const owed = round2(Math.max(0, Number(o.total || 0) - Number(o.paid || 0)));
   const refunded = round2(Number(o.refunded || 0));
   const code = STUDIOJOBS.keyOf(id);
@@ -24698,24 +26596,28 @@ function studioCard(o, disputes, sent = new Map()) {
     : `<form method="POST" action="/admin/studio/${id}/delivered" class="knext"
         onsubmit="var b=this.querySelector('button');if(b.disabled)return false;b.disabled=true;b.textContent='Marking…';return true;">
         <button type="submit" class="kbtn kbtn-next" title="In their hands">✓ Delivered</button></form>`;
-  return `<article class="kcard" id="studio-card-${id}">
+  return `<article class="kcard${rush ? ' kcard-rush' : ''}" id="studio-card-${id}">
     <div class="kcard-top">
       <a href="${page || `${STUDIO_BASE}/admin.php?lumise-page=order&order_id=${encodeURIComponent(id)}`}"${page ? '' : ' target="_blank" rel="noopener"'}
-         class="kcard-name">${escEmail(o.name || `Order #${id}`)}</a>
+         class="kcard-name">${escEmail(o.name || 'Studio customer')}</a>
       <span class="chip" style="background:#eef1f8;color:#46505f;font-size:11px">Studio</span>
     </div>
-    <div class="kcard-sub">#${id} · ${money(o.total)}${owed > 0 ? ` · <span style="color:#b45309">${money(owed)} due</span>` : ''}</div>
+    <label><input type="checkbox" data-print-job value="Studio ${id}"> Include in print run</label>
+    <div class="kcard-sub">${money(o.total)}${owed > 0 ? ` · <span style="color:#b45309">${money(owed)} due</span>` : ''}</div>
     <div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">
+      ${RUSHFLAG.rushChip(rush)}
       ${refunded > 0 ? `<span class="chip" style="background:#fff8ed;color:#8a5a00">${money(refunded)} refunded</span>` : ''}
       ${disputes ? disputeChip(disputes.byOrder.get(String(o.id))) : ''}
       ${studioExemptChip(o)}
     </div>
-    ${next}
+    ${next}${gooten}
     <div class="kmove">${lane !== 0 && !isOut && mayStage ? `<form method="POST" action="/admin/studio/${id}/stage">
         <input type="hidden" name="stage" value="start">
         <button type="submit" class="kbtn kbtn-sm" title="Back to ${JOB_STAGES[0].label}">←</button></form>` : '<span></span>'}
       ${page ? `<a class="kbtn kbtn-link" href="${page}">Open order</a>
       <a class="kbtn kbtn-link" href="${page}#messages">Message them</a>` : ''}
+      ${o.email && STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'GET', '/admin/customer') ? `<a class="kbtn kbtn-link" href="/admin/customer?q=${encodeURIComponent(String(o.email))}"
+         title="Their customer profile: every quote and studio order">Customer</a>` : ''}
       <a class="kbtn kbtn-link" href="${STUDIO_BASE}/admin.php?lumise-page=order&order_id=${encodeURIComponent(id)}"
          target="_blank" rel="noopener" title="Design previews, print files and the packing slip">Open in studio</a></div>
   </article>`;
@@ -24752,6 +26654,7 @@ function studioOrdersSection(feed, { heading = true, disputes = null, unpaidOnly
   const openLinks = (id) => !canOpen || !STUDIOJOBS.keyOf(id) ? ''
     : `<a style="font-size:12.5px" href="/admin/studio/${Number(id)}">Open order</a>
         <a style="font-size:12.5px" href="/admin/studio/${Number(id)}#messages">Message them</a>`;
+  const canProfile = STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'GET', '/admin/customer');
   const removeBtn = (kind, id) => !canRemove ? '' : `<form method="POST" action="/admin/studio/hide" style="display:inline;margin-left:8px"
       onsubmit="var b=this.querySelector('button');if(b.disabled)return false;b.disabled=true;return true;">
       <input type="hidden" name="kind" value="${kind}"><input type="hidden" name="id" value="${Number(id)}">
@@ -24767,11 +26670,14 @@ function studioOrdersSection(feed, { heading = true, disputes = null, unpaidOnly
        received, so a refund never shows up as money the customer owes. */
     const refunded = round2(Number(o.refunded || 0));
     const fullRefund = studioFullyRefunded(o);
-    return `<div class="card" style="padding:12px 14px">
+    const rush = RUSHFLAG.rushOfStudio(o);
+    return `<div class="card${rush ? ' row-rush' : ''}" style="padding:12px 14px">
       <div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap">
         <span class="chip" style="background:#eef1f8;color:#46505f">Studio</span>
-        <b>Order #${escEmail(String(o.id))}</b>
-        <span class="muted">${escEmail(o.name || 'no name')}${o.email ? ' &middot; ' + escEmail(o.email) : ''}${
+        ${RUSHFLAG.rushChip(rush)}
+        <b>${escEmail(o.name || 'Studio customer')}</b>
+        <span class="muted">${!o.email ? '' : canProfile ? ` &middot; <a href="/admin/customer?q=${
+          encodeURIComponent(String(o.email))}" title="Their customer profile">${escEmail(o.email)}</a>` : ' &middot; ' + escEmail(o.email)}${
           unpaidOnly && (o.phone || (o.ship_to && o.ship_to.phone)) ? ' &middot; ' + escEmail(o.phone || o.ship_to.phone) : ''}</span>
         <span style="margin-left:auto;white-space:nowrap">${money(o.total)}${
           owed > 0 ? ` <span style="color:#b91c1c">&middot; ${money(owed)} due</span>` : ''}${
@@ -24838,7 +26744,7 @@ function cancelOrderForm(q, back = '') {
   return `
         <form id="cx-${q.code}" method="POST" action="/admin/quote/${q.code}/cancel"
               style="display:none;margin-top:10px;background:#fef4f4;border:1px solid #f3c8c8;border-radius:10px;padding:12px"
-              onsubmit="return confirm('Cancel ${q.code}? It leaves the board and all reminders stop. You can restore it later.')">
+              onsubmit="return confirm('Cancel this job? It leaves the board and all reminders stop. You can restore it later.')">
           ${back ? `<input type="hidden" name="back" value="${escEmail(back)}">` : ''}
           <div style="font-weight:700;color:#b91c1c;margin-bottom:4px">Cancel this order</div>
           <p class="muted" style="margin:0 0 8px;font-size:12.5px">It comes off the board and every reminder stops.
@@ -24886,8 +26792,26 @@ async function renderBoard(VIEW, req, res) {
     /* Fetched alongside the quotes so both halves of the shop appear on one
        page. Never awaited in a way that can fail the board — fetchStudioOrders
        resolves to a stale list plus an error rather than throwing. */
+    const runCatalog = VIEW === 'work' ? await getCatalog().catch(() => null) : null;
+    // A completed team collection can fill gaps. Never send participant names into the frame.
+    const teamSizes = new Map();
+    if (VIEW === 'work') {
+      const codes = allRows.filter(q => q.accepted_at && !q.delivered_at && !q.cancelled_at).map(q => q.code);
+      const result = await pool.query(
+        `SELECT c.quote_code, e.line_index, e.size, SUM(e.qty) AS qty
+           FROM size_collections c JOIN size_entries e ON e.collection_id = c.id
+          WHERE c.closed_at IS NOT NULL AND c.quote_code = ANY($1::text[])
+          GROUP BY c.quote_code, e.line_index, e.size`, [codes]).catch(() => ({rows: []}));
+      for (const row of result.rows) {
+        if (!teamSizes.has(row.quote_code)) teamSizes.set(row.quote_code, Object.create(null));
+        const lines = teamSizes.get(row.quote_code);
+        (lines[row.line_index] ||= Object.create(null))[row.size] = Number(row.qty);
+      }
+    }
     const studio = await fetchStudioOrders();
     const disputes = await boardDisputes();
+    /* Where each studio order with Gooten items stands with Gooten. */
+    const gootenOf = await GOOTEN.studioStates((studio.orders || []).filter((o) => o && o.gooten).map((o) => o.id));
     /* Payments taken in Stripe that are on no quote yet, offered where the
        shop records a payment (see bookChargeNow). */
     const stripeUnapplied = await unappliedStripePayments();
@@ -25000,6 +26924,77 @@ async function renderBoard(VIEW, req, res) {
       held: '#f5f3ff|#6d28d9', draft: '#f1f5f9|#475569', sent: '#eef1f8|#33415c', viewed: '#fff4e0|#8a5a00', changes: '#fdecea|#b45309',
       accepted: '#e7f6ec|#166534', paid: '#1848B8|#ffffff', expired: '#f3f4f6|#6b7280',
     };
+    /* Every message to or from each unanswered quote's customer, newest per
+       direction, for the card's contact line (owner, 2026-11-24: "who has
+       been contacted"). Emails and texts, automatic and by hand; a failed or
+       unsent one is not contact. Filled before any card is drawn. */
+    const contactBy = new Map();
+    {
+      const codes = rows.filter((q) => !q.accepted_at && !q.cancelled_at).map((q) => q.code);
+      if (codes.length) {
+        const { rows: cr } = await pool.query(
+          `SELECT quote_code,
+                  MAX(created_at) FILTER (WHERE status IN ('sent', 'delivered')) AS last_out,
+                  MAX(created_at) FILTER (WHERE status = 'received') AS last_in
+             FROM (SELECT quote_code, created_at, status FROM client_emails WHERE quote_code = ANY($1)
+                   UNION ALL
+                   SELECT quote_code, created_at, status FROM sms_messages WHERE quote_code = ANY($1) AND template <> 'call') m
+            GROUP BY quote_code`, [codes]).catch((e) => { console.error('board contact lines:', e.message); return { rows: [] }; });
+        for (const r of cr) contactBy.set(r.quote_code, r);
+      }
+    }
+    /* "Sent Nov 22 · opened Nov 23 · followed up Nov 25 · they replied Nov 25". */
+    const contactLine = (q) => {
+      if (q.accepted_at || q.cancelled_at || q.status === 'held' || q.status === 'draft') return '';
+      const c = contactBy.get(q.code) || {};
+      const bits = [];
+      if (q.sent_to_customer_at) bits.push('sent ' + dayShort(q.sent_to_customer_at));
+      bits.push(q.viewed_at ? 'opened ' + dayShort(q.viewed_at) : 'not opened yet');
+      if (reminderSkipped(q, 'follow-up')) bits.push('automatic follow-up skipped');
+      else if (q.followed_up_at) bits.push('<b>followed up ' + dayShort(q.followed_up_at) + '</b>');
+      else bits.push('not followed up yet');
+      if (c.last_out && (!q.followed_up_at || new Date(c.last_out) - new Date(q.followed_up_at) > 3600000)
+          && (!q.sent_to_customer_at || new Date(c.last_out) - new Date(q.sent_to_customer_at) > 3600000)) {
+        bits.push('last message from us ' + dayShort(c.last_out));
+      }
+      if (c.last_in) bits.push('<b style="color:#166534">they replied ' + dayShort(c.last_in) + '</b>');
+      if (snoozeOf(q) !== 'none') bits.push('<b style="color:#6d28d9">snoozed until ' + dayShort(q.snoozed_until) + '</b>');
+      return `<div class="muted" style="margin-top:4px;font-size:12.5px">${bits.join(' &middot; ')}</div>`;
+    };
+    /* The board's own follow-up: the same text and email as the automatic
+       one, sent now. Named by stage, so the owner sees which try this is. */
+    const followUpForm = (q) => {
+      if (q.accepted_at || q.cancelled_at || !['sent', 'viewed'].includes(q.status)) return '';
+      if (!q.email && !q.phone) return '';
+      /* The same tests as the route, so the button never promises a refusal. */
+      if (q.status === 'sent' && !q.sent_to_customer_at) return '';
+      if (q.valid_until && new Date(q.valid_until) < new Date(new Date().toDateString())) return '';
+      const label = !followedUp(q) ? 'Follow up now' : daysSince(q.followed_up_at) >= QUIET_DAYS ? 'One last try' : 'Follow up again';
+      const recent = followedUp(q) && daysSince(q.followed_up_at) < 1 / 24;
+      return `<form method="POST" action="/admin/quote/${q.code}/follow-up" style="display:inline"
+                onsubmit="if(!confirm('Send ${escEmail(String(q.name || 'them').replace(/['\\\r\n\u2028\u2029]/g, ' ').slice(0, 60))} the follow-up now, by ${
+                  [q.email ? 'email' : null, q.phone ? 'text' : null].filter(Boolean).join(' and ')}?'))return false;var b=this.querySelector('button');setTimeout(function(){b.disabled=true},0);return true">
+          <button type="submit" class="btn" style="padding:8px 16px;font-size:13px"${recent ? ' disabled title="Followed up in the last hour"' : ''}>${label}</button>
+        </form>`;
+    };
+    /* Snooze to a date, or bring it back now. */
+    const snoozeOf = (q) => SNOOZE.state(q, contactBy.get(q.code), { today: shopToday(), dayOf: shopToday });
+    const snoozeForm = (q) => {
+      if (!STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'POST', '/admin/quote/:code/snooze')) return '';
+      const snoozeTo = `method="POST" action="/admin/quote/${q.code}/snooze"`;
+      const st = snoozeOf(q);
+      const wake = st === 'none' ? '' : `<form ${snoozeTo} style="display:inline;margin:0"><input type="hidden" name="wake" value="1">
+          <button type="submit" class="btn btn-ghost" style="padding:8px 16px;font-size:13px">${st === 'due' ? 'Done, back to the list' : 'Bring back now'}</button></form>`;
+      if (!SNOOZE.canSnooze(q)) return wake;
+      return `${wake}<details style="display:inline-block"><summary class="btn btn-ghost" style="padding:8px 16px;font-size:13px;list-style:none;cursor:pointer">${
+        st === 'none' ? 'Snooze' : 'Change the day'}</summary>
+          <form ${snoozeTo} style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-top:8px">
+            <label style="margin:0;font-size:12.5px">Bring it back on
+              <input type="date" name="until" required min="${SNOOZE.addDays(shopToday(), 1)}" max="${SNOOZE.addDays(shopToday(), SNOOZE.MAX_DAYS)}" style="padding:7px"></label>
+            <button type="submit" class="btn" style="padding:8px 16px;font-size:13px">Snooze</button>
+            <span class="muted" style="flex-basis:100%;font-size:12px">The automatic follow-up stays off for it: you contact them that day.</span>
+          </form></details>`;
+    };
     const quoteCard = (q) => {
       const expired = q.status !== 'accepted' && q.valid_until && new Date(q.valid_until) < new Date(new Date().toDateString());
       /* "accepted" and "paid" looked identical, so there was no way to see at a
@@ -25039,14 +27034,17 @@ async function renderBoard(VIEW, req, res) {
             <a href="/admin/production/${q.code}"
                style="color:#0B1F4B;text-decoration:none"><b>${escEmail(q.name || q.phone || q.email || '—')}</b></a>
             <div class="muted">${escEmail(quoteSummary(q.items))} &middot; ${fmtDate(q.created_at)} &middot;
-              <a href="/admin/production/${q.code}" style="color:#1848B8">${q.code}</a>${q.email || q.phone ? ` &middot;
+              <a href="/admin/production/${q.code}" style="color:#1848B8">Open job</a>${q.email || q.phone ? ` &middot;
               <a href="/admin/customer?q=${encodeURIComponent(q.email || q.phone || '')}" style="color:#1848B8">customer</a>` : ''}</div>
             <div style="margin-top:4px">${saleTypePill(q.sale_type || 'shop')}</div>
+            ${contactLine(q)}
           </div>
           <div style="text-align:right;white-space:nowrap">
             <div class="tot" style="font-size:16px">${money(q.total || q.subtotal)}</div>
             <span class="chip" style="background:${awaitingDeposit(q) ? '#fff4e0' : bg};color:${awaitingDeposit(q) ? '#8a5a00' : fg}">${
-              paid ? 'paid ' + money(q.paid_amount) : awaitingDeposit(q) ? 'awaiting deposit' : st}</span>
+              paid ? 'paid ' + money(q.paid_amount) : awaitingDeposit(q) ? 'awaiting deposit'
+                /* "held" meant nothing to the owner (2026-11-24). */
+                : st === 'held' ? 'needs your approval' : st}</span>
           </div>
         </div>
         ${q.cancelled_at
@@ -25061,6 +27059,8 @@ async function renderBoard(VIEW, req, res) {
           : ''}
         ${q.status === 'draft' && !q.cancelled_at ? `<div class="muted" style="margin-top:6px">Draft: the customer cannot
           see it yet. <a href="/admin/quote/${q.code}/edit">Finish it</a></div>` : ''}
+        ${q.status === 'held' && !q.cancelled_at ? `<div class="muted" style="margin-top:6px">A helper made this quote. The
+          customer cannot see it until you approve it. <a href="/admin/approvals">Review and send it</a></div>` : ''}
         ${wantsChange ? `
           <div style="margin-top:10px;background:#eef4ff;border:1px solid #c3d4f8;border-radius:10px;padding:10px 12px">
             <div style="font-weight:700;color:#1848B8;font-size:13px">✏️ Change requested</div>
@@ -25080,7 +27080,8 @@ async function renderBoard(VIEW, req, res) {
             </div>
           </div>` : ''}
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
-          <a class="btn" style="padding:8px 16px;font-size:13px" href="/admin/production/${q.code}">Open job</a>
+          ${followUpForm(q)}
+          <a class="btn${followUpForm(q) ? ' btn-ghost' : ''}" style="padding:8px 16px;font-size:13px" href="/admin/production/${q.code}">Open job</a>
           <a class="btn btn-ghost" style="padding:8px 16px;font-size:13px" href="/admin/quote/${q.code}/edit">Edit</a>
           <a class="btn btn-ghost" style="padding:8px 16px;font-size:13px" href="/q/${q.code}?staff=1" target="_blank" rel="noopener">View as customer</a>
           ${q.status === 'held' || q.status === 'draft' ? '' : `<a class="btn btn-ghost" style="padding:8px 16px;font-size:13px" href="/q/${q.code}/print?staff=1" target="_blank" rel="noopener">Print ${q.accepted_at ? 'invoice' : 'quote'}</a>`}
@@ -25089,9 +27090,10 @@ async function renderBoard(VIEW, req, res) {
           ${outstanding > 0 && q.accepted_at ? `<button type="button" class="btn btn-ghost" style="padding:8px 16px;font-size:13px"
              onclick="document.getElementById('st-${q.code}').style.display='block';this.style.display='none'">Settle &mdash; no more owed</button>` : ''}
           ${reinstateForm(q)}
+          ${snoozeForm(q)}
           ${q.cancelled_at ? `
           <form method="POST" action="/admin/quote/${q.code}/uncancel" style="display:inline"
-                onsubmit="return confirm('Put ${q.code} back on the board?')">
+                onsubmit="return confirm('Put this job back on the board?')">
             <button type="submit" class="btn btn-ghost" style="padding:8px 16px;font-size:13px">Restore</button>
           </form>` : `
           <button type="button" class="btn btn-ghost" style="padding:8px 16px;font-size:13px;color:#b91c1c"
@@ -25101,7 +27103,7 @@ async function renderBoard(VIEW, req, res) {
         ${outstanding > 0 ? `
         <form id="st-${q.code}" method="POST" action="/admin/quote/${q.code}/settle"
               style="display:none;margin-top:10px;background:#fffbf2;border:1px solid #f0d9a8;border-radius:10px;padding:12px"
-              onsubmit="return confirm('Write off ${money(outstanding)} on ${q.code}? The job stays paid at ${money(q.paid_amount || 0)}.')">
+              onsubmit="return confirm('Write off ${money(outstanding)} on this job? The job stays paid at ${money(q.paid_amount || 0)}.')">
           <div style="font-weight:700;color:#b45309;margin-bottom:4px">Write off ${money(outstanding)}</div>
           <p class="muted" style="margin:0 0 8px;font-size:12.5px">For when the price was revised after payment, or the
             difference is being let go. Revenue stays at what was actually collected &mdash; this only stops the balance
@@ -25125,17 +27127,16 @@ async function renderBoard(VIEW, req, res) {
               u.customer_name ? ` &middot; ${escEmail(String(u.customer_name))}` : ''}${
               u.customer_email ? ` <span class="muted">${escEmail(String(u.customer_email))}</span>` : ''}
               <span class="muted">&middot; ${dayShort(u.created_at)}</span></span>
-            <button type="submit" class="btn" style="padding:6px 14px;font-size:13px">Apply to ${q.code}</button>
+            <button type="submit" class="btn" style="padding:6px 14px;font-size:13px">Apply to ${escEmail(q.name || 'Customer')}</button>
           </form>`).join('')}
         </div>` : ''}
         ${outstanding > 0 ? `
         <form id="mp-${q.code}" method="POST" action="/admin/quote/${q.code}/mark-paid"
               style="display:none;margin-top:10px;background:#f7f9fc;border:1px solid #e3e8f2;border-radius:10px;padding:12px">
           <div class="muted" style="font-size:12.5px;margin-bottom:8px">
-            Money received outside the card checkout — Zelle, cash, bank transfer.</div>
+            Money received outside the card checkout — cash, bank transfer.</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
             <select name="method" style="flex:0 0 130px;padding:9px">
-              <option value="zelle">Zelle</option>
               <option value="cash">Cash</option>
               <option value="transfer">Bank transfer</option>
               <option value="other">Other</option>
@@ -25146,12 +27147,12 @@ async function renderBoard(VIEW, req, res) {
             <button type="submit" style="padding:9px 20px;font-size:14px"
                     onclick="var f=this.form;setTimeout(function(){f.querySelector('button[type=submit]').disabled=true},0)">Record</button>
           </div>
-          <input name="note" maxlength="200" placeholder="Zelle confirmation / reference (optional but worth it)"
+          <input name="note" maxlength="200" placeholder="Receipt or transfer reference (optional but worth it)"
                  style="width:100%;margin-top:8px;padding:9px">
           <div class="muted" style="font-size:12px;margin-top:6px">
             Leave the amount blank for ${money(paid ? outstanding : Number(q.deposit || 0))}
             (${paid ? 'the remaining balance' : 'the deposit'}). Outstanding: ${money(outstanding)}.
-            The reference is what lets you match this to your Zelle statement later.</div>
+            The reference is what lets you match this to your bank statement later.</div>
         </form>` : ''}
         <div class="panels">
         ${(() => {
@@ -25259,7 +27260,7 @@ async function renderBoard(VIEW, req, res) {
             </div></details>`;
         })()}
         </div>
-        <div class="muted" style="margin-top:8px;font-size:12px">/q/${q.code}
+        <div class="muted" style="margin-top:8px;font-size:12px"><a href="/q/${q.code}">View quote</a>
         ${q.phone ? ` &middot; <a class="muted" href="tel:${escEmail(q.phone)}">${escEmail(q.phone)}</a>` : ''}
         ${q.email ? ` &middot; <a class="muted" href="#" onclick="if(confirm('Email a receipt to ${escEmail(q.email)}?')){var f=document.createElement('form');f.method='POST';f.action='/admin/quote/${q.code}/receipt';document.body.appendChild(f);f.submit();}return false;">email receipt</a>` : ''}</div>
       </div>`;
@@ -25297,8 +27298,33 @@ async function renderBoard(VIEW, req, res) {
     const isQuoteExpired = (q) => !q.accepted_at && (q.status === 'expired' ||
       (q.valid_until && new Date(q.valid_until) < new Date(new Date().toDateString())));
     const gAccepted = gOpen.filter((q) => !!q.accepted_at);
-    const gQuotes = gOpen.filter((q) => !q.accepted_at && !isQuoteExpired(q));
-    const gExpired = gOpen.filter((q) => !q.accepted_at && isQuoteExpired(q));
+    /* Snoozed ones first, expired or not: "call me in March" outlives most
+       quotes' good-through date. Taken out of every group below. */
+    const gDue = gOpen.filter((q) => snoozeOf(q) === 'due');
+    const gSnoozed = gOpen.filter((q) => snoozeOf(q) === 'snoozed')
+      .sort((a, b) => new Date(a.snoozed_until) - new Date(b.snoozed_until));
+    const showSnoozed = String(req.query.snoozed || '') === '1';
+    const onSnooze = new Set([...gDue, ...gSnoozed]);
+    const gQuotes = gOpen.filter((q) => !q.accepted_at && !isQuoteExpired(q) && !onSnooze.has(q));
+    /* WAITING ON THE CUSTOMER, by where the follow-up stands (owner,
+       2026-11-24: "I can't tell whats new and what not and who has been
+       contacted"). One list of every unanswered quote is four:
+         not sent   held (a helper's quote waiting for the owner's Approve) or
+                    a draft; the customer cannot open either yet
+         new        sent, not followed up yet (or the automatic one skipped)
+         followed   followed up under QUIET_DAYS ago, no answer
+         quiet      followed up QUIET_DAYS or more ago, still no answer
+       A quote with a change request is waiting on the shop, so it stays in
+       new, where its blue box asks for the edit. */
+    const QUIET_DAYS = 7;
+    const followedUp = (q) => !!q.followed_up_at && !reminderSkipped(q, 'follow-up');
+    const daysSince = (d) => (Date.now() - new Date(d)) / 86400000;
+    const gNotSent = gQuotes.filter((q) => q.status === 'held' || q.status === 'draft');
+    const gLive = gQuotes.filter((q) => q.status !== 'held' && q.status !== 'draft');
+    const gNew = gLive.filter((q) => !followedUp(q) || q.status === 'changes');
+    const gFollowed = gLive.filter((q) => !gNew.includes(q) && daysSince(q.followed_up_at) < QUIET_DAYS);
+    const gQuiet = gLive.filter((q) => !gNew.includes(q) && daysSince(q.followed_up_at) >= QUIET_DAYS);
+    const gExpired = gOpen.filter((q) => !q.accepted_at && isQuoteExpired(q) && !onSnooze.has(q));
     const showExpired = String(req.query.expired || '') === '1';
     /* Not rendered on the board any more — kept for the count, so cancelled work
        is findable rather than silently vanished. */
@@ -25437,12 +27463,23 @@ async function renderBoard(VIEW, req, res) {
        waiting on a yes or a deposit. Right: only jobs with money in (owner,
        2026-10-19: "I only want to see whats paid on the order side"). */
     const laneLeft =
+      (gDue.length ? group('Back from snooze', 'their day is here, or they wrote back early: contact them today', gDue, null, { accent: '#6d28d9' }) : '') +
       group('New enquiries', 'from the website — no quote raised yet', leads, leadCard,
             { accent: '#b45309', action: clearOld }) +
       group('Unfinished carts', 'started a design, never checked out', carts, cartCard,
             { accent: '#1848B8' }) +
       group('Accepted, waiting on deposit', 'they said yes — nothing paid yet', gAccepted, null, { accent: '#8a5a00' }) +
-      group('Waiting on the customer', 'sent, not accepted yet', gQuotes) +
+      group('Not sent yet', 'held = waiting for your approval before the customer can see it; draft = not finished', gNotSent,
+            null, { accent: '#6d28d9' }) +
+      group('New — not followed up yet', 'sent, no answer, nobody has chased it', gNew) +
+      group('Followed up — no answer yet', 'chased in the last ' + QUIET_DAYS + ' days', gFollowed) +
+      group('Gone quiet', 'followed up ' + QUIET_DAYS + '+ days ago, still no answer — one last try, or close it', gQuiet,
+            null, { accent: '#6b7280' }) +
+      (showSnoozed ? group('Snoozed', 'each comes back to the top on its day', gSnoozed, null, { accent: '#6d28d9' }) : '') +
+      (gSnoozed.length ? `<p class="muted" style="margin:4px 0 0;font-size:12.5px">${showSnoozed
+        ? `<a href="?">Hide the ${gSnoozed.length} snoozed quote${gSnoozed.length === 1 ? '' : 's'}</a>`
+        : `${gSnoozed.length} quote${gSnoozed.length === 1 ? ' is' : 's are'} snoozed, the next until ${dayShort(gSnoozed[0].snoozed_until)} &middot;
+           <a href="?snoozed=1">show ${gSnoozed.length === 1 ? 'it' : 'them'}</a>`}</p>` : '') +
       (showExpired ? group('Expired', 'not accepted in time — Reinstate one to give them 14 more days at the same prices', gExpired) : '') +
       (gExpired.length ? `<p class="muted" style="margin:4px 0 0;font-size:12.5px">${showExpired
         ? `<a href="?">Hide the ${gExpired.length} expired quote${gExpired.length === 1 ? '' : 's'}</a>`
@@ -25514,15 +27551,18 @@ async function renderBoard(VIEW, req, res) {
     const changeCount = (body.match(/Change requested/g) || []).length;
     res.send(adminPage(VIEW === 'work' ? 'Production' : 'Quotes',
       `<h1>${VIEW === 'work' ? 'Production' : 'Quotes'}</h1>
-      <div class="sub">${leads.length ? `<b style="color:#b45309">${leads.length} new enquir${
+      <div class="sub">${leads.length ? `<b style="color:#b45309">${leads.length} enquir${
         leads.length === 1 ? 'y' : 'ies'}</b> &middot; ` : ''}${
         carts.length ? `<b style="color:#1848B8">${carts.length} unfinished cart${
         carts.length === 1 ? '' : 's'}</b> &middot; ` : ''}${
         /* Drafts sit in this group to be found, but nobody is waiting on a
            quote they never got (Codex #129). */
-        gQuotes.filter((q) => q.status !== 'draft').length} waiting on the customer${(() => {
-          const d = gQuotes.filter((q) => q.status === 'draft').length;
-          return d ? ` (+${d} draft${d === 1 ? '' : 's'})` : '';
+        gLive.length} waiting on the customer${
+          (() => { const n = gLive.filter((q) => !followedUp(q)).length;
+            return n ? ` (<b>${n} not followed up</b>)` : ''; })()}${(() => {
+          /* Held and drafts: nobody is waiting on a quote they never got (Codex #129). */
+          const d = gNotSent.length;
+          return d ? ` &middot; ${d} not sent yet` : '';
         })()} &middot; ${
         gOrders.length} order${gOrders.length === 1 ? '' : 's'} in hand${(() => {
           const n = rows.filter(q => !q.delivered_at && awaitingDeposit(q)).length;
@@ -25546,7 +27586,11 @@ async function renderBoard(VIEW, req, res) {
         return (QUOTE_CODE_RE.test(applied) ? `<div class="card" style="margin-bottom:12px;background:#e7f6ec;color:#166534">
             The Stripe payment is on quote <b>${applied}</b> now.</div>` : '') +
           (failed ? `<div class="card" style="margin-bottom:12px;background:#fdecea;color:#b91c1c">${escEmail(failed)}</div>` : '') + textNote
-          + studioBoardNote(req.query);
+          + studioBoardNote(req.query)
+          /* The ok/err a quote action sends back (Follow up now, Reinstate):
+             the board never showed them, so Reinstate's "good until" note was
+             lost (2026-11-24). */
+          + flash(req.query);
       })()}
       <p style="margin-bottom:14px">
         <a class="btn" href="/admin/quote/new">New quote</a>
@@ -25675,7 +27719,51 @@ async function renderBoard(VIEW, req, res) {
           studio: studio.orders.filter((o) => studioLane(o) === i),
         }));
         const studioLive = cols.reduce((n, c) => n + c.studio.length, 0);
-        return `<div class="kanban">${cols.map(c => `
+        const desk = require('./print-run');
+        const orders = cols.flatMap(c => [
+          ...c.jobs.map(q => ({
+            customer: q.name, id: 'Quote ' + q.code,
+            lines: desk.plan(q.items, runCatalog, itemPrints, teamSizes.get(q.code)),
+            files: QPHOTOS.photosOf(q, QPHOTOS.cloudName()).map(QPHOTOS.downloadName),
+          })),
+          ...c.studio.map(o => ({
+            customer: o.name, id: 'Studio ' + o.id, lines: desk.plan(o.items, null, () => []), files: [],
+          })),
+        ]);
+        const runIds = orders.map(o => o.id);
+        const printDesk = runIds.length ? `<details class="card" id="printDesk">
+          <summary style="cursor:pointer">Build a mixed print run · DTF / screen print</summary>
+          <iframe title="Mixed print run" sandbox="allow-scripts allow-forms allow-downloads"
+            style="width:100%;height:78vh;border:0"
+            srcdoc="${escEmail(desk(runIds, escEmail, orders))}"></iframe>
+        </details>
+        <script>
+        (() => {
+          const desk = document.getElementById('printDesk');
+          const frame = desk.querySelector('iframe');
+          const checked = () => [...document.querySelectorAll('[data-print-job]:checked')].map(el => el.value);
+          const sync = () => frame.contentWindow.postMessage({selected:checked()}, '*');
+          frame.addEventListener('load', sync);
+          document.addEventListener('change', e => {
+            if (!e.target.matches('[data-print-job]')) return;
+            desk.open = true;
+            sync();
+          });
+          window.addEventListener('message', async e => {
+            if (e.source !== frame.contentWindow || !e.ports[0]) return;
+            const {id, index} = e.data || {};
+            const reply = file => e.ports[0].postMessage(file);
+            if (!checked().includes(id) || !/^Quote [a-zA-Z0-9_-]+$/.test(id) ||
+                !Number.isInteger(index) || index < 0 || index > 999) return reply(null);
+            try {
+              const res = await fetch('/admin/production/' + id.slice(6) + '/artwork/' + index, {redirect:'error'});
+              if (!res.ok || Number(res.headers.get('content-length')) > 50000000) return reply(null);
+              reply(await res.blob());
+            } catch { reply(null); }
+          });
+        })();
+        </script>` : '';
+        return `${printDesk}<div class="kanban">${cols.map(c => `
           <section class="kcol">
             <header class="kcol-head">
               <span>${c.label}</span>
@@ -25699,13 +27787,16 @@ async function renderBoard(VIEW, req, res) {
                  holds a finished job until it actually arrives. */
               const act = JOB_STAGES[c.i].cols.every(col => q[col])
                 ? JOB_STAGES[c.i + 1] : JOB_STAGES[c.i];
-              return `<article class="kcard${risk ? ' kcard-risk' : ''}">
+              const rush = RUSHFLAG.rushOfQuote(q);
+              return `<article class="kcard${risk ? ' kcard-risk' : ''}${rush ? ' kcard-rush' : ''}">
                 <div class="kcard-top">
-                  <a href="/admin/production/${q.code}" class="kcard-name">${escEmail(q.name || q.code)}</a>
+                  <a href="/admin/production/${q.code}" class="kcard-name">${escEmail(q.name || 'Customer')}</a>
                   ${due ? `<span class="kcard-due">${due}</span>` : ''}
                 </div>
-                <div class="kcard-sub">${escEmail(q.code)} · ${money(q.total)}${
+                <label><input type="checkbox" data-print-job value="Quote ${escEmail(q.code)}"> Include in print run</label>
+    <div class="kcard-sub">${money(q.total)}${
                   Number(q.paid_amount||0) < Number(q.total||0) ? ` · <span style="color:#b45309">${money(round2(q.total - (q.paid_amount||0)))} due</span>` : ''}</div>
+                ${rush ? `<div style="margin-top:4px">${RUSHFLAG.rushChip(rush)}</div>` : ''}
                 ${risk ? `<div class="kcard-risk-note">⚠ ${escEmail(q._sched.risks[0].label)} was due ${dayShort(q._sched.risks[0].by)}</div>` : ''}
                 ${awaitingDeposit(q) ? `<div class="kcard-deposit">💳 Awaiting deposit${
                   !q.deposit_nudged_at ? '' : reminderSkipped(q, 'deposit-reminder') ? ' · reminder skipped'
@@ -25738,7 +27829,7 @@ async function renderBoard(VIEW, req, res) {
                   <a class="kbtn kbtn-link" href="/admin/production/${q.code}">Open job</a>
                 </div>
               </article>`;
-            }).join('')}${c.studio.map((o) => studioCard(o, disputes, boardSent)).join('')}${
+            }).join('')}${c.studio.map((o) => studioCard(o, disputes, gootenOf, boardSent)).join('')}${
               c.jobs.length + c.studio.length ? '' : '<div class="kempty">—</div>'}
           </section>`).join('')}</div>
           ${live.length + studioLive === 0 ? '<div class="card"><p class="muted">Nothing in production. Delivered jobs drop off this board.</p></div>' : ''}`;
@@ -25962,12 +28053,16 @@ app.get('/admin/production/:code', requireAdmin, async (req, res) => {
     const teamNotesCard = await teamJobNotesCard(q, `/admin/production/${q.code}#team-notes`)
       .catch((e) => { console.error('team notes card failed:', e.message); return ''; });
     const mailCard = await mailOrderCard(q.code, currentActor() || OWNER_ACTOR)
-      .catch((e) => { console.error('mailbox card failed:', e.message); return ''; });
+      .catch((e) => mailCardFailed(e, 'job page'));
     const certificateCard = boards ? await jobCertificateCard(q, req.query) : '';
     const photosCard = jobPhotosCard(q);
+    const kitCard = await kitJobCard(q).catch((e) => { console.error('kit card failed:', e.message); return ''; });
     const brandCard = await jobBrandFilesCard(q).catch((e) => { console.error('brand files card failed:', e.message); return ''; });
     const teamSizesCard = await jobTeamSizesCard(q, await catalogP, { canEdit: boards }).catch((e) => { console.error('team sizes card failed:', e.message); return ''; });
     const notesCard = await jobNotesCard(q.code);
+    const custNotesCard = await customerNotesCard(q, { mayMark: may('/admin/quote/:code/replies-handled') })
+      .catch((e) => { console.error('customer notes card failed:', e.message); return ''; });
+    const gootenCard = !boards ? '' : await GOOTEN.card(q, req.query).catch((e) => { console.error('gooten card failed:', e.message); return ''; });
     const creditCard = !boards ? '' : await jobCreditCard(q).catch((e) => { console.error('credit card failed:', e.message); return ''; });
     const historyCard = !boards ? '' : await jobHistoryCard(q).catch((e) => { console.error('history card failed:', e.message); return ''; });
     const upsellCard = !boards ? '' : await jobUpsellCard(q).catch((e) => { console.error('upsell card failed:', e.message); return ''; });
@@ -25982,9 +28077,9 @@ app.get('/admin/production/:code', requireAdmin, async (req, res) => {
       console.error('order card failed:', e.message);
       try { orderCard = jobOrderCard(q, null, { money: showMoney }); } catch (e2) { console.error('order card failed again:', e2.message); }
     }
-    res.send(adminPage(`${q.code} — production`, `
-      <h1>${escEmail(q.name || q.code)}</h1>
-      <div class="sub">${escEmail(q.code)}${showMoney ? ` · ${money(q.total)}` : ''} ·
+    res.send(adminPage(`${q.name || 'Customer'} — production`, `
+      <h1>${escEmail(q.name || 'Customer')}</h1>
+      <div class="sub">${escEmail(fmtDate(q.created_at))}${showMoney ? ` · ${money(q.total)}` : ''} ·
         ${boards ? `<a href="/admin/production" style="color:#1848B8">back to the board</a> ·
         <a href="/admin/customer?q=${encodeURIComponent(q.email || q.phone || '')}" style="color:#1848B8">customer</a>${!q.cancelled_at && (q.accepted_at || Number(q.paid_amount || 0) > 0) ? ` · <a href="/admin/quote/new?reorder=${escEmail(q.code)}" style="color:#1848B8">reorder</a>` : ''}`
           : '<a href="/admin/team-chat" style="color:#1848B8">back to Team chat</a>'}${
@@ -25994,6 +28089,8 @@ app.get('/admin/production/:code', requireAdmin, async (req, res) => {
             q.emailed_at ? ` <span class="muted">(last emailed ${escEmail(new Date(q.emailed_at).toLocaleString('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))})</span>` : ''}` : ''}${
           textLink ? ` · ${textLink}` : ''}</div>
       ${flash(req.query)}
+      ${RUSHFLAG.rushOfQuote(q) ? `<div class="card row-rush" style="padding:10px 14px">${RUSHFLAG.rushChip(RUSHFLAG.rushOfQuote(q))}
+        <span style="margin-left:6px;color:${RUSHFLAG.RUSH_RED};font-weight:700">Rush job: it goes ahead of other work.</span></div>` : ''}
       ${quoteIsExpired(q) ? `
       <div class="card" style="border-color:#e5e7eb;background:#f9fafb"><b>This quote expired${q.valid_until ? ' on ' + dayShort(q.valid_until) : ''}.</b>
         <span class="muted">Reinstate it to give them 14 more days at the same prices.</span>
@@ -26002,6 +28099,7 @@ app.get('/admin/production/:code', requireAdmin, async (req, res) => {
       <div class="card" style="border-color:#c7d7fb;background:#f7faff"><b>They asked for a change</b>
         <div style="margin:6px 0 10px;white-space:pre-wrap">&ldquo;${escEmail(String(q.change_request).slice(0, CHANGE_REQUEST_MAX))}&rdquo;</div>
         <a class="btn" href="/admin/quote/${escEmail(q.code)}/edit">Edit the quote &rarr;</a></div>` : ''}
+      ${custNotesCard}
       ${!q.sent_to_customer_at && (mayEmail || maySent || textButton) && !['held', 'draft'].includes(q.status) && !q.cancelled_at && !q.accepted_at ? `
       <div class="card" style="border-color:#f5d48a;background:#fffbeb"><b>Not sent to the customer yet.</b>
         <span class="muted">Saving a quote does not send it.</span>
@@ -26080,6 +28178,7 @@ app.get('/admin/production/:code', requireAdmin, async (req, res) => {
         </div>`}
       </div>
       ${orderCard}
+      ${kitCard}
       ${actorLevel('finances') === 'on' ? `<div class="card" id="costs" style="margin-top:14px">
         <h2 class="card-title">Costs</h2>
         ${jobCostForm(q, costBook, true)}
@@ -26089,6 +28188,7 @@ app.get('/admin/production/:code', requireAdmin, async (req, res) => {
       ${teamSizesCard}
       ${certificateCard}
       ${artCard}
+      ${gootenCard}
       ${teamNotesCard}
       ${mailCard}
       ${proofsCard}
@@ -26351,6 +28451,81 @@ async function jobBrandFilesCard(q) {
  *  Nothing renders until there is one. */
 /* `base` is the page the downloads hang off: the job page, or a designer's
    design page (which checks the job is theirs). */
+/* An occasion kit's design and answers (tools/lib/kit.js kitBrief): the
+   design they chose, or Design it for me, and what they told us, for whoever
+   lays it out. Read from the kit's own lead, so a kit quoted by hand has it
+   too; nothing on any other job, and no money. */
+async function kitJobCard(q) {
+  if (!q.from_submission_id) return '';
+  const { rows: [l] } = await pool.query(
+    `SELECT description FROM submissions WHERE id = $1 AND source = 'kit'`, [q.from_submission_id]);
+  return l ? KIT.briefHtml(KIT.kitBrief(l.description), escEmail) : '';
+}
+
+/* ── Kit photos enhanced after payment (tools/lib/kit-enhance.js) ─────── */
+let kitEnhanceRunning = null;
+/** One enhancement pass, unless one is running; never throws. A kit photo is
+ *  fetched from OUR Cloudinary quote-photos folder only (photoUrlOk), with a
+ *  plain fetch: never through studioFetch, which carries the studio's key. */
+function kitEnhanceKick() {
+  if (kitEnhanceRunning) return kitEnhanceRunning;
+  const cloud = QPHOTOS.cloudName();
+  kitEnhanceRunning = KITENH.sweep({
+    pool, studioFetch, base: STUDIO_BASE, cloud, photoUrlOk: QPHOTOS.photoUrlOk,
+    leadPhotos: KIT.leadPhotos, leadNeed: KIT.leadNeed, until: Date.now() + 10 * 60 * 1000,
+    report: (err, where) => reportError('kit-enhance', err, where).catch(() => {}),
+    fetchFile: async (url) => {
+      if (!QPHOTOS.photoUrlOk(url, cloud)) throw new Error('not one of our photo files');
+      const r = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(60 * 1000) });
+      if (!r.ok) throw new Error(`a kit photo answered ${r.status}`);
+      if (Number(r.headers.get('content-length') || 0) > 30 * 1024 * 1024) throw new Error('a kit photo is too large');
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (buf.length > 30 * 1024 * 1024) throw new Error('a kit photo is too large');
+      return buf;
+    },
+  }).catch((err) => {
+    console.error('kit photo enhancing failed:', err.message);
+    reportError('kit-enhance', err).catch(() => {});
+    return 0;
+  }).finally(() => { kitEnhanceRunning = null; });
+  return kitEnhanceRunning;
+}
+
+/** The kit photos' enhancing on the job page: each photo the enhancer saw,
+ *  how it went, its enhanced copy, and for the owner "Enhance again" on one
+ *  that failed. '' when none. */
+function kitEnhanceList(q, photos, base) {
+  const rows = photos.map((p) => ({ p, d: KITENH.describe(p.enhance) })).filter((x) => x.d);
+  if (!rows.length) return '';
+  const owner = mayManageDesigns();
+  return `<div style="margin-top:10px"><b style="font-size:13px">Kit photos, enhanced for the biggest item</b>
+    <div class="rows">${rows.map(({ p, d }) => {
+      const copy = d.url && p.enhance && KITENH.JOB_RE.test(String(p.enhance.job || '')) ? KITENH.cleanCopy(d.url, STUDIO_BASE, p.enhance.job) : '';
+      return `<div class="row-i"><span class="row-main" style="white-space:normal"><b>${escEmail(p.name || 'photo')}</b>
+        <div class="row-sub" style="white-space:normal${d.failed ? ';color:#b91c1c' : ''}">${escEmail(d.text)}${
+          copy ? ` <a href="${escEmail(copy)}" target="_blank" rel="noopener">Open the enhanced copy</a>` : ''}${
+          d.failed && owner ? ` <form method="post" action="/admin/quote/${escEmail(q.code)}/photo-enhance" style="display:inline;margin:0">
+            <input type="hidden" name="url" value="${escEmail(p.url)}"><button type="submit" class="btn btn-ghost" style="padding:3px 10px;font-size:12px">Enhance again</button></form>` : ''}</div></span></div>`;
+    }).join('')}</div></div>`;
+}
+
+app.post('/admin/quote/:code/photo-enhance', requireAdmin, async (req, res) => {
+  const code = String(req.params.code || '').toUpperCase();
+  if (!QUOTE_CODE_RE.test(code)) return res.redirect('/admin/production');
+  const back = (ok, msg) => res.redirect(`${jobPath(code)}?${ok ? 'ok' : 'err'}=${encodeURIComponent(msg)}#photos`);
+  if (!mayManageDesigns()) return back(false, 'Only the owner, or a helper with Design library and designer controls switched on, sends a photo to the enhancer again.');
+  const url = String((req.body || {}).url || '').slice(0, 400);
+  if (!QPHOTOS.photoUrlOk(url, QPHOTOS.cloudName())) return back(false, 'Unknown photo.');
+  try {
+    if (!(await KITENH.again(pool, code, url))) return back(false, 'Only a photo that could not be enhanced is sent again.');
+    kitEnhanceKick();
+    return back(true, 'Sent to the enhancer again. Reload in a minute.');
+  } catch (err) {
+    console.error(`photo enhance again on ${code} failed:`, err.message);
+    return back(false, 'That did not save. Try again.');
+  }
+});
+
 function jobPhotosCard(q, base = `/admin/production/${q.code}`) {
   const photos = QPHOTOS.photosOf(q, QPHOTOS.cloudName());
   if (!photos.length) return '';
@@ -26371,6 +28546,7 @@ function jobPhotosCard(q, base = `/admin/production/${q.code}`) {
           <a href="${escEmail(base)}/artwork/${n}" style="font-size:11.5px">download</a>
         </div>`).join('')}
       </div>
+      ${kitEnhanceList(q, photos, base)}
     </div>`;
 }
 
@@ -26484,7 +28660,7 @@ async function fetchAttachments(files) {
 const ART_ACTIONS = {
   request: 'Sent to the designer', question: 'Asked a question', answer: 'Answered',
   submit: 'Submitted final art', approve: 'Approved the final art', changes: 'Asked for changes',
-  review: 'Reviewed it', reassign: 'Moved to another designer',
+  review: 'Reviewed it', reassign: 'Moved to another designer', fix: 'Fixed the words', cut: 'Made cut files',
 };
 /* Is the request open on this row an automatic review (autoArtSweep)? The
    LAST request event decides, as ART.isAutoRequest does: the owner sending a
@@ -26553,6 +28729,10 @@ async function artMove(code, move, actor, { note = '', assignTo = null } = {}) {
   }
   if (move === 'approve') {
     await pool.query('UPDATE quotes SET artwork_at = COALESCE(artwork_at, NOW()) WHERE code = $1', [code]);
+    /* Cut files start on approval (owner, 2026-12-12): each cut item's marked
+       files go to the cut sheet maker. Recorded before this returns, made
+       after; never throws. */
+    await startCutFiles(code, null, { auto: true });
   }
   if (JOBNOTES.artAckEffect(move) === 'reset') {
     notifyDesignersOfArt(code, move, rows[0].assigned_to).catch((e) => console.error(`art alert ${code} failed:`, e.message));
@@ -26562,10 +28742,123 @@ async function artMove(code, move, actor, { note = '', assignTo = null } = {}) {
     submit: 'Final art sent to the owner.', approve: 'Final art approved.', changes: 'Sent back to the designer.' }[move] };
 }
 
+/* ── Cut files from orders (tools/lib/cut-files.js) ─────────────────────── */
+
+/** The job's lines that need cut files, read from their decoration names. */
+function cutItemsOf(q, catalog) {
+  const methods = (catalog && catalog.methods) || [];
+  const mt = (id) => (methods.find((m) => String(m.id) === String(id)) || {}).title || '';
+  return CUTFILES.cutItems(q.items, (it) =>
+    [...new Set([...(it.prints || []).map((pp) => pp.method_id), it.method_id, it.method2_id].filter(Boolean))].map(mt));
+}
+/* What the builds need. A final file is fetched from OUR Cloudinary folder
+   only (artUrlOk), never through studioFetch: that would hand the studio's
+   key to Cloudinary. */
+const cutDeps = (extra = {}) => ({
+  pool, studioFetch, base: STUDIO_BASE, actorId: null, ...extra,
+  report: (err, where) => reportError('cut-files', err, where).catch(() => {}),
+  fetchFile: async (url) => {
+    if (!ART.artUrlOk(url, QPHOTOS.cloudName())) throw new Error('not one of the final art files');
+    const r = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(60 * 1000) });
+    if (!r.ok) throw new Error(`a final art file answered ${r.status}`);
+    if (Number(r.headers.get('content-length') || 0) > ART.MAX_FILE_BYTES) throw new Error('a final art file is too large');
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.length > ART.MAX_FILE_BYTES) throw new Error('a final art file is too large');
+    return buf;
+  },
+});
+
+/* A line whose build is being recorded right now: a second press waits its turn. */
+const cutMaking = new Set();
+
+/** Make the cut files for a job whose final art is approved: each cut item
+ *  with files marked for it (or only `line`, the owner's press, refused while
+ *  that line's last build is still under way). Every build is recorded first,
+ *  then they are made one after another without holding the caller; one that
+ *  cannot be recorded is reported and the rest still go. Returns
+ *  { started, busy }; never throws. */
+async function startCutFiles(code, actorId, { auto = false, line = null } = {}) {
+  const lock = line == null ? null : `${code}:${line}`;
+  if (lock && cutMaking.has(lock)) return { started: 0, busy: true };
+  if (lock) cutMaking.add(lock);
+  const deps = cutDeps({ actorId, auto });
+  const started = [];
+  try {
+    const { rows: [q] } = await pool.query('SELECT * FROM quotes WHERE code = $1 AND cancelled_at IS NULL', [code]);
+    const { rows: [a] } = await pool.query(`SELECT files, events FROM art_requests WHERE quote_code = $1 AND status = 'approved'`, [code]);
+    if (!q || !a) return { started: 0 };
+    const items = cutItemsOf(q, await getCatalog());
+    const plans = CUTFILES.plan(items, a.files).filter((p) => p.files.length && (line == null || p.item.line === line));
+    if (lock && plans.length) {
+      const last = CUTFILES.latestJobs(a.events)[line];
+      if (last && CUTFILES.busy(CUTFILES.stateOf(last.job, last.at, await CUTFILES.jobStatus(deps, last.job)))) return { started: 0, busy: true };
+    }
+    for (const p of plans) {
+      try { started.push({ p, job: await CUTFILES.begin(deps, code, p) }); }
+      catch (err) { deps.report(err, `${code} line ${p.item.line}`); }
+    }
+    return { started: started.length };
+  } catch (err) {
+    console.error(`cut files for ${code} failed:`, err.message);
+    deps.report(err, code);
+    return { started: started.length };
+  } finally {
+    if (lock) cutMaking.delete(lock);
+    /* What was recorded is made, whatever happened after. */
+    if (started.length) {
+      (async () => { for (const s of started) await CUTFILES.run(deps, code, s.p, s.job); })()
+        .catch((err) => deps.report(err, code));
+    }
+  }
+}
+
+/** The Artwork card's cut files: each cut item, the files marked for it and
+ *  how many, and once approved its PDFs (or why there are none). */
+async function cutFilesHtml(q, a, st, plans, owner) {
+  const jobs = st === 'approved' ? CUTFILES.latestJobs(a.events) : {};
+  const deps = cutDeps();
+  const status = await Promise.all(plans.map((p) => (jobs[p.item.line] ? CUTFILES.jobStatus(deps, jobs[p.item.line].job) : null)));
+  const make = (line, word) => (owner && st === 'approved'
+    ? ` <form method="post" action="/admin/quote/${escEmail(q.code)}/art/cut-make" style="display:inline;margin:0">
+        <input type="hidden" name="line" value="${Number(line)}"><button type="submit" class="btn btn-ghost" style="padding:4px 10px;font-size:12.5px">${word}</button></form>` : '');
+  const rows = plans.map((p, i) => {
+    const s = status[i], last = jobs[p.item.line];
+    const at = last ? CUTFILES.stateOf(last.job, last.at, s) : null;
+    const files = p.files.map((f) => `${escEmail(f.name)} &times; ${f.qty}`).join(', ');
+    const count = !p.files.length ? '' : p.short > 0 ? ` <span style="color:#b45309">(these make ${p.item.pieces - p.short} of the ${p.item.pieces} ordered)</span>`
+      : p.short < 0 ? ` <span style="color:#b45309">(${-p.short} more than the ${p.item.pieces} ordered)</span>` : '';
+    let state;
+    if (!p.files.length) state = `<span style="color:#b45309">No file marked for it yet.</span> Mark its PNG in the final files above${st === 'approved' ? ', then make them.' : '.'}`;
+    else if (p.tooMany) state = `<span style="color:#b91c1c">${p.files.length} files are marked for it; the cut sheet maker takes ${CUTFILES.MAX_FILES} at a time.</span> Mark fewer, or join some into one PNG.`;
+    else if (st !== 'approved') state = 'Made when the final art is approved.';
+    else if (!last) state = `Not made yet.${make(p.item.line, 'Make cut files')}`;
+    else if (at === 'done' && s.sheets.length) {
+      const word = s.vinyl ? 'Print' : 'Sheet';
+      state = s.sheets.map((sh, n) => `<div>${word} ${n + 1} (${sh.count} piece${sh.count === 1 ? '' : 's'}${s.vinyl ? `, ${sh.w} &times; ${sh.h} in, billed ${sh.sqft} sq ft` : ''}):
+          <a href="${escEmail(sh.print)}" target="_blank" rel="noopener">Print PDF</a> &middot;
+          <a href="${escEmail(sh.cut)}" target="_blank" rel="noopener">Cut PDF</a> &middot;
+          <a href="${escEmail(sh.combined)}" target="_blank" rel="noopener">Combined PDF</a></div>`).join('')
+        + (s.skipped && s.skipped.length ? `<div style="color:#b45309">Left out: ${escEmail(s.skipped.join('; '))}</div>` : '')
+        + `<div class="muted">${s.vinyl ? 'At Signs365: adhesive vinyl with contour cut at the size shown; upload the Print PDF as the image and the Cut PDF with "Choose Cut File".'
+          : 'Open the combined PDF first to check every cut line.'}${make(p.item.line, 'Make again')}</div>`;
+    } else if (at === 'done' || at === 'failed') {
+      state = `<span style="color:#b91c1c">Not made:</span> ${escEmail((s.errors && s.errors.length ? s.errors : ['the cut sheet maker sent nothing back']).join('; '))}${make(p.item.line, 'Try again')}`;
+    } else if (at === 'queued') state = 'Waiting its turn at the cut sheet maker. Reload in a minute.';
+    else if (at === 'sending' || at === 'working') state = 'Being made. Reload in a minute.';
+    else if (at === 'lost') state = `<span style="color:#b91c1c">The cut sheet maker never got them.</span>${make(p.item.line, 'Try again')}`;
+    else state = 'Could not ask the cut sheet maker just now. Reload in a minute.';
+    return `<div class="row-i"><span class="row-main" style="white-space:normal"><b>${escEmail(p.item.label)}</b>
+      ${files ? `<div class="row-sub">${files}${count}</div>` : ''}<div class="row-sub" style="white-space:normal">${state}</div></span></div>`;
+  }).join('');
+  return `<div style="margin-top:10px"><b>Cut files</b> <span class="muted" style="font-size:12.5px">for Signs365, made from the files marked for each item</span><div class="rows">${rows}</div></div>`;
+}
+
 async function jobArtCard(q, query) {
-  const canRequest = actorLevel('art.request') === 'on';
+  /* The owner's art tools (send to a designer, approve, Fix the words, cut
+     files) also belong to a helper with the design back end (designs.manage). */
+  const owner = mayManageDesigns();
+  const canRequest = actorLevel('art.request') === 'on' || owner;
   const canWork = actorLevel('art.work') === 'on';
-  const owner = isOwner();
   const { rows: [a] } = await pool.query('SELECT * FROM art_requests WHERE quote_code = $1', [q.code]);
   if (!a && !canRequest) return '';
   const actor = currentActor();
@@ -26575,11 +28868,16 @@ async function jobArtCard(q, query) {
   const st = a ? a.status : null;
   /* Sent automatically before the customer paid: not the designer's yet. */
   const held = ART.isHeld(a);
-  const mine = canWork && a && !held && (owner || a.assigned_to == null || a.assigned_to === me);
+  const mine = canWork && a && !held && (isOwner() || a.assigned_to == null || a.assigned_to === me);
   const cloud = QPHOTOS.cloudName();
   const flashMsg = query.art_ok ? `<div class="ok">${escEmail(String(query.art_ok).slice(0, 120))}</div>`
     : query.art_err ? `<div class="warn">${escEmail(String(query.art_err).slice(0, 160))}</div>` : '';
   const files = (a ? a.files : []).filter((f) => f && ART.artUrlOk(f.url, cloud));
+  /* Cut files (owner, 2026-12-12): the designer marks each PNG with the item
+     it is for; the owner may still change a mark before and after approving. */
+  const cutItems = a ? cutItemsOf(q, await getCatalog().catch(() => null)) : [];
+  const cutPlans = cutItems.length ? CUTFILES.plan(cutItems, a.files) : [];
+  const canTag = !!a && !held && ((mine && ART.canAddFile(st)) || (owner && ['submitted', 'approved'].includes(st)));
   const noteBox = (ph) => `<textarea name="note" rows="2" maxlength="${ART.NOTE_MAX}" placeholder="${escEmail(ph)}" style="width:100%;margin:6px 0"></textarea>`;
   const form = (path, inner) => `<form method="post" action="/admin/quote/${escEmail(q.code)}/art/${path}" style="margin:8px 0 0">${inner}</form>`;
   let actions = '';
@@ -26649,31 +28947,72 @@ async function jobArtCard(q, query) {
   if (mine && ART.canMove('submit', st)) {
     actions += `<p class="muted" style="margin:10px 0 0">Check the customer's artwork: a clean, high-resolution PNG that prints sharp at the size ordered.
       Fix it if it needs it, upload the print-ready file and press <b>Submit final art to the owner</b>.
+      Upload the Affinity SVG too (File &rsaquo; Export &rsaquo; SVG, with <b>Text as curves</b> off), so June can fix a word herself instead of sending it back.
+      ${cutItems.length ? `This job has items cut to shape (${escEmail(cutItems.map((c) => c.label).join(', '))}): upload each one's transparent PNG and mark it with its item under Final files, so its cut files are made when the art is approved.` : ''}
       ${actorLevel('customers.message') === 'off'
         ? 'Need something from the customer? Ask June in Team chat with exactly what is missing.'
         : 'Need something from the customer? Message them on the <a href="#messages">Messages</a> card on this page.'}</p>`;
     actions += form('work', `${noteBox('A note for the owner: what is in the files and what you fixed')}
       <button type="submit" name="move" value="submit"${files.length ? '' : ' disabled title="Upload the final files first"'}>Submit final art to the owner</button>`);
   }
+  if (owner && ART.canMove('approve', st) && !files.some((f) => ART_FIX.isSvgFile(f, cloud, ART))) {
+    /* Only a choice: most art has no word to fix, and stitch files never do. */
+    actions += `<p class="muted" style="margin:10px 0 0">To fix a word yourself, the files need the Affinity SVG with <b>Text as curves</b> off.
+      Only if a word is wrong: send it back and ask for the SVG.</p>`;
+  }
   if (owner && ART.canMove('approve', st)) {
+    const unmarked = cutPlans.filter((p) => !p.files.length).map((p) => p.item.label);
+    if (unmarked.length) {
+      actions += `<p class="warn" style="margin:10px 0 0">No PNG is marked for ${escEmail(unmarked.join(', '))}, so no cut files will be made for ${
+        unmarked.length === 1 ? 'it' : 'them'}. Mark the file under Final files first, or send it back.</p>`;
+    }
+    const crowded = cutPlans.filter((p) => p.tooMany).map((p) => p.item.label);
+    if (crowded.length) {
+      actions += `<p class="warn" style="margin:10px 0 0">More than ${CUTFILES.MAX_FILES} files are marked for ${escEmail(crowded.join(', '))}: the cut sheet maker takes ${CUTFILES.MAX_FILES} at a time. Mark fewer first.</p>`;
+    }
     actions += form('decide', `${noteBox('Note to the designer (needed when sending back)')}
       <button type="submit" name="move" value="approve">Approve final art</button>
       <button type="submit" name="move" value="changes" class="btn-ghost">Send back for changes</button>`);
   }
+  /* A fix keeps what it replaced, linked, so the designer's version is one click away. */
+  const replacedBy = (e) => {
+    const old = e.action === 'fix' && Array.isArray(e.set_aside) ? e.set_aside.filter((f) => f && ART.artUrlOk(f.url, cloud)) : [];
+    return old.length ? `<div class="row-sub">Replaced: ${old.map((f) => `<a href="${escEmail(f.url)}" target="_blank" rel="noopener">${
+      escEmail(f.name || 'File')}</a>`).join(', ')}</div>` : '';
+  };
   const events = (a ? a.events : []).slice().reverse().map((e) => `<div class="row-i"><span class="row-main" style="white-space:normal">
       <b>${escEmail(ART_ACTIONS[e.action] || e.action)}</b> &middot; ${escEmail(e.by == null && (e.auto || e.system) ? 'Automatic' : who(e.by))}
-      ${e.note ? `<div class="row-sub" style="white-space:pre-wrap">${escEmail(e.note)}</div>` : ''}</span>
+      ${e.note ? `<div class="row-sub" style="white-space:pre-wrap">${escEmail(e.note)}</div>` : ''}${replacedBy(e)}</span>
       <span class="row-end muted">${escEmail(whenShort(e.at))}</span></div>`).join('');
-  const fileRows = files.map((f, n) => `<div class="row-i"><span class="row-main"><a href="${escEmail(f.url)}" target="_blank" rel="noopener"><b>${
-      escEmail(f.name || 'File')}</b></a><div class="row-sub">${escEmail(who(f.by))} &middot; ${escEmail(whenShort(f.at))}</div></span>
+  const cutLabel = (f) => {
+    const c = f.cut && cutItems.find((x) => x.line === f.cut.line);
+    return c ? `${c.label}${Number.isInteger(f.cut.qty) ? `, ${f.cut.qty} of it` : ''}` : '';
+  };
+  const tagRow = (f) => {
+    if (!cutItems.length || !CUTFILES.cuttable(f)) return '';
+    if (!canTag) return cutLabel(f) ? `<div class="row-sub">Cut for: ${escEmail(cutLabel(f))}</div>` : '';
+    return `<form method="post" action="/admin/quote/${escEmail(q.code)}/art/cut-tag" class="row" style="gap:6px;flex-wrap:wrap;margin:6px 0 0;align-items:center">
+      <input type="hidden" name="file" value="${a.files.indexOf(f)}"><input type="hidden" name="url" value="${escEmail(f.url)}">
+      <label style="margin:0;font-size:13px">Cut for <select name="line"><option value="">Not cut</option>${cutItems.map((c) =>
+        `<option value="${c.line}"${f.cut && f.cut.line === c.line ? ' selected' : ''}>${escEmail(c.label)}</option>`).join('')}</select></label>
+      <label style="margin:0;font-size:13px">How many <input type="number" name="qty" min="1" max="${CUTFILES.MAX_QTY}" inputmode="numeric"
+        value="${f.cut && Number.isInteger(f.cut.qty) ? f.cut.qty : ''}" placeholder="even" title="Leave it blank to share them out evenly" style="width:80px"></label>
+      <button type="submit" class="btn btn-ghost" style="padding:5px 12px">Save</button></form>`;
+  };
+  const fileRows = files.map((f) => `<div class="row-i"><span class="row-main" style="white-space:normal"><a href="${escEmail(f.url)}" target="_blank" rel="noopener"><b>${
+      escEmail(f.name || 'File')}</b></a><div class="row-sub">${escEmail(who(f.by))} &middot; ${escEmail(whenShort(f.at))}</div>${tagRow(f)}</span>
       <span class="row-end">${mine && ART.canAddFile(st) ? `<form method="post" action="/admin/quote/${escEmail(q.code)}/art/file" style="margin:0">
-        <input type="hidden" name="remove" value="${n}"><button type="submit" class="btn btn-ghost">Remove</button></form>` : ''}</span></div>`).join('');
+        <input type="hidden" name="remove" value="${a.files.indexOf(f)}"><button type="submit" class="btn btn-ghost">Remove</button></form>` : ''}${
+        /* The row's place in the stored list, not in this filtered one: Remove and the fix routes read the stored list. */
+        owner && st === 'submitted' && ART_FIX.isSvgFile(f, cloud, ART)
+          ? `<a class="btn" href="/admin/quote/${escEmail(q.code)}/art/fix/${a.files.indexOf(f)}">Fix the words</a>` : ''}</span></div>`).join('');
   return `<div class="card" id="art" style="margin-top:14px">
     <h2 class="card-title">Artwork ${a ? pill(ART.STATES[st].label, ART.STATES[st].tone) : ''}</h2>
     ${flashMsg}
     ${a ? `<p class="muted" style="margin:4px 0 8px">Designer: ${escEmail(a.assigned_to == null ? 'any designer' : who(a.assigned_to))} &middot; sent by ${escEmail(who(a.requested_by))}</p>`
       : '<p class="muted">Not with the designer yet. Send it once you know what the customer wants.</p>'}
     ${files.length ? `<b>Final files</b><div class="rows">${fileRows}</div>` : ''}
+    ${cutPlans.length ? await cutFilesHtml(q, a, st, cutPlans, owner).catch((e) => { console.error('cut files card failed:', e.message); return ''; }) : ''}
     ${actions}
     ${events ? `<details style="margin-top:10px"${['needs_info', 'changes'].includes(st) ? ' open' : ''}><summary>History</summary><div class="rows">${events}</div></details>` : ''}
   </div>`;
@@ -26709,6 +29048,14 @@ function artMoveHandler(moves) {
 app.post('/admin/quote/:code/art/request', requireAdmin, artMoveHandler(['request', 'answer']));
 app.post('/admin/quote/:code/art/work', requireAdmin, artMoveHandler(['submit']));
 app.post('/admin/quote/:code/art/decide', requireAdmin, artMoveHandler(['approve', 'changes']));
+/* "Fix the words": the owner retypes words in the final art's Affinity SVG
+   and approves her version (tools/lib/art-fix.js). */
+require('./tools/lib/art-fix').registerArtFix(app, {
+  requireAdmin, isOwner, mayManageDesigns, adminPage, pageHeader, esc: escEmail, pool, studioFetch, STUDIO_BASE, ART,
+  cloudName: () => QPHOTOS.cloudName(), jobPath, notifyAdd, logActivity, actor: () => currentActor() || OWNER_ACTOR,
+  QUOTE_CODE_RE, uploadFn: CLD_UPLOAD_FN, uploadMax: CLOUDINARY_UPLOAD_MAX,
+  approve: (code) => artMove(code, 'approve', currentActor() || OWNER_ACTOR),
+});
 
 /* Add or remove a final file while the art is with the designer. */
 app.post('/admin/quote/:code/art/file', requireAdmin, async (req, res) => {
@@ -26740,6 +29087,52 @@ app.post('/admin/quote/:code/art/file', requireAdmin, async (req, res) => {
     console.error(`art file on ${code} failed:`, err.message);
     return artBack(res, code, false, 'That did not save. Try again.');
   }
+});
+
+/* Mark a final file with the cut item it is for (tools/lib/cut-files.js):
+   the designer while the art is with them, the owner also once it is
+   submitted or approved. Only a PNG or WebP. */
+app.post('/admin/quote/:code/art/cut-tag', requireAdmin, async (req, res) => {
+  const code = String(req.params.code || '').toUpperCase();
+  if (!QUOTE_CODE_RE.test(code)) return res.redirect('/admin/production');
+  const b = req.body || {};
+  const n = /^\d{1,2}$/.test(String(b.file || '')) ? Number(b.file) : -1;
+  if (n < 0) return artBack(res, code, false, 'Unknown file.');
+  const actor = currentActor();
+  const manager = mayManageDesigns();
+  const me = actor && actor.kind === 'staff' && !manager ? actor.id : null;
+  try {
+    const { rows: [q] } = await pool.query('SELECT * FROM quotes WHERE code = $1 AND cancelled_at IS NULL', [code]);
+    if (!q) return artBack(res, code, false, 'That job is not open.');
+    const t = CUTFILES.cleanTag(b, cutItemsOf(q, await getCatalog()));
+    if (t.error) return artBack(res, code, false, t.error);
+    const states = manager ? [...ART.FILE_STATES, 'submitted', 'approved'] : ART.FILE_STATES;
+    const { rowCount } = await pool.query(
+      `UPDATE art_requests SET files = jsonb_set(files, $6::text[], $3::jsonb), updated_at = NOW()
+        WHERE quote_code = $1 AND status = ANY($4::text[]) AND ($5::int IS NULL OR assigned_to IS NULL OR assigned_to = $5)
+          AND jsonb_array_length(files) > $2::int AND (files -> $2::int ->> 'url') ~* '[.](png|webp)$'
+          AND (files -> $2::int ->> 'url') = $7::text
+          AND ($5::int IS NULL OR NOT ${ART_HELD_SQL('art_requests')})`,
+      [code, n, JSON.stringify(t.tag), states, me, [String(n), 'cut'], String(b.url || '').slice(0, 400)]);
+    return artBack(res, code, !!rowCount, rowCount ? (t.tag ? 'Marked for cutting.' : 'Marked as not cut.') : 'That file cannot be marked now. Reload the page and try again.');
+  } catch (err) {
+    console.error(`art cut tag on ${code} failed:`, err.message);
+    return artBack(res, code, false, 'That did not save. Try again.');
+  }
+});
+
+/* The owner makes (or makes again) one item's cut files once the art is approved. */
+app.post('/admin/quote/:code/art/cut-make', requireAdmin, async (req, res) => {
+  const code = String(req.params.code || '').toUpperCase();
+  if (!QUOTE_CODE_RE.test(code)) return res.redirect('/admin/production');
+  if (!mayManageDesigns()) return artBack(res, code, false, 'Only the owner, or a helper with Design library and designer controls switched on, makes cut files.');
+  const raw = String((req.body || {}).line || '');
+  const line = /^\d{1,3}$/.test(raw) ? Number(raw) : -1;
+  if (line < 0) return artBack(res, code, false, 'Unknown item.');
+  const r = await startCutFiles(code, null, { line });
+  return artBack(res, code, r.started > 0, r.started > 0 ? 'Making the cut files. Reload in a minute.'
+    : r.busy ? 'Those cut files are already being made. Reload in a minute.'
+      : 'Nothing to make: the art must be approved and a PNG marked for that item.');
 });
 
 /* A signature for one upload into the final-art folder: sign-in and art.work
@@ -26870,7 +29263,7 @@ async function artQueues(actor) {
 function artQueueRows(list) {
   return list.map((a) => {
     const last = (a.events || [])[a.events.length - 1] || {};
-    return `<div class="row-i"><span class="row-main"><a href="${escEmail(jobPath(a.quote_code))}#art"><b>${escEmail(a.quote_code)}</b></a> ${escEmail(a.name || '')}
+    return `<div class="row-i"><span class="row-main"><a href="${escEmail(jobPath(a.quote_code))}#art"><b>${escEmail(a.name || 'Customer')}</b></a>
       <div class="row-sub" style="white-space:normal">${escEmail(a.proof_out && a.status !== 'needs_info' ? 'Proof sent, waiting for their approval' : ART.STATES[a.status].label)}${a.needed_by ? ` &middot; needed by ${escEmail(fmtDate(a.needed_by))}` : ''}${
         last.note ? ` &middot; "${escEmail(String(last.note).slice(0, 140))}"` : ''}</div></span>
       <span class="row-end muted">${escEmail(whenShort(a.updated_at))}</span></div>`;
@@ -26953,7 +29346,7 @@ async function ownerTaggedCodes(codes, actor) {
   /* A mailbox conversation the owner started about the order, with this helper in it. */
   const { rows: mails } = await pool.query(
     `SELECT DISTINCT t.quote_code FROM mail_threads t JOIN mail_participants p ON p.thread_id = t.id
-      WHERE p.reader = $1 AND t.created_by = 'owner' AND t.quote_code = ANY($2)`, [`staff:${actor.id}`, live]);
+      WHERE p.reader = $1 AND t.created_by = 'owner' AND t.quote_code = ANY($2) AND t.deleted_at IS NULL`, [`staff:${actor.id}`, live]);
   for (const r of mails) out.add(r.quote_code);
   const rest = live.filter((c) => !out.has(c));
   if (!rest.length) return out;
@@ -27119,6 +29512,8 @@ async function autoArtSweep({ force = false } = {}) {
                               WHERE ${AUTO_ART_RELEASE_SQL} AND ${ART_HELD_SQL('a2')} ORDER BY q.accepted_at LIMIT 200)
      RETURNING a.quote_code`, [staffId, ev]);
   const rows = [...added, ...released];
+  /* A paid kit's photos are enhanced now, as the job reaches the designer. */
+  if (rows.length) kitEnhanceKick();
   if (rows.length) {
     logActivity(OWNER_ACTOR, 'art: auto-request', { type: 'quote', id: rows.map((r) => r.quote_code).join(',').slice(0, 200) }, { count: rows.length });
     /* One email per sweep, not one per quote: the first run sends every open
@@ -27138,6 +29533,9 @@ async function autoArtSweep({ force = false } = {}) {
 async function notifyDesignersOfArt(code, move, assignedTo) {
   const designers = (await designersOnRoster()).filter((d) => assignedTo == null || d.id === assignedTo);
   const what = JOBNOTES.ART_NEWS[move] || 'Design work';
+  /* The bell too, with or without an email address on file (2026-11-23). */
+  await notifyAdd(designers.map((d) => ({ recipient: `staff:${d.id}`, kind: 'design', ref: `${code}:${move}:${Date.now()}`,
+    title: `${what}: ${code}`, link: `/admin/design/${code}#art` }))).catch((e) => console.error(`art alert bell ${code} failed:`, e.message));
   await Promise.all(designers.filter((d) => isValidEmail(d.email)).map((d) =>
     pinEmail(d.email, d.name, `${what}: ${code}`, `${escEmail(what)} on job <b>${escEmail(code)}</b>. Press <b>Got it</b> on the job once you have seen it.`,
       `/admin/design/${code}`).catch((e) => console.error(`art alert email ${code} failed:`, e.message))));
@@ -27175,7 +29573,7 @@ function artPinCard(list, backTo) {
       const last = [...(a.events || [])].reverse().find((e) => JOBNOTES.ART_TO_DESIGNER.includes(e.action)) || {};
       return `<div class="row-i"><span class="row-main" style="white-space:normal">
         <b>${escEmail(JOBNOTES.ART_NEWS[last.action] || 'Design work')}</b> &middot;
-        <a href="/admin/design/${escEmail(a.quote_code)}#art"><b>${escEmail(a.quote_code)}</b></a> ${escEmail(firstNameOf(a.name))}
+        <a href="/admin/design/${escEmail(a.quote_code)}#art"><b>${escEmail(firstNameOf(a.name))}</b></a>
         <div class="row-sub">${a.needed_by ? `needed by ${escEmail(fmtDate(a.needed_by))} &middot; ` : ''}${escEmail(whenShort(a.updated_at))}</div>
         ${last.note ? `<div class="pin-body">${escEmail(last.note)}</div>` : ''}</span>
         <span class="pin-acts"><a class="btn btn-ghost" href="/admin/design/${escEmail(a.quote_code)}#art">Open job</a>
@@ -27227,18 +29625,57 @@ function addressForm(n, backTo) {
 }
 
 /** The pinned box of job messages waiting on this person. */
-async function jobNotesPinCard(actor, backTo) {
+async function jobNotesPinCard(actor, backTo, knownRoster) {
   const list = await openJobNotes(JOBNOTES.readerOf(actor));
   if (!list.length) return '';
-  const roster = await staffRoster();
+  const roster = knownRoster || await staffRoster();
+  const live = await liveNoteThreads(list);
   return `<div class="card pin" id="pin-notes"><div class="pin-title">&#128172; Job messages for you (${list.length})</div>
-    <div class="muted" style="font-size:12.5px">Each stays here until you mark it addressed. A reply goes back to the sender the same way.</div>
-    ${list.map((n) => `<div class="row-i"><span class="row-main" style="white-space:normal">
+    <div class="muted" style="font-size:12.5px">Each stays here until you mark it addressed. A reply goes to the sender in its discussion.</div>
+    ${list.map((n) => `<div class="row-i" data-clear-key="note:${Number(n.id)}:${Number(new Date(n.edited_at || n.created_at))}"><span class="row-main" style="white-space:normal">
         From <b>${escEmail(readerName(roster, n.author))}</b> about
-        <a href="${escEmail(jobLinkFor(actor, n.quote_code))}#team-notes"><b>${escEmail(n.quote_code)}</b></a> ${escEmail(firstNameOf(n.name))}
+        <a href="${escEmail(jobLinkFor(actor, n.quote_code))}#team-notes"><b>${escEmail(firstNameOf(n.name))}</b></a>
         <span class="muted">&middot; ${escEmail(whenShort(n.created_at))}</span>
-        <div class="pin-body">${escEmail(n.body)}</div>${jobNoteEditedHtml(n, actor)}</span>
+        <div class="pin-body">${escEmail(JOBNOTES.splitFiles(n.body).words)}</div>${jobNoteFilesHtml(n)}${jobNoteEditedHtml(n, actor)}${jobNoteThreadLink(n, live, JOBNOTES.readerOf(actor))}</span>
         <span class="pin-acts">${addressForm(n, backTo)}</span></div>`).join('')}</div>`;
+}
+
+/** Which of these job messages' discussions can still be opened (June may
+ *  have deleted one), as a Set of conversation ids. */
+async function liveNoteThreads(notes) {
+  const ids = [...new Set(notes.map((n) => JOBNOTES.splitFiles(n.body).thread).filter(Boolean))];
+  if (!ids.length) return new Set();
+  const { rows } = await pool.query('SELECT id FROM mail_threads WHERE id = ANY($1::int[]) AND deleted_at IS NULL', [ids]);
+  return new Set(rows.map((r) => Number(r.id)));
+}
+
+/** The way into a job message's discussion, for the people in it. */
+function jobNoteThreadLink(n, live, me) {
+  const id = JOBNOTES.splitFiles(n.body).thread;
+  if (!id || !live.has(id) || !['owner', n.author, n.recipient].includes(me)) return '';
+  return `<div style="margin-top:6px"><a href="/admin/mailbox/${id}#reply">Open the discussion &rarr;</a></div>`;
+}
+
+/** Where a job message's file lives in our storage, or null if it is not ours. */
+function jobNoteFileSrc(url) {
+  const cloud = QPHOTOS.cloudName();
+  return CHATFILES.downloadSource(url, cloud) || MSGFILES.parse(url, cloud);
+}
+
+/** The pictures and files on a job message. Each opens through the server,
+ *  which checks the reader; pictures show small. */
+function jobNoteFilesHtml(n) {
+  const files = JOBNOTES.splitFiles(n.body).files;
+  if (!files.length) return '';
+  return `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">${files.map((f, i) => {
+    const src = jobNoteFileSrc(f.url);
+    if (!src) return '';
+    const pic = MSGFILES.previewUrl(f.url, src.ext);
+    const href = `/admin/job-notes/${Number(n.id)}/file/${i}`;
+    return `<div style="max-width:150px;font-size:12px">${pic
+      ? `<a href="${escEmail(pic)}" target="_blank" rel="noopener"><img src="${escEmail(pic)}" alt="${escEmail(f.name)}" loading="lazy" style="width:120px;height:120px;object-fit:cover;border:1px solid #e3e8f2;border-radius:8px;display:block"></a>` : ''}
+      <a href="${href}" style="overflow-wrap:anywhere">${pic ? 'download' : `&#128206; ${escEmail(f.name)}`}</a></div>`;
+  }).join('')}</div>`;
 }
 
 /** "edited" on a reworded job message; the owner may read the first wording. */
@@ -27246,7 +29683,7 @@ function jobNoteEditedHtml(n, actor) {
   if (!n.edited_at) return '';
   const owner = !actor || actor.kind !== 'staff';
   return owner && n.original_body != null && n.author !== 'owner'
-    ? `<details class="muted" style="font-size:12px"><summary style="cursor:pointer">edited ${escEmail(whenShort(n.edited_at))}: see the first wording</summary><div class="pin-body">${escEmail(n.original_body)}</div></details>`
+    ? `<details class="muted" style="font-size:12px"><summary style="cursor:pointer">edited ${escEmail(whenShort(n.edited_at))}: see the first wording</summary><div class="pin-body">${escEmail(JOBNOTES.splitFiles(n.original_body).words)}</div></details>`
     : `<div class="muted" style="font-size:12px;font-style:italic">edited ${escEmail(whenShort(n.edited_at))}</div>`;
 }
 
@@ -27255,9 +29692,56 @@ function jobNoteEditForm(n, backTo) {
   return `<details style="margin-top:4px"><summary class="muted" style="cursor:pointer;font-size:12.5px">Edit</summary>
     <form method="post" action="/admin/job-notes/${Number(n.id)}/edit" style="margin-top:6px">
       <input type="hidden" name="back" value="${escEmail(backTo)}">
-      <textarea name="body" maxlength="${JOBNOTES.BODY_MAX}" required style="width:100%">${escEmail(n.body)}</textarea>
+      <textarea name="body" maxlength="${JOBNOTES.BODY_MAX}"${JOBNOTES.splitFiles(n.body).files.length ? '' : ' required'} style="width:100%">${escEmail(JOBNOTES.splitFiles(n.body).words)}</textarea>
       <button type="submit" class="btn" style="margin-top:6px">Save</button></form></details>`;
 }
+
+/* The files on a new job message: ticked ones already on the job, and
+   uploads signed into the Team chat folder, which anyone signed in may use. */
+const JOB_NOTE_FORM_SCRIPT = `<script>(function(){
+  var f = document.querySelector('form[data-noteform]'); if (!f) return;
+  var MAX = ${JOBNOTES.FILES_MAX};
+  var ups = [], busy = 0, box = f.querySelector('[data-noteups]'), st = f.querySelector('[data-notestat]'), inp = f.querySelector('[data-noteup]');
+  function draw(){
+    box.textContent = '';
+    ups.forEach(function(u, i){
+      var row = document.createElement('div'); row.style.fontSize = '13px'; row.textContent = u.name + ' ';
+      var x = document.createElement('button'); x.type = 'button'; x.className = 'kbtn kbtn-sm'; x.textContent = 'remove';
+      x.addEventListener('click', function(){ ups.splice(i, 1); draw(); });
+      row.appendChild(x); box.appendChild(row);
+    });
+  }
+  inp.addEventListener('change', function(){
+    Array.prototype.forEach.call(inp.files || [], function(file){
+      if (file.size > ${CLOUDINARY_UPLOAD_MAX}) { st.textContent = file.name + ' is over 10 MB. Send a smaller copy.'; return; }
+      busy++; st.textContent = 'Uploading ' + file.name + '…';
+      fetch('/admin/api/chat-file-signature', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+        .then(function(r){ if (!r.ok) throw new Error('signature'); return r.json(); })
+        .then(function(sig){
+          var fd = new FormData();
+          fd.append('file', file); fd.append('api_key', sig.apiKey); fd.append('timestamp', sig.timestamp);
+          fd.append('folder', sig.folder); fd.append('signature', sig.signature);
+          ${CLD_UPLOAD_FN}
+          return jtCldUpload(sig.cloud, fd, file.name);
+        })
+        .then(function(r){ return r.json(); })
+        .then(function(d){ if (!d || !d.secure_url) throw new Error(d && d.error && d.error.message ? d.error.message : 'upload'); ups.push({ url: d.secure_url, name: file.name }); draw(); st.textContent = 'Added ' + file.name + '.'; })
+        .catch(function(e){ st.textContent = file.name + ' did not upload' + (e && e.message && e.message !== 'upload' && e.message !== 'signature' ? ' (' + e.message + ')' : '') + '. Try again.'; })
+        .then(function(){ busy--; });
+    });
+    inp.value = '';
+  });
+  f.addEventListener('submit', function(e){
+    var list = [];
+    f.querySelectorAll('[data-notejobfile]:checked').forEach(function(x){ list.push({ url: x.value, name: x.getAttribute('data-name') }); });
+    list = list.concat(ups);
+    if (busy > 0) { e.preventDefault(); st.textContent = 'Wait for the upload to finish, then press Send.'; return; }
+    if (list.length > MAX) { e.preventDefault(); st.textContent = 'Send at most ' + MAX + ' at a time.'; return; }
+    if (!list.length && !f.querySelector('textarea[name="body"]').value.trim()) { e.preventDefault(); st.textContent = 'Write a message or add a file first.'; return; }
+    f.querySelector('input[name="files"]').value = JSON.stringify(list);
+    var b = f.querySelector('button[type="submit"]'); setTimeout(function(){ b.disabled = true; }, 0);
+  });
+})();</script>`;
 
 /** The job's team messages, and a box to send one about it. */
 async function teamJobNotesCard(q, backTo) {
@@ -27278,51 +29762,144 @@ async function teamJobNotesCard(q, backTo) {
     .filter((p) => p.key !== me);
   const reach = await Promise.all(people.map((p) => canOpenJob(q.code, p.actor).catch(() => false)));
   const to = people.filter((_, i) => reach[i]);
+  const jobFiles = to.length ? await jobFilesFor(q) : [];
+  const live = await liveNoteThreads(rows);
   const line = (n) => `<div class="jn-line${n.addressed_at ? '' : ' open'}">
       <b>${escEmail(readerName(roster, n.author))}</b> &rarr; <b>${escEmail(readerName(roster, n.recipient))}</b>
       <span class="muted">&middot; ${escEmail(whenShort(n.created_at))}</span>
-      <div class="pin-body">${escEmail(n.body)}</div>${jobNoteEditedHtml(n, actor)}
+      <div class="pin-body">${escEmail(JOBNOTES.splitFiles(n.body).words)}</div>${jobNoteFilesHtml(n)}${jobNoteEditedHtml(n, actor)}${jobNoteThreadLink(n, live, me)}
       ${n.author === me && !n.addressed_at ? jobNoteEditForm(n, backTo) : ''}
       <div class="row-sub">${n.addressed_at
         ? `${pill('addressed', 'green')} by ${escEmail(readerName(roster, n.addressed_by))} ${escEmail(whenShort(n.addressed_at))}`
         : `${pill(`waiting on ${readerName(roster, n.recipient)}`, 'amber')}`}</div>
       ${JOBNOTES.mayAddress(n, me) ? `<div class="pin-acts" style="margin-top:6px">${addressForm(n, backTo)}</div>` : ''}</div>`;
   return `${PIN_CSS}<div class="card" id="team-notes"><h2 class="card-title">Team messages about this job</h2>
-    <div class="muted" style="font-size:12.5px">For the team only; customers never see these. Each one stays pinned for the person it is sent to until they mark it addressed.</div>
+    <div class="muted" style="font-size:12.5px">For the team only; customers never see these. Each one notifies the person it is for, starts its own discussion, and stays pinned for them until they mark it addressed.</div>
     ${rows.length ? rows.map(line).join('') : '<p class="muted">No messages about this job yet.</p>'}
-    ${to.length ? `<form method="post" action="/admin/job-notes" class="row" style="gap:6px;flex-wrap:wrap;margin-top:10px">
+    ${to.length ? `<form method="post" action="/admin/job-notes" data-noteform class="row" style="gap:6px;flex-wrap:wrap;margin-top:10px">
       <input type="hidden" name="code" value="${escEmail(q.code)}"><input type="hidden" name="back" value="${escEmail(backTo)}">
       <label style="margin:0">To <select name="to" required><option value="">Who?</option>${to.map((p) =>
         `<option value="${escEmail(p.key)}">${escEmail(p.name)}</option>`).join('')}</select></label>
-      <textarea name="body" rows="4" maxlength="${JOBNOTES.BODY_MAX}" required placeholder="What they need to know or do about ${escEmail(q.code)}" style="flex:1 1 100%"></textarea>
-      <button type="submit" class="btn" onclick="var b=this;setTimeout(function(){b.disabled=true},0)">Send about ${escEmail(q.code)}</button>
-    </form>` : '<p class="muted">Nobody else can open this job yet.</p>'}</div>`;
+      <textarea name="body" rows="4" maxlength="${JOBNOTES.BODY_MAX}" placeholder="What they need to know or do for ${escEmail(firstNameOf(q.name))}" style="flex:1 1 100%"></textarea>
+      <div style="flex:1 1 100%;padding:8px 10px;border:1px dashed #c7d7fb;border-radius:8px;background:#fafcff">
+        <div style="font-size:13px;font-weight:600">Send pictures or files</div>
+        ${jobFiles.length ? `<div class="muted" style="font-size:12.5px">Tick any already on this job:</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;max-height:260px;overflow-y:auto">${jobFiles.map((f) => {
+          const pic = MSGFILES.previewUrl(f.url, String(f.url).split('.').pop().toLowerCase());
+          return `<label style="width:96px;margin:0;text-transform:none;letter-spacing:0;font-weight:400;font-size:12px;cursor:pointer;overflow-wrap:anywhere">
+            ${pic ? `<img src="${escEmail(pic)}" alt="" loading="lazy" style="width:96px;height:72px;object-fit:cover;border:1px solid #e3e8f2;border-radius:8px;display:block">` : ''}
+            <input type="checkbox" data-notejobfile value="${escEmail(f.url)}" data-name="${escEmail(f.name)}" style="width:auto"> ${escEmail(f.name)}</label>`;
+        }).join('')}</div>` : ''}
+        <div data-noteups style="margin-top:6px"></div>
+        <label class="btn btn-ghost" style="display:inline-block;cursor:pointer;padding:6px 12px;font-size:13px;margin-top:6px">Upload files
+          <input type="file" multiple data-noteup style="display:none"></label>
+        <span class="muted" data-notestat role="status" style="font-size:12px;margin-left:6px">Any type of file, up to ${JOBNOTES.FILES_MAX} at a time, 10 MB each.</span>
+        <input type="hidden" name="files" value="[]"></div>
+      <button type="submit" class="btn">Send about ${escEmail(firstNameOf(q.name))}</button>
+    </form>${JOB_NOTE_FORM_SCRIPT}` : '<p class="muted">Nobody else can open this job yet.</p>'}</div>`;
 }
 
 /** Save a job message and email its reader. Returns { ok, msg }. */
-async function sendJobNote({ code, from, to, body, replyTo = null }) {
+async function sendJobNote({ code, from, to, body, replyTo = null, files = [] }) {
   const roster = await staffRoster();
   const recipient = JOBNOTES.recipientFrom(to, roster, from);
   if (!recipient) return { ok: false, msg: 'Pick who it is for.' };
   const clean = JOBNOTES.cleanBody(body);
-  if (!clean) return { ok: false, msg: 'Write the message first.' };
+  if (!clean && !files.length) return { ok: false, msg: 'Write a message or add a file first.' };
   if (clean.length > JOBNOTES.BODY_MAX) return { ok: false, msg: `Keep it under ${JOBNOTES.BODY_MAX} characters.` };
   const recipientActor = recipient === 'owner' ? OWNER_ACTOR : staffActorOf(roster.find((r) => r.id === JOBNOTES.staffIdOf(recipient)));
   if (!(await canOpenJob(code, recipientActor))) return { ok: false, msg: `${readerName(roster, recipient)} cannot open ${code}, so the message would lead nowhere.` };
-  /* A double click sends it once. */
-  const { rows: [n] } = await pool.query(
-    `INSERT INTO job_notes (quote_code, author, recipient, body, reply_to)
-     SELECT $1, $2, $3, $4, $5 WHERE NOT EXISTS (
-       SELECT 1 FROM job_notes WHERE quote_code = $1 AND author = $2 AND recipient = $3 AND body = $4
-          AND created_at > NOW() - interval '10 seconds')
-     RETURNING id`, [code, from, recipient, clean, replyTo]);
-  if (n) {
+  const stored = JOBNOTES.withFiles(clean, files);
+  let sent = false;
+  let threadId = null;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    /* A double click sends it once: one person's sends take turns. */
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`job-note:${from}`]);
+    const { rows: dup } = await client.query(
+      `SELECT 1 FROM job_notes WHERE quote_code = $1 AND author = $2 AND recipient = $3
+          AND regexp_replace(body, $5, '') = $4 AND created_at > NOW() - interval '10 seconds' LIMIT 1`,
+      [code, from, recipient, stored, '\u2063thread:[0-9]+$']);
+    if (!dup.length) {
+      if (!replyTo) threadId = await startNoteThread(client, { code, from, recipient, clean, files });
+      await client.query('INSERT INTO job_notes (quote_code, author, recipient, body, reply_to) VALUES ($1, $2, $3, $4, $5)',
+        [code, from, recipient, JOBNOTES.withThread(stored, threadId), replyTo]);
+      sent = true;
+    }
+    await client.query('COMMIT');
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally { client.release(); }
+  if (sent) {
     const name = readerName(roster, recipient);
     pinEmail(emailOfReader(roster, recipient), name, `${replyTo ? 'Reply' : 'Message'} about ${code} from ${readerName(roster, from)}`,
       `${escEmail(readerName(roster, from))} sent you ${replyTo ? 'a reply' : 'a message'} about job <b>${escEmail(code)}</b>.`,
-      `${jobLinkFor(recipientActor, code)}#team-notes`).catch((e) => console.error(`job note email ${code} failed:`, e.message));
+      threadId ? `/admin/mailbox/${threadId}` : `${jobLinkFor(recipientActor, code)}#team-notes`).catch((e) => console.error(`job note email ${code} failed:`, e.message));
+    notifyNow();
   }
-  return { ok: true, msg: `Sent to ${readerName(roster, recipient)}. It stays on their pages until they mark it addressed.` };
+  return { ok: true, msg: `Sent to ${readerName(roster, recipient)}. ${threadId ? 'They are notified, and a discussion is open for it. ' : ''}It stays on their pages until they mark it addressed.` };
+}
+
+/** The Mailbox conversation a new job message starts, its files in it, inside
+ *  the caller's transaction. It rings the bell like any Mailbox message; the
+ *  email is the job message's own, so the Mailbox one is marked as sent. */
+async function startNoteThread(client, { code, from, recipient, clean, files }) {
+  const gist = MB.clip((clean.split('\n').find((l) => l.trim()) || (files[0] && files[0].name) || '').trim(), 80);
+  const { rows: [t] } = await client.query(
+    'INSERT INTO mail_threads (subject, quote_code, created_by) VALUES ($1, $2, $3) RETURNING id',
+    [MB.cleanSubject(`Customer order: ${gist}`), code, from]);
+  for (const r of new Set(['owner', from, recipient])) {
+    await client.query('INSERT INTO mail_participants (thread_id, reader) VALUES ($1, $2) ON CONFLICT DO NOTHING', [t.id, r]);
+  }
+  /* A conversation's message carries one file, so more go as their own. */
+  let last = null;
+  for (let i = 0; i < Math.max(1, files.length); i++) {
+    const f = files[i];
+    const added = await addMailMessage(client, { threadId: t.id, author: from, body: i ? '' : clean,
+      fileUrl: f ? f.url : '', fileName: f ? f.name : '', checked: true });
+    if (added.error) throw new Error(`discussion: ${added.error}`);
+    last = added.id || last;
+  }
+  await client.query(
+    `INSERT INTO team_chat_reads (reader, convo, alerted_id) VALUES ($1, $2, $3)
+     ON CONFLICT (reader, convo) DO UPDATE SET alerted_id = EXCLUDED.alerted_id`, [recipient, `mb:${t.id}`, last]);
+  return t.id;
+}
+
+/** Answer a job message in its discussion. False when there is none to answer
+ *  in (an older message, or one June deleted), so the caller sends it the
+ *  old way. */
+async function replyInNoteThread(note, author, body) {
+  const threadId = JOBNOTES.splitFiles(note.body).thread;
+  if (!threadId) return false;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    /* The Mailbox reply route's lock: a Delete at the same moment is seen. */
+    const { rows: [t] } = await client.query('SELECT deleted_at FROM mail_threads WHERE id = $1 FOR UPDATE', [threadId]);
+    if (!t || t.deleted_at) { await client.query('ROLLBACK'); return false; }
+    const added = await addMailMessage(client, { threadId, author, body });
+    if (added.error) throw new Error(added.error);
+    if (added.id) {
+      await client.query(`UPDATE mail_threads SET status = 'open', done_at = NULL, done_by = NULL, last_message_at = NOW() WHERE id = $1`, [threadId]);
+      /* The sender is emailed below, so the Mailbox alert is not a second one. */
+      await client.query(
+        `INSERT INTO team_chat_reads (reader, convo, alerted_id) VALUES ($1, $2, $3)
+         ON CONFLICT (reader, convo) DO UPDATE SET alerted_id = EXCLUDED.alerted_id`, [note.author, `mb:${threadId}`, added.id]);
+    }
+    await client.query('COMMIT');
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally { client.release(); }
+  notifyNow();
+  staffRoster().then((roster) => pinEmail(emailOfReader(roster, note.author), readerName(roster, note.author),
+    `Reply about ${note.quote_code} from ${readerName(roster, author)}`,
+    `${escEmail(readerName(roster, author))} replied to your message about job <b>${escEmail(note.quote_code)}</b>.`, `/admin/mailbox/${threadId}#reply`))
+    .catch((e) => console.error(`job note reply email ${note.quote_code} failed:`, e.message));
+  return true;
 }
 
 app.post('/admin/job-notes', requireAdmin, async (req, res) => {
@@ -27333,11 +29910,41 @@ app.post('/admin/job-notes', requireAdmin, async (req, res) => {
   const backTo = safeAdminPath(b.back, `${jobLinkFor(actor, code)}#team-notes`);
   try {
     if (!(await canOpenJob(code, actor))) return back(res, backTo, 'err', 'That job is not one you can open.');
-    const r = await sendJobNote({ code, from: JOBNOTES.readerOf(actor), to: b.to, body: b.body });
+    let files = [];
+    if (String(b.files || '[]') !== '[]') {
+      const { rows: [q] } = await pool.query('SELECT * FROM quotes WHERE code = $1', [code]);
+      const picked = JOBNOTES.pickFiles(String(b.files).slice(0, 10000), q ? await jobFilesFor(q) : [],
+        (url) => CHATFILES.fileUrlOk(url, QPHOTOS.cloudName()), CHATFILES.cleanName);
+      if (picked.error) return back(res, backTo, 'err', picked.error);
+      files = picked.files;
+    }
+    const r = await sendJobNote({ code, from: JOBNOTES.readerOf(actor), to: b.to, body: b.body, files });
     return back(res, backTo, r.ok ? 'ok' : 'err', r.msg);
   } catch (err) {
     console.error(`job note ${code} failed:`, err.message);
     return back(res, backTo, 'err', 'It did not send. Try again.');
+  }
+});
+
+/* A file on a job message, for its sender, its reader, or someone who sees
+   every message on the job (teamJobNotesCard's own rule). */
+app.get('/admin/job-notes/:id/file/:n', requireAdmin, async (req, res) => {
+  const id = /^\d{1,15}$/.test(String(req.params.id)) ? req.params.id : null;
+  const n = /^\d{1,2}$/.test(String(req.params.n)) ? Number(req.params.n) : -1;
+  if (!id || n < 0) return res.status(404).send('Not found.');
+  try {
+    const actor = currentActor() || OWNER_ACTOR;
+    const me = JOBNOTES.readerOf(actor);
+    const { rows: [note] } = await pool.query('SELECT quote_code, author, recipient, body FROM job_notes WHERE id = $1', [id]);
+    const mine = note && (note.author === me || note.recipient === me || actorLevel('quotes.view') === 'on');
+    const file = mine && await canOpenJob(note.quote_code, actor) ? JOBNOTES.splitFiles(note.body).files[n] : null;
+    const src = file ? jobNoteFileSrc(file.url) : null;
+    if (!src) return res.status(404).send('That file is not in your messages.');
+    await sendChatFile(res, src, file.name, 'job message');
+  } catch (err) {
+    console.error(`job message file ${id}/${n} failed:`, err.message);
+    if (!res.headersSent) res.status(502).send('Could not fetch that file just now. Try again.');
+    else res.destroy(err);
   }
 });
 
@@ -27352,17 +29959,25 @@ app.post('/admin/job-notes/:id/edit', requireAdmin, async (req, res) => {
   if (!id) return back(res, backTo, 'err', 'No such message.');
   try {
     const body = JOBNOTES.cleanBody(req.body && req.body.body);
-    if (!body) return back(res, backTo, 'err', 'A message needs words. Leave it as it was, or write something.');
     if (body.length > JOBNOTES.BODY_MAX) return back(res, backTo, 'err', `Keep it under ${JOBNOTES.BODY_MAX} characters.`);
     const { rows: [n] } = await pool.query('SELECT id, quote_code, author, recipient, body, addressed_at FROM job_notes WHERE id = $1', [id]);
     if (!n || n.author !== me) return back(res, backTo, 'err', 'You can edit only your own messages.');
     if (n.addressed_at) return back(res, backTo, 'err', 'It has been addressed already, so it stays as it was. Send a new message instead.');
     if (!(await canOpenJob(n.quote_code, actor))) return back(res, backTo, 'err', 'That job is not one you can open.');
-    if (n.body === body) return back(res, backTo, 'ok', 'Nothing changed: the wording was the same.');
+    const was = JOBNOTES.splitFiles(n.body);
+    if (!body && !was.files.length) return back(res, backTo, 'err', 'A message needs words. Leave it as it was, or write something.');
+    if (was.words === body) return back(res, backTo, 'ok', 'Nothing changed: the wording was the same.');
     const { rowCount } = await pool.query(
       `UPDATE job_notes SET original_body = COALESCE(original_body, body), body = $3, edited_at = NOW()
-        WHERE id = $1 AND author = $2 AND addressed_at IS NULL AND body <> $3`, [id, me, body]);
+        WHERE id = $1 AND author = $2 AND addressed_at IS NULL AND body <> $3`, [id, me, JOBNOTES.withThread(JOBNOTES.withFiles(body, was.files), was.thread)]);
     if (!rowCount) return back(res, backTo, 'err', 'It was addressed just now, so it stays as it was. Send a new message instead.');
+    /* Its discussion opens with the same words. */
+    if (was.thread) {
+      await pool.query(
+        `UPDATE mail_messages SET original_body = COALESCE(original_body, body), body = $3, edited_at = NOW()
+          WHERE author = $2 AND id = (SELECT MIN(id) FROM mail_messages WHERE thread_id = $1)`, [was.thread, me, body])
+        .catch((e) => console.error(`job note ${id} discussion edit failed:`, e.message));
+    }
     /* The reader was emailed the first wording: tell them it changed. */
     const roster = await staffRoster();
     const readerActor = n.recipient === 'owner' ? OWNER_ACTOR : staffActorOf(roster.find((r) => r.id === JOBNOTES.staffIdOf(n.recipient)));
@@ -27394,7 +30009,7 @@ app.post('/admin/job-notes/:id/address', requireAdmin, async (req, res) => {
     if (!open) return back(res, backTo, 'err', 'That message is not waiting on you.');
     /* The reply goes first: one that cannot be sent leaves the message open,
        so nothing is closed on a reply nobody received. */
-    if (reply) {
+    if (reply && !(await replyInNoteThread(open, me, reply))) {
       const r = await sendJobNote({ code: open.quote_code, from: me, to: open.author, body: reply, replyTo: open.id });
       if (!r.ok) return back(res, backTo, 'err', `Your reply did not send, so the message is still open: ${r.msg}`);
     }
@@ -27503,8 +30118,12 @@ const artworkZip = (kind) => async (req, res) => {
 async function designJobFor(code, actor) {
 /* A designer's own art jobs, and with the schedule (jobs.schedule) every job
    the schedule lists: accepted, sent, not delivered. Never a draft, a held
-   quote or another designer's art otherwise. The owner reaches any. */
-const me = actor && actor.kind === 'staff' ? actor.id : null;
+   quote or another designer's art otherwise. The owner reaches any, and so
+   does a helper with the design back end (designs.manage; owner, 2026-12-23:
+   every customer upload, so they can start without being told), drafts and
+   jobs waiting on payment included: this page has no money on it, and final
+   art on a held job is still refused to every helper (art/file, art/work). */
+const me = actor && actor.kind === 'staff' && STAFF.levelOf(actor, 'designs.manage') !== 'on' ? actor.id : null;
 const schedule = !!me && STAFF.levelOf(actor, 'jobs.schedule') === 'on';
 const { rows: [q] } = await pool.query(
   `SELECT q.* FROM quotes q
@@ -27537,7 +30156,8 @@ return `<div class="card" id="spec"><h2 class="card-title">What to make</h2>
 app.get('/admin/design', requireAdmin, async (req, res) => {
 try {
   const actor = currentActor() || OWNER_ACTOR;
-  const me = actor.kind === 'staff' ? actor.id : null;
+  /* The design back end (designs.manage) sees every art job, as the owner does. */
+  const me = actor.kind === 'staff' && !mayManageDesigns() ? actor.id : null;
   const { rows } = await pool.query(
     `SELECT a.quote_code, a.status, a.updated_at, q.name, q.needed_by
        FROM art_requests a JOIN quotes q ON q.code = a.quote_code
@@ -27545,8 +30165,7 @@ try {
         AND ($1::int IS NULL OR NOT ${ART_HELD_SQL('a')})
         AND (a.status <> ALL($2::text[]) OR a.updated_at > NOW() - interval '14 days')
       ORDER BY (a.status = ANY($2::text[])), q.needed_by NULLS LAST, a.updated_at LIMIT 200`, [me, ART.DONE_STATES]);
-  const row = (a) => `<div class="row-i"><span class="row-main"><a href="/admin/design/${escEmail(a.quote_code)}"><b>${escEmail(a.quote_code)}</b></a>
-      ${escEmail(firstNameOf(a.name))}
+  const row = (a) => `<div class="row-i"><span class="row-main"><a href="/admin/design/${escEmail(a.quote_code)}"><b>${escEmail(firstNameOf(a.name))}</b></a>
       <div class="row-sub">${escEmail(ART.STATES[a.status] ? ART.STATES[a.status].label : a.status)}${
         a.needed_by ? ` &middot; needed by ${escEmail(fmtDate(a.needed_by))}` : ''}</div></span>
     <span class="row-end muted">${escEmail(whenShort(a.updated_at))}</span></div>`;
@@ -27600,7 +30219,7 @@ app.get('/admin/schedule', requireAdmin, async (req, res) => {
       return `<article class="kcard${risk ? ' kcard-risk' : ''}">
         <div class="kcard-top"><a href="/admin/design/${escEmail(q.code)}" class="kcard-name">${escEmail(firstNameOf(q.name))}</a>
           ${due ? `<span class="kcard-due">${due}</span>` : ''}</div>
-        <div class="kcard-sub">${escEmail(q.code)}${sched ? ` &middot; ${sched.isPickup ? 'ready' : 'ships'} ${escEmail(dayShort(sched.ship_by))}` : ''}</div>
+        <div class="kcard-sub">Design${sched ? ` &middot; ${sched.isPickup ? 'ready' : 'ships'} ${escEmail(dayShort(sched.ship_by))}` : ''}</div>
         ${risk ? `<div class="kcard-risk-note">&#9888; ${escEmail(sched.risks[0].label)} was due ${escEmail(dayShort(sched.risks[0].by))}</div>` : ''}
         ${art ? `<div style="margin-top:5px">${pill(`Art: ${art.label}`, art.tone)}</div>` : ''}
         <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline;margin-top:7px;font-size:12px">
@@ -27649,31 +30268,39 @@ app.get('/admin/design/:code', requireAdmin, async (req, res) => {
     if (!q) return res.status(404).send(adminPage('Not found', `<div class="card"><div class="warn">That job is not with you.</div><a class="btn btn-ghost" href="${designHome()}">${
       designHome() === '/admin/design' ? 'Your design jobs' : 'The schedule'}</a></div>`, 'design'));
     const catalog = await getCatalog();
-    const [art, proofs, messages, notes] = await Promise.all([
+    const [art, proofs, messages, notes, kit] = await Promise.all([
       jobArtCard(q, req.query).catch((e) => { console.error('art card failed:', e.message); return ''; }),
       jobProofsCard(q, req.query).catch((e) => { console.error('proofs card failed:', e.message); return ''; }),
       jobMessagesCard(q, req.query, { design: true, readOnly: actorLevel('customers.message') === 'off' })
         .catch((e) => { console.error('messages card failed:', e.message); return ''; }),
       designNotesCard(code),
+      kitJobCard(q).catch((e) => { console.error('kit card failed:', e.message); return ''; }),
     ]);
     const teamNotes = await teamJobNotesCard(q, `/admin/design/${code}#team-notes`)
       .catch((e) => { console.error('team notes card failed:', e.message); return ''; });
+    /* The mailbox conversations about this order that this designer is in,
+       as on the full job page: a designer who reaches the job only here
+       still sees what was said about it. */
+    const mail = await mailOrderCard(code, currentActor() || OWNER_ACTOR)
+      .catch((e) => mailCardFailed(e, 'design page'));
     const back = actorLevel('jobs.design') === 'on'
       ? '<a href="/admin/design" style="color:#1848B8">your design jobs</a>' : '';
     const toSchedule = actorLevel('quotes.view') === 'on'
       ? `<a href="/admin/production/${escEmail(code)}" style="color:#1848B8">the full job page</a>`
       : actorLevel('jobs.schedule') === 'on' ? '<a href="/admin/schedule" style="color:#1848B8">the schedule</a>' : '';
     const sched = quoteSchedule(q);
-    res.send(adminPage(`${code} — design`, `
-      <h1>${escEmail(code)} &middot; ${escEmail(firstNameOf(q.name))}</h1>
+    res.send(adminPage(`${firstNameOf(q.name)} — design`, `
+      <h1>${escEmail(firstNameOf(q.name))}</h1>
       <div class="sub">${q.needed_by ? `Needed by ${escEmail(fmtDate(q.needed_by))} &middot; ` : ''}${
         sched ? `${sched.isPickup ? 'Ready by' : 'Ships by'} ${escEmail(dayShort(sched.ship_by))} &middot; ` : ''}${
         [back, toSchedule].filter(Boolean).join(' &middot; ')}</div>
       ${flash(req.query)}
+      ${kit}
       ${designSpecCard(q, catalog)}
       ${jobPhotosCard(q, `/admin/design/${code}`)}
       ${art}
       ${teamNotes}
+      ${mail}
       ${proofs}
       ${messages}
       ${notes}`, 'design'));
@@ -27718,20 +30345,77 @@ app.post('/admin/design/:code/note', requireAdmin, async (req, res) => {
    Upload a proof on the job, then "Send this proof" writes the customer
    message with its link. A helper whose messages need approval has it held
    for the owner like any other message, with the picture shown there. */
+// Serialize approval and removal on the same job, including stale browser tabs.
+async function withProofLock(code, run) {
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    const job = await db.query('SELECT code FROM quotes WHERE code = $1 FOR UPDATE', [code]);
+    if (!job.rowCount) throw new Error('Missing proof job');
+    const result = await run(db);
+    await db.query('COMMIT');
+    return result;
+  } catch (err) {
+    await db.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally { db.release(); }
+}
+
+app.post('/admin/quote/:code/proofs/remove', requireAdmin, async (req, res) => {
+  if (!mayManageDesigns()) return res.sendStatus(403);
+  const code = String(req.params.code || '').toUpperCase();
+  const body = req.body || {};
+  const ids = [].concat(body.proof || []);
+  if (!QUOTE_CODE_RE.test(code) || body.confirm !== 'yes' || !ids.length ||
+      ids.length > PROOFS.MAX_PER_JOB || new Set(ids).size !== ids.length ||
+      ids.some(id => typeof id !== 'string' || !/^[1-9][0-9]{0,9}$/.test(id) || Number(id) > 2147483647))
+    return res.status(400).send('Select proofs and confirm removal.');
+  const back = msg => res.redirect(303, jobPath(code) + '?proof_msg=' + msg + '#proofs');
+  try {
+    const removed = await withProofLock(code, async db => {
+      // Approval is job-wide. Preserve every proof sent through the approval time.
+      const eligible = await db.query(
+        `SELECT p.id FROM job_proofs p JOIN quotes q ON q.code = p.quote_code
+         WHERE p.quote_code = $1 AND p.id = ANY($2::int[])
+           AND (p.sent_at IS NULL OR q.proof_ok_at IS NULL OR p.sent_at > q.proof_ok_at)
+         ORDER BY p.id FOR UPDATE OF p`, [code, ids]);
+      if (eligible.rowCount !== ids.length) return false;
+      const result = await db.query('DELETE FROM job_proofs WHERE quote_code = $1 AND id = ANY($2::int[])', [code, ids]);
+      if (result.rowCount !== ids.length) throw new Error('Proof set changed');
+      return true;
+    });
+    if (!removed) return back('protected');
+    logActivity(currentActor() || OWNER_ACTOR, 'proofs removed', { type: 'quote', id: code }, { ids });
+    return back('removed');
+  } catch (err) {
+    console.error('Proof removal failed for', code, err.message);
+    return back('removefailed');
+  }
+});
+
 async function jobProofsCard(q, query) {
   const cloud = QPHOTOS.cloudName();
   const canUpload = actorLevel('proofs.upload') === 'on';
   const canMessage = actorLevel('customers.message') !== 'off';
-  const { rows } = await pool.query('SELECT * FROM job_proofs WHERE quote_code = $1 ORDER BY created_at DESC LIMIT $2',
+  /* Removing proofs: the owner, or a helper with the design back end. */
+  const owner = mayManageDesigns();
+  const { rows } = await pool.query(`SELECT p.*, (p.sent_at IS NOT NULL AND q.proof_ok_at IS NOT NULL
+    AND p.sent_at <= q.proof_ok_at) AS protected_proof FROM job_proofs p JOIN quotes q ON q.code = p.quote_code
+    WHERE p.quote_code = $1 ORDER BY p.created_at DESC, p.id DESC LIMIT $2`,
     [q.code, PROOFS.MAX_PER_JOB]);
-  if (!rows.length && !canUpload) return '';
+  if (!rows.length && !canUpload && !owner) return '';
   const roster = rows.some((r) => r.uploaded_by != null) ? await staffRoster().catch(() => []) : [];
-  const flashMsg = { added: 'Proof added. Check it, then send it.', bad: 'That upload could not be used. Upload a JPG, PNG, WebP or PDF.',
+  const flashMsg = { removed: 'Selected proofs removed from this job.',
+                     protected: 'Nothing removed. A proof was approved or is no longer available.',
+                     removefailed: 'Could not remove proofs. Please try again.',
+                     added: 'Proofs added. Check them before sending.', bad: 'That upload could not be used. Upload a JPG, PNG, WebP or PDF.',
                      full: 'This job has as many proofs as it can hold.' }[String(query.proof_msg || '')];
   const live = !['held', 'draft'].includes(q.status) && !q.cancelled_at;
   const item = (r, n) => `<div class="row-i"><span class="row-main" style="display:flex;gap:10px;align-items:center">
+      ${owner && !r.protected_proof ? `<input type="checkbox" name="proof" value="${r.id}" aria-label="Select proof ${r.id}">` : ''}
+      ${r.protected_proof ? pill('Protected', 'green') : ''}
       <a href="${escEmail(r.url)}" target="_blank" rel="noopener"><img src="${escEmail(PROOFS.thumbOf(r.url, cloud))}" alt="Proof"
-        style="width:72px;height:72px;object-fit:contain;border:1px solid #e3e8f2;border-radius:6px;background:#fff"></a>
+        style="width:72px;height:72px;object-fit:contain;border:1px solid #e3e8f2;border-radius:6px;background:#535966 repeating-conic-gradient(#535966 0 25%,#69717e 0 50%) 0 0/20px 20px"></a>
       <span><b>${escEmail(r.name || 'Proof')}</b>${n === 0 ? ' ' + pill('latest', 'blue') : ''}
         <div class="row-sub">${escEmail(whenShort(r.created_at))} &middot; ${escEmail(r.uploaded_by == null ? 'Owner' : nameOf(roster, r.uploaded_by))}</div></span></span>
       <span class="row-end">${r.sent_at ? pill('sent', 'green') : ''}${canMessage && live
@@ -27740,41 +30424,67 @@ async function jobProofsCard(q, query) {
     <h2 class="card-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
       <span>Proofs <span class="muted">${rows.length || ''}</span></span>${rows.length > 1 && canMessage && live
         ? `<a class="btn btn-ghost" href="${escEmail(jobPath(q.code))}?proof=all#messages">Send all ${Math.min(rows.length, PROOFS.MAX_MMS)} proofs</a>` : ''}</h2>
-    ${flashMsg ? `<div class="${query.proof_msg === 'added' ? 'ok' : 'warn'}">${escEmail(flashMsg)}</div>` : ''}
+    ${flashMsg ? `<div class="${['added', 'removed'].includes(query.proof_msg) ? 'ok' : 'warn'}">${escEmail(flashMsg)}</div>` : ''}
     ${canUpload ? `<form method="POST" action="/admin/quote/${escEmail(q.code)}/proofs" data-proofform style="margin:0 0 10px">
       <input type="hidden" name="url"><input type="hidden" name="name">
-      <label class="btn btn-ghost" style="display:inline-block;cursor:pointer">Upload a proof
-        <input type="file" accept="${PROOFS.ACCEPT}" data-prooffile style="display:none"></label>
-      <span class="muted" data-proofstat style="margin-left:8px;font-size:13px">JPG, PNG, WebP or PDF, up to 20 MB. The design on the garment color, with the print size.</span>
+      <label class="btn btn-ghost" style="display:inline-block;cursor:pointer">Upload proofs
+        <input type="file" multiple accept="${PROOFS.ACCEPT}" data-prooffile style="display:none"></label>
+      <span class="muted" role="status" data-proofstat style="margin-left:8px;font-size:13px">JPG, PNG or WebP up to 20 MB, or PDF up to 10 MB. The design on the garment color, with the print size.</span>
     </form>
     <script>
       (function(){
         var f = document.querySelector('form[data-proofform]'); if (!f) return;
         var inp = f.querySelector('[data-prooffile]'), st = f.querySelector('[data-proofstat]');
-        inp.addEventListener('change', function(){
-          var file = inp.files && inp.files[0]; if (!file) return;
-          if (file.size > ${PROOFS.MAX_FILE_BYTES}) { st.textContent = 'That file is over 20 MB.'; return; }
-          st.textContent = 'Uploading…';
-          fetch('/admin/api/proof-signature', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+        async function upload(file) {
+          if (file.size > ${PROOFS.MAX_FILE_BYTES}) throw new Error('over 20 MB');
+          if (/pdf$/i.test(file.type || file.name) && file.size > 10000000) throw new Error('PDF over 10 MB');
+          return fetch('/admin/api/proof-signature', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' })
             .then(function(r){ if (!r.ok) throw new Error('signature'); return r.json(); })
             .then(function(sig){
               var fd = new FormData();
-              fd.append('file', file); fd.append('api_key', sig.apiKey); fd.append('timestamp', sig.timestamp);
-              fd.append('folder', sig.folder); fd.append('signature', sig.signature);
-              return fetch('https://api.cloudinary.com/v1_1/' + sig.cloud + '/image/upload', { method: 'POST', body: fd });
+              ${PROOFS.FIT_FN}
+              return jtFitProof(file).then(function(fit){
+                fd.append('file', fit, file.name); fd.append('api_key', sig.apiKey); fd.append('timestamp', sig.timestamp);
+                fd.append('folder', sig.folder); fd.append('signature', sig.signature);
+                return fetch('https://api.cloudinary.com/v1_1/' + sig.cloud + '/image/upload', { method: 'POST', body: fd });
+              });
             })
             .then(function(r){ return r.json(); })
             .then(function(d){
               if (!d.secure_url) throw new Error(d.error && d.error.message ? d.error.message : 'upload');
-              f.querySelector('[name="url"]').value = d.secure_url;
-              f.querySelector('[name="name"]').value = file.name;
-              f.submit();
-            })
-            .catch(function(e){ st.textContent = 'The upload did not work' + (e && e.message && e.message !== 'upload' ? ' (' + e.message + ')' : '') + '. Try again, or send a smaller JPG.'; });
+              return fetch(f.action, {method:'POST', credentials:'same-origin',
+                headers:{Accept:'application/json'}, body:new URLSearchParams({url:d.secure_url,name:file.name})});
+            }).then(async function(r){
+              if (!r.ok || (await r.json()).saved !== true) throw new Error('could not save');
+            });
+        }
+        inp.addEventListener('change', async function(){
+          var files = Array.from(inp.files || []), failed = [], saved = 0;
+          if (!files.length) return;
+          inp.disabled = true;
+          for (var file of files) {
+            if (saved >= ${PROOFS.MAX_PER_JOB - rows.length}) {
+              failed.push(file.name + ' (job full)'); continue;
+            }
+            st.textContent = 'Uploading ' + (saved + failed.length + 1) + ' of ' + files.length + '…';
+            try { await upload(file); saved++; }
+            catch (e) { failed.push(file.name + (e.message === 'over 20 MB' || e.message === 'PDF over 10 MB' ? ' (' + e.message + ')' : '')); }
+          }
+          inp.value = ''; inp.disabled = false;
+          if (failed.length) alert(saved + ' saved. Check the list before retrying: ' + failed.join(', '));
+          if (saved) location.assign(location.pathname + '?proof_msg=added#proofs');
+          else st.textContent = 'No uploads confirmed. Check file sizes, job capacity and your connection.';
         });
       })();
     </script>` : ''}
-    ${rows.length ? `<div class="rows">${rows.map(item).join('')}</div>`
+    ${rows.length ? `<form method="post" action="/admin/quote/${escEmail(q.code)}/proofs/remove">
+      <div class="rows">${rows.map(item).join('')}</div>
+      ${owner && rows.some(r => !r.protected_proof) ? `<div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-top:10px">
+        <label><input type="checkbox" onchange="this.form.querySelectorAll('[name=proof]').forEach(el => el.checked = this.checked)"> Select all removable proofs</label>
+        <button class="btn btn-ghost" type="submit" name="confirm" value="yes"
+          onclick="if(!this.form.querySelector('[name=proof]:checked')){alert('Select at least one proof.');return false}return confirm('Remove the selected proofs from this job and the customer proof page? Previously sent links may still work.')">Remove selected proofs</button>
+      </div>` : ''}
+    </form>`
       : '<p class="muted">No proofs yet. Upload the mockup the customer will approve.</p>'}
   </div>`;
 }
@@ -27820,6 +30530,7 @@ app.post('/admin/quote/:code/proofs', requireAdmin, async (req, res) => {
       [code, url, PROOFS.cleanName(b.name) || null, actor && actor.kind === 'staff' ? actor.id : null, PROOFS.MAX_PER_JOB]);
     if (!rowCount) return to('full');
     logActivity(actor || OWNER_ACTOR, 'proof uploaded', { type: 'quote', id: code }, {});
+    if (req.get('Accept') === 'application/json') return res.json({saved:true});
     return to('added');
   } catch (err) {
     console.error(`proof upload on ${code} failed:`, err.message);
@@ -27921,16 +30632,16 @@ async function jobMessagesCard(q, query, { design = false, readOnly = false } = 
   const due = studioId ? STUDIOJOBS.dueOn(q) : balanceOf(q, quoteTotals(q).total);
   /* Warm, and short enough for a text (the box allows 300 characters). */
   const quick = studioId ? [
-    ['Design question', `${hi}! A quick question about your order ${label} before we print it: `],
-    ['Running late', `${hi}, just a quick heads-up: order ${label} is running a day or two behind. We're on it and will keep you posted. Thank you so much for your patience!`],
-    ['Ready for pickup', `${hi}! Order ${label} is ready for pickup at ${PICKUP_ADDRESS} (${PICKUP_HOURS}). Call or text ${SHOP_PHONE} an hour before, ring the intercom for June's Tees, and come up to the 4th floor lobby.`],
-    ...(due > 0 ? [['Balance due', `${hi}, order ${label} has a balance of ${money(due)}. Reply here or call ${SHOP_PHONE} and we'll help you pay it. Thank you!`]] : []),
-    ...(q.left ? [['Left checkout', `${hi}! We saw you started order ${label} and it was not finished. Can we help with anything? Just reply here or call ${SHOP_PHONE}.`]] : []),
+    ['Design question', `${hi}! A quick question about your order before we print it: `],
+    ['Running late', `${hi}, just a quick heads-up: your order is running a day or two behind. We're on it and will keep you posted. Thank you so much for your patience!`],
+    ['Ready for pickup', `${hi}! Your order is ready for pickup at ${PICKUP_ADDRESS} (${PICKUP_HOURS}). Call or text ${SHOP_PHONE} an hour before, ring the intercom for June's Tees, and come up to the 4th floor lobby.`],
+    ...(due > 0 ? [['Balance due', `${hi}, your order has a balance of ${money(due)}. Reply here or call ${SHOP_PHONE} and we'll help you pay it. Thank you!`]] : []),
+    ...(q.left ? [['Left checkout', `${hi}! We saw you started an order and it was not finished. Can we help with anything? Just reply here or call ${SHOP_PHONE}.`]] : []),
   ] : [
-    ['Proof ready', `${hi}! Your proof for order ${code} is ready. Take a look and reply "approved" to go ahead, or tell us what you'd like changed.`],
-    ['Running late', `${hi}, just a quick heads-up: order ${code} is running a day or two behind. We're on it and will keep you posted. Thank you so much for your patience!`],
-    ['Ready for pickup', `${hi}! Order ${code} is ready for pickup at ${PICKUP_ADDRESS} (${PICKUP_HOURS}). Call or text ${SHOP_PHONE} an hour before, ring the intercom for June's Tees, and come up to the 4th floor lobby.`],
-    ...(due > 0 && !design ? [['Balance due', `${hi}, order ${code} has a balance of ${money(due)}. Whenever you're ready, you can pay it online here: ${quoteLink(code)} Thank you!`]] : []),
+    ['Proof ready', `${hi}! Your proof is ready. Take a look and reply "approved" to go ahead, or tell us what you'd like changed.`],
+    ['Running late', `${hi}, just a quick heads-up: your order is running a day or two behind. We're on it and will keep you posted. Thank you so much for your patience!`],
+    ['Ready for pickup', `${hi}! Your order is ready for pickup at ${PICKUP_ADDRESS} (${PICKUP_HOURS}). Call or text ${SHOP_PHONE} an hour before, ring the intercom for June's Tees, and come up to the 4th floor lobby.`],
+    ...(due > 0 && !design ? [['Balance due', `${hi}, your order has a balance of ${money(due)}. Whenever you're ready, you can pay it online here: ${quoteLink(code)} Thank you!`]] : []),
   ];
   /* "Send this proof" on the Proofs card lands here with ?proof=<id>: the
      message is written for them, with the proof's link, ready to check and send. */
@@ -28675,19 +31386,33 @@ const UNANSWERED_REPLIES_SQL = `
      WHERE created_at > NOW() - interval '21 days'
     UNION ALL
     SELECT quote_code, created_at, status, template, body FROM sms_messages
-     WHERE quote_code IS NOT NULL AND created_at > NOW() - interval '21 days'),
+     WHERE quote_code IS NOT NULL AND created_at > NOW() - interval '21 days'
+    /* A note left on the quote page is the customer writing too: it waits
+       here until somebody marks it seen (owner, 2026-12-22). A message sent
+       after it does not clear it: it may have been about something else. */
+    UNION ALL
+    SELECT quote_code, created_at, 'received', 'customer_note', body FROM lead_notes
+     WHERE kind = 'customer_note' AND quote_code IS NOT NULL AND created_at > NOW() - interval '21 days'),
   t AS (
     SELECT quote_code,
-           MAX(created_at) FILTER (WHERE status = 'received') AS last_in,
+           MAX(created_at) FILTER (WHERE status = 'received' AND what IS DISTINCT FROM 'customer_note') AS last_msg,
+           MAX(created_at) FILTER (WHERE what = 'customer_note') AS last_note,
            MAX(created_at) FILTER (WHERE what = 'manual' AND status NOT IN ('failed', 'skipped', 'undelivered')) AS last_out
-      FROM m GROUP BY quote_code)
-  SELECT t.quote_code AS code, COALESCE(q.name, NULLIF(s.name, ''), 'Studio order #' || s.order_id) AS name, t.last_in,
-         (SELECT body FROM m WHERE m.quote_code = t.quote_code AND m.status = 'received' ORDER BY created_at DESC LIMIT 1) AS body
-    FROM t LEFT JOIN quotes q ON q.code = t.quote_code
-           LEFT JOIN studio_jobs s ON 'STUDIO-' || s.order_id = t.quote_code
-   WHERE t.last_in IS NOT NULL AND (s.order_id IS NOT NULL OR (q.code IS NOT NULL AND q.cancelled_at IS NULL))
-     AND t.last_in > COALESCE(t.last_out, 'epoch') AND t.last_in > COALESCE(q.replies_handled_at, s.replies_handled_at, 'epoch')
-   ORDER BY t.last_in LIMIT 20`;
+      FROM m GROUP BY quote_code),
+  w AS (
+    SELECT t.quote_code AS code, COALESCE(q.name, NULLIF(s.name, ''), 'Studio customer') AS name,
+           CASE WHEN t.last_msg > COALESCE(t.last_out, 'epoch') AND t.last_msg > COALESCE(q.replies_handled_at, s.replies_handled_at, 'epoch') THEN t.last_msg END AS msg_at,
+           CASE WHEN t.last_note > COALESCE(q.replies_handled_at, s.replies_handled_at, 'epoch') THEN t.last_note END AS note_at
+      FROM t LEFT JOIN quotes q ON q.code = t.quote_code
+             LEFT JOIN studio_jobs s ON 'STUDIO-' || s.order_id = t.quote_code
+     WHERE s.order_id IS NOT NULL OR (q.code IS NOT NULL AND q.cancelled_at IS NULL))
+  SELECT w.code, w.name, GREATEST(w.msg_at, w.note_at) AS last_in,
+         (w.note_at IS NOT NULL AND w.note_at >= COALESCE(w.msg_at, 'epoch')) AS is_note,
+         (SELECT body FROM m WHERE m.quote_code = w.code AND m.status = 'received'
+             AND m.created_at = GREATEST(w.msg_at, w.note_at) LIMIT 1) AS body
+    FROM w
+   WHERE w.msg_at IS NOT NULL OR w.note_at IS NOT NULL
+   ORDER BY last_in LIMIT 20`;
 
 /* The reminder delays: the sweeps and the job page's Coming up list both
    read them here, so the page cannot say a different time from the sweep.
@@ -29022,6 +31747,12 @@ app.get('/admin/production', requireAdmin, (req, res) => renderBoard('work',  re
    read as answered. The test checks the SQL Postgres receives, not this text. */
 /* A quote that counts for a lead: anything but held and draft. */
 const LEAD_QUOTE_LIVE = `q.status NOT IN ('held', 'draft')`;
+/* A quote the shop still owes the customer: a helper's held for the owner's
+   approval, or a draft. Its lead stays on the board under Answer these and is
+   never let go automatically (owner, 2026-11-24: "the salesperson quotes
+   should not have a lead leave the board. I still have to respond or approve
+   her quotes"). */
+const LEAD_QUOTE_PENDING = `q.status IN ('held', 'draft') AND q.cancelled_at IS NULL`;
 const LEAD_QUOTE_MATCH = `(NULLIF(lower(trim(q.email)),'') = lower(trim(s.email))
                OR (length(regexp_replace(COALESCE(q.phone,''), '\\D', '', 'g')) >= 10
                    AND right(regexp_replace(COALESCE(q.phone,''), '\\D', '', 'g'), 10)
@@ -29046,10 +31777,17 @@ async function leadsWithStatus() {
               ORDER BY q.created_at DESC LIMIT 1) AS linked_quote,
             (SELECT q.code FROM quotes q WHERE ${LEAD_QUOTE_MATCH} AND ${LEAD_QUOTE_LIVE}
               ORDER BY q.created_at LIMIT 1) AS matched_quote,
+            (SELECT q.code FROM quotes q WHERE q.from_submission_id = s.id AND ${LEAD_QUOTE_PENDING}
+              ORDER BY q.created_at DESC LIMIT 1) AS pending_quote,
+            -- the owner personally answered (no staff on the first answer or a
+            -- note), not a helper or the follow-ups
+            (s.first_response_at IS NOT NULL AND s.first_response_by IS NULL) OR EXISTS (SELECT 1 FROM lead_notes n WHERE n.submission_id = s.id AND n.kind = ANY($1)
+                       AND NOT n.auto AND n.staff_id IS NULL) AS owner_answered,
             (SELECT row_to_json(n) FROM (SELECT kind, created_at, staff_id FROM lead_notes
               WHERE submission_id = s.id AND kind = ANY($1) AND NOT auto ORDER BY created_at DESC LIMIT 1) n) AS last_contact,
-            -- only where the card can show a follow-up line, not for every lead ever
-            CASE WHEN (s.lead_fu1_at IS NOT NULL OR s.lead_fu_round_at IS NOT NULL) AND s.dismissed_at IS NULL THEN ${leadLastWordSql(2)} END AS last_word
+            -- open leads someone has answered: the card's follow-up line, and whether
+            -- they wrote back after our last word (LEADBOARD.theyReplied). Not every lead ever.
+            CASE WHEN s.first_response_at IS NOT NULL AND s.dismissed_at IS NULL THEN ${leadLastWordSql(2)} END AS last_word
        FROM submissions s
       ORDER BY s.created_at DESC`, [CONTACT_KINDS, LEADFU.CONVERSATION_KINDS]);
   /* 'contacted': someone has answered them (a call, email, text or chat was
@@ -29122,6 +31860,8 @@ async function sendLeadFollowUps(now = Date.now()) {
                        s.first_response_at)) > NOW() - INTERVAL '15 days'
         AND NOT EXISTS (SELECT 1 FROM quotes q WHERE (q.from_submission_id = s.id OR (${LEAD_QUOTE_MATCH}))
                            AND ${LEAD_QUOTE_LIVE})
+        -- a helper's quote waiting for the owner: the owner answers it, not the sweep
+        AND NOT EXISTS (SELECT 1 FROM quotes q WHERE q.from_submission_id = s.id AND ${LEAD_QUOTE_PENDING})
 `,
     [LEADFU.CONVERSATION_KINDS]);
   const done = { first: 0, second: 0, let_go: 0, retry: 0 };
@@ -29145,7 +31885,8 @@ async function sendLeadFollowUps(now = Date.now()) {
     if (due.step === 'let_go') {
       const { rowCount } = await pool.query(
         `UPDATE submissions SET dismissed_at = NOW(), dismiss_reason = $4, outcome = 'no_reply'
-          WHERE id = $1 AND lead_fu2_at IS NOT NULL AND ${quiet}`, [l.id, anchor, LEADFU.CONVERSATION_KINDS, LEADFU.LET_GO_REASON]);
+          WHERE id = $1 AND lead_fu2_at IS NOT NULL AND ${quiet}
+            AND NOT EXISTS (SELECT 1 FROM quotes q WHERE q.from_submission_id = $1 AND ${LEAD_QUOTE_PENDING})`, [l.id, anchor, LEADFU.CONVERSATION_KINDS, LEADFU.LET_GO_REASON]);
       if (rowCount) {
         done.let_go++;
         await pool.query(`INSERT INTO lead_notes (submission_id, kind, body, auto) VALUES ($1, 'note', $2, TRUE)`,
@@ -29233,9 +31974,84 @@ async function sendLeadFollowUps(now = Date.now()) {
   return parts.length ? `lead follow-ups: ${parts.join(', ')}` : '';
 }
 
+/** Once, at the first boot of this code (owner, 2026-11-23: "Let go old
+ *  contacts"). Leads the shop wrote to that went quiet more than
+ *  LEADFU.OLD_CONTACT_DAYS ago sat under Contacted for good: the automatic
+ *  follow-ups only pick up a conversation inside their 15-day window, and never
+ *  a found lead. Each is let go as LEADFU.OLD_CONTACT_REASON, which a text or
+ *  email from them reopens (REOPEN_REASONS). Not touched: a lead with a quote,
+ *  an outcome, a follow-up date someone set for today or later, any note in the
+ *  window, or a reply from them in the last REPLY_KEPT_DAYS that nobody answered. The claim,
+ *  the let-go and the notes are one statement, so it runs whole or not at all. */
+/** Once (2026-11-24): the old-contacts clean-up and the automatic let-go
+ *  counted only quotes the customer had, so leads whose quote was a helper's,
+ *  held for the owner's approval, were let go as "no reply" while the quote
+ *  waited. Those come back to the board; nothing a person dismissed is touched. */
+async function restorePendingQuoteLeadsOnce() {
+  /* Requests for quotes cancelled before a cancel closed them. */
+  await pool.query(`UPDATE staff_approvals SET status = 'withdrawn', decided_at = NOW()
+     WHERE kind = 'quote' AND status = 'pending'
+       AND EXISTS (SELECT 1 FROM quotes q WHERE q.code = subject_id AND q.cancelled_at IS NOT NULL)`)
+    .catch((e) => console.error('cancelled quotes: requests not closed:', e.message));
+  try {
+    const { rowCount } = await pool.query(
+      `WITH claim AS (INSERT INTO once_fixes (name) VALUES ('leads-restore-pending-quote') ON CONFLICT DO NOTHING RETURNING 1),
+       back AS (
+         UPDATE submissions s SET dismissed_at = NULL, dismiss_reason = NULL, outcome = NULL
+          WHERE EXISTS (SELECT 1 FROM claim) AND s.dismissed_at IS NOT NULL
+            AND s.dismiss_reason IN ($1::text, $2::text)
+            AND EXISTS (SELECT 1 FROM quotes q WHERE q.from_submission_id = s.id AND ${LEAD_QUOTE_PENDING})
+          RETURNING s.id)
+       INSERT INTO lead_notes (submission_id, kind, body, auto)
+       SELECT id, 'note', 'Back on Leads: a quote for it is waiting for the owner (it had been let go automatically).', TRUE FROM back`,
+      [LEADFU.OLD_CONTACT_REASON, LEADFU.LET_GO_REASON]);
+    if (rowCount) console.log(`leads: ${rowCount} let go with a quote waiting, back on the board (once)`);
+  } catch (e) {
+    console.error('pending-quote lead restore failed:', e.message);
+  }
+}
+
+async function letGoOldContactsOnce() {
+  try {
+    const { rowCount } = await pool.query(
+      `WITH claim AS (INSERT INTO once_fixes (name) VALUES ('leads-let-go-old-contacts') ON CONFLICT DO NOTHING RETURNING 1),
+       gone AS (
+         UPDATE submissions s SET dismissed_at = NOW(), dismiss_reason = $1::text, outcome = 'no_reply'
+          WHERE EXISTS (SELECT 1 FROM claim)
+            AND s.first_response_at IS NOT NULL AND s.dismissed_at IS NULL AND s.outcome IS NULL
+            AND (s.next_follow_up_on IS NULL OR s.next_follow_up_on < (NOW() AT TIME ZONE $4::text)::date)
+            -- Quiet: nothing on the lead for OLD_CONTACT_DAYS, internal notes included
+            -- (a helper's "call back after Thanksgiving" is work on it).
+            AND GREATEST(s.first_response_at, COALESCE(s.lead_fu1_at, s.first_response_at), COALESCE(s.lead_fu2_at, s.first_response_at),
+                  COALESCE((SELECT MAX(n.created_at) FROM lead_notes n WHERE n.submission_id = s.id),
+                           s.first_response_at)) < NOW() - make_interval(days => $3::int)
+            -- They wrote last, inside the email reopen window: the shop owes them an
+            -- answer, so it goes under Answer these, not into Let go as "no reply".
+            AND NOT EXISTS (SELECT 1 FROM (SELECT kind, created_at FROM lead_notes n WHERE n.submission_id = s.id AND NOT n.auto
+                              AND n.kind = ANY($2) ORDER BY created_at DESC, id DESC LIMIT 1) w
+                             WHERE w.kind IN ('text_in', 'email_in') AND w.created_at > NOW() - make_interval(days => $6::int))
+            AND NOT EXISTS (SELECT 1 FROM quotes q WHERE (q.from_submission_id = s.id OR (${LEAD_QUOTE_MATCH}))
+                               AND ${LEAD_QUOTE_LIVE})
+            AND NOT EXISTS (SELECT 1 FROM quotes q WHERE q.from_submission_id = s.id AND ${LEAD_QUOTE_PENDING})
+          RETURNING s.id)
+       INSERT INTO lead_notes (submission_id, kind, body, auto)
+       SELECT id, 'note', $5::text, TRUE FROM gone`,
+      [LEADFU.OLD_CONTACT_REASON, LEADFU.CONVERSATION_KINDS, LEADFU.OLD_CONTACT_DAYS, SHOP_TZ,
+       `Let go in the old-contacts clean-up: ${LEADFU.OLD_CONTACT_REASON.toLowerCase()}. A reply from them puts it back on Leads.`,
+       LEADFU.REPLY_KEPT_DAYS]);
+    if (rowCount) console.log(`leads: let go ${rowCount} old contact${rowCount === 1 ? '' : 's'} (once)`);
+  } catch (e) {
+    /* Nothing was claimed or changed (one statement); the next boot tries again. */
+    console.error('old-contacts clean-up failed:', e.message);
+  }
+}
+
 /** The leads nobody has answered: not quoted, not let go. Newest first. */
+/* Since 2026-11-23 this is the Leads page's "To answer" (LEADBOARD.toAnswer):
+   enquiries nobody has answered and anyone who wrote back, not found leads.
+   The board, My Day, the bell, the digest and the badge all read it. */
 async function unansweredLeads() {
-  return (await leadsWithStatus()).filter((l) => l.lead_status === 'new');
+  return LEADBOARD.toAnswer(await leadsWithStatus(), isFoundLead);
 }
 
 const LEAD_SOURCES = {
@@ -29247,7 +32063,9 @@ const LEAD_SOURCES = {
   social:     ['Social', 'blue'],
   phone:      ['Phone call', 'amber'],
   text:       ['Text message', 'green'],
+  email:      ['Email', 'blue'],          // an email to june@ (tools/lib/june-mail.js)
   manual:     ['Added by hand', 'neutral'],
+  kit:        ['Occasion kit', 'blue'],
 };
 
 /** How long ago, in the words a person uses. */
@@ -29266,16 +32084,30 @@ function leadCardHtml(l, { back = '/admin/quotes', roster = null } = {}) {
   const [srcLabel, srcTone] = LEAD_SOURCES[l.source] || LEAD_SOURCES.form;
   const status = l.lead_status || 'new';
   const chat = l.source === 'chat' || l.source === 'offline';
-  const edge = status === 'quoted' ? '#16a34a' : status === 'dismissed' ? '#b6c0d2' : status === 'contacted' ? '#1848B8' : '#b45309';
+  const edge = status === 'quoted' ? '#16a34a' : status === 'dismissed' ? '#b6c0d2'
+    : status === 'contacted' && !LEADBOARD.theyReplied(l) ? '#1848B8' : '#b45309';
   const lc = l.last_contact;
-  const contactedLine = status === 'contacted' ? `<div style="margin-top:6px;font-size:12.5px;color:#1848B8">${
+  /* They wrote after our last word: back under Answer these (LEADBOARD). */
+  const replied = LEADBOARD.theyReplied(l);
+  /* Answered from the shop's own inbox or phone, the server never sees it: one
+     press records it (an email note, as "I already emailed them" does), and
+     the lead leaves Answer these. */
+  const repliedLine = replied ? `<div style="margin-top:6px;font-size:12.5px;color:#b45309;font-weight:600">They replied by ${
+    l.last_word.kind === 'email_in' ? 'email' : 'text'} ${escEmail(whenShort(l.last_word.created_at))} &middot; your turn to answer</div>
+    <form method="POST" action="/admin/lead/${Number(l.id)}/note" style="margin:4px 0 0">
+      <input type="hidden" name="kind" value="${l.last_word.kind === 'email_in' ? 'email' : 'text'}">
+      <input type="hidden" name="body" value="Answered their reply from my own ${l.last_word.kind === 'email_in' ? 'inbox' : 'phone'}.">
+      <input type="hidden" name="back" value="${escEmail(back)}">
+      <button type="submit" class="btn btn-ghost" style="padding:4px 12px;font-size:12px" onclick="this.disabled=true;this.form.submit()">I answered them outside the system</button></form>` : '';
+  const fuLine = () => {
+    /* Where the automatic follow-ups are (tools/lib/lead-followups.js). */
+    const fu = LEADFU.cardLine(l, l.last_word || null, (t) => new Date(t).toLocaleDateString('en-US', { timeZone: SHOP_TZ, month: 'short', day: 'numeric' }));
+    return fu ? `<div class="muted" style="margin-top:2px;font-size:12px">${escEmail(fu)}</div>` : '';
+  };
+  const contactedLine = replied ? repliedLine + fuLine() : status === 'contacted' ? `<div style="margin-top:6px;font-size:12.5px;color:#1848B8">${
     lc ? `${escEmail({ email: 'Emailed', call: 'Called', text: 'Texted', chat: 'Chatted with', social: 'Messaged' }[lc.kind] || 'Contacted')} ${
       escEmail(whenShort(lc.created_at))}${roster ? ` by ${escEmail(nameOf(roster, lc.staff_id))}` : ''}`
-      : `Answered ${escEmail(whenShort(l.first_response_at))}`} &middot; waiting on them</div>${(() => {
-        /* Where the automatic follow-ups are (tools/lib/lead-followups.js). */
-        const fu = LEADFU.cardLine(l, l.last_word || null, (t) => new Date(t).toLocaleDateString('en-US', { timeZone: SHOP_TZ, month: 'short', day: 'numeric' }));
-        return fu ? `<div class="muted" style="margin-top:2px;font-size:12px">${escEmail(fu)}</div>` : '';
-      })()}` : '';
+      : `Answered ${escEmail(whenShort(l.first_response_at))}`} &middot; waiting on them</div>${fuLine()}` : '';
   const backField = `<input type="hidden" name="back" value="${escEmail(back)}">`;
   return `
       <div class="card" style="border-left:4px solid ${edge}">
@@ -29285,7 +32117,8 @@ function leadCardHtml(l, { back = '/admin/quotes', roster = null } = {}) {
               /* Shop lead or a salesperson's own, from the moment it came in (tools/lib/sales-credit.js). */
               saleTypePill(l.sale_type || 'shop')}${
               status === 'quoted' ? pill('Quoted', 'green') : status === 'dismissed' ? pill('Let go', 'neutral')
-              : status === 'contacted' ? pill('Contacted', 'blue') : ''}
+              : replied ? pill('They replied', 'amber') : status === 'contacted' ? pill('Contacted', 'blue')
+              : isFoundLead(l) ? pill('Found by us', 'neutral') : ''}
           </div>
           <span class="muted" style="font-size:12.5px">${escEmail(ageInWords(l.created_at))}</span>
         </div>
@@ -29342,9 +32175,14 @@ function leadCardHtml(l, { back = '/admin/quotes', roster = null } = {}) {
         ${l.photo_url ? `<div style="margin-top:8px"><a href="${escEmail(l.photo_url)}" target="_blank" rel="noopener">
           <img src="${escEmail(l.photo_url)}" alt="" loading="lazy"
                style="width:88px;height:88px;object-fit:cover;border-radius:8px;border:1px solid #e3e8f2"></a></div>` : ''}
+        ${status !== 'quoted' && status !== 'dismissed' && l.pending_quote ? `
+        <div style="margin-top:10px;background:#f5f3ff;border:1px solid #ddd6fe;border-radius:10px;padding:10px 12px;font-size:13px">
+          <b style="color:#6d28d9">A quote is waiting for you</b>: ${escEmail(l.pending_quote)} is held or a draft, so the
+          customer has not seen it. <a href="/admin/quote/${escEmail(l.pending_quote)}/edit">Open it</a> &middot;
+          <a href="/admin/approvals">Approvals</a></div>` : ''}
         ${status === 'quoted' ? `
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px"><a class="btn btn-ghost" style="padding:8px 16px;font-size:13px"
-           href="/admin/quote/${escEmail(l.quote_code)}/edit">Open quote ${escEmail(l.quote_code)} &rarr;</a>
+           href="/admin/quote/${escEmail(l.quote_code)}/edit">Open quote &rarr;</a>
           ${/* A second quote from the same enquiry (a different option, or a
                 redo), with the contact details carried over again. Without it
                 the only way was retyping the customer into a blank quote. */ ''}
@@ -29582,10 +32420,17 @@ const shopMonth = (d) => new Date(d).toLocaleDateString('en-CA', { timeZone: SHO
    inbox shows up as a date rather than as nothing. */
 app.get('/admin/leads', requireAdmin, async (req, res) => {
   try {
-    const STATUSES = ['open', 'new', 'contacted', 'quoted', 'dismissed', 'all'];
-    const SOURCES = ['all', 'form', 'designer', 'embroidery', 'chat', 'phone', 'social'];
-    const status = STATUSES.includes(String(req.query.status)) ? String(req.query.status) : 'open';
-    const inStatus = (l, st) => st === 'all' || l.lead_status === st || (st === 'open' && (l.lead_status === 'new' || l.lead_status === 'contacted'));
+    /* 'answer' and 'reach' are the two halves of Open (LEADBOARD.bucketOf);
+       'new' is kept as the old link to "Waiting for a reply", now 'answer'. */
+    const STATUSES = ['open', 'answer', 'reach', 'contacted', 'quoted', 'dismissed', 'all'];
+    const asked = String(req.query.status) === 'new' ? 'answer' : String(req.query.status);
+    const SOURCES = ['all', 'form', 'designer', 'embroidery', 'chat', 'phone', 'social', 'email'];
+    const status = STATUSES.includes(asked) ? asked : 'open';
+    const bucket = (l) => LEADBOARD.bucketOf(l, isFoundLead);
+    /* Contacted is everyone we wrote to last; Open leaves them out until they write back. */
+    const inStatus = (l, st) => st === 'all' || (st === 'open' ? LEADBOARD.isOpen(l, isFoundLead)
+      : st === 'reach' ? bucket(l) === 'reach_out' : st === 'contacted' ? bucket(l) === 'contacted'
+      : st === 'answer' ? bucket(l) === 'answer' : l.lead_status === st);
     const source = SOURCES.includes(String(req.query.source)) ? String(req.query.source) : 'all';
     const q = String(req.query.q || '').trim().slice(0, 80);
 
@@ -29599,11 +32444,20 @@ app.get('/admin/leads', requireAdmin, async (req, res) => {
       .some((v) => String(v || '').toLowerCase().includes(needle)));
     const count = (st, src) => found.filter((l) => inStatus(l, st) && inSource(l, src)).length;
     const shown = found.filter((l) => inStatus(l, status) && inSource(l, source));
+    /* Open is what someone has to act on (owner, 2026-11-23): first everyone
+       the shop owes a reply, the longest waiting first; then the leads the
+       team found and has not contacted. Once someone is contacted they leave
+       Open (Contacted has them) and come back here if they write back. */
+    const toAnswer = LEADBOARD.toAnswer(shown, isFoundLead);
+    const toReach = shown.filter((l) => bucket(l) === 'reach_out');
+    /* The cards in the order they are drawn, so the notes below are read for
+       the ones at the top (the longest waiting), not the newest 300. */
+    const rendered = status === 'open' ? [...toAnswer, ...toReach] : status === 'answer' ? toAnswer : shown;
     /* Who has each lead and what was said to them (the staff workspace). */
     const [roster, { rows: noteRows }] = await Promise.all([
       staffRoster(),
-      shown.length ? pool.query(`SELECT * FROM lead_notes WHERE submission_id = ANY($1) ORDER BY created_at`,
-        [shown.slice(0, 300).map((l) => l.id)]) : Promise.resolve({ rows: [] }),
+      rendered.length ? pool.query(`SELECT * FROM lead_notes WHERE submission_id = ANY($1) ORDER BY created_at`,
+        [rendered.slice(0, 300).map((l) => l.id)]) : Promise.resolve({ rows: [] }),
     ]);
     const notesBy = {};
     for (const n of noteRows) (notesBy[n.submission_id] ||= []).push(n);
@@ -29617,8 +32471,10 @@ app.get('/admin/leads', requireAdmin, async (req, res) => {
       return '/admin/leads' + (qs ? '?' + qs : '');
     };
 
-    const waiting = all.filter((l) => l.lead_status === 'new');
-    const oldest = waiting[waiting.length - 1];
+    /* Longest waiting first: a reply waits from when it came in. */
+    const waitedFrom = LEADBOARD.waitedFrom;
+    const waiting = LEADBOARD.toAnswer(all, isFoundLead);
+    const oldest = waiting[0];
     const last = all[0];
     const quietDays = last ? Math.floor((Date.now() - new Date(last.created_at)) / 86400000) : null;
     const thisMonth = all.filter((l) => shopMonth(l.created_at) === shopMonth(Date.now()));
@@ -29626,9 +32482,9 @@ app.get('/admin/leads', requireAdmin, async (req, res) => {
     const recentQuoted = recent.filter((l) => l.lead_status === 'quoted').length;
 
     const tiles = statTiles([
-      { label: 'Waiting for a reply', value: String(waiting.length), href: link({ status: 'new', source: 'all' }),
+      { label: 'To answer', value: String(waiting.length), href: link({ status: 'answer', source: 'all' }),
         tone: waiting.length ? 'amber' : 'green',
-        sub: oldest ? `oldest ${escEmail(ageInWords(oldest.created_at))}` : 'nobody is waiting' },
+        sub: oldest ? `oldest ${escEmail(ageInWords(waitedFrom(oldest)))}` : 'nobody is waiting' },
       /* The tile that would have caught Sep 1 to 26, when the form was refusing
          every enquiry: silence reads as a date going stale, not as nothing. */
       { label: 'Last enquiry', value: last ? escEmail(ageInWords(last.created_at)) : 'none yet',
@@ -29643,8 +32499,9 @@ app.get('/admin/leads', requireAdmin, async (req, res) => {
 
     const statusChips = filterChips([
       { label: 'Open', href: link({ status: 'open' }), count: count('open', source), on: status === 'open' },
-      { label: 'Waiting for a reply', href: link({ status: 'new' }), count: count('new', source), on: status === 'new' },
-      { label: 'Contacted', href: link({ status: 'contacted' }), count: count('contacted', source), on: status === 'contacted' },
+      { label: 'To answer', href: link({ status: 'answer' }), count: count('answer', source), on: status === 'answer' },
+      { label: 'To reach out to', href: link({ status: 'reach' }), count: count('reach', source), on: status === 'reach' },
+      { label: 'Contacted, waiting on them', href: link({ status: 'contacted' }), count: count('contacted', source), on: status === 'contacted' },
       { label: 'Quoted', href: link({ status: 'quoted' }), count: count('quoted', source), on: status === 'quoted' },
       { label: 'Let go', href: link({ status: 'dismissed' }), count: count('dismissed', source), on: status === 'dismissed' },
       { label: 'All', href: link({ status: 'all' }), count: count('all', source), on: status === 'all' },
@@ -29652,6 +32509,7 @@ app.get('/admin/leads', requireAdmin, async (req, res) => {
     const sourceChips = filterChips([
       { label: 'Every source', href: link({ source: 'all' }), on: source === 'all' },
       { label: 'Website form', href: link({ source: 'form' }), count: count(status, 'form'), on: source === 'form' },
+      { label: 'Email', href: link({ source: 'email' }), count: count(status, 'email'), on: source === 'email' },
       { label: 'Designer', href: link({ source: 'designer' }), count: count(status, 'designer'), on: source === 'designer' },
       { label: 'Embroidery', href: link({ source: 'embroidery' }), count: count(status, 'embroidery'), on: source === 'embroidery' },
       { label: 'Chat', href: link({ source: 'chat' }), count: count(status, 'chat'), on: source === 'chat' },
@@ -29661,23 +32519,31 @@ app.get('/admin/leads', requireAdmin, async (req, res) => {
 
     const grid = (list) => `<div class="grid-cards">${list.map((l) => `<div id="lead-${l.id}">${leadCardHtml(l, { back: '/admin/leads', roster })}${
       leadWorkPanel(l, notesBy[l.id] || [], roster, currentActor())}</div>`).join('')}</div>`;
-    /* Open shows the two kinds apart (owner, 2026-10-22): the ones nobody has
-       answered first, then the ones written to and waiting on the customer. */
-    const toAnswer = shown.filter((l) => l.lead_status === 'new');
-    const contacted = shown.filter((l) => l.lead_status === 'contacted');
+    const contactedCount = count('contacted', source);
     const none = (text) => `<div class="card">${emptyState(text)}</div>`;
     const body = q && !shown.length ? none(`Nothing matches &ldquo;${escEmail(q)}&rdquo;.`)
       : status === 'open'
-        ? `<h2 class="sec-h" id="to-answer">Waiting for a reply <span class="n">${toAnswer.length}</span></h2>${
+        ? `<h2 class="sec-h" id="to-answer">Answer these <span class="n">${toAnswer.length}</span></h2>
+          <p class="muted" style="margin:-4px 0 10px">New enquiries nobody has answered, and anyone who wrote back. Longest waiting first.</p>${
             toAnswer.length ? grid(toAnswer) : none('Nobody is waiting for a reply.')}
-          <h2 class="sec-h" id="contacted">Contacted, waiting on them <span class="n">${contacted.length}</span></h2>${
-            contacted.length ? grid(contacted) : none('Nobody you wrote to is waiting on a reply.')}`
-      : shown.length ? grid(shown) : none(status === 'new' ? 'Nobody is waiting for a reply.' : 'Nothing here.');
+          <h2 class="sec-h" id="to-reach">Reach out to these <span class="n">${toReach.length}</span></h2>
+          <p class="muted" style="margin:-4px 0 10px">Leads the team found that nobody has contacted yet. They have not asked us for anything.</p>${
+            toReach.length ? grid(toReach) : none('No found leads waiting for a first message.')}
+          <p class="muted" style="margin:14px 0 0">${contactedCount
+            ? `<a href="${link({ status: 'contacted' })}">${contactedCount} contacted, waiting on them</a>: off this list until they write back. The automatic follow-ups carry on.`
+            : 'Nobody you wrote to is waiting on a reply.'}</p>`
+      : rendered.length ? grid(rendered)
+      : none(status === 'answer' ? 'Nobody is waiting for a reply.' : status === 'reach' ? 'No found leads waiting for a first message.' : 'Nothing here.');
 
+    /* Whether emails to june@ are being read, for the owner: the one place a
+       refused password or a stalled reader shows, besides the error digest. */
+    const mailLine = isOwner() ? JUNEMAIL.statusLine(await juneMailState().catch(() => ({})), JUNE_MAIL) : null;
     res.send(adminPage('Leads', `
-      ${pageHeader('Leads', 'Every enquiry: the website form, embroidery requests and tawk.to chats that left an email.',
+      ${pageHeader('Leads', 'Every enquiry: the website form, embroidery requests, tawk.to chats that left an email, and customers\' emails to june@.',
         '<a class="btn btn-ghost" href="/admin/leads/find">Find leads with AI</a> <a class="btn" href="/admin/quote/new">New quote</a>')}
       ${flash(req.query)}
+      ${mailLine ? (mailLine.tone === 'bad' ? `<div class="warn">${escEmail(mailLine.text)}</div>`
+        : `<p class="muted" style="margin:0 0 10px">${escEmail(mailLine.text)}</p>`) : ''}
       ${tiles}
       ${logCallForm()}
       ${addLeadForm()}
@@ -29716,6 +32582,12 @@ const OWING_JOBS_WHERE = `accepted_at IS NOT NULL AND cancelled_at IS NULL
    AND total > COALESCE(paid_amount,0) + COALESCE(written_off,0) + 0.005
    AND NOT EXISTS (SELECT 1 FROM quote_payments p WHERE p.quote_code = quotes.code AND p.kind = 'refund')
    AND NOT EXISTS (SELECT 1 FROM stripe_disputes d WHERE d.quote_code = quotes.code)`;
+
+/* A quote still in play: not cancelled, and not run out before the customer
+   said yes or paid. The dashboard, the bell and the morning email all use it,
+   so a finished quote leaves all three (owner, 2026-12-23). */
+const QUOTE_IN_PLAY_SQL = `cancelled_at IS NULL AND (accepted_at IS NOT NULL OR COALESCE(paid_amount,0) > 0
+   OR (status <> 'expired' AND (valid_until IS NULL OR valid_until >= CURRENT_DATE)))`;
 
 const REVIEWS_WAITING_SQL = `SELECT COUNT(*)::int AS n FROM reviews
   WHERE submitted_at IS NOT NULL AND deleted_at IS NULL AND moderated_at IS NULL AND approved IS NOT TRUE`;
@@ -29757,22 +32629,18 @@ app.get('/admin/nav-counts', requireAdmin, async (req, res) => {
   }
   await Promise.all([
     alerts(),
+    /* The same count as "To answer" on Leads (LEADBOARD). */
     unansweredLeads().then((l) => { out.leads = l.length; }).catch(() => {}),
     pool.query(REVIEWS_WAITING_SQL).then(({ rows }) => { out.reviews = rows[0].n; }).catch(() => {}),
     pool.query(CERTS_WAITING_SQL).then(({ rows }) => { out.certificates = rows[0].n; }).catch(() => {}),
-    /* Approvals: staff requests, plus art, designer questions and library
-       designs from the owner's alert list (the sweep's reading, never waited
-       on here); the same list gives the Hours, Training and Team badges. */
-    /* Approvals counts what the Approvals page shows: staff requests and art
-       to approve, read live. Hours, Training and Team come from the owner's
-       alert list (the sweep's reading, never waited on here). */
-    isOwner() ? pool.query(`SELECT (SELECT COUNT(*) FROM staff_approvals WHERE status = 'pending')
-                                 + (SELECT COUNT(*) FROM art_requests a JOIN quotes q ON q.code = a.quote_code
-                                     WHERE a.status = 'submitted' AND q.cancelled_at IS NULL) AS n`)
-      .then(({ rows }) => {
-        out.approvals = Number(rows[0].n);
-        if (ownerAlertsCache) Object.assign(out, OWNER_ALERTS.counts(ownerAlertsCache.rows.filter((r) => !r.ref.startsWith('note:'))));
-      }).catch(() => {}) : Promise.resolve(),
+    /* Approvals counts what the Approvals page shows: staff requests, art
+       submitted or asking a question, and helpers' held quotes with no
+       request, read live; library designs from the cached studio reading.
+       Hours, Training and Team come from the owner's alert list. */
+    isOwner() ? approvalsWaiting().then((n) => {
+      out.approvals = n;
+      if (ownerAlertsCache) Object.assign(out, OWNER_ALERTS.counts(ownerAlertsCache.rows.filter((r) => !r.ref.startsWith('note:'))));
+    }).catch(() => {}) : Promise.resolve(),
     liveJobs().then((jobs) => {
       out.late = jobs.filter((q) => { const s = quoteSchedule(q); return !!(s && s.risks.length); }).length;
     }).catch(() => {}),
@@ -29893,6 +32761,7 @@ function googleAnalyticsCard(o) {
     <div style="display:flex;flex-wrap:wrap;gap:20px;margin-top:14px">
       ${funnel('Design it yourself', o.designFunnel)}
       ${funnel('Ask for a quote', o.quoteFunnel)}
+      ${(o.kitFunnel || []).some((st) => st.count) ? funnel('Build a kit', o.kitFunnel) : ''}
     </div>
     <div class="muted" style="font-size:12px;margin-top:10px">Design steps were first tracked on Oct 2, 2026, so earlier days count none.</div>
   </div>`;
@@ -29938,7 +32807,7 @@ async function brokenLinksCheck() {
    on its own: a broken query shows a dash, never a blank dashboard. */
 /** What a helper is asking the owner to approve, in plain words. */
 const APPROVAL_KIND_WORDS = { quote: 'send a quote', message: 'send a message to a customer',
-  lead_email: 'email a lead', kb: 'add to the playbook' };
+  lead_email: 'email a lead', kb: 'add to the playbook', blog: 'publish a blog post', review_reply: 'post a reply to a Google review' };
 
 /** The last 30 days against the 30 before, for the dashboard (plan Part 4):
  *  orders (quotes accepted and studio orders paid), the average order, quotes
@@ -29996,6 +32865,8 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
   /* Paid orders waiting to go out (the Shipping page), read beside the rest
      and failing on its own like every panel here. */
   const shipP = safe(shippingQueues().then(shippingWaiting), null, 'shipping');
+  const owner = isOwner();
+
   const me = (currentActor() || OWNER_ACTOR).kind === 'staff' ? currentActor().id : null;
   const [takings, owed, out, leads, jobs, reviewsWaiting, changes, disputes, unapplied, badTexts, recent, tax,
          certsWaiting, deliveredOwing, ads, traffic, replies, tasks, tasksDone, roster] =
@@ -30028,10 +32899,10 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       safe(liveJobs(), [], 'jobs'),
       one(REVIEWS_WAITING_SQL, 'reviews'),
       many(`SELECT code, name, change_request FROM quotes
-             WHERE NULLIF(btrim(change_request), '') IS NOT NULL AND cancelled_at IS NULL
+             WHERE NULLIF(btrim(change_request), '') IS NOT NULL AND ${QUOTE_IN_PLAY_SQL}
                AND COALESCE(paid_amount,0) = 0
              ORDER BY created_at DESC LIMIT 5`, 'change requests'),
-      many(`SELECT id, quote_code, order_ref, amount, evidence_due FROM stripe_disputes
+      many(`SELECT id, quote_code, order_ref, amount, evidence_due, (SELECT name FROM quotes WHERE code = stripe_disputes.quote_code) AS customer FROM stripe_disputes
              WHERE status IN ('warning_needs_response','warning_under_review','needs_response','under_review')
              ORDER BY evidence_due NULLS LAST`, 'disputes'),
       safe(unappliedStripePayments(), [], 'stripe payments'),
@@ -30049,8 +32920,8 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       many(`SELECT code, name, total, paid_amount, written_off, delivered_at FROM quotes
              WHERE ${OWING_JOBS_WHERE} AND delivered_at IS NOT NULL
              ORDER BY delivered_at LIMIT 8`, 'delivered owing'),
-      isOwner() ? safe(GOOGLE_ADS.overview(), null, 'google ads') : Promise.resolve(undefined),
-      isOwner() ? safe(GOOGLE_ANALYTICS.overview(), null, 'google analytics') : Promise.resolve(undefined),
+      owner ? safe(GOOGLE_ADS.overview(), null, 'google ads') : Promise.resolve(undefined),
+      owner ? safe(GOOGLE_ANALYTICS.overview(), null, 'google analytics') : Promise.resolve(undefined),
       many(UNANSWERED_REPLIES_SQL, 'customer replies'),
       /* The to-do list: the owner sees every open task, a helper theirs and anyone's. */
       many(`SELECT *, ${TASK_PROJECT_COLS} FROM staff_tasks WHERE done_at IS NULL AND ($1::int IS NULL OR assigned_to = $1 OR assigned_to IS NULL)
@@ -30061,9 +32932,10 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
              ORDER BY done_at DESC LIMIT 50`, 'tasks done', [me]),
       safe(staffRoster(), [], 'roster'),
     ]);
-  const owner = isOwner();
+
+
   /* The rest of what the page needs, read side by side. */
-  const [studioFeed, hidden, approvals, money2, doing, alerts] = await Promise.all([
+  const [studioFeed, hidden, approvals, money2, doing, alerts, supportCard, projectsBoard, staffHoursCard, priorityCard] = await Promise.all([
     safe(fetchStudioOrders(), { orders: [], abandoned: [], error: null }, 'studio orders'),
     hiddenStudio(),
     /* The same list as /admin/approvals: pending, and any interrupted by a
@@ -30076,12 +32948,17 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
     /* Hours, training, team, art and library (owner-alerts.js): the same list
        the bell and the menu badges are made from. */
     owner ? safe(ownerAlerts({ stale: true }), null, 'team alerts') : Promise.resolve(null),
+    owner ? safe(SHIFT_GUIDE.owner(pool, roster, new Date(), true), '', 'team support') : '',
+    owner ? safe(SHIFT_GUIDE.priorityCard(pool), '<p>Weekly priority unavailable.</p>', 'weekly priority') : '',
+    owner ? safe(SHIFT_GUIDE.hours(pool, roster, TEAM.weekOf(new Date()), TIMECLOCK.dayOf(new Date()), TIMECLOCK), '<a href="/admin/timeclock">Review hours</a>', 'staff hours') : '',
+    safe(projectCards(me, roster), { html: '', open: 0 }, 'projects'),
   ]);
   /* No studio key here (a local copy) is the studio being off, not a fault. */
   if (studioFeed.error && studioFeed.error !== 'JT_INTERNAL_KEY not set') failed.push('studio orders');
-  const projectsBoard = await safe(projectCards(me, roster), { html: '', open: 0 }, 'projects');
 
-  const waiting = leads.filter((l) => l.lead_status === 'new');
+
+  /* The Leads page's "To answer" (LEADBOARD), longest waiting first. */
+  const waiting = LEADBOARD.toAnswer(leads, isFoundLead);
   const lastLead = leads[0];
   const late = jobs.map((q) => ({ q, s: quoteSchedule(q) })).filter((x) => x.s && x.s.risks.length);
   const ship = await shipP;
@@ -30092,22 +32969,36 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
   const toStart = jobs.filter((q) => jobStageIndex(q) === 0 && Number(q.paid_amount || 0) > 0);
   const studioToStart = (studioFeed.orders || []).filter((o) => studioLane(o) === 0 && !hidden.has(`order:${Number(o.id)}`));
   const leftCheckouts = (studioFeed.abandoned || []).filter((a) => Number(a.id) > 0 && !hidden.has(`checkout:${Number(a.id)}`));
+  /* Every rush order still to go out, soonest needed first, in red at the
+     top: a paid rush order sat on the board looking like any other (owner,
+     2026-12-01). A studio order counts once it is paid. */
+  const rushNow = [
+    ...jobs.map((q) => ({ r: RUSHFLAG.rushOfQuote(q), name: q.name || 'Customer', ref: 'Production',
+      href: `/admin/production/${encodeURIComponent(q.code)}` })),
+    ...(studioFeed.orders || []).filter((o) => Number(o.paid) > 0 && !hidden.has(`order:${Number(o.id)}`))
+      .map((o) => ({ r: RUSHFLAG.rushOfStudio(o), name: o.name || 'Studio customer', ref: 'Studio',
+        href: `/admin/production#studio-card-${Number(o.id)}` })),
+  ].filter((x) => x.r).sort((a, b) => RUSHFLAG.byRushDate(a.r, b.r));
 
   /* The one next thing, loudest first. */
   const attention = [
+    ...rushNow.map((x) => ({ tone: 'red', icon: 'clock', cls: 'row-rush',
+      title: `${RUSHFLAG.rushChip(x.r)} ${escEmail(x.name)}`,
+      sub: `${escEmail(x.ref)} &middot; a rush, so it goes ahead of other work`,
+      href: x.href })),
     /* A customer wrote and nobody has answered (2026-10-06). */
     ...replies.map((r) => ({ tone: Date.now() - new Date(r.last_in) > 24 * 3600 * 1000 ? 'red' : 'amber', icon: 'mail',
-      title: `${escEmail(r.name || r.code)} is waiting for a reply`,
+      title: `${escEmail(r.name || r.code)} ${r.is_note ? 'left a note on their quote' : 'is waiting for a reply'}`,
       sub: `${r.body ? `&ldquo;${escEmail(String(r.body).replace(/\s+/g, ' ').slice(0, 90))}&rdquo;` : 'sent a picture'} &middot; ${escEmail(ageInWords(r.last_in))}`,
-      href: `${escEmail(STUDIOJOBS.adminPath(r.code))}#messages` })),
+      href: `${escEmail(STUDIOJOBS.adminPath(r.code))}#${r.is_note ? 'customer-notes' : 'messages'}` })),
     ...disputes.map((d) => ({ tone: 'red', icon: 'alert',
-      title: `Chargeback: ${money(d.amount)} ${d.quote_code ? 'on quote ' + escEmail(d.quote_code)
-        : d.order_ref ? 'on studio order #' + escEmail(d.order_ref) : ''}`,
+      title: `Chargeback: ${money(d.amount)} ${d.quote_code ? escEmail(d.customer || 'Customer')
+        : d.order_ref ? escEmail((studioFeed.orders || []).find(o => String(o.id) === String(d.order_ref))?.name || 'Studio customer') : ''}`,
       sub: d.evidence_due ? `respond in Stripe by ${escEmail(dayShort(d.evidence_due))}` : 'respond in Stripe',
       href: d.quote_code ? `/admin/production/${escEmail(d.quote_code)}` : '/admin/orders' })),
     ...late.map(({ q, s }) => ({ tone: 'red', icon: 'clock',
-      title: `${escEmail(q.name || q.code)} is behind`,
-      sub: `${escEmail(s.risks[0].label)} was due ${escEmail(dayShort(s.risks[0].by))} &middot; ${escEmail(q.code)}`,
+      title: `${escEmail(q.name || 'Customer')} is behind`,
+      sub: `${escEmail(s.risks[0].label)} was due ${escEmail(dayShort(s.risks[0].by))}`,
       href: `/admin/production/${escEmail(q.code)}` })),
     /* Paid and not gone: the customer is waiting on this one already. */
     ...(ship && ship.count ? [{ tone: ship.oldest >= 7 ? 'red' : 'amber', icon: 'truck',
@@ -30123,16 +33014,16 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       sub: 'they started paying and stopped: worth a message, or remove it from the board', href: '/admin/production#studio-unpaid' }] : []),
     ...(waiting.length ? [{ tone: 'amber', icon: 'inbox',
       title: `${waiting.length} enquir${waiting.length === 1 ? 'y' : 'ies'} waiting for a reply`,
-      sub: `oldest ${escEmail(ageInWords(waiting[waiting.length - 1].created_at))}`, href: '/admin/leads' }] : []),
+      sub: `oldest ${escEmail(ageInWords(LEADBOARD.waitedFrom(waiting[0])))}`, href: '/admin/leads' }] : []),
     ...changes.map((c) => ({ tone: 'blue', icon: 'edit',
-      title: `${escEmail(c.name || c.code)} asked for a change`,
+      title: `${escEmail(c.name || 'Customer')} asked for a change`,
       sub: `&ldquo;${escEmail(String(c.change_request).length > 90 ? '…' + String(c.change_request).slice(-89) : String(c.change_request))}&rdquo;`, href: `/admin/production/${escEmail(c.code)}` })),
     /* Delivered, and the books still say they owe. Either money to collect or
        a payment taken at pickup that was never recorded — both are fixed on
        the job's card: Record a payment, or Settle. */
     ...deliveredOwing.map((q) => ({ tone: 'amber', icon: 'dollar',
-      title: `${escEmail(q.name || q.code)} still shows ${money(balanceOf(q))} owed`,
-      sub: `delivered ${escEmail(dayShort(q.delivered_at))} &middot; ${escEmail(q.code)} &middot; record what they paid, or settle it`,
+      title: `${escEmail(q.name || 'Customer')} still shows ${money(balanceOf(q))} owed`,
+      sub: `delivered ${escEmail(dayShort(q.delivered_at))} &middot; record what they paid, or settle it`,
       href: `/admin/production/${escEmail(q.code)}` })),
     ...unapplied.map((u) => ({ tone: 'amber', icon: 'card',
       title: `${money(u.amount)} paid in Stripe, not on a quote`,
@@ -30159,17 +33050,20 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
   const row = (x) => {
     const inner = `<span class="ico ico-${x.tone}">${icon(x.icon)}</span>
       <span class="row-main"><b>${x.title}</b><div class="row-sub">${x.sub}</div></span>`;
-    return x.href ? `<a class="row-i" href="${x.href}">${inner}</a>` : `<div class="row-i">${inner}</div>`;
+    const cls = `row-i${x.cls ? ` ${x.cls}` : ''}`;
+    return x.href ? `<a class="${cls}" href="${x.href}">${inner}</a>` : `<div class="${cls}">${inner}</div>`;
   };
   const [lastSrc] = lastLead ? (LEAD_SOURCES[lastLead.source] || LEAD_SOURCES.form) : [''];
 
   res.set('Cache-Control', 'no-store');
-  const addTaskForm = await taskAddForm({ back: '/admin/dashboard#todo', roster, owner: isOwner() })
-    .catch((e) => { console.error('dashboard: task form failed:', e.message); failed.push('task form'); return ''; });
-  const notesPin = await jobNotesPinCard(currentActor() || OWNER_ACTOR, '/admin/dashboard')
-    .catch((e) => { console.error('dashboard: job notes failed:', e.message); failed.push('job notes'); return ''; });
-  const mail = await mailDashboard(currentActor() || OWNER_ACTOR)
-    .catch((e) => { console.error('dashboard mailbox failed:', e.message); failed.push('mailbox'); return null; });
+  const [addTaskForm, notesPin, mail] = await Promise.all([
+    taskAddForm({ back: '/admin/dashboard#todo', roster, owner })
+    .catch((e) => { console.error('dashboard: task form failed:', e.message); failed.push('task form'); return ''; }),
+    jobNotesPinCard(currentActor() || OWNER_ACTOR, '/admin/dashboard', roster)
+    .catch((e) => { console.error('dashboard: job notes failed:', e.message); failed.push('job notes'); return ''; }),
+    mailDashboard(currentActor() || OWNER_ACTOR, 8, roster)
+    .catch((e) => { console.error('dashboard mailbox failed:', e.message); failed.push('mailbox'); return null; }),
+  ]);
 
   /* What could not be read, by the names a person knows them by. */
   const CUSTOMER_PARTS = ['customer replies', 'disputes', 'jobs', 'shipping', 'leads', 'change requests', 'delivered owing',
@@ -30207,9 +33101,9 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
           <input type="hidden" name="back" value="/admin/dashboard#team">
           <input type="hidden" name="seen" value="${escEmail((a.payload && a.payload.edited_at) || '')}">
           <input name="note" placeholder="Note back to them (optional)" maxlength="500" style="flex:1 1 180px">
-          <button type="submit" name="decision" value="approve">${['message', 'lead_email'].includes(a.kind) ? 'Approve and send' : 'Approve'}</button>
+          <button type="submit" name="decision" value="approve">${['message', 'lead_email'].includes(a.kind) ? 'Approve and send' : a.kind === 'blog' ? 'Approve and publish' : a.kind === 'review_reply' ? 'Posted on Google' : 'Approve'}</button>
           <button type="submit" name="decision" value="reject" class="btn-ghost">Send back</button>
-          <button type="submit" name="decision" value="remove" class="btn-ghost" title="Take it off the list. Nothing is sent, and the helper is not told.">Remove</button>
+          ${a.kind === 'quote' ? '' : `<button type="submit" name="decision" value="remove" class="btn-ghost" title="Take it off the list. Nothing is sent, and the helper is not told.">Remove</button>`}
         </form>`}</span></div>`),
     ...((mail && mail.unreadThreads) || []).map((t) => `<a class="row-i" href="/admin/mailbox/${Number(t.id)}">
       <span class="ico ico-amber">${icon('mail')}</span>
@@ -30224,13 +33118,14 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
   const alertGroups = OWNER_ALERTS.byGroup(alerts ? alerts.rows : []);
   const alertFailed = alerts ? alerts.failed : (owner ? ['team alerts'] : []);
   const alertRow = (r) => row({ tone: r.tone, icon: r.icon, title: escEmail(r.title), sub: escEmail(r.sub), href: escEmail(r.href) });
-  const NEW_CUSTOMER_REFS = /^(proof-ok|proof-chg|cnote):/;
+  const NEW_CUSTOMER_REFS = /^(proof-ok|proof-chg|cnote|gooten):/;
   const custExtra = alertGroups.customers.filter((r) => NEW_CUSTOMER_REFS.test(r.ref)).map(alertRow);
   const fromTeamExtra = alertGroups.approvals.map(alertRow);
-  const SECTION_SOURCES = { hours: ['hours'], training: ['training'], team: ['agreements', 'tasks', 'job notes', 'team'] };
+  const SECTION_SOURCES = { hours: ['hours'], training: ['training'], team: ['agreements', 'tasks', 'job notes', 'team'], books: ['books'] };
   const alertSection = (g, list) => {
     const why = alertFailed.filter((f) => SECTION_SOURCES[g].includes(f) || f === 'team alerts');
     const shown = list.map(alertRow);
+    if (!shown.length && !why.length) return '';
     return `<h3 class="dgroup" style="margin:14px 0 6px" id="needs-${g}">${escEmail(OWNER_ALERTS.GROUPS[g].label)} <span class="muted">${shown.length || ''}</span></h3>
       ${why.length ? couldNot(why) : ''}
       ${shown.length ? `<div class="rows">${shown.slice(0, 8).join('')}</div>${shown.length > 8
@@ -30241,10 +33136,11 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
     alertSection('hours', alertGroups.hours),
     alertSection('training', alertGroups.training),
     alertSection('team', alertGroups.team.filter((r) => !r.ref.startsWith('note:'))),
+    alertSection('books', alertGroups.books),
   ].join('') : '';
   const ownerExtraCount = owner ? alertGroups.hours.length + alertGroups.training.length
-    + alertGroups.team.filter((r) => !r.ref.startsWith('note:')).length : 0;
-  const artFailed = alertFailed.filter((f) => ['art', 'design library', 'team alerts'].includes(f));
+    + alertGroups.team.filter((r) => !r.ref.startsWith('note:')).length + alertGroups.books.length : 0;
+  const artFailed = alertFailed.filter((f) => ['art', 'design library', 'held quotes', 'team alerts'].includes(f));
 
   /* Money in and out, this month and last, from the same reading as Finances. */
   const moneyCol = (m) => `<div style="flex:1 1 240px;min-width:0">
@@ -30257,6 +33153,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       <tr><td>Out &middot; staff pay</td><td class="num">${money(m.out.staff)}</td></tr>
       <tr><td>Out &middot; other costs</td><td class="num">${money(m.out.overheads)}</td></tr>
       <tr><td><b>Money out</b></td><td class="num"><b>${money(m.out.total)}</b></td></tr>
+      <tr><td>Marketing within other costs</td><td class="num">${money(m.marketing)}</td></tr>
       <tr><td><b>Kept</b></td><td class="num" style="color:${m.kept < 0 ? '#b91c1c' : '#166534'}"><b>${m.kept < 0 ? '&minus;' : ''}${money(Math.abs(m.kept))}</b></td></tr>
     </tbody></table></div>`;
 
@@ -30277,7 +33174,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
   const TASKS_SHOWN = 5;
   const taskRow = (t) => {
     const due = t.due_on ? new Date(t.due_on).toISOString().slice(0, 10) : '';
-    return `<div class="row-i" style="flex-wrap:wrap"><span class="row-main" style="white-space:normal"><b>${escEmail(t.title)}</b>
+    return `<div class="row-i" data-clear-key="task:${Number(t.id)}:${Number(new Date(t.started_at || 0))}:${Number(new Date(t.due_on || 0))}" style="flex-wrap:wrap"><span class="row-main" style="white-space:normal"><b>${escEmail(t.title)}</b>
       <div class="row-sub">${due ? `due ${escEmail(fmtDate(t.due_on))}` : 'no date'}${
         t.assigned_to != null ? ` &middot; ${escEmail(nameOf(roster, t.assigned_to))}` : ' &middot; anyone'}${
         t.started_at ? ` &middot; started ${escEmail(whenShort(t.started_at))}` : t.assigned_to != null ? ' &middot; <b style="color:#b45309">not started</b>' : ''}</div>
@@ -30285,35 +33182,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       <span class="row-end">${taskActionForm(t, '/admin/dashboard#todo', me != null)}</span></div>`;
   };
 
-  res.send(adminPage('Dashboard', `
-    ${pageHeader(hello + ', ' + SHOP_SIGNER, `${escEmail(today)} &middot; <span class="muted">updated ${escEmail(updatedAt)}</span>`,
-      '<a class="btn" href="/admin/quote/new">New quote</a><a class="btn btn-ghost" href="/admin/production">Production</a>')}
-    ${failed.length ? `<div class="warn"><b>Couldn&rsquo;t load: ${escEmail([...new Set(failed)].join(', '))}.</b>
-      Numbers below may be incomplete. Refresh to try again.</div>` : ''}
-    ${flash(req.query)}
-    ${notesPin ? PIN_CSS + notesPin : ''}
-    <div class="card" id="needs">
-      <h2 class="card-title">Needs you now <span class="muted">${attention.length + custExtra.length + teamRows.length + fromTeamExtra.length + ownerExtraCount || ''}</span></h2>
-      <h3 class="dgroup" style="margin:6px 0">Customers <span class="muted">${attention.length + custExtra.length || ''}</span></h3>
-      ${customersFailed.length ? couldNot(customersFailed) : ''}
-      ${attention.length + custExtra.length ? `<div class="rows">${[...attention.map(row), ...custExtra].slice(0, 12).join('')}</div>${attention.length + custExtra.length > 12
-        ? `<details style="margin-top:6px"><summary class="muted">${attention.length + custExtra.length - 12} more</summary><div class="rows">${[...attention.map(row), ...custExtra].slice(12).join('')}</div></details>` : ''}`
-        : customersFailed.length ? '' : emptyState('All clear. No customer is waiting on you.')}
-      <h3 class="dgroup" style="margin:14px 0 6px" id="team">${owner ? 'Approvals and messages from your team' : 'From your team'} <span class="muted">${teamRows.length + fromTeamExtra.length || ''}</span></h3>
-      ${teamFailed.length ? couldNot(teamFailed) : ''}
-      ${owner && artFailed.length ? couldNot(artFailed.map((f) => (f === 'team alerts' ? 'art and library approvals' : f))) : ''}
-      ${teamRows.length + fromTeamExtra.length ? `<div class="rows">${teamRows.join('')}${fromTeamExtra.join('')}</div>`
-        : teamFailed.length ? '' : emptyState(owner ? 'Nothing from the team is waiting on you.' : 'No new messages from the team.')}
-      ${ownerSections}
-    </div>
-
-    <form method="get" action="/admin/find" class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:12px 14px">
-      <label for="findq" style="margin:0;white-space:nowrap">Find an order</label>
-      <input id="findq" name="q" maxlength="120" placeholder="Quote code, name, phone or email" style="flex:1 1 220px;min-width:0" required>
-      <button type="submit">Open</button>
-    </form>
-
-    ${statTiles([
+  const shopTiles = statTiles([
       { label: 'Money in this month', tone: 'green', href: FINANCES_PATH,
         value: failed.includes('money in') ? '—' : money(Number(takings.quotes_month || 0) + Number(takings.other_month || 0)),
         sub: failed.includes('money in') ? 'couldn&rsquo;t load' : Number(takings.other_month || 0)
@@ -30324,13 +33193,28 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
              (owed.delivered ? ` and ${owed.delivered} delivered` : '') },
       { label: 'Quotes out', value: failed.includes('quotes out') ? '—' : String(out.n || 0), tone: 'blue', href: '/admin/quotes',
         sub: failed.includes('quotes out') ? 'couldn&rsquo;t load' : `${money(out.value)} waiting on a yes` },
-      { label: 'New leads', value: failed.includes('leads') ? '—' : String(waiting.length), href: '/admin/leads',
+      { label: 'Leads to answer', value: failed.includes('leads') ? '—' : String(waiting.length), href: '/admin/leads',
         tone: waiting.length ? 'amber' : 'green',
         sub: failed.includes('leads') ? 'couldn&rsquo;t load' : lastLead ? `last one ${escEmail(ageInWords(lastLead.created_at))} (${escEmail(lastSrc)})` : 'none yet' },
       { label: 'Tax to set aside', value: tax ? money(tax.setAside) : '—', tone: 'gold', href: FINANCES_PATH,
         sub: !tax ? 'couldn&rsquo;t load' : tax.undeterminedPayments ? `${tax.undeterminedPayments} still to work out` : 'sales tax held for the state' },
-    ])}
-
+    ]);
+  res.send(adminPage('Dashboard', `
+    ${pageHeader(hello + ', ' + SHOP_SIGNER, `${escEmail(today)} &middot; <span class="muted">updated ${escEmail(updatedAt)}</span>`,
+      '<a class="btn" href="/admin/quote/new">New quote</a><a class="btn btn-ghost" href="/admin/production">Production</a>')}
+    ${failed.length ? `<div class="warn"><b>Couldn&rsquo;t load: ${escEmail([...new Set(failed)].join(', '))}.</b>
+      Numbers below may be incomplete. Refresh to try again.</div>` : ''}
+    ${flash(req.query)}
+    ${owner ? `<section id="financials" aria-label="Financials this month" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:8px">
+    ${[['Collected',money2?.now.in.total],['Recorded costs',money2?.now.out.total],['Kept this month',money2?.now.kept],['Staff pay included',money2?.now.out.staff],['Owed to you',failed.includes('owed') ? null : Number(owed.owed || 0)],['Quotes outstanding',failed.includes('quotes out') ? null : Number(out.value || 0)],['Marketing recorded · month',money2?.now.marketing],['Google Ads · 30 days',ads?.ok ? ads.spend : null]].map(([label,value],i)=>`<a class="card" style="display:block;padding:14px;margin:0;text-decoration:none" href="${i===7?'#ads-summary':i===4?'/admin/orders':i===5?'/admin/quotes':FINANCES_PATH}"><small>${label}</small><b style="display:block;font-size:clamp(19px,2vw,26px);overflow-wrap:anywhere;color:${value<0?'#b91c1c':'inherit'}">${value==null?'—':(value<0?'&minus;':'')+money(Math.abs(value))}</b></a>`).join('')}</section>
+    <div style="display:flex;flex-wrap:wrap;gap:12px;margin:8px 0"><a href="#needs">Jump to customer and team actions ↓</a><a href="#team-support">Requests</a><a href="#todo">Tasks</a></div>
+    <section id="reports"><div class="panels-2" id="ads-summary">
+    ${ads === undefined ? '' : googleAdsCard(ads)}
+    ${traffic === undefined ? '' : googleAnalyticsCard(traffic)}
+    </div><small>Google Ads reports platform spend. Recorded marketing is already included in costs. Meta and TikTok spend are not synced here.</small>
+    ${shopTiles}</section>
+    ` : shopTiles}
+    <div class="panels-2">
     ${money2 === undefined ? '' : `<div class="card" id="money">
       <h2 class="card-title">Money <a href="${FINANCES_PATH}">finances &rarr;</a></h2>
       ${money2 ? `<div style="display:flex;gap:24px;flex-wrap:wrap">${moneyCol(money2.now)}${moneyCol(money2.last)}</div>
@@ -30346,6 +33230,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
         <div class="row-i"><span class="row-main"><b>Leads answered within a day</b></span><span class="row-end">${trend(doing.now.answered, doing.before.answered, pct)}</span></div>
       </div>` : couldNot(['how we are doing'])}</div>`}
 
+    </div>
     <div class="card" id="production">
       <h2 class="card-title">Production <a href="/admin/production">the board &rarr;</a></h2>
       ${failed.includes('jobs') ? couldNot(['jobs']) : `<div style="display:flex;gap:10px;flex-wrap:wrap">${laneCounts.map((l) => `
@@ -30353,6 +33238,43 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
           <span class="muted" style="font-size:12.5px">${escEmail(l.label)}</span><b style="font-size:22px">${l.n}</b></a>`).join('')}</div>
         ${studioFeed.error ? '<p class="muted" style="font-size:12px;margin:6px 0 0">Studio orders could not be loaded, so they may be missing here.</p>' : ''}`}
     </div>
+    ${staffHoursCard}
+    ${supportCard.progress || ''}
+    ${priorityCard}
+    ${owner ? `<section id="dashboard-clean" hidden class="card"><div style="display:flex;flex-wrap:wrap;gap:8px"><button type="button" class="btn btn-ghost">Select all visible</button><button type="button" class="btn">Remove selected</button><button type="button" class="btn btn-ghost">Restore hidden</button></div><small role="status"></small></section>` : ''}
+    ${owner ? `<nav class="card" aria-label="Daily shortcuts" style="display:flex;flex-wrap:wrap;gap:14px;align-items:center">
+      <a href="#needs">Customers</a><a href="#team">Approvals &amp; messages</a>
+      <a href="#team-support">Team requests</a><a href="#todo">To-do</a>
+      <a href="#financials">Back to numbers ↑</a>
+      <details style="flex-basis:100%"><summary style="cursor:pointer">How to run your day</summary>
+        <p><b>Start</b> Check customer deadlines, payments and replies. Read each approval before sending. Send back a draft with instructions when it needs work.</p>
+        <p><b>11–11:30 AM Chicago</b> Resolve team requests, review one inquiry with Myra and agree on Ely’s next delivery. Reply in Mailbox and mark Done once resolved.</p>
+        <p><b>Wrap up</b> Review shift results and choose one priority for tomorrow. On Friday compare team progress and business reports.</p>
+        <p><a href="/admin/tasks">Tasks</a> track work. <a href="/admin/projects">Projects</a> group longer campaigns. <a href="/admin/approvals">Approvals</a> authorize actions. <a href="/admin/playbook">Playbook</a> holds answers and policies.</p>
+      </details></nav>` : ''}
+
+    <div class="card" id="needs">
+      <h2 class="card-title">Needs you now <span class="muted">${attention.length + custExtra.length + teamRows.length + fromTeamExtra.length + ownerExtraCount || ''}</span></h2>
+      <h3 class="dgroup" style="margin:6px 0">Customers <span class="muted">${attention.length + custExtra.length || ''}</span></h3>
+      ${customersFailed.length ? couldNot(customersFailed) : ''}
+      ${attention.length + custExtra.length ? `<div class="rows">${[...attention.map(row), ...custExtra].slice(0, 12).join('')}</div>${attention.length + custExtra.length > 12
+        ? `<details style="margin-top:6px"><summary class="muted">${attention.length + custExtra.length - 12} more</summary><div class="rows">${[...attention.map(row), ...custExtra].slice(12).join('')}</div></details>` : ''}`
+        : customersFailed.length ? '' : emptyState('All clear. No customer is waiting on you.')}
+      <h3 class="dgroup" style="margin:14px 0 6px" id="team">${owner ? 'Approvals and messages from your team' : 'From your team'} <span class="muted">${teamRows.length + fromTeamExtra.length || ''}</span></h3>
+      ${teamFailed.length ? couldNot(teamFailed) : ''}
+      ${owner && artFailed.length ? couldNot(artFailed.map((f) => (f === 'team alerts' ? 'art and library approvals' : f))) : ''}
+      ${teamRows.length + fromTeamExtra.length ? `<div class="rows">${[...teamRows, ...fromTeamExtra].slice(0, 4).join('')}${teamRows.length + fromTeamExtra.length > 4 ? `<details><summary>Show ${teamRows.length + fromTeamExtra.length - 4} more team items</summary>${[...teamRows, ...fromTeamExtra].slice(4).join('')}</details>` : ''}</div>`
+        : teamFailed.length ? '' : emptyState(owner ? 'Nothing from the team is waiting on you.' : 'No new messages from the team.')}
+      ${ownerSections}
+    </div>
+    ${supportCard.requests || supportCard}
+    ${notesPin ? PIN_CSS + notesPin : ''}
+
+    <form method="get" action="/admin/find" class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:12px 14px">
+      <label for="findq" style="margin:0;white-space:nowrap">Find an order</label>
+      <input id="findq" name="q" maxlength="120" placeholder="Quote code, name, phone or email" style="flex:1 1 220px;min-width:0" required>
+      <button type="submit">Open</button>
+    </form>
 
     <div class="panels-2">
       <div class="card" id="todo">
@@ -30363,15 +33285,17 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
         ${tasksDone.length ? `<details style="margin-top:10px">
           <summary><b>Completed in the last 7 days (${tasksDone.length})</b></summary><div class="rows">${tasksDone.map((t) => `
           <div class="row-i" style="flex-wrap:wrap"><span class="row-main" style="white-space:normal"><b>${escEmail(t.title)}</b> ${pill('completed', 'green')}
-            <div class="row-sub">${t.done_by == null && me == null ? 'You' : escEmail(nameOf(roster, t.done_by))} &middot; ${escEmail(whenShort(t.done_at))}${
+            <div class="row-sub">${closedByShop(t) ? 'Closed automatically' : t.done_by == null && me == null ? 'You' : escEmail(nameOf(roster, t.done_by))} &middot; ${escEmail(whenShort(t.done_at))}${
               t.started_at ? ` &middot; started ${escEmail(whenShort(t.started_at))}` : ''}</div>
             ${taskDetailsHtml(t, currentActor() || OWNER_ACTOR, roster, { folded: true })}</span></div>`).join('')}</div></details>` : ''}
         <details style="margin-top:10px"><summary><b>Add a task</b> <span class="muted">with the details, files and an order</span></summary>
           ${addTaskForm}</details>
       </div>${TASK_CSS}${TASK_UPLOAD_JS}
+
       ${projectsBoard.open ? `<div class="card" id="projects">${PROJECT_CSS}
         <details><summary class="card-title" style="cursor:pointer">Projects <span class="muted">${projectsBoard.open}</span> <a href="/admin/projects">all projects &rarr;</a></summary>
         ${projectsBoard.html}</details></div>` : ''}
+      <details class="card" id="recent-activity"><summary style="cursor:pointer"><b>Recent activity</b> · Open conversations, leads and payments</summary>
       ${mail ? `<div class="card" id="mailbox">
         <h2 class="card-title">Mailbox <span class="muted">${mail.unread ? `${mail.unread} with something new, listed under From your team` : mail.open ? `${mail.open} open` : ''}</span> <a href="/admin/mailbox">all conversations &rarr;</a></h2>
         ${mail.readRows ? `<div class="rows">${mail.readRows}</div>` : mail.unread ? '' : emptyState('No open conversations. Mark one Done and it leaves here.', '<a class="btn btn-ghost" href="/admin/mailbox/new">New conversation</a>')}
@@ -30392,8 +33316,8 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       <div class="card">
         <h2 class="card-title">Recent payments <a href="${FINANCES_PATH}">finances &rarr;</a></h2>
         ${recent.length ? `<div class="rows">${recent.map((p) => {
-          const what = p.quote_code ? `quote ${escEmail(p.quote_code)}`
-            : p.order_ref ? `studio order #${escEmail(p.order_ref)}`
+          const what = p.quote_code ? 'Quote'
+            : p.order_ref ? 'Studio order'
             : escEmail(({ stripe: 'paid in Stripe, not on a quote', clover: 'Clover till',
                           studio: 'design studio' })[p.how] || 'payment');
           const href = p.quote_code ? `/admin/production/${escEmail(p.quote_code)}` : '';
@@ -30404,8 +33328,10 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
           return href ? `<a class="row-i" href="${href}">${inner}</a>` : `<div class="row-i">${inner}</div>`;
         }).join('')}</div>` : failed.includes('recent payments') ? couldNot(['recent payments']) : emptyState('No payments yet.')}
       </div>
-      ${traffic === undefined ? '' : googleAnalyticsCard(traffic)}
-      ${ads === undefined ? '' : googleAdsCard(ads)}
+      </details>
+
+
+      ${owner ? `<script>(${SHIFT_GUIDE.dashboardCleanup.toString()})()</script>` : ''}
     </div>`, 'dashboard'));
 });
 
@@ -30461,7 +33387,7 @@ app.get('/admin/orders', requireAdmin, async (req, res) => {
       <tr style="border-top:1px solid #eef1f8">
         <td style="padding:9px 6px">${/* The name opens the job page: everything about the order in one place (2026-10-06). */ ''}
           <a href="/admin/production/${o.code}"><b>${escEmail(o.name || 'no name')}</b></a>
-          <div class="muted" style="font-size:12.5px"><a href="/admin/production/${o.code}">${escEmail(o.code)}</a>
+          <div class="muted" style="font-size:12.5px"><a href="/admin/production/${o.code}">Open job</a>
             &middot; <a href="/admin/quote/${o.code}/edit">edit</a></div></td>
         <td style="padding:9px 6px;font-size:13px">${escEmail(quoteSummary(o.items) || '—')}</td>
         <td class="num" style="padding:9px 6px;white-space:nowrap">${money(quoteTotals(o).total)}</td>
@@ -31015,8 +33941,12 @@ async function requestReview({ token, name, email, phone, product, order_ref, qu
 app.get('/api/shop-feed', signatureRateLimit, async (_req, res) => {
   const d = await getShopFeed();
   if (!d) return res.status(204).end();
+  /* The homepage's "One design, every product" strip (tools/lib/spots.js).
+     The spots wait at most 1.5 s: a slow designer never holds up the cards,
+     and the fetch carries on to fill the cache for the next visitor. */
+  const showcase = SPOTS.showcase(d.readymades, await SPOTS.within(getSpots(), 1500), Date.now());
   res.set('Cache-Control', 'public, max-age=300');
-  res.json(d);
+  res.json(showcase ? { ...d, showcase } : d);
 });
 
 /* Public feed for the storefront + schema. */
@@ -31094,8 +34024,8 @@ app.get('/admin/reviews', requireAdmin, async (req, res) => {
       const imgs = (Array.isArray(r.images) ? r.images : [])
         .filter((u) => typeof u === 'string' && /^https:\/\/res\.cloudinary\.com\//.test(u));
       const job = r.quote_code && QUOTE_CODE_RE.test(r.quote_code)
-        ? ` &middot; <a href="/admin/production/${r.quote_code}">${r.quote_code}</a>`
-        : r.order_ref ? ` &middot; studio order ${escEmail(r.order_ref)}` : '';
+        ? ` &middot; <a href="/admin/production/${r.quote_code}">Open job</a>`
+        : r.order_ref ? ` &middot; Studio order` : '';
       const remove = `Remove this review from ${r.name || 'this customer'}?\n\nIt stops showing on the site and here. `
         + 'The record that they were asked is kept, so they will not be asked again.';
       return `
@@ -31162,7 +34092,7 @@ app.get('/admin/reviews', requireAdmin, async (req, res) => {
       return `
         <label class="row-i ask-row${q.email ? '' : ' is-off'}">
           <input type="checkbox" name="code" value="${escEmail(q.code)}"${q.email ? '' : ' disabled'}>
-          <span class="row-main"><b>${escEmail(q.name || 'no name')}</b> <span class="muted">${escEmail(q.code)}</span>
+          <span class="row-main"><b>${escEmail(q.name || 'no name')}</b>
             <div class="row-sub">${q.email ? escEmail(q.email)
               : tel ? 'no email &middot; ' + escEmail(q.phone) : 'no email or phone on file'}</div></span>
           <span class="ask-pills">${q.paid_full ? pill('paid in full', 'green') : pill('deposit ' + money(q.paid_amount), 'amber')}${
@@ -31226,8 +34156,8 @@ app.get('/admin/reviews', requireAdmin, async (req, res) => {
             const noReminder = (OUTCOME[a.ask_outcome] && a.ask_outcome !== 'failed') || !a.followup_sent_at;
             return `<tr>
             <td><b>${escEmail(a.name || 'no name')}</b><div class="muted">${escEmail(a.email || a.phone || '')}</div></td>
-            <td>${a.quote_code && QUOTE_CODE_RE.test(a.quote_code) ? `<a href="/admin/production/${a.quote_code}">${a.quote_code}</a>`
-              : `<span class="muted">${escEmail(a.order_ref ? 'order ' + a.order_ref : '—')}</span>`}</td>
+            <td>${a.quote_code && QUOTE_CODE_RE.test(a.quote_code) ? `<a href="/admin/production/${a.quote_code}">Open job</a>`
+              : `<span class="muted">${escEmail(a.order_ref ? 'Studio order' : '—')}</span>`}</td>
             <td style="white-space:nowrap">${outcomeCell(a.ask_outcome, a.sent_at)}</td>
             <td style="white-space:nowrap" class="muted">${noReminder ? '—' : outcomeCell(a.followup_outcome, a.followup_sent_at)}</td>
             <td style="white-space:nowrap">${a.submitted_at
@@ -31235,10 +34165,22 @@ app.get('/admin/reviews', requireAdmin, async (req, res) => {
           </tr>`; }).join('')}</tbody></table></div></div>
       </details>`;
 
+    /* Helpers' replies to Google reviews waiting for June to post. */
+    const replyAsks = await pool.query(`SELECT requested_by FROM staff_approvals WHERE kind = 'review_reply' AND status = 'pending'`)
+      .then((x) => x.rows).catch(() => []);
+    const me = currentActor();
+    const mine = me && me.kind === 'staff' ? replyAsks.filter((x) => x.requested_by === me.id).length : 0;
+    const plural = (n) => `${n} repl${n === 1 ? 'y' : 'ies'}`;
+    const replyNote = isOwner()
+      ? (replyAsks.length ? `<div class="ok">${plural(replyAsks.length)} to Google reviews from your team ${replyAsks.length === 1 ? 'waits' : 'wait'} for you to post: <a href="/admin/approvals">open Approvals</a>.</div>` : '')
+      : (mine ? `<div class="ok">${plural(mine)} you wrote ${mine === 1 ? 'is' : 'are'} with June to post on Google.</div>` : '');
+
     res.send(adminPage('Reviews', `
       ${pageHeader('Reviews', 'What customers said, and who has been asked')}
+      ${flash(req.query)}
       ${req.query.failed ? '<div class="warn">That change did not save, so the review is as it was. Try again.</div>' : ''}
       ${tiles}
+      ${replyNote}
       ${googleReplyForm()}
       ${waitingSec}
       ${liveSec}
@@ -31318,16 +34260,19 @@ app.post('/admin/reviews/backfill', requireAdmin, async (req, res) => {
 
 /* ── Replies to Google reviews ─────────────────────────────────────────────
    Paste a review, get a reply drafted in June's voice (tools/lib/review-
-   replies.js), edit it, copy it to Google. Nothing is posted from here: the
-   owner approves every reply (2026-10-02). Nothing is stored either; the
-   draft lives on the page that shows it. */
+   replies.js), or write your own, edit it, copy it to Google. Nothing is
+   posted from here: the owner approves every reply (2026-10-02). A helper's
+   reply is sent to her (staff_approvals kind 'review_reply', owner
+   2026-12-23: "I want them to be able to write the replies even if they
+   don't get them automatically"); she checks it, posts it on Google and
+   marks it posted, and the helper is told. */
 function googleReplyForm(v = {}) {
   const star = (n) => `<option value="${n}"${Number(v.stars) === n ? ' selected' : ''}>${'★'.repeat(n)} ${n}</option>`;
   return `
       <div class="card" id="google-reply">
         <b>Reply to a Google review</b>
         <p class="muted" style="margin:4px 0 10px;font-size:13px">Paste the review from Google. You get a reply to
-          read, edit and paste back under it. Nothing is posted for you.</p>
+          read and edit${isOwner() ? ', then paste it under their review. Nothing is posted for you.' : ', then send it to June. She checks it and posts it on Google.'}</p>
         <form method="POST" action="/admin/reviews/google-reply" onsubmit="var b=this.querySelector('button[type=submit],button:not([type])');if(b){b.disabled=true;b.textContent='Drafting…'}">
           <label>Their name, as Google shows it</label>
           <input name="name" maxlength="${REVREPLY.LIMITS.name}" value="${escEmail(v.name || '')}" placeholder="e.g. Nyla Pruitt">
@@ -31337,7 +34282,9 @@ function googleReplyForm(v = {}) {
           <textarea name="text" rows="5" required maxlength="${REVREPLY.LIMITS.text}">${escEmail(v.text || '')}</textarea>
           <label>What you made for them <span class="muted" style="text-transform:none">(optional, helps the reply be specific)</span></label>
           <input name="job" maxlength="${REVREPLY.LIMITS.job}" value="${escEmail(v.job || '')}" placeholder="e.g. 40 reunion shirts">
-          <button type="submit" class="btn" style="width:100%;margin-top:12px">Draft a reply</button>
+          <label>Your own reply <span class="muted" style="text-transform:none">(optional: leave it empty and one is drafted for you)</span></label>
+          <textarea name="reply" rows="4" maxlength="${REVREPLY.LIMITS.reply}">${escEmail(v.reply || '')}</textarea>
+          <button type="submit" class="btn" style="width:100%;margin-top:12px">Draft a reply, or use mine</button>
         </form>
       </div>`;
 }
@@ -31355,7 +34302,13 @@ app.post('/admin/reviews/google-reply', requireAdmin, async (req, res) => {
   if (v.error) return page(`<div class="warn">${escEmail(v.error)}</div>${googleReplyForm(req.body || {})}`);
   const r = v.review;
   let draft = '', error = '';
-  try {
+  /* Their own reply: shown as it is, nothing drafted (and nothing paid for).
+     One that cannot be used says why, rather than drafting another. */
+  const typed = String((req.body || {}).reply || '').trim();
+  const own = REVREPLY.validateReply(typed);
+  if (typed && own.error) return page(`<div class="warn">${escEmail(own.error)}</div>${googleReplyForm(req.body || {})}`);
+  if (own.reply) draft = own.reply;
+  else try {
     const key = crypto.createHash('sha256').update(JSON.stringify(r)).digest('hex');
     let p = _reviewDraftsInFlight.get(key);
     if (!p) {
@@ -31371,12 +34324,14 @@ app.post('/admin/reviews/google-reply', requireAdmin, async (req, res) => {
   const again = `<form method="POST" action="/admin/reviews/google-reply" onsubmit="var b=this.querySelector('button[type=submit],button:not([type])');if(b){b.disabled=true;b.textContent='Drafting…'}" style="margin:0">
       ${['name', 'stars', 'text', 'job'].map((k) => `<input type="hidden" name="${k}" value="${escEmail(String(r[k] || ''))}">`).join('')}
       <button type="submit" class="btn btn-ghost" style="width:100%">${draft ? 'Draft a different version' : 'Try again'}</button></form>`;
+  /* A helper sends it to June; the owner copies it to Google herself. */
+  const owner = isOwner();
   page(`
     <div class="card">
       <div class="muted" style="font-size:12.5px">${escEmail(r.name || 'No name')} &middot; ${'★'.repeat(r.stars)}${'☆'.repeat(5 - r.stars)}</div>
       <div style="margin-top:6px;white-space:pre-wrap">${escEmail(r.text)}</div>
     </div>
-    ${error ? `<div class="card"><div class="warn">${escEmail(error)}</div>${again}</div>` : `
+    ${error ? `<div class="card"><div class="warn">${escEmail(error)}</div>${again}${owner ? '' : googleReplyForm({ ...r, reply: '' })}</div>` : owner ? `
     <div class="card">
       <b>Your reply</b>
       <textarea id="gr-draft" rows="7" style="margin-top:8px">${escEmail(draft)}</textarea>
@@ -31384,6 +34339,16 @@ app.post('/admin/reviews/google-reply', requireAdmin, async (req, res) => {
         <button type="button" class="btn" data-copy-from="gr-draft">Copy reply</button>
         <a class="btn btn-ghost" href="https://business.google.com/reviews" target="_blank" rel="noopener">Open Google reviews</a>
       </div>
+      <div style="margin-top:10px">${again}</div>
+    </div>` : `
+    <div class="card">
+      <form method="POST" action="/admin/reviews/google-reply/send" onsubmit="var b=this.querySelector('button[type=submit]');if(b){b.disabled=true;b.textContent='Sending…'}">
+        ${['name', 'stars', 'text', 'job'].map((k) => `<input type="hidden" name="${k}" value="${escEmail(String(r[k] || ''))}">`).join('')}
+        <b>Your reply</b> <span class="muted">(change anything, then send it to June)</span>
+        <textarea name="reply" id="gr-draft" rows="7" required maxlength="${REVREPLY.LIMITS.reply}" style="margin-top:8px">${escEmail(draft)}</textarea>
+        <button type="submit" class="btn" style="width:100%;margin-top:10px">Send to June to post</button>
+      </form>
+      <div class="muted" style="margin-top:6px;font-size:12.5px">June reads it, posts it under their review on Google, and you are told when it is up.</div>
       <div style="margin-top:10px">${again}</div>
     </div>`}
     <script>
@@ -31397,6 +34362,53 @@ app.post('/admin/reviews/google-reply', requireAdmin, async (req, res) => {
         });
       });
     </script>`);
+});
+
+/* A helper's reply to a Google review, sent to June to check and post. One
+   request per review (its name, stars and words) and helper while it waits,
+   so a double press or a resend changes it instead of asking her twice; two
+   reviews with the same words are still two. A changed reply is marked
+   edited, so June's Posted on Google is refused if she read the old one. */
+app.post('/admin/reviews/google-reply/send', requireAdmin, async (req, res) => {
+  const v = REVREPLY.validateReview(req.body);
+  const rep = REVREPLY.validateReply((req.body || {}).reply);
+  if (v.error || rep.error) return back(res, '/admin/reviews#google-reply', 'err', v.error || rep.error);
+  const actor = currentActor() || OWNER_ACTOR;
+  if (actor.kind !== 'staff') return back(res, '/admin/reviews#google-reply', 'err', 'You post your own replies: copy it and paste it under their review on Google.');
+  const r = v.review;
+  const subject = 'google:' + crypto.createHash('sha256').update(JSON.stringify([r.name, r.stars, r.text])).digest('hex').slice(0, 24);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext('review_reply:' || $1::text || ':' || $2::text))`, [String(actor.id), subject]);
+    const { rows: [was] } = await client.query(
+      `SELECT id, payload FROM staff_approvals WHERE kind = 'review_reply' AND status = 'pending' AND requested_by = $1 AND subject_id = $2
+        ORDER BY id DESC LIMIT 1 FOR UPDATE`, [actor.id, subject]);
+    if (was) {
+      const old = was.payload || {};
+      if (old.reply !== rep.reply) {
+        const payload = { ...r, reply: rep.reply, edited_at: new Date().toISOString(),
+          original_text: old.original_text != null ? old.original_text : old.reply };
+        await client.query('UPDATE staff_approvals SET payload = $2::jsonb WHERE id = $1', [was.id, JSON.stringify(payload)]);
+      }
+    } else {
+      await client.query(
+        `INSERT INTO staff_approvals (kind, subject_id, payload, reasons, requested_by) VALUES ('review_reply', $1, $2, $3, $4)`,
+        [subject, JSON.stringify({ ...r, reply: rep.reply }), JSON.stringify(['Replies to Google reviews go to June, who posts them.']), actor.id]);
+    }
+    await client.query('COMMIT');
+    logActivity(actor, 'google review reply sent to June', { type: 'review_reply' }, { name: r.name || '' });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('review reply send failed:', err.message);
+    reportError('review-reply-send', err).catch(() => {});
+    return back(res, '/admin/reviews#google-reply', 'err', 'It was not sent. Try again.');
+  } finally {
+    client.release();
+  }
+  /* After the write, so the notice sweep can see the request. */
+  back(res, '/admin/reviews#google-reply', 'ok', 'Sent to June. She checks it and posts it on Google; you are told when it is up.');
+  notifyNow();
 });
 
 app.post('/admin/reviews/:id', requireAdmin, async (req, res) => {
@@ -31678,7 +34690,7 @@ app.post('/api/order-confirmation', requireInternalKey, capPerRecipient('order-c
     });
     if (b.phone) {
       await sendCustomerSms({ phone: b.phone, kind: 'transactional', ref: 'studio:' + smsPlain(b.order_id, 20),
-        quote: STUDIOJOBS.keyOf(b.order_id) || null, msg: SMS.studioOrderPlaced({ orderId: b.order_id }) });
+        quote: STUDIOJOBS.keyOf(b.order_id) || null, msg: SMS.studioOrderPlaced({ first: name }) });
     }
     res.json({ ok: true });
   } catch (err) {
@@ -31881,8 +34893,8 @@ app.post('/api/order-shipped', requireInternalKey, capPerRecipient('order-shippe
     if (status === 'shipped' && b.phone && !local) {
       await sendCustomerSms({ phone: b.phone, kind: 'transactional', ref: 'studio:' + smsPlain(b.order_id, 20),
         quote: STUDIOJOBS.keyOf(b.order_id) || null,
-        msg: pickup ? SMS.studioOrderReady({ orderId: b.order_id })
-          : SMS.studioOrderShipped({ orderId: b.order_id, tracking }) });
+        msg: pickup ? SMS.studioOrderReady({ first: name })
+          : SMS.studioOrderShipped({ first: name, tracking }) });
     }
     /* Record the ask as DUE rather than holding a timer — a setTimeout would be
        lost on the next deploy, and this service redeploys often. The hourly
@@ -31919,52 +34931,71 @@ async function sendQuoteFollowUps() {
       `SELECT * FROM quotes
         WHERE accepted_at IS NULL
           AND followed_up_at IS NULL
+          -- snoozed: they asked to hear from a person on a day
+          AND snoozed_until IS NULL
           AND status IN ('sent','viewed')
           -- never the first thing a customer hears: only a quote that was sent
           -- to them, or that they have opened (2026-10-06)
           AND (sent_to_customer_at IS NOT NULL OR status = 'viewed')
-          AND created_at <= NOW() - ($1 || ' days')::interval
+          -- counted from when the customer GOT it: a quote drafted or held for
+          -- days must not be chased the hour it is sent (code review)
+          AND COALESCE(sent_to_customer_at, viewed_at, created_at) <= NOW() - ($1 || ' days')::interval
           AND (valid_until IS NULL OR valid_until >= CURRENT_DATE)
           AND (email <> '' OR COALESCE(phone, '') <> '')
         LIMIT 20`, [String(days)]);
 
     for (const q of rows) {
-      // Mark first: a send that throws must not re-fire every hour.
-      await pool.query('UPDATE quotes SET followed_up_at=NOW() WHERE id=$1', [q.id]);
-      /* A text as well as the email (2026-10-05): their own consent, kept per
-         phone, decides the text; the email list's opt-out decides the email. */
-      if (q.phone) {
-        sendCustomerSms({ phone: q.phone, kind: 'transactional', ref: 'quote:' + q.code, quote: q.code,
-          msg: SMS.quoteFollowup({ code: q.code, first: q.name, link: quoteLink(q.code) }) })
-          .catch((e) => console.error('quote follow-up text failed', q.code, e.message));
-      }
-      if (!q.email || await isUnsubscribed(q.email)) continue;
-
-      const msgs = quoteMessages(q);
-      const t = quoteTotals(q);
-      try {
-        await sendClientEmail({ quote: q.code, kind: 'follow-up',
-          to: q.email,
-          subject: `Still thinking it over? Quote ${q.code}`,
-          html: `<div style="font-family:system-ui,sans-serif;max-width:520px;margin:0 auto">
-            <h2 style="color:#1848B8">Just checking in</h2>
-            <p style="color:#374151;line-height:1.6">${escEmail(msgs.followup.split('\n')[0])}</p>
-            <p style="text-align:center;margin:22px 0">
-              <a href="${quoteLink(q.code)}" style="background:#1848B8;color:#fff;padding:13px 28px;
-                 border-radius:100px;text-decoration:none;font-weight:700">View your quote — ${money(t.total)}</a></p>
-            <p style="color:#374151;line-height:1.6">Happy to adjust quantities, colours or sizes — just reply
-               or text ${SHOP_PHONE}. If the timing is wrong, no problem at all.</p>
-            <p style="color:#9ca3af;font-size:12px;margin-top:22px">${SHOP_NAME} &middot; ${SHOP_SIGNER} &middot; ${SHOP_PHONE}</p>
-          </div>`,
-        });
-        console.log('quote follow-up sent:', q.code, q.email);
-      } catch (e) {
-        console.error('quote follow-up failed', q.code, e.message);
-      }
+      /* Mark first: a send that throws must not re-fire every hour. Claimed:
+         the board's Follow up now may have sent it since the SELECT. */
+      const { rowCount } = await pool.query('UPDATE quotes SET followed_up_at=NOW() WHERE id=$1 AND followed_up_at IS NULL AND snoozed_until IS NULL', [q.id]);
+      if (!rowCount) continue;
+      await sendQuoteFollowUp(q);
     }
   } catch (e) {
     console.error('quote follow-up sweep failed:', e.message);
   }
+}
+
+/* One quote's follow-up, by text and email: the automatic one above, and the
+   board's "Follow up now" (owner, 2026-11-24). Their own consent decides the
+   text; the email list's opt-out decides the email. `again`: a follow-up sent
+   by hand gets its own text ref, because sms_messages keeps one text per
+   (phone, ref, template) and a second follow-up would be dropped as a
+   duplicate. Returns what happened to each, so the board can say it. */
+async function sendQuoteFollowUp(q, { again = false } = {}) {
+  const out = { text: 'none', email: 'none' };
+  if (q.phone) {
+    out.text = await sendCustomerSms({ phone: q.phone, kind: 'transactional',
+      ref: 'quote:' + q.code + (again ? ':fu' + Date.now().toString(36) : ''), quote: q.code,
+      msg: SMS.quoteFollowup({ code: q.code, first: q.name, link: quoteLink(q.code) }) })
+      .catch((e) => { console.error('quote follow-up text failed', q.code, e.message); return 'failed'; });
+  }
+  if (!q.email) return out;
+  if (await isUnsubscribed(q.email)) { out.email = 'opted-out'; return out; }
+  const msgs = quoteMessages(q);
+  const t = quoteTotals(q);
+  try {
+    await sendClientEmail({ quote: q.code, kind: 'follow-up',
+      to: q.email,
+      subject: `Still thinking it over? Quote ${q.code}`,
+      html: `<div style="font-family:system-ui,sans-serif;max-width:520px;margin:0 auto">
+        <h2 style="color:#1848B8">Just checking in</h2>
+        <p style="color:#374151;line-height:1.6">${escEmail(msgs.followup.split('\n')[0])}</p>
+        <p style="text-align:center;margin:22px 0">
+          <a href="${quoteLink(q.code)}" style="background:#1848B8;color:#fff;padding:13px 28px;
+             border-radius:100px;text-decoration:none;font-weight:700">View your quote — ${money(t.total)}</a></p>
+        <p style="color:#374151;line-height:1.6">Happy to adjust quantities, colours or sizes — just reply
+           or text ${SHOP_PHONE}. If the timing is wrong, no problem at all.</p>
+        <p style="color:#9ca3af;font-size:12px;margin-top:22px">${SHOP_NAME} &middot; ${SHOP_SIGNER} &middot; ${SHOP_PHONE}</p>
+      </div>`,
+    });
+    out.email = 'sent';
+    console.log('quote follow-up sent:', q.code, q.email);
+  } catch (e) {
+    out.email = 'failed';
+    console.error('quote follow-up failed', q.code, e.message);
+  }
+  return out;
 }
 
 /* Accepted but never paid. This is the expensive one — the customer has said
@@ -32019,9 +35050,8 @@ async function sendDepositReminders() {
             <p style="text-align:center;margin:22px 0">
               <a href="${quoteLink(q.code)}" style="background:#1848B8;color:#fff;padding:13px 28px;
                  border-radius:100px;text-decoration:none;font-weight:700">Pay ${money(t.deposit)} deposit</a></p>
-            <p style="color:#374151;line-height:1.6">Card, Apple Pay, Zelle to <b>${escEmail(ZELLE_HANDLE)}</b>
-               (shows as ${escEmail(ZELLE_NAME)}) with memo <b>${q.code}</b>, or cash — whichever suits.
-               Already paid by Zelle or cash? Thank you — just reply and we'll mark it received.
+            <p style="color:#374151;line-height:1.6">Card, Apple Pay or cash — whichever suits.
+               Already paid? Thank you — just reply and we'll mark it received.
                Questions? Reply or text ${SHOP_PHONE}.</p>
             <p style="color:#9ca3af;font-size:12px;margin-top:22px">${SHOP_NAME} &middot; ${SHOP_SIGNER}</p>
           </div>`,
@@ -32086,7 +35116,7 @@ async function sendBalanceReminders() {
             <p style="text-align:center;margin:22px 0">
               <a href="${quoteLink(q.code)}" style="background:#1848B8;color:#fff;padding:13px 28px;
                  border-radius:100px;text-decoration:none;font-weight:700">Pay the balance</a></p>
-            <p style="color:#374151;line-height:1.6">Prefer Zelle? Send to ${SHOP_PHONE} and reply to let me know.</p>
+            <p style="color:#374151;line-height:1.6">Prefer cash? Text ${SHOP_PHONE} to arrange it.</p>
             <p style="color:#9ca3af;font-size:12px;margin-top:22px">${SHOP_NAME} &middot; ${SHOP_SIGNER} &middot; ${SHOP_PHONE}</p>
           </div>`,
         });
@@ -32247,7 +35277,7 @@ async function sendDailyDigest() {
 
     const { rows } = await pool.query(
       `SELECT * FROM quotes
-        WHERE status NOT IN ('expired', 'held', 'draft') AND delivered_at IS NULL
+        WHERE status NOT IN ('expired', 'held', 'draft') AND delivered_at IS NULL AND ${QUOTE_IN_PLAY_SQL}
         ORDER BY COALESCE(needed_by, target_date) NULLS LAST, created_at`);
     if (!rows.length && !ship && !healthHtml) return;
 
@@ -32422,7 +35452,7 @@ async function teamDigestHtml() {
   const monday = z.dow === 1;
   const ranges = [{ label: 'Yesterday', from: y, to: todayIso }];
   if (monday) ranges.push({ ...periodRange('last'), label: 'Last week' });
-  const { rows: [p] } = await pool.query(`SELECT COUNT(*)::int AS n FROM staff_approvals WHERE status = 'pending'`);
+  const p = { n: await approvalsWaiting() };
   let html = `<h3 style="color:#1848B8;margin:20px 0 6px">Team</h3>${p.n
     ? `<p style="margin:0 0 8px"><a href="${PUBLIC_BASE_URL}/admin/approvals" style="color:#b45309"><b>${p.n} waiting for your approval</b></a></p>` : ''}`;
   for (const r of ranges) {
@@ -32864,8 +35894,8 @@ function shipCardHtml(x, rates) {
   const studio = x.kind === 'studio';
   const ref = studio ? `studio-${Number(o.id)}` : `quote-${o.code}`;
   const title = studio
-    ? `<a href="${STUDIO_ADMIN}?lumise-page=order&amp;order_id=${Number(o.id)}" target="_blank" rel="noopener">Studio order #${Number(o.id)}</a>`
-    : `<a href="/admin/production/${escEmail(o.code)}">Quote ${escEmail(o.code)}</a>`;
+    ? `<a href="${STUDIO_ADMIN}?lumise-page=order&amp;order_id=${Number(o.id)}" target="_blank" rel="noopener">${escEmail(o.name || 'Studio customer')}</a>`
+    : `<a href="/admin/production/${escEmail(o.code)}">${escEmail(o.name || 'Customer')}</a>`;
   const country = studio ? String((o.ship_to && o.ship_to.country) || 'US').toUpperCase() : 'US';
   const abroad = studio && country !== '' && country !== 'US';
   const to = SHIP.cleanShipTo(o.ship_to, o.name);
@@ -33059,7 +36089,7 @@ app.get('/admin/shipping', requireAdmin, async (req, res) => {
     const link = shipUrlOk(lbl.tracking_url) ? lbl.tracking_url
       : tracking ? `https://www.google.com/search?q=${encodeURIComponent(tracking)}` : '';
     return `<tr>
-      <td>${kind === 'studio' ? `Studio #${Number(o.id)}` : `Quote ${escEmail(o.code)}`}</td>
+      <td>${kind === 'studio' ? 'Studio' : 'Quote'}</td>
       <td>${escEmail(o.name || '')}</td>
       <td>${o.delivery && o.delivery.method === 'pickup' ? 'Pickup' : escEmail(lbl.name || 'Shipped')}</td>
       <td>${tracking ? (link ? `<a href="${escEmail(link)}" target="_blank" rel="noopener">${escEmail(tracking)}</a>`
@@ -33071,7 +36101,7 @@ app.get('/admin/shipping', requireAdmin, async (req, res) => {
   res.send(adminPage('Shipping', `${SHIP_CSS}
     ${pageHeader('Shipping', 'Paid orders waiting to go out. Get the label prices, buy the label, print it, and mark it shipped once it has gone &mdash; that is what emails the customer their tracking.')}
     ${flash ? `<div class="${flash.tone === 'ok' ? 'ok' : 'warn'}">${flash.ref
-      ? `<a href="#${escEmail(flash.ref)}" style="color:inherit"><b>${escEmail(flash.ref.replace('studio-', 'Studio order #').replace('quote-', 'Quote '))}</b></a>: ` : ''}${escEmail(flash.text)}</div>` : ''}
+      ? `<a href="#${escEmail(flash.ref)}" style="color:inherit"><b>View job</b></a>: ` : ''}${escEmail(flash.text)}</div>` : ''}
     ${feed.error ? `<div class="warn">Studio orders could not be loaded just now (${escEmail(feed.error)}). ${
       feed.orders.length ? 'This is the last list that loaded.' : 'None are shown, which does not mean there are none.'}</div>` : ''}
     ${statTiles([
@@ -34790,10 +37820,16 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT || p
       await step('pickup reminders', sendPickupReminders);
       await step('reintro emails', sendCampaignEmails);
       await step('lead follow-ups', sendLeadFollowUps);
+      await step('grad keyword replies', sendGradKeywordReplies);
+      await step('quote link replies', sendQuoteLinkReplies);
     }
     await step('reorder nudges', sendReorderNudges);
     await step('partner code uses', recordQuotePromos);
+    await step('gooten', GOOTEN.sweep);
+    /* Each Monday, one helper's turn to pick the homepage designs. */
+    await step('homepage picks turn', () => HOMEPICKS.weeklyTurn());
     await step('expire quotes', expireOldQuotes);
+    await step('mailbox purge', purgeDeletedMail);
     await step('monthly costs', rollRecurringExpenses);
     await step('job costs', async () => {
       const r = await estimateMissingJobCosts();
@@ -34804,9 +37840,12 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT || p
     await step('unanswered leads', nudgeUnansweredLeads);
     await step('hiring round 2', reportUnfinishedRound2);
     await step('tax check', taxMonthlyCheck);
+    await step('bank statements reminder', bankStatementsReminder);
     await step('brevo breach check', brevoBreachCheck);
     await step('brevo catch-up', brevoCatchUp);
     await step('brevo opt-out sync', brevoOptoutSync);
+    /* First, so the room it makes is there for the two below. */
+    await step('brevo deal tidy', brevoDealTidy);
     await step('brevo quote catch-up', brevoQuoteCatchUp);
     await step('brevo quote re-sync', brevoQuoteResync);
     /* Cancelled quotes and refunded studio orders give their delivery seats
@@ -34819,7 +37858,9 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT || p
     await step('google ads', googleAdsCheck);
     await step('broken links', brokenLinksCheck);
     await step('error digest', sendErrorDigest);
+    /* The cost check comes after the sync, so the garment costs it compares are today's. */
     await step('supplier sync', runSupplierSync);
+    await step('cost check', () => COSTREVIEW.run());
     /* Last, after every email the sweep itself writes, so they arrive inside it. */
     await step('SinaLite API reminder', sinaliteApiReminder);
     await step('daily summary', sendShopDigest);
@@ -34841,6 +37882,15 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT || p
   /* Designer-lead follow-ups: every 30 minutes, daytime only. */
   setTimeout(() => step('design follow-ups', sendDesignFollowups), 60 * 1000);
   setInterval(() => step('design follow-ups', sendDesignFollowups), 30 * 60 * 1000);
+  /* Deleted mailbox conversations past their 45 days: once after boot too. */
+  setTimeout(() => step('mailbox purge', purgeDeletedMail), 50 * 1000);
+  /* Finished quotes' Brevo deals, once after boot too: a day of deploys keeps
+     putting the hourly sweep off, and the deals keep their slots meanwhile. */
+  setTimeout(async () => {
+    await step('expire quotes', expireOldQuotes);
+    await step('brevo deal tidy', brevoDealTidy);
+    await step('brevo quote re-sync', brevoQuoteResync);
+  }, 45 * 1000);
   /* The notifications bell: 20 seconds after boot, then every 2 minutes. */
   setTimeout(() => step('notifications', notifySweep), 20 * 1000);
   setInterval(() => step('notifications', notifySweep), 2 * 60 * 1000);
@@ -34851,6 +37901,11 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT || p
   /* The task flow: everyone's routine and empty lanes, every 10 minutes. */
   setTimeout(() => step('task flow', taskFlowSweep), 40 * 1000);
   setInterval(() => step('task flow', taskFlowSweep), 10 * 60 * 1000);
+  /* Emails to june@ onto Leads: a minute after boot, then every 5 minutes.
+     Does nothing until JUNE_IMAP_PASSWORD is set. */
+  const juneMailEvery = Math.max(5000, Number(process.env.JT_JUNE_MAIL_EVERY_MS) || 5 * 60 * 1000);
+  setTimeout(() => step('june mailbox', pollJuneMailbox), Math.min(60 * 1000, juneMailEvery));
+  setInterval(() => step('june mailbox', pollJuneMailbox), juneMailEvery);
 }
 
 /* Grad ordering ended, and its old price list (a $25 big head single among
@@ -35536,7 +38591,7 @@ function proofPreview(text) {
   const ok = urls.filter((u) => PROOFS.proofUrlOk(u, cloud)).slice(0, 4);
   return ok.length ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">${ok.map((u) =>
     `<a href="${escEmail(u)}" target="_blank" rel="noopener"><img src="${escEmail(PROOFS.thumbOf(u, cloud))}" alt="Proof"
-      style="width:140px;height:140px;object-fit:contain;border:1px solid #e3e8f2;border-radius:8px;background:#fff"></a>`).join('')}</div>` : '';
+      style="width:140px;height:140px;object-fit:contain;border:1px solid #e3e8f2;border-radius:8px;background:#535966 repeating-conic-gradient(#535966 0 25%,#69717e 0 50%) 0 0/20px 20px"></a>`).join('')}</div>` : '';
 }
 
 /** Edit a customer message still waiting for the owner (owner, 2026-10-14:
@@ -35570,6 +38625,35 @@ function approvalBody(a, q) {
     return `<div>Email to ${q ? `<a href="/admin/leads?status=all&amp;q=${encodeURIComponent(q.email || '')}#lead-${Number(q.id)}">${escEmail(q.name || q.email || 'a lead')}</a>`
       : 'a lead that no longer exists'} &middot; <b>${escEmail(p.subject || '')}</b></div>
       <div class="msg" style="white-space:pre-wrap;margin-top:6px">${escEmail(p.text || '')}</div>`;
+  }
+  if (a.kind === 'blog') {
+    const id = intIn(a.subject_id);
+    return `<div>Blog post${p.live ? ' changes' : ''}: <b>${escEmail(p.title || '')}</b> &middot; ${Number(p.words) || 0} words
+      &middot; <a href="/admin/blog/${id}/preview" target="_blank" rel="noopener">Read it as it will look</a>
+      &middot; <a href="/admin/blog/${id}">Open the editor</a></div>
+      <div class="muted" style="margin-top:4px">Approve puts it on jtees.net/blog/${escEmail(p.slug || '')}.html. Send back with a note to tell her what to change.</div>
+      ${p.quality ? `<div style="margin-top:6px"><b>${escEmail(String(p.quality))}</b>${Array.isArray(p.tips) && p.tips.length
+        ? `<div class="muted">Not done yet (advice only): ${p.tips.map((t) => escEmail(String(t))).join(' &middot; ')}</div>` : ''}</div>` : ''}
+      <div class="msg" style="white-space:pre-wrap;margin-top:6px">${escEmail(String(p.excerpt || '').slice(0, 1200))}</div>`;
+  }
+  if (a.kind === 'review_reply') {
+    /* Posted by hand: there is no Google access from here. Change it in the
+       box, copy it, paste it under their review, then press Posted on Google. */
+    const stars = Math.max(1, Math.min(5, Number(p.stars) || 5));
+    const box = `rr-${Number(a.id)}`;
+    return `<div>Reply to a Google review from <b>${escEmail(p.name || 'no name')}</b> &middot; <span title="${stars} of 5">${'★'.repeat(stars)}${'☆'.repeat(5 - stars)}</span></div>
+      <div class="msg" style="white-space:pre-wrap;margin-top:6px">${escEmail(String(p.text || '').slice(0, 4000))}</div>
+      <div style="margin-top:8px"><b>Their reply</b> <span class="muted">(change anything here before you copy it)</span></div>
+      <textarea id="${box}" rows="6" style="width:100%;margin-top:4px">${escEmail(String(p.reply || '').slice(0, REVREPLY.LIMITS.reply))}</textarea>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+        <button type="button" class="btn btn-ghost" data-copy-reply="${box}">Copy the reply</button>
+        <a class="btn btn-ghost" href="https://business.google.com/reviews" target="_blank" rel="noopener">Open Google reviews</a></div>
+      <div class="muted" style="margin-top:4px">Paste it under their review on Google, then press Posted on Google. Send back with a note to have it changed.</div>
+      <script>(function(){var b=document.querySelector('[data-copy-reply="${box}"]');if(!b||b.dataset.on)return;b.dataset.on='1';
+        b.addEventListener('click',function(){var t=document.getElementById('${box}'),l=b.textContent;
+          function ok(){b.textContent='Copied';setTimeout(function(){b.textContent=l;},1500);}
+          function old(){try{t.select();if(document.execCommand('copy'))ok();}catch(e){}}
+          if(navigator.clipboard&&window.isSecureContext)navigator.clipboard.writeText(t.value).then(ok,old);else old();});})();</script>`;
   }
   if (a.kind === 'kb') {
     return `<div>Playbook ${p.id ? 'edit' : 'article'}: <b>${escEmail(p.title || '')}</b> (${escEmail(p.kind || '')})</div>
@@ -35647,11 +38731,100 @@ async function watchList(days = WATCH_DAYS) {
 function watchRows(list) {
   const tone = { red: '#b91c1c', amber: '#b45309', neutral: '#46505f' };
   return list.map((w) => `<div class="row-i"><span class="row-main" style="white-space:normal;color:${tone[w.tone] || tone.neutral}">${
-      w.code ? `<a href="/admin/production/${escEmail(w.code)}#history"><b>${escEmail(w.code)}</b></a> ` : ''}${escEmail(w.text)}</span>
+      w.code ? `<a href="/admin/production/${escEmail(w.code)}#history"><b>Open job</b></a> ` : ''}${escEmail(w.text)}</span>
     <span class="row-end muted">${escEmail(whenShort(w.at))}</span></div>`).join('');
 }
 
 const FOLLOWUP_OUTCOMES = { won_back: 'Won back', refunded: 'Refunded', let_go: 'Let go', done: 'Done' };
+
+/* EVERYTHING ELSE THE TEAM IS WAITING ON YOU FOR, on the one Approvals page
+   (owner, 2026-11-25: "I dont like that her approvals and elys approvals go
+   to seperate places"). Final art has its own box above (decided there); this
+   adds the rest, each linked to where it is answered:
+     held quotes with no request   a helper's quote whose request was removed
+                                   or sent back: still hidden from the customer
+     designer questions           art requests asking for information
+     library designs              designs submitted in the studio
+   Read live, each part on its own, so one failing does not hide the others. */
+/* A held quote no request is open for: a helper's whose request was removed,
+   or a partner's reorder held for today's prices (created_by NULL, reorder_of
+   set; it never has a request). One sent back to the helper in the last 7
+   days is theirs to fix and left out; after that it comes back to the owner,
+   so nothing held sits out of sight for good. */
+const ORPHAN_HELD_SQL = `SELECT q.code, q.name, q.created_by, q.reorder_of, q.held_at, q.total,
+          -- when it last came back to the owner: its bell notice is new each time
+          COALESCE((SELECT MAX(a.decided_at) FROM staff_approvals a WHERE a.kind = 'quote' AND a.subject_id = q.code), q.held_at) AS since
+     FROM quotes q
+   WHERE q.status = 'held' AND q.cancelled_at IS NULL
+     -- a quote just saved: its request is being written
+     AND (q.created_by IS NULL OR q.held_at IS NULL OR q.held_at < NOW() - INTERVAL '5 minutes')
+     AND NOT EXISTS (SELECT 1 FROM staff_approvals a WHERE a.kind = 'quote' AND a.subject_id = q.code
+                       AND a.status IN ('pending', 'processing'))
+     AND NOT EXISTS (SELECT 1 FROM (SELECT a.status, a.decided_at FROM staff_approvals a
+                                     WHERE a.kind = 'quote' AND a.subject_id = q.code
+                                     ORDER BY a.created_at DESC, a.id DESC LIMIT 1) last
+                      WHERE last.status = 'rejected' AND last.decided_at > NOW() - INTERVAL '7 days')
+   ORDER BY q.held_at NULLS LAST`;
+const ART_QUESTIONS_SQL = `SELECT a.quote_code, a.updated_at, q.name FROM art_requests a JOIN quotes q ON q.code = a.quote_code
+   WHERE a.status = 'needs_info' AND q.cancelled_at IS NULL ORDER BY a.updated_at`;
+/* A request still open: waiting, or interrupted mid-decision (a restart). */
+const APPROVAL_OPEN_SQL = `(status = 'pending' OR (status = 'processing' AND COALESCE(claimed_at, created_at) < NOW() - INTERVAL '10 minutes'))`;
+/** What the Approvals page shows as waiting, counted once for the menu badge,
+ *  the morning email and the Team page: requests, art, held quotes with no
+ *  request, follow-ups, and library designs from the cached studio reading. */
+async function approvalsWaiting() {
+  const { rows: [r] } = await pool.query(`SELECT (SELECT COUNT(*) FROM staff_approvals WHERE ${APPROVAL_OPEN_SQL})
+    + (SELECT COUNT(*) FROM art_requests a JOIN quotes q ON q.code = a.quote_code
+        WHERE a.status IN ('submitted', 'needs_info') AND q.cancelled_at IS NULL) AS n`);
+  /* Counted apart: a failure in either leaves the rest of the count. */
+  const also = (sql) => pool.query(sql).then((x) => Number(x.rows[0].n)).catch((e) => { console.error('approvals count:', e.message); return 0; });
+  const [held, followups] = await Promise.all([also(`SELECT COUNT(*) AS n FROM (${ORPHAN_HELD_SQL}) h`),
+    also(`SELECT COUNT(*) AS n FROM owner_followups WHERE done_at IS NULL`)]);
+  return Number(r.n) + held + followups + (libraryWaitingCache.items || []).length;
+}
+async function teamWaitingCard(roster) {
+  const failed = [];
+  const read = (name, p) => p.catch((e) => { console.error(`approvals (${name}):`, e.message); failed.push(name); return null; });
+  const [held, questions, library] = await Promise.all([
+    read('held quotes', pool.query(ORPHAN_HELD_SQL).then((r) => r.rows)),
+    read('designer questions', pool.query(ART_QUESTIONS_SQL).then((r) => r.rows)),
+    /* The sweep's reading, refreshed behind the page when it is old. Waited on
+       for a moment only when there is none: just after a design was decided
+       here, or a deploy. */
+    read('library designs', (async () => {
+      const studioOff = !process.env.JT_INTERNAL_KEY;
+      if (!studioOff && Date.now() - libraryWaitingCache.at >= 5 * 60 * 1000) {
+        const reading = libraryWaiting().catch(() => {});
+        if (!libraryWaitingCache.at) await Promise.race([reading, new Promise((r) => { setTimeout(r, 2500); })]);
+      }
+      if (libraryWaitingCache.items) return libraryWaitingCache.items;
+      /* Off, or still being read: nothing to show, not a failure. */
+      if (studioOff || !libraryWaitingCache.error) return [];
+      throw new Error(libraryWaitingCache.error);
+    })()),
+  ]);
+  const rows = [
+    ...(held || []).map((q) => `<div class="row-i"><span class="row-main" style="white-space:normal">
+        <b>${q.created_by ? `${escEmail(nameOf(roster, q.created_by))}: quote is held`
+          : q.reorder_of ? `Partner reorder waits for today's prices` : `Quote is held`}</b>
+        <div class="row-sub">${escEmail(q.name || '')}${q.total != null ? ` &middot; ${money(q.total)}` : ''}${q.held_at ? ` &middot; since ${escEmail(whenShort(q.held_at))}` : ''}
+          &middot; the customer cannot see it. Saving it yourself sends it out of held.</div></span>
+        <span class="row-end"><a class="btn btn-ghost" style="padding:6px 14px;font-size:13px" href="/admin/quote/${escEmail(q.code)}/edit">Open it</a></span></div>`),
+    ...(questions || []).map((a) => `<div class="row-i"><span class="row-main" style="white-space:normal">
+        <b>The designer has a question</b>
+        <div class="row-sub">${escEmail(a.name || '')} &middot; ${escEmail(whenShort(a.updated_at))}</div></span>
+        <span class="row-end"><a class="btn btn-ghost" style="padding:6px 14px;font-size:13px" href="/admin/production/${encodeURIComponent(a.quote_code)}#art">Answer it</a></span></div>`),
+    ...(library || []).map((r) => `<div class="row-i"><span class="row-main" style="white-space:normal">
+        <b>Design to approve: ${escEmail(r.name || 'untitled')}</b>
+        <div class="row-sub">${escEmail(r.kind)}${r.submitted_by ? ` &middot; from ${escEmail(r.submitted_by)}` : ''}</div></span>
+        <span class="row-end"><a class="btn btn-ghost" style="padding:6px 14px;font-size:13px" href="/admin/design-library?item=${encodeURIComponent(`${r.kind}-${Number(r.id)}`)}">Review it</a></span></div>`),
+  ];
+  if (!rows.length && !failed.length) return '';
+  return `<div class="card" id="team-waiting"><b>Also waiting on you (${rows.length})</b>
+    <p class="muted" style="margin:2px 0 8px">Held quotes (helpers' and partner reorders), designer questions and library designs: with the requests below, everything waiting on you is on this page.</p>
+    ${failed.length ? `<div class="warn">Could not check: ${escEmail(failed.join(', '))}.</div>` : ''}
+    ${rows.join('')}</div>`;
+}
 
 async function followupsCard() {
   const { rows } = await pool.query(
@@ -35692,6 +38865,42 @@ app.post('/admin/followups/:id/done', requireAdmin, async (req, res) => {
  *  sinalite api is not available at the moment but will be in the future. Add
  *  an alert to check back once a month"). An ordinary shop email, so it rides
  *  in the daily summary. JT_SINALITE_API_REMINDER=off stops it. */
+/* "Upload the statements and sort the rows", once a month from the 16th at
+   7am (owner, 2026-12-13: email + dashboard). Nothing outstanding, no email.
+   Claimed in jt_tax_reminders like the sales tax emails, and the claim is
+   given back if the send fails, so the next sweep tries again. */
+async function bankStatementsReminder() {
+  if (/^(0|off|false|no)$/i.test(String(process.env.JT_BOOKS_REMINDER ?? '').trim())) return '';
+  const now = booksClock();
+  if (!STATEMENTS.reminderDue(now)) return '';
+  await pool.query(`CREATE TABLE IF NOT EXISTS jt_tax_reminders (
+    period TEXT NOT NULL, kind TEXT NOT NULL, sent_at TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (period, kind))`);
+  const { rows: [done] } = await pool.query(
+    `SELECT 1 FROM jt_tax_reminders WHERE period = $1 AND kind = 'bank-statements'`, [now.month]);
+  if (done) return '';
+  const feed = await booksFeed.read({ from: now.month, to: now.month });
+  /* No key: off, like the dashboard. Books not read: nothing is claimed, the
+     next sweep tries again, and only from the 20th does the plain reminder go. */
+  const action = STATEMENTS.reminderAction(feed, now);
+  if (action === 'off') return '';
+  if (action === 'wait') return `Books not read (${feed.error}); trying again next hour`;
+  const mail = STATEMENTS.reminderEmail(feed, { today: now.date, booksUrl: booksFeed.url, esc: escEmail });
+  if (!mail) return 'nothing outstanding';
+  const claim = await pool.query(
+    `INSERT INTO jt_tax_reminders (period, kind) VALUES ($1, 'bank-statements')
+     ON CONFLICT DO NOTHING RETURNING period`, [now.month]);
+  if (!claim.rowCount) return '';
+  try {
+    await sendEmail({ to: NOTIFY_EMAIL, subject: mail.subject, html: mail.html, promo: false, urgent: true });
+  } catch (e) {
+    await pool.query(`DELETE FROM jt_tax_reminders WHERE period = $1 AND kind = 'bank-statements'`, [now.month])
+      .catch((e2) => console.error('bank statements reminder: claim not given back:', e2.message));
+    throw e;
+  }
+  return 'sent for ' + now.month;
+}
+
 async function sinaliteApiReminder() {
   if (/^(0|off|false|no)$/i.test(String(process.env.JT_SINALITE_API_REMINDER || '').trim())) return '';
   const month = new Date().toLocaleDateString('en-CA', { timeZone: SHOP_TZ }).slice(0, 7);
@@ -35789,6 +38998,7 @@ app.get('/admin/approvals', requireAdmin, async (req, res) => {
     const { rows: leads } = leadIds.length
       ? await pool.query('SELECT id, name, email FROM submissions WHERE id = ANY($1)', [leadIds]) : { rows: [] };
     const leadBy = Object.fromEntries(leads.map((l) => [String(l.id), l]));
+    const teamCard = await teamWaitingCard(roster);
     const card = (a) => `<div class="card">
       <div class="row-i"><span class="row-main"><b>${escEmail(nameOf(roster, a.requested_by))}</b>
         <div class="row-sub">${escEmail(whenShort(a.created_at))}</div></span>
@@ -35803,9 +39013,9 @@ app.get('/admin/approvals', requireAdmin, async (req, res) => {
       <form method="post" action="/admin/approvals/${a.id}" class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px">
         <input type="hidden" name="seen" value="${escEmail((a.payload && a.payload.edited_at) || '')}">
         <input name="note" placeholder="Note back to them (optional)" maxlength="500" style="flex:1 1 220px">
-        <button type="submit" name="decision" value="approve">${['message', 'lead_email'].includes(a.kind) ? 'Approve and send' : 'Approve'}</button>
+        <button type="submit" name="decision" value="approve">${['message', 'lead_email'].includes(a.kind) ? 'Approve and send' : a.kind === 'blog' ? 'Approve and publish' : a.kind === 'review_reply' ? 'Posted on Google' : 'Approve'}</button>
         <button type="submit" name="decision" value="reject" class="btn-ghost">Send back</button>
-        <button type="submit" name="decision" value="remove" class="btn-ghost" title="Take it off the list. Nothing is sent, and the helper is not told.">Remove</button>
+        ${a.kind === 'quote' ? '' : `<button type="submit" name="decision" value="remove" class="btn-ghost" title="Take it off the list. Nothing is sent, and the helper is not told.">Remove</button>`}
       </form></div>`;
     res.send(adminPage('Approvals', `
       ${pageHeader('Waiting for you', 'What helpers have asked to send. Nothing here has reached a customer.')}
@@ -35813,7 +39023,8 @@ app.get('/admin/approvals', requireAdmin, async (req, res) => {
       ${await (async () => { const { approve } = await artQueues(OWNER_ACTOR);
         return approve.length ? `<div class="card"><b>Final art to approve (${approve.length})</b>${artQueueRows(approve)}</div>` : ''; })()}
       ${await followupsCard()}
-      ${pending.length ? pending.map(card).join('') : `<div class="card">${emptyState('Nothing is waiting.')}</div>`}
+      ${teamCard}
+      ${pending.length ? pending.map(card).join('') : teamCard ? '' : `<div class="card">${emptyState('Nothing is waiting.')}</div>`}
       ${await (async () => { const w = await watchList();
         return `<div class="card" id="watch"><b>Watch list</b> <span class="muted">last ${WATCH_DAYS} days</span>
           <p class="muted" style="margin:4px 0 8px">Changes to quotes customers already had, payments to confirm, refused edits, held messages, dismissed leads and new sign-in places.</p>
@@ -35926,21 +39137,28 @@ app.post('/admin/approvals/:id', requireAdmin, async (req, res) => {
   const unclaim = () => pool.query(`UPDATE staff_approvals SET status = 'pending' WHERE id = $1`, [id]).catch(() => {});
   /* Approve sends the wording the owner read: a helper's edit after her page
      loaded is refused here, and shown to her first. */
-  if (decision === 'approve' && ['message', 'lead_email'].includes(a.kind)
+  if (decision === 'approve' && ['message', 'lead_email', 'review_reply'].includes(a.kind)
       && String((req.body && req.body.seen) || '') !== String((a.payload || {}).edited_at || '')) {
     await unclaim();
-    return back(res, backTo, 'err', 'That message was edited after you opened this page. Read the new wording, then approve again.');
+    return back(res, backTo, 'err', a.kind === 'review_reply'
+      ? 'That reply was changed after you opened this page. Read the new wording, post that one, then press Posted on Google again.'
+      : 'That message was edited after you opened this page. Read the new wording, then approve again.');
   }
   try {
     /* Remove: off the list, nothing sent, and the helper is not told (only
        approved and sent-back requests notify them or show on My Day). No
        note is kept, so it never shows to them as feedback. A held quote stays
        held: the customer still cannot see it. */
+    /* Not for a quote (owner, 2026-11-25): removing the request left the quote
+       held and out of sight, which is how helper quotes went missing. A quote
+       is approved, sent back, or opened and sent by the owner. */
+    if (decision === 'remove' && a.kind === 'quote') {
+      await unclaim();
+      return back(res, backTo, 'err', `A quote request cannot be removed: approve it, send it back, or open quote ${a.subject_id} and send it yourself.`);
+    }
     if (decision === 'remove') {
       await pool.query(`UPDATE staff_approvals SET status = 'removed', decided_at = NOW(), decision_note = NULL WHERE id = $1`, [id]);
-      return back(res, backTo, 'ok', a.kind === 'quote'
-        ? `Removed. Nothing was sent, and quote ${a.subject_id} stays hidden from the customer.`
-        : 'Removed. Nothing was sent.');
+      return back(res, backTo, 'ok', 'Removed. Nothing was sent.');
     }
     if (decision === 'reject') {
       await finish('rejected');
@@ -35980,6 +39198,22 @@ app.post('/admin/approvals/:id', requireAdmin, async (req, res) => {
       await finish('approved');
       return back(res, backTo, out.marked ? 'ok' : 'err', out.already ? 'That email had already been sent.'
         : out.marked ? `Sent to ${out.to}.` : `Sent to ${out.to}, but the lead could not be marked Contacted. Mark it by hand.`);
+    }
+    if (a.kind === 'blog') {
+      /* What is published is the post as it is now (it is locked to the
+         helper while it waits), checked again here. */
+      const out = await blogPublish(intIn(a.subject_id));
+      if (out.gone) { await finish('withdrawn'); return back(res, backTo, 'err', 'That post no longer exists.'); }
+      if (out.errors) { await unclaim(); return back(res, backTo, 'err', `Not published yet: ${out.errors.slice(0, 3).join(' ')} Open the post to fix it, or send it back.`); }
+      await finish('approved');
+      logActivity(currentActor() || OWNER_ACTOR, 'blog post published', { type: 'blog', id: intIn(a.subject_id) }, { slug: out.slug });
+      return back(res, backTo, 'ok', `Published: jtees.net/blog/${out.slug}.html`);
+    }
+    if (a.kind === 'review_reply') {
+      /* Nothing is sent from here: she posted it on Google herself. */
+      await finish('approved');
+      logActivity(currentActor() || OWNER_ACTOR, 'google review reply posted', { type: 'review_reply', id }, { name: (a.payload || {}).name || '' });
+      return back(res, backTo, 'ok', 'Marked as posted on Google. The helper who wrote it is told.');
     }
     if (a.kind === 'kb') {
       const saved = await saveKbArticle(a.payload || {}, a.requested_by);
@@ -36110,11 +39344,11 @@ app.get('/admin/team', requireAdmin, async (req, res) => {
     const proofs = await Promise.all(roster.map((s) => leadProof(s.id, range.from, range.to)));
     const trainings = await Promise.all(roster.map((s) => trainingFor(s.id).catch(() => null)));
     const { rows: [counts] } = await pool.query(
-      `SELECT (SELECT COUNT(*) FROM staff_approvals WHERE status = 'pending')::int AS approvals,
-              (SELECT COUNT(*) FROM submissions WHERE created_at >= $1 AND created_at < $2)::int AS leads_in,
+      `SELECT (SELECT COUNT(*) FROM submissions WHERE created_at >= $1 AND created_at < $2)::int AS leads_in,
               (SELECT COUNT(*) FROM submissions WHERE created_at >= $1 AND created_at < $2
                                                   AND first_response_at IS NOT NULL)::int AS leads_answered`,
       [range.from, range.to]);
+    counts.approvals = await approvalsWaiting();
     const thisWeek = TEAM.weekOf(new Date(), SHOP_TZ);
     const cards = roster.map((s, i) => {
       const x = scores[i];
@@ -36957,7 +40191,7 @@ app.get('/admin/commission', requireAdmin, async (req, res) => {
         </form></details></div>
       <div class="card">${lines.length ? `<table class="dt" style="width:100%"><thead><tr>
         <th>Quote</th><th>Customer</th><th>Lead</th><th>Paid</th><th>Price before tax</th><th>Commission</th><th></th></tr></thead><tbody>
-        ${lines.map((l) => `<tr><td><a href="/admin/production/${escEmail(l.code)}#credit">${escEmail(l.code)}</a></td>
+        ${lines.map((l) => `<tr><td><a href="/admin/production/${escEmail(l.code)}#credit">Open quote</a></td>
           <td>${escEmail(l.name || '')}</td><td>${saleTypePill(l.sale_type)} <span class="muted">${l.pct}%</span></td><td>${money(l.collected)}</td>
           <td>${money(l.base)}</td>
           <td>${money(l.state === 'paid' ? l.paid_amount_c : l.amount)}</td><td>${pill(l.state, tone[l.state])}</td></tr>`).join('')}
@@ -37377,10 +40611,10 @@ app.get('/admin/my-earnings', requireAdmin, async (req, res) => {
     const [e, incentives, guide] = await Promise.all([earningsFor(me), incentivesFor(me.id), payGuideHref()]);
     const tone = COMMISSION_TONE;
     res.send(adminPage('My earnings', `
-      ${pageHeader('My earnings', `${money(e.wages.rate)} an hour for every hour worked. On customers you found and registered as your leads (and their reorders for 12 months), ${e.pct}% of the price as well: the job's total before sales tax, less any refund, payable ${TEAM.HOLD_DAYS} days after the customer has paid in full. Shop leads you close are covered by your hourly wage.`)}
+      ${pageHeader('My earnings', `${money(e.wages.rate)} an hour for every hour worked. On your own leads (customers you found, or whose message on the shop's pages you answered and logged) and their reorders for 12 months, ${e.pct}% of the price as well: the job's total before sales tax, less any refund, payable ${TEAM.HOLD_DAYS} days after the customer has paid in full. Shop leads you close are covered by your hourly wage.`)}
       <div class="card"><b>How pay works.</b> <span class="muted">Wages, commission, when each is paid and what every status means, with examples.</span>
         <a class="btn btn-ghost" href="${guide}" style="float:right">Read the pay guide</a></div>
-      <div class="card"><b>How a sale becomes yours.</b> <span class="muted">Add the customer on Leads with "I found this customer" before you quote them. If the shop has already heard from them, it stays a shop lead. A customer who says you sent them waits for the owner's OK.</span></div>
+      <div class="card"><b>How a sale becomes yours.</b> <span class="muted">Add the customer on Leads before you quote them: "I found this customer" for your own outreach, or "A conversation I'm having" for a DM or comment on the shop's pages that you are answering. If the shop has already heard from them, it stays a shop lead. A customer who says you sent them waits for the owner's OK.</span></div>
       ${commissionStartNote(e, false)}
       ${earningsTiles(e)}
       <div class="card"><b>Wages</b>${wageRows(e)}</div>
@@ -37389,7 +40623,7 @@ app.get('/admin/my-earnings', requireAdmin, async (req, res) => {
         <div class="row-sub">${escEmail(whenShort(b.created_at))}</div></span><span class="row-end"><b>${money(b.amount)}</b> ${
         pill(b.paid_at ? 'paid' : 'owed', b.paid_at ? 'neutral' : 'green')}</span></div>`).join('')}</div>` : ''}
       <div class="card"><b>Commission by sale</b>${e.lines.length ? `<div class="rows">${e.lines.map((l) => `<div class="row-i">
-        <span class="row-main"><a href="/admin/production/${escEmail(l.code)}"><b>${escEmail(l.code)}</b></a> ${escEmail(l.name || '')}
+        <span class="row-main"><a href="/admin/production/${escEmail(l.code)}"><b>${escEmail(l.name || 'Customer')}</b></a>
           <div class="row-sub">${saleTypePill(l.sale_type)} ${l.pct}% &middot; paid ${money(l.collected)} &middot; commission on ${money(l.base)} before tax</div></span>
         <span class="row-end"><b>${money(l.state === 'paid' ? l.paid_amount_c : l.amount)}</b> ${pill(l.state, tone[l.state])}</span></div>`).join('')}</div>`
         : `<p class="muted">Nothing yet. When a customer pays on a quote credited to you after training, it shows here.</p>`}</div>`, 'earnings'));
@@ -38050,16 +41284,25 @@ app.post('/admin/leads/add', requireAdmin, (req, res) => finderAdd(res, '/admin/
     /* A helper says where it came from; the shop's records decide whether a
        "found" lead really is theirs (tools/lib/sales-credit.js). */
     const origin = found ? 'found' : String(b.origin || '');
-    if (isStaff && !['shop', 'found'].includes(origin)) {
-      return () => back(res, '/admin/leads', 'err', 'Say where the lead came from: they contacted the shop, or you found them.');
+    if (isStaff && !['shop', 'conversation', 'found'].includes(origin)) {
+      return () => back(res, '/admin/leads', 'err', 'Say where the lead came from: they contacted the shop, a conversation you are having, or you found them.');
     }
     const foundIt = isStaff && origin === 'found';
+    /* A DM or comment on the shop's pages that the helper is answering is
+       theirs, on the same checks as a find (owner, 2026-12-26: "If myra lists
+       it as a conversation myra gets credit"). Someone who wrote in another
+       way is on file already (the form, chat, a text or an email), so the
+       check below keeps them the shop's. */
+    const conversation = isStaff && origin === 'conversation';
     /* A website alone is enough only for a finder lead: its domain is checked
        below, and the owner confirms it like a profile-only lead. */
     if (foundIt && !email && !FRAUD.phoneKey(phone) && !profileId && !(found && websiteKey)) {
       return () => back(res, '/admin/leads', 'err', `A lead you found needs their email, phone or profile link (${CREDIT.PROFILE_HOSTS.slice(0, 3).join(', ')} and the like), so it can be checked against the shop’s leads.`);
     }
-    const known = foundIt ? (CREDIT.knownReason(await seenCustomer({ email, phone: checkPhone }), fmtDate)
+    if (conversation && !email && !FRAUD.phoneKey(phone) && !profileId) {
+      return () => back(res, '/admin/leads', 'err', `A conversation you log needs their email, phone or profile link (${CREDIT.PROFILE_HOSTS.slice(0, 3).join(', ')} and the like), so it can be checked against the shop’s leads.`);
+    }
+    const known = foundIt || conversation ? (CREDIT.knownReason(await seenCustomer({ email, phone: checkPhone }), fmtDate)
       || CREDIT.knownReason({ lead: await seenProfile(profileId) }, fmtDate)
       || CREDIT.knownReason({ lead: await seenWebsite(websiteKey) }, fmtDate)) : '';
     const savedName = name || (profileUrl ? 'Social lead' : 'Lead');
@@ -38070,12 +41313,15 @@ app.post('/admin/leads/add', requireAdmin, (req, res) => finderAdd(res, '/admin/
        send them to that lead, never refuse it. */
     const savedBefore = known && found ? await finderSavedLead(pool, found.run, found.idx) : null;
     if (savedBefore) return () => back(res, `/admin/leads#lead-${savedBefore.id}`, 'ok', 'That one is already on Leads.');
-    if (known) {
+    /* A conversation is real even with someone the shop knows: it is saved,
+       as a shop lead, like "They contacted the shop". */
+    if (known && !conversation) {
       logActivity(actor, 'found lead refused: already known', { type: 'lead', id: null }, { reason: known, name });
       return () => back(res, found ? `/admin/leads/find?run=${found.run}` : '/admin/leads', 'err', `Not added: ${known}. The shop already has them.`);
     }
-    const profileOnly = foundIt && !email && !FRAUD.phoneKey(phone) && !!(profileId || websiteKey);
-    const label = CREDIT.classifyLead({ by: isStaff ? 'staff' : 'owner', staffId: isStaff ? actor.id : null, foundIt, known, profileOnly });
+    const profileOnly = (foundIt && !email && !FRAUD.phoneKey(phone) && !!(profileId || websiteKey))
+      || (conversation && !email && !FRAUD.phoneKey(phone) && !!profileId);
+    const label = CREDIT.classifyLead({ by: isStaff ? 'staff' : 'owner', staffId: isStaff ? actor.id : null, foundIt, conversation, known, profileOnly });
     if (label.sale_type === 'pending' && websiteKey && !profileId) {
       label.reason = 'Found by the salesperson with the AI finder, known only by a website; waiting for the owner to check the shop does not already know them';
     }
@@ -38126,6 +41372,16 @@ app.post('/admin/leads/add', requireAdmin, (req, res) => finderAdd(res, '/admin/
           : label.sale_type === 'pending' ? `Saved as your lead, waiting for June to confirm: with only a ${websiteKey && !profileId ? 'website' : 'profile'}, the shop cannot check its customers. Add their email or phone when you have it.`
           : `Saved as a shop lead: ${label.reason}.`);
     }
+    if (conversation) {
+      logActivity(actor, label.sale_type === 'shop' ? 'conversation lead was already known' : 'lead registered as theirs',
+        { type: 'lead', id: l.id }, { reason: label.reason, origin: 'conversation' });
+      /* Always saved, so never shown as an error: a red banner reads as "not
+         saved" and gets the same conversation added twice (code review). */
+      return () => back(res, `/admin/leads#lead-${l.id}`, 'ok',
+        label.sale_type === 'rep' ? 'Saved as your lead: a conversation you are having. Log each message on the lead.'
+          : label.sale_type === 'pending' ? 'Saved as your lead, waiting for June to confirm: with only a profile, the shop cannot check its customers. Ask for their email or phone and add it on the lead, so June can check it.'
+          : `Saved, as a shop lead: ${label.reason}. The shop had heard from them before.`);
+    }
     return () => res.redirect(`/admin/leads#lead-${l.id}`);
   } catch (err) {
     if (found && finderBusy(err)) return () => back(res, `/admin/leads/find#found-${found.run}-${found.idx}`, 'err', 'That one is being added right now. Refresh in a minute.');
@@ -38148,6 +41404,32 @@ app.post('/admin/quote/:code/note', requireAdmin, async (req, res) => {
   } catch (err) { console.error('quote note failed:', err.message); }
   return res.redirect(`/admin/production/${code}#notes`);
 });
+
+/** What the customer wrote on their quote page, near the top of the job page
+ *  (owner, 2026-12-22: "the notes show in the very bottom"). Amber, with a
+ *  button, until it is marked as seen: the same rule that keeps it on
+ *  the the dashboard (UNANSWERED_REPLIES_SQL). */
+async function customerNotesCard(q, { mayMark = false } = {}) {
+  const { rows } = await pool.query(
+    `SELECT kind, body, created_at FROM lead_notes
+      WHERE quote_code = $1 AND (kind = 'customer_note' OR (kind = 'note' AND body LIKE 'Proof changes requested on the quote page:%'))
+      ORDER BY created_at DESC, id DESC LIMIT 30`, [q.code]);
+  if (!rows.length) return '';
+  const { rows: waiting } = await pool.query(
+    `SELECT 1 FROM lead_notes n WHERE n.quote_code = $1 AND n.kind = 'customer_note'
+        AND n.created_at > NOW() - interval '21 days' AND n.created_at > COALESCE($2::timestamptz, 'epoch')
+      LIMIT 1`, [q.code, q.replies_handled_at || null]);
+  const isNew = waiting.length > 0 && !q.cancelled_at;
+  const line = (n) => `<div style="margin-top:8px;white-space:pre-wrap"><span class="muted" style="font-size:12.5px">${escEmail(whenShort(n.created_at))}</span><br>${escEmail(n.body)}</div>`;
+  return `<div class="card" id="customer-notes" style="${isNew ? 'border-color:#f5d48a;background:#fffbeb' : 'border-color:#c7d7fb;background:#f7faff'}">
+    <b>${isNew ? 'New note from the customer' : 'Notes from the customer'}</b>
+    ${rows.slice(0, 3).map(line).join('')}
+    ${rows.length > 3 ? `<details style="margin-top:8px"><summary>${rows.length - 3} earlier</summary>${rows.slice(3).map(line).join('')}</details>` : ''}
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px">
+      ${isNew && mayMark ? `<form method="POST" action="/admin/quote/${escEmail(q.code)}/replies-handled" style="margin:0">
+      <button type="submit" class="btn btn-ghost" style="padding:6px 14px;font-size:13px">Mark as seen</button></form>` : ''}
+      <a class="btn btn-ghost" href="/admin/mailbox/new?code=${encodeURIComponent(q.code)}&about=note" style="padding:6px 14px;font-size:13px">Discuss with the team</a></div></div>`;
+}
 
 /** The notes card on a job page. */
 async function jobNotesCard(code) {
@@ -38341,7 +41623,10 @@ function addLeadForm() {
         <legend style="font-size:13px;font-weight:600;padding:0 4px">Where did this lead come from?</legend>
         <label style="display:flex;gap:8px;align-items:flex-start;margin:4px 0;text-transform:none;letter-spacing:0;font-weight:400">
           <input type="radio" name="origin" value="shop" required style="width:auto;margin-top:3px">
-          <span><b>They contacted the shop</b> — a DM, call, email or walk-in to June's Tees. A shop lead.</span></label>
+          <span><b>They contacted the shop</b> — a call, email, text or walk-in, or a message someone else is answering. A shop lead.</span></label>
+        <label style="display:flex;gap:8px;align-items:flex-start;margin:4px 0;text-transform:none;letter-spacing:0;font-weight:400">
+          <input type="radio" name="origin" value="conversation" required style="width:auto;margin-top:3px">
+          <span><b>A conversation I'm having</b> — a DM or comment on the shop's pages that I am answering. Your lead, if the shop has not heard from them before. Give their email, phone or profile link so it can be checked.</span></label>
         <label style="display:flex;gap:8px;align-items:flex-start;margin:4px 0;text-transform:none;letter-spacing:0;font-weight:400">
           <input type="radio" name="origin" value="found" required style="width:auto;margin-top:3px">
           <span><b>I found this customer</b> — my own outreach. Your lead, if the shop has not heard from them before. Give their email, phone or social profile so it can be checked.</span></label>
@@ -38908,10 +42193,15 @@ const TASK_LANE_ORDER = `CASE WHEN lane IS NULL THEN 0 WHEN lane = 'daily' THEN 
 /* A project's steps open one at a time (tools/lib/task-projects.js): task
    lists show only its first step not yet completed, the rest wait on the
    project page. With the project's title and step count for the row. */
+/* A task the shop closed by itself (no one pressed Done): done_by stays
+   empty, which the lists would otherwise read as the owner. */
+const SHOP_CLOSE_NOTES = new Set(['Weekly priority withdrawn', require('./tools/lib/home-picks').ENDED_NOTE]);
+function closedByShop(t) { return !!t && t.done_by == null && SHOP_CLOSE_NOTES.has(String(t.done_note || '')); }
 const TASK_STEP_NOW = `(staff_tasks.project_id IS NULL OR NOT EXISTS (SELECT 1 FROM staff_tasks e
   WHERE e.project_id = staff_tasks.project_id AND e.done_at IS NULL
     AND (e.step_no < staff_tasks.step_no OR (e.step_no = staff_tasks.step_no AND e.id < staff_tasks.id))))`;
-const TASK_PROJECT_COLS = `(SELECT tp.title FROM task_projects tp WHERE tp.id = staff_tasks.project_id) AS project_title,
+const TASK_PROJECT_COLS = `(SELECT name FROM quotes WHERE code = staff_tasks.quote_code) AS customer_name,
+  (SELECT tp.title FROM task_projects tp WHERE tp.id = staff_tasks.project_id) AS project_title,
   (SELECT COUNT(*)::int FROM staff_tasks e WHERE staff_tasks.project_id IS NOT NULL AND e.project_id = staff_tasks.project_id) AS project_steps`;
 const TASK_GROUPS = [[null, 'Handed to you'], [FLOW.DAILY, 'Every day'],
   ...FLOW.LANE_KEYS.map((k) => [k, `${FLOW.LANES[k].label} <span class="muted" style="font-weight:400">· ${FLOW.LANES[k].hint}</span>`])];
@@ -39080,13 +42370,12 @@ function taskVisibleTo(t, actor) {
 function taskUploadBox(label = 'Attach files') {
   return `<div class="tu" data-taskup><input type="hidden" name="files" value="">
     <label class="btn btn-ghost" style="cursor:pointer;display:inline-block">&#128206; ${escEmail(label)}
-      <input type="file" multiple accept="${CHATFILES.ACCEPT}" data-tufile hidden></label>
+      <input type="file" multiple data-tufile hidden></label>
     <span class="muted tu-stat" data-tustat style="font-size:12.5px;margin-left:6px">Up to 10 files, 10 MB each.</span>
     <div class="tu-list" data-tulist></div></div>`;
 }
 const TASK_UPLOAD_JS = `<script>
 (function(){
-  var EXTS = ${JSON.stringify(CHATFILES.EXTS)};
   document.querySelectorAll('[data-taskup]').forEach(function(box){
     var form = box.closest('form'), inp = box.querySelector('[data-tufile]'), hid = box.querySelector('[name=files]');
     var st = box.querySelector('[data-tustat]'), list = box.querySelector('[data-tulist]');
@@ -39123,8 +42412,6 @@ const TASK_UPLOAD_JS = `<script>
     }
     inp.addEventListener('change', function(){
       [].slice.call(inp.files || []).forEach(function(file){
-        var ext = String(file.name.split('.').pop()).toLowerCase();
-        if (file.name.indexOf('.') < 0 || EXTS.indexOf(ext) < 0) { st.textContent = file.name + ' is not a file type we take.'; return; }
         if (file.size > ${CLOUDINARY_UPLOAD_MAX}) { st.textContent = file.name + ' is over 10 MB.'; return; }
         if (files.length + busy >= 10) { st.textContent = 'Ten files at most.'; return; }
         upload(file);
@@ -39142,13 +42429,21 @@ const TASK_UPLOAD_JS = `<script>
 })();
 </script>`;
 
-/** The order picker: a code, with the recent orders offered to anyone who sees quotes. */
+function customerJobSelect(list, value = '') {
+  const extra = value && !list.some(q => q.code === value);
+  if (!list.length && !value) return '<input name="quote_code" maxlength="20" placeholder="Internal reference (optional)">';
+  return `<select name="quote_code" onchange="this.nextElementSibling.disabled=this.value!=='other';this.nextElementSibling.hidden=this.value!=='other';this.name=this.value==='other'?'':'quote_code'">
+    <option value="">No order</option>
+    ${extra ? `<option selected value="${escEmail(value)}">Linked order</option>` : ''}
+    ${list.map(q => `<option value="${escEmail(q.code)}"${q.code === value ? ' selected' : ''}>${escEmail(q.name || 'Customer name missing')} · ${escEmail(whenShort(q.created_at))}</option>`).join('')}
+    <option value="other">Use internal reference</option></select>
+    <input hidden disabled name="quote_code" maxlength="20" placeholder="Internal reference">`;
+}
+
 async function taskOrderField(value = '') {
   const list = actorLevel('quotes.view') === 'on' || isOwner()
-    ? (await pool.query(`SELECT code, name FROM quotes WHERE cancelled_at IS NULL ORDER BY created_at DESC LIMIT 150`).catch(() => ({ rows: [] }))).rows : [];
-  return `<label style="margin:0;flex:1 1 200px">Customer order (optional)
-    <input name="quote_code" list="task-orders" maxlength="20" value="${escEmail(value)}" placeholder="Order code, e.g. 7KQ2M9XW4D" style="text-transform:uppercase"></label>
-    ${list.length ? `<datalist id="task-orders">${list.map((q) => `<option value="${escEmail(q.code)}">${escEmail(q.name || '')}</option>`).join('')}</datalist>` : ''}`;
+    ? (await pool.query(`SELECT code, name, created_at FROM quotes WHERE cancelled_at IS NULL ORDER BY created_at DESC LIMIT 150`).catch(() => ({ rows: [] }))).rows : [];
+  return `<label style="margin:0;flex:1 1 200px">Customer order (optional) ${customerJobSelect(list, value)}</label>`;
 }
 
 /** The full Add a task form: title, the task, how to do it, due date, who,
@@ -39210,7 +42505,7 @@ function taskDetailsHtml(t, actor, roster, { folded = false } = {}) {
       <a href="/admin/projects/${Number(t.project_id)}#step-${Number(t.id)}">${escEmail(t.project_title || 'The project')}: timeline and every step →</a></div>` : ''}
     ${t.description ? `<div style="white-space:pre-wrap;margin-top:4px">${escEmail(t.description)}</div>` : ''}
     ${taskBriefHtml(t, actor, { folded })}
-    ${t.quote_code ? `<div class="row-sub">Order: <a href="${escEmail(jobLinkFor(actor, t.quote_code))}"><b>${escEmail(t.quote_code)}</b></a></div>` : ''}
+    ${t.quote_code ? `<div class="row-sub">Order: <a href="${escEmail(jobLinkFor(actor, t.quote_code))}"><b>${escEmail(actor.kind === 'owner' && t.customer_name || 'Open job')}</b></a></div>` : ''}
     <div class="row-sub"><a href="/admin/mailbox/new?task=${Number(t.id)}">Message about this task →</a>${!t.done_at ? ` &nbsp; <a href="/admin/playbook?q=${encodeURIComponent(String(t.title || '').slice(0, 100))}">Stuck? Search the Playbook →</a>` : ''}</div>
     ${files.length ? `<div class="row-sub">${files.map((f) => `<a href="/admin/tasks/${Number(t.id)}/file/${f.n}">&#128206; ${escEmail(f.name || 'File')}</a>${
       f.by != null && f.by === t.assigned_to && t.done_at ? ' <span class="muted">(with the work)</span>' : ''}`).join(' &nbsp; ')}</div>` : ''}
@@ -39417,7 +42712,7 @@ app.get('/admin/tasks', requireAdmin, async (req, res) => {
         ...roster.filter((r) => !r.archived_at && r.active).map((r) => ({ label: r.name, href: `/admin/tasks?view=done&who=${r.id}`, on: whoId === r.id }))]);
       const row = (t) => `<div class="row-i" id="task-${Number(t.id)}" style="flex-wrap:wrap"><span class="row-main" style="white-space:normal"><b>${escEmail(t.title)}</b>
           <div class="row-sub">${t.assigned_to != null ? escEmail(nameOf(roster, t.assigned_to)) : 'anyone'} &middot; completed ${escEmail(whenShort(t.done_at))} by ${
-            t.done_by == null ? 'you' : escEmail(nameOf(roster, t.done_by))}${t.started_at ? ` &middot; started ${escEmail(whenShort(t.started_at))}` : ''}</div>
+            closedByShop(t) ? 'the shop (automatically)' : t.done_by == null ? 'you' : escEmail(nameOf(roster, t.done_by))}${t.started_at ? ` &middot; started ${escEmail(whenShort(t.started_at))}` : ''}</div>
           ${taskDetailsHtml(t, OWNER_ACTOR, roster, { folded: true })}</span></div>`;
       body = `${chips}<div class="card"><h2 class="card-title">Completed in the last 30 days <span class="muted">${done.length || ''}</span></h2>
         ${done.length ? `<div class="rows">${done.map(row).join('')}</div>` : emptyState('Nothing completed in the last 30 days.')}</div>`;
@@ -39631,6 +42926,193 @@ async function saveProject(p, { assignedTo = null, createdBy = null } = {}) {
   }
 }
 
+/* Myra's Grad Era project was made (2026-11-29) before its nine Challenge
+   steps were written (owner, 2026-11-30). This adds them to an open sales
+   project made without them, dated as the preset dates them, and slots each
+   in by its day among the steps already there (PROJECTS.placeSteps: nobody's
+   order changes, and nothing goes ahead of a step that is started or done;
+   the steps open one at a time, in step order). Nothing is removed or
+   rewritten. It runs once per project: each step it adds carries an
+   auto_ref, and a project that already has one of the Challenges (made from
+   the new preset, or synced before) is left alone, so a step the owner
+   renames is never added twice. A project with no room says so. */
+async function syncGradSalesSteps() {
+  const preset = PROJECTS.GRAD_2027_SALES;
+  const challenges = preset.steps.filter((st) => /^Challenge: /.test(st.title));
+  if (!challenges.length) return 0;
+  const titles = new Set(challenges.map((st) => st.title));
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [p] } = await client.query(
+      `SELECT id, assigned_to, created_by FROM task_projects
+        WHERE auto_ref = 'mcal:graduation:2027:sales' AND archived_at IS NULL FOR UPDATE`);
+    const { rows: have } = p ? await client.query(
+      `SELECT id, title, auto_ref, step_no, to_char(starts_on, 'YYYY-MM-DD') AS starts_on,
+              started_at IS NOT NULL AS started, done_at IS NOT NULL AS done
+         FROM staff_tasks WHERE project_id = $1`, [p.id]) : { rows: [] };
+    if (!p || have.some((r) => titles.has(r.title) || /^grad2027-challenge:/.test(r.auto_ref || ''))) {
+      await client.query('ROLLBACK');
+      return 0;
+    }
+    if (have.length + challenges.length > PROJECTS.STEP_MAX) {
+      await client.query('ROLLBACK');
+      reportError('grad-sales-sync', new Error(`Myra's grad project has ${have.length} steps: no room for the ${challenges.length} Challenge steps (${PROJECTS.STEP_MAX} at most)`))
+        .catch(() => {});
+      return 0;
+    }
+    const today = PROJECTS.workdayOnOrAfter(shopToday());
+    const dated = PROJECTS.dateSteps(challenges, preset.first > today ? preset.first : today);
+    const added = [];
+    for (const [i, st] of dated.entries()) {
+      const { rows: [row] } = await client.query(
+        `INSERT INTO staff_tasks (title, assigned_to, business, description, how_to, goal, brief, project_id, step_no, starts_on, due_on, created_by, auto_ref)
+         VALUES ($1, $2, 'jtees', $3, $4, 'sales', $5::jsonb, $6, $7, $8::date, $9::date, $10, $11)
+         ON CONFLICT (auto_ref) DO NOTHING RETURNING id`,
+        [st.title, p.assigned_to, st.description || null, st.how_to || null, st.brief ? JSON.stringify(FLOW.shapeBrief(st.brief)) : null,
+          p.id, 100 + i, st.starts_on, st.due_on, p.created_by, `grad2027-challenge:${p.id}:${challenges[i].on}`]);
+      if (row) added.push({ id: row.id, starts_on: st.starts_on });
+    }
+    const order = PROJECTS.placeSteps(have, added);
+    await client.query(
+      `UPDATE staff_tasks t SET step_no = v.n
+         FROM unnest($1::int[], $2::int[]) AS v(id, n)
+        WHERE t.id = v.id AND t.project_id = $3 AND t.step_no IS DISTINCT FROM v.n`,
+      [order, order.map((_, i) => i + 1), p.id]);
+    await client.query('COMMIT');
+    if (added.length) console.log(`grad sales project ${p.id}: ${added.length} Challenge steps added`);
+    return added.length;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/* The grad funnel pass (owner, 2026-11-30: "make sure tasks align with our
+   funnel ... add relevant tasks and remove redundant tasks"): a Grad Era
+   project made before it gets the same changes (PROJECTS.GRAD_2027_REVISION,
+   worked out by PROJECTS.reviseSteps). Only steps nobody has touched change:
+   not started, not done, no files and no mailbox conversation on them. Each
+   such step of the preset gets the new words, matched by title (a step the
+   owner renamed is hers and stays as she has it); the merged step is taken
+   out; the new steps go in by their day (PROJECTS.placeSteps: nobody's order
+   changes, nothing goes ahead of started or done work); a moved step takes
+   its new day only while it still has the old one. The guide is replaced
+   only while it is the one the project was made with. A project made from
+   the new steps is left exactly as it is. Once per project (once_fixes,
+   claimed in the same transaction), so nothing changed on the project
+   afterwards is undone at the next boot; a project with no room for the new
+   steps keeps its steps and is reported, once. */
+async function syncGradFunnel() {
+  let changed = 0;
+  /* Each pass in order, each once per project: the funnel pass, then no
+     schools (owner, 2026-12-26). A project made after a pass reads as not
+     stale for it and is only claimed. */
+  for (const rev of [...(PROJECTS.GRAD_2027_REVISIONS || [PROJECTS.GRAD_2027_REVISION]), PROJECTS.BLOG_PROJECT.revision]) {
+    const lanes = [
+      { ref: 'mcal:graduation:2027', preset: PROJECTS.GRAD_2027_DESIGN, change: rev.design },
+      { ref: 'mcal:graduation:2027:sales', preset: PROJECTS.GRAD_2027_SALES, change: rev.sales },
+    ].filter((l) => l.change);
+    /* The blog project's pass: one project per helper who runs the blog. */
+    if (rev.blog) {
+      const { rows } = await pool.query(`SELECT auto_ref FROM task_projects WHERE auto_ref LIKE 'blog:2027:%' AND archived_at IS NULL ORDER BY id`);
+      for (const b of rows) lanes.push({ ref: b.auto_ref, preset: PROJECTS.BLOG_PROJECT, change: rev.blog });
+    }
+    for (const lane of lanes) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const { rows: [p] } = await client.query(
+          `SELECT id, assigned_to, created_by, guide FROM task_projects
+            WHERE auto_ref = $1 AND archived_at IS NULL FOR UPDATE`, [lane.ref]);
+        const { rows: claim } = p ? await client.query(
+          'INSERT INTO once_fixes (name) VALUES ($1) ON CONFLICT DO NOTHING RETURNING 1', [`${rev.name}:${p.id}`]) : { rows: [] };
+        if (!claim.length) {
+          await client.query('ROLLBACK');
+          continue;
+        }
+        /* Untouched: not started, not done, no files and no mailbox
+           conversation. Every write below checks it again, row by row. */
+        const UNTOUCHED = `t.started_at IS NULL AND t.done_at IS NULL AND t.files = '[]'::jsonb
+                           AND NOT EXISTS (SELECT 1 FROM mail_threads m WHERE m.task_id = t.id)`;
+        const { rows: have } = await client.query(
+          `SELECT t.id, t.title, t.step_no, t.how_to, to_char(t.starts_on, 'YYYY-MM-DD') AS starts_on,
+                  t.started_at IS NOT NULL AS started, t.done_at IS NOT NULL AS done, NOT (${UNTOUCHED}) AS touched
+             FROM staff_tasks t WHERE t.project_id = $1`, [p.id]);
+        const plan = PROJECTS.reviseSteps(have, lane.preset, lane.change, { today: PROJECTS.workdayOnOrAfter(shopToday()) });
+        const oldGuide = rev.guides.includes(PROJECTS.guideHash(p.guide));
+        const size = have.length - plan.remove.length + plan.add.length;
+        /* The steps change only on a project made from the old steps (plan.stale:
+           old words, the merged step, or the moved step on its old day), and
+           only if the new ones fit; the guide only while it is the old one. */
+        const steps = plan.stale && size <= PROJECTS.STEP_MAX;
+        if (plan.stale && !steps) {
+          reportError('grad-funnel-sync', new Error(`Project ${p.id} would have ${size} steps after ${rev.name} (${PROJECTS.STEP_MAX} at most): its steps are left as they are`))
+            .catch(() => {});
+        }
+        let reworded = 0, goneIds = new Set();
+        const added = [];
+        if (steps) {
+          for (const u of plan.update) {
+            const { rowCount } = await client.query(
+              `UPDATE staff_tasks t SET description = $3, how_to = $4, brief = $5::jsonb,
+                      starts_on = COALESCE($6::date, t.starts_on), due_on = COALESCE($7::date, t.due_on),
+                      title = COALESCE($8::text, t.title)
+                WHERE t.id = $1 AND t.project_id = $2 AND ${UNTOUCHED}`,
+              [u.id, p.id, u.description || null, u.how_to || null, u.brief ? JSON.stringify(FLOW.shapeBrief(u.brief)) : null,
+                u.starts_on || null, u.due_on || null, u.title || null]);
+            reworded += rowCount;
+          }
+          const { rows: gone } = plan.remove.length ? await client.query(
+            `DELETE FROM staff_tasks t WHERE t.id = ANY($1::int[]) AND t.project_id = $2 AND ${UNTOUCHED} RETURNING t.id`,
+            [plan.remove, p.id]) : { rows: [] };
+          goneIds = new Set(gone.map((r) => r.id));
+          for (const st of plan.add) {
+            const { rows: [row] } = await client.query(
+              `INSERT INTO staff_tasks (title, assigned_to, business, description, how_to, goal, brief, project_id, step_no, starts_on, due_on, created_by)
+               VALUES ($1, $2, 'jtees', $3, $4, 'sales', $5::jsonb, $6, $7, $8::date, $9::date, $10) RETURNING id`,
+              [st.title, p.assigned_to, st.description || null, st.how_to || null, st.brief ? JSON.stringify(FLOW.shapeBrief(st.brief)) : null,
+                p.id, 100 + added.length, st.starts_on, st.due_on, p.created_by]);
+            added.push({ id: row.id, starts_on: st.starts_on });
+          }
+          /* Placed among the steps as they are now, after the writes (a step
+             started meanwhile is not jumped), then numbered 1..n. */
+          const newIds = added.map((a) => a.id);
+          const { rows: now } = await client.query(
+            `SELECT id, step_no, to_char(starts_on, 'YYYY-MM-DD') AS starts_on,
+                    started_at IS NOT NULL AS started, done_at IS NOT NULL AS done
+               FROM staff_tasks WHERE project_id = $1 AND NOT (id = ANY($2::int[]))`, [p.id, newIds]);
+          const order = PROJECTS.placeSteps(now, added);
+          await client.query(
+            `UPDATE staff_tasks t SET step_no = v.n
+               FROM unnest($1::int[], $2::int[]) AS v(id, n)
+              WHERE t.id = v.id AND t.project_id = $3 AND t.step_no IS DISTINCT FROM v.n`,
+            [order, order.map((_, i) => i + 1), p.id]);
+        }
+        const newGuide = oldGuide && lane.preset.guide;
+        if (newGuide) {
+          await client.query('UPDATE task_projects SET guide = $2 WHERE id = $1', [p.id, String(newGuide).slice(0, PROJECTS.GUIDE_MAX)]);
+        }
+        /* Claimed even when nothing changed (made from the new steps) or the
+           steps did not fit (reported once): it is looked at once. */
+        await client.query('COMMIT');
+        if (!steps && !newGuide) continue;
+        changed++;
+        console.log(`project ${p.id}: ${rev.name}, ${reworded} steps reworded, ${goneIds.size} taken out, ${added.length} added`
+          + `${plan.kept.length ? `, ${plan.kept.length} started step${plan.kept.length === 1 ? '' : 's'} kept` : ''}${newGuide ? ', guide updated' : ''}`);
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    }
+  }
+  return changed;
+}
+
 /** Work the shop makes by itself: the marketing calendar's coming seasons go
  *  to the designer (the first active one on the design role) as a project of
  *  about seven two-hour steps, replacing the old single "Asset kit" task
@@ -39662,7 +43144,11 @@ async function makeAutoTasks(roster, now = new Date()) {
   ]);
   const had = new Set(made0.map((r) => r.auto_ref));
   const finished = new Set(kitsDone.map((r) => r.auto_ref));
-  for (const e of MKT_CAL.dueNow(now).sort((a, b) => a.ads - b.ads)) {
+  /* A season with hand-written steps goes first (Grad Era 2027: its first
+     step is a kickoff shared with the sales helper's project), then the
+     soonest ads date. */
+  const written = (e) => (Object.hasOwn(PROJECTS.SEASON_PRESETS, `${e.id}:${e.year}`) ? 0 : 1);
+  for (const e of MKT_CAL.dueNow(now).sort((a, b) => written(a) - written(b) || a.ads - b.ads)) {
     const ref = `mcal:${e.id}:${e.year}`;
     if (had.has(ref) || (finished.has(ref) && !PROJECTS.SEASON_PRESETS[`${e.id}:${e.year}`])) continue;
     const p = PROJECTS.seasonProject(e, { now, today: shopToday(now), longDate: MKT_CAL.longDate });
@@ -39752,7 +43238,7 @@ app.get('/admin/projects', requireAdmin, async (req, res) => {
         <label style="flex:1 1 260px">Title <input name="title" maxlength="${PROJECTS.TITLE_MAX}" placeholder="Leave empty to use the season's"></label>
         <label>For <select name="assigned_to" required><option value="">Pick a helper</option>${roster.filter((r) => r.active && !r.archived_at).map((r) =>
           `<option value="${Number(r.id)}">${escEmail(r.name)}</option>`).join('')}</select></label>
-        <label>Steps from <select name="season"><option value="">Nothing: I add the steps myself</option><option value="ai">Plan it with AI from what I describe below</option>${projectSeasonOptions().map((e) =>
+        <label>Steps from <select name="season"><option value="">Nothing: I add the steps myself</option><option value="ai">Plan it with AI from what I describe below</option><option value="blog">Run the blog: 2 posts a month, Dec to Jun</option>${projectSeasonOptions().map((e) =>
           `<option value="${escEmail(`${e.id}:${e.year}`)}">${escEmail(`${e.name} ${e.year} (order by ${MKT_CAL.shortDate(e.orderBy)})`)}</option>`).join('')}</select></label>
         <label>Key date <input type="date" name="key_date"></label>
         <label>It is the <input name="key_label" maxlength="60" placeholder="Last day to order"></label>
@@ -39838,10 +43324,17 @@ app.post('/admin/projects', requireAdmin, async (req, res) => {
       }
       logActivity(currentActor() || OWNER_ACTOR, 'project planned with AI', { type: 'project', id: null }, { title: plan.title, steps: plan.steps.length });
       p = { title: plan.title, summary: plan.summary, guide: plan.guide, steps: PROJECTS.dateSteps(plan.steps, start) };
+    } else if (season === 'blog') {
+      /* The blog (PROJECTS.blogProject): one per helper. Writing posts needs
+         the "Write blog posts" permission, switched on on the Staff page. */
+      p = PROJECTS.blogProject({ today: shopToday(), assignedTo: assignTo });
     } else if (season) {
       const e = projectSeasonOptions().find((x) => `${x.id}:${x.year}` === season);
       if (!e) return back(res, backTo, 'err', 'That season is not open any more. Pick another.');
-      p = PROJECTS.seasonProject(e, { today: shopToday(), longDate: MKT_CAL.longDate });
+      /* A helper off the design track gets the season's sales project where
+         one is written (Grad Era 2027); otherwise the same steps as before. */
+      const lane = require('./tools/lib/tracks').audiencesFor(helper.training_track).includes('design') ? 'design' : 'sales';
+      p = PROJECTS.seasonProject(e, { today: shopToday(), longDate: MKT_CAL.longDate, lane });
       if (!p) return back(res, backTo, 'err', 'That season\'s last day to order has passed.');
     }
     const title = text(b.title, PROJECTS.TITLE_MAX).replace(/\s+/g, ' ') || p.title;
@@ -39853,9 +43346,12 @@ app.post('/admin/projects', requireAdmin, async (req, res) => {
       key_date: PROJECTS.validDate(b.key_date) || p.key_date || null,
       key_label: text(b.key_label, 60) || p.key_label || (PROJECTS.validDate(b.key_date) ? 'Key date' : null),
     }, { assignedTo: assignTo });
-    if (!id) return back(res, backTo, 'err', 'There is already a project for that season. Open it from the list.');
+    if (!id) return back(res, backTo, 'err', season === 'blog' ? `${helper.name} already has the blog project. Open it from the list.` : 'There is already a project for that season. Open it from the list.');
     notifyNow();
-    return res.redirect(`/admin/projects/${id}?ok=${encodeURIComponent(p.steps.length ? 'Project started with its steps.' : 'Project started. Add its steps below.')}`);
+    /* The blog needs its permission: say so when the helper does not have it yet. */
+    const blogPerm = season === 'blog' && !STAFF.mayUseRoute({ kind: 'staff', id: helper.id, perms: helper.perms }, 'GET', '/admin/blog')
+      ? ` ${helper.name} cannot open the Blog yet: on Staff and permissions, set "Write blog posts" to Approval for them.` : '';
+    return res.redirect(`/admin/projects/${id}?ok=${encodeURIComponent((p.steps.length ? 'Project started with its steps.' : 'Project started. Add its steps below.') + blogPerm)}`);
   } catch (err) {
     console.error('project add failed:', err.message);
     return back(res, backTo, 'err', 'Could not start the project.');
@@ -39927,6 +43423,7 @@ app.get('/admin/projects/:id', requireAdmin, async (req, res) => {
         : `<p class="muted">${owner ? 'Nothing here yet. Add the photos, logos and references the steps need.' : 'June adds the photos, logos and references here.'}</p>`}
       ${owner && !p.archived_at ? `<form method="post" action="/admin/projects/${Number(p.id)}/files" style="margin-top:8px">${taskUploadBox('Add files')}
         <button type="submit" class="btn" style="margin-top:6px">Save the files</button></form>` : ''}</div>`;
+    const mailCard = await mailProjectCard(p, actor, roster).catch((e) => mailCardFailed(e, 'project'));
     const addStep = owner && !p.archived_at ? `<details class="card" id="add-step"><summary><b>Add a step</b> <span class="muted">about two hours of work, at the end</span></summary>
       <form method="post" action="/admin/projects/${Number(p.id)}/steps" class="pj-form">
         <label style="flex:1 1 260px">Title <input name="title" required maxlength="${PROJECTS.TITLE_MAX}"></label>
@@ -39953,7 +43450,7 @@ app.get('/admin/projects/:id', requireAdmin, async (req, res) => {
         ${owner && !p.archived_at ? `<form method="post" action="/admin/projects/${Number(p.id)}/guide" class="pj-form">
           <label style="flex:1 1 320px">Guide link (a shared doc, https) <input name="guide_url" type="url" maxlength="500" value="${escEmail(p.guide_url || '')}" placeholder="https://..."></label>
           <button type="submit" class="btn btn-ghost">Save</button></form>` : ''}</div>` : ''}
-      ${guideCard}${filesCard}${rules}
+      ${guideCard}${filesCard}${mailCard}${rules}
       ${states.map(stepCard).join('')}
       ${addStep}${archive}${TASK_UPLOAD_JS}`, owner ? 'tasks' : 'myday'));
   } catch (err) {
@@ -40349,8 +43846,8 @@ function shiftLines(o, { zone = null } = {}) {
 }
 
 /** A helper's own week for My Day, with the next shift picked out. */
-async function myShiftsCard(staffId, zone = SHIFTS.DEFAULT_STAFF_ZONE) {
-  const rows = await shiftRows(staffId);
+async function myShiftsCard(staffId, zone = SHIFTS.DEFAULT_STAFF_ZONE, savedRows) {
+  const rows = savedRows || await shiftRows(staffId);
   if (!rows.length) return '';
   const now = new Date();
   const monday = SHIFTS.mondayOf(now, 'America/Chicago');
@@ -41506,7 +45003,12 @@ async function openableTags(lines) {
       return jobLinkFor(actor, c);
     } catch { return ''; }
   }));
-  return new Map(codes.map((c, i) => [c, hrefs[i]]).filter(([, h]) => h));
+  const open = new Map(codes.map((c, i) => [c, hrefs[i]]).filter(([, h]) => h));
+  if (open.size) {
+    const {rows} = await pool.query('SELECT code, name FROM quotes WHERE code = ANY($1)', [[...open.keys()]]);
+    open.names = new Map(rows.map(q => [q.code, boards ? q.name : firstNameOf(q.name)]));
+  }
+  return open;
 }
 
 /** What an edit and an order tag add to a line. The first wording of an
@@ -41518,7 +45020,7 @@ function chatExtrasJson(m, mine, open) {
     edited: m.edited_at ? whenShort(m.edited_at) : '',
     original: m.edited_at && m.original_body != null && !mine && actor.kind !== 'staff' ? m.original_body : '',
     tag: m.quote_code && QUOTE_CODE_RE.test(m.quote_code)
-      ? { code: m.quote_code, href: (open && open.get(m.quote_code)) || '' } : null,
+      ? { name: open?.names?.get(m.quote_code) || 'Customer order', code: m.quote_code, href: (open && open.get(m.quote_code)) || '' } : null,
   };
 }
 
@@ -41543,8 +45045,8 @@ function chatLineHtml(j, seen) {
   const file = !f ? '' : f.image
     ? `<a class="tc-file" href="${escEmail(f.url)}" target="_blank" rel="noopener"><img src="${escEmail(f.url)}" alt="${escEmail(f.name)}" loading="lazy"></a>`
     : `<a class="tc-file tc-doc" href="${escEmail(f.href)}">&#128206; ${escEmail(f.name)}</a>`;
-  const tag = !j.tag ? '' : j.tag.href ? `<a class="tc-tag" href="${escEmail(j.tag.href)}">&#127991; Order ${escEmail(j.tag.code)}</a>`
-    : `<span class="tc-tag">&#127991; Order ${escEmail(j.tag.code)}</span>`;
+  const tag = !j.tag ? '' : j.tag.href ? `<a class="tc-tag" href="${escEmail(j.tag.href)}">&#127991; ${escEmail(j.tag.name)}</a>`
+    : `<span class="tc-tag">&#127991; ${escEmail(j.tag.name)}</span>`;
   const edited = !j.edited ? '' : j.original
     ? `<details class="tc-orig"><summary>edited ${escEmail(j.edited)}: see the first wording</summary>${escEmail(j.original) || '<i>(no words)</i>'}</details>`
     : `<span class="tc-edited">edited ${escEmail(j.edited)}</span>`;
@@ -41685,7 +45187,7 @@ app.get('/admin/team-chat', requireAdmin, async (req, res) => {
     const alertsOn = await chatAlertsOn(actor);
     /* Orders to tag: offered by name to whoever sees quotes; anyone may type a code. */
     const orderList = owner || actorLevel('quotes.view') === 'on'
-      ? (await pool.query(`SELECT code, name FROM quotes WHERE cancelled_at IS NULL ORDER BY created_at DESC LIMIT 150`).catch(() => ({ rows: [] }))).rows : [];
+      ? (await pool.query(`SELECT code, name, created_at FROM quotes WHERE cancelled_at IS NULL ORDER BY created_at DESC LIMIT 150`).catch(() => ({ rows: [] }))).rows : [];
     const tabCounts = await chatTabCounts(actor, roster, allChannels).catch(() => null);
     res.set('Cache-Control', 'no-store');
     res.send(adminPage('Team chat', `${TEAM_CHAT_CSS}
@@ -41703,10 +45205,9 @@ app.get('/admin/team-chat', requireAdmin, async (req, res) => {
           : '<p class="muted" data-tcempty>No messages yet. Say hello.</p>'}</div>
         ${canWrite ? `<form method="post" action="/admin/team-chat" class="tc-form" data-tcform>
           ${hidden}<input type="hidden" name="file_url"><input type="hidden" name="file_name">
-          <label class="tc-tagin">&#127991; Tag an order <input name="quote_code" maxlength="12" list="chat-orders" placeholder="Order code (optional)" autocomplete="off"></label>
-          ${orderList.length ? `<datalist id="chat-orders">${orderList.map((o) => `<option value="${escEmail(o.code)}">${escEmail(o.name || '')}</option>`).join('')}</datalist>` : ''}
+          <label class="tc-tagin">&#127991; Tag an order ${customerJobSelect(orderList)}</label>
           <label class="btn btn-ghost tc-attach" title="Send a file">&#128206; File
-            <input type="file" accept="${CHATFILES.ACCEPT}" data-tcfile hidden></label>
+            <input type="file" data-tcfile hidden></label>
           <textarea name="body" rows="3" maxlength="${TEAM_CHAT_MAX}" placeholder="${escEmail(placeholder)}"></textarea>
           <button type="submit" class="btn" data-tcsend>Send</button>
         </form>
@@ -41821,7 +45322,7 @@ app.get('/admin/team-chat', requireAdmin, async (req, res) => {
                   el.setAttribute('data-line', m.kind + ':' + Number(m.id));
                   if (m.who) { var b = document.createElement('b'); b.className = 'tc-who'; b.textContent = m.who; el.appendChild(b); }
                   var bd = document.createElement('span'); bd.className = 'tc-body'; bd.textContent = m.body || ''; el.appendChild(bd);
-                  if (m.tag) { var tg = document.createElement(m.tag.href ? 'a' : 'span'); tg.className = 'tc-tag'; if (m.tag.href) tg.href = m.tag.href; tg.textContent = '\u{1F3F7} Order ' + m.tag.code; el.appendChild(tg); }
+                  if (m.tag) { var tg = document.createElement(m.tag.href ? 'a' : 'span'); tg.className = 'tc-tag'; if (m.tag.href) tg.href = m.tag.href; tg.textContent = '\u{1F3F7} ' + m.tag.name; el.appendChild(tg); }
                   if (m.file) {
                     var fa = document.createElement('a'); fa.className = 'tc-file' + (m.file.image ? '' : ' tc-doc');
                     fa.href = m.file.href;
@@ -42019,7 +45520,6 @@ app.post('/admin/team-chat/channels', requireAdmin, async (req, res) => {
 const CHAT_FILE_PICKER_FN = `function jtFilePicker(o){
               var fin = o.fin, fu = o.fu, fn = o.fn, fst = o.fst, send = o.send;
               var st = { uploading: false }, seq = 0;
-              var EXTS = ${JSON.stringify(CHATFILES.EXTS)};
               /* The status line, with a Remove button while a file is attached. */
               function stat(t, removable){
                 fst.textContent = t; fst.hidden = !t;
@@ -42035,8 +45535,6 @@ const CHAT_FILE_PICKER_FN = `function jtFilePicker(o){
                 var file = fin.files && fin.files[0]; if (!file) return;
                 fu.value = ''; fn.value = '';
                 var mine = ++seq;
-                if (EXTS.indexOf(String(file.name.split('.').pop()).toLowerCase()) < 0 || file.name.indexOf('.') < 0) {
-                  stat(file.name + ' is not a file type ' + o.where + ' takes. Send a PDF, a picture, a design file, an Office file or a ZIP.'); fin.value = ''; return; }
                 if (file.size > ${CLOUDINARY_UPLOAD_MAX}) { stat(file.name + ' is over 10 MB, the most our file storage takes. Send a smaller copy.'); fin.value = ''; return; }
                 st.uploading = true; send.disabled = true; stat('Uploading ' + file.name + '…', true);
                 fetch('/admin/api/chat-file-signature', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' })
@@ -42165,32 +45663,78 @@ app.get('/admin/api/team-chat', requireAdmin, async (req, res) => {
    Conversations about one order or one task (tools/lib/mailbox.js), beside
    Team chat (owner, 2026-10-18: "we need the mailbox for jobs and tasks").
    Every conversation is loaded through mailThreadFor(), which lets the owner
-   read them all and a helper only the ones they are in. Nothing is deleted:
-   Done is a status, and any new message reopens it. */
+   read them all and a helper only the ones they are in. Done is a status, and
+   any new message reopens it. Archive is the Done ones marked Done more than
+   MB.ARCHIVE_AFTER_DAYS ago: a list, not a move. Only the owner deletes: a
+   deleted one is in no list, page, badge or alert, for anyone, except the
+   owner's Deleted folder, and is erased for good MB.PURGE_AFTER_DAYS later
+   (purgeDeletedMail). */
 
 /** A reader key's name on screen: June for the owner, else the helper's. */
 function mailNameOf(roster, key) {
   return key === 'owner' ? 'June' : nameOf(roster, Number(String(key).slice(6)));
 }
 
-/** The conversation `id` if this person may read it: { t, parts, reader }, else null. */
-async function mailThreadFor(id, actor) {
+/** The conversation `id` if this person may read it: { t, parts, reader }, else
+ *  null. A deleted one is null for everyone, except the owner where
+ *  `withDeleted` is asked (its page, read only, and its files): nothing can be
+ *  written to it until it is restored. */
+async function mailThreadFor(id, actor, { withDeleted = false } = {}) {
   const n = intIn(id);
   if (!n) return null;
   const reader = CHAN.readerKey(actor);
-  const { rows: [t] } = await pool.query('SELECT * FROM mail_threads WHERE id = $1', [n]);
+  const { rows: [t] } = await pool.query(`SELECT t.*, ${MAIL_FOLDER_CASE_SQL} AS folder FROM mail_threads t WHERE t.id = $1`, [n]);
   if (!t) return null;
+  if (t.deleted_at && !(withDeleted && reader === 'owner')) return null;
   const { rows } = await pool.query('SELECT reader FROM mail_participants WHERE thread_id = $1 ORDER BY reader', [n]);
   const parts = rows.map((r) => r.reader);
   return MB.mayRead(reader, parts) ? { t, parts, reader } : null;
 }
 
 /* SQL pieces, with the reader as $1: the conversation is theirs (the owner's
-   are all of them), and a message is one they have not seen. Unread counts
-   do not look at Done: Done is one person finishing, and someone else in the
+   are all of them) and not deleted, and a message is one they have not seen.
+   Every list, count, card, badge and alert is built on MAIL_MINE_SQL, so a
+   Delete takes a conversation out of all of them at once. Unread counts do
+   not look at Done: Done is one person finishing, and someone else in the
    conversation may not have read it yet (code review, 2026-10-18). */
-const MAIL_MINE_SQL = `($1 = 'owner' OR EXISTS (SELECT 1 FROM mail_participants p WHERE p.thread_id = t.id AND p.reader = $1))`;
+const MAIL_MINE_SQL = `(t.deleted_at IS NULL AND ($1 = 'owner' OR EXISTS (SELECT 1 FROM mail_participants p WHERE p.thread_id = t.id AND p.reader = $1)))`;
+/* What the mailbox list may show this reader: their own, and for the owner
+   the deleted ones too (the Deleted folder). Only the list and its counts. */
+const MAIL_LISTED_SQL = `(${MAIL_MINE_SQL} OR ($1 = 'owner' AND t.deleted_at IS NOT NULL))`;
 const MAIL_UNSEEN_SQL = `m.author <> $1 AND NOT EXISTS (SELECT 1 FROM mail_seen s WHERE s.message_id = m.id AND s.reader = $1)`;
+/* Which folder lists a conversation: 'open', 'done' or 'archive'. This is
+   the one definition: the list, its counts, the job page's pills and the
+   conversation's back link all read it from the database, on the database's
+   clock (code review, 2026-11-28: a JavaScript twin could drift). Archive is
+   worked out from when it was marked Done, so nothing has to run to move it
+   there and a reply or Reopen brings it straight back. The day count is a
+   whole-number constant, never anything sent in. */
+const MAIL_FOLDER_CASE_SQL = `(CASE WHEN t.deleted_at IS NOT NULL THEN 'deleted' WHEN t.status = 'open' THEN 'open'
+  WHEN COALESCE(t.done_at, t.last_message_at) < NOW() - interval '${Number(MB.ARCHIVE_AFTER_DAYS)} days' THEN 'archive'
+  ELSE 'done' END)`;
+/* The first message of a clock-in note (CLOCKNOTE.SUBJECT_PATTERN) is the
+   shop's own list of a helper's tasks: it names orders nobody was talking
+   about, so it is not an order mention (code review, 2026-11-28). A reply in
+   the note that names one is. `m` is the message, `n` its conversation. */
+const MAIL_NOTE_SUBJECT_RE = CLOCKNOTE.SUBJECT_PATTERN;
+/** "Conversation `n` is a clock-in note", with the subject pattern as `param`:
+ *  the subject AND the shape sendClockInNote makes (a helper's, about no order
+ *  or task), so one someone starts by hand with a subject like it still counts
+ *  its first message as a mention (code review, 2026-11-29). */
+const mailNoteThreadSql = (param) => `(n.subject ~ ${param} AND n.created_by LIKE 'staff:%' AND n.quote_code IS NULL AND n.task_id IS NULL)`;
+const MAIL_FOLDER_LABEL = { open: 'Open', done: 'Done', archive: 'Archive', deleted: 'Deleted' };
+/** The card shown in place of a mailbox card that failed to load: a failed
+ *  load must not read as "no conversations" (code review, 2026-11-29). */
+function mailCardFailed(e, where) {
+  console.error(`${where} mailbox card failed:`, e.message);
+  return `<div class="card" id="mailbox"><div class="card-title">Mailbox</div>
+    <div class="warn">Could not load the team conversations here. Refresh to try again.</div></div>`;
+}
+/** The list's address for a folder and a search. */
+function mailListHref(folder, q) {
+  const qs = [folder !== 'open' ? `folder=${encodeURIComponent(folder)}` : '', q ? `q=${encodeURIComponent(q)}` : ''].filter(Boolean).join('&');
+  return `/admin/mailbox${qs ? `?${qs}` : ''}`;
+}
 
 /** The people in each of a set of conversations: Map id → [reader]. */
 async function mailParts(ids) {
@@ -42234,8 +45778,9 @@ async function mailUnreadCount(actor) {
  *  conversation within 10 seconds is a double-click and is dropped. A file must
  *  be one this shop's chat storage holds, or the message is refused rather
  *  than sent without it. Returns { error } or { id }. */
-async function addMailMessage(db, { threadId, author, body, fileUrl, fileName }) {
-  if (fileUrl && !CHATFILES.fileUrlOk(fileUrl, QPHOTOS.cloudName())) return { error: 'That file could not be sent. Pick it again.' };
+/* `checked`: a job message's files, already checked against that job. */
+async function addMailMessage(db, { threadId, author, body, fileUrl, fileName, checked = false }) {
+  if (fileUrl && !checked && !CHATFILES.fileUrlOk(fileUrl, QPHOTOS.cloudName())) return { error: 'That file could not be sent. Pick it again.' };
   if (!body && !fileUrl) return { error: 'Write something or pick a file first.' };
   if (body.length > TEAM_CHAT_MAX) return { error: `That is too long. Keep it under ${TEAM_CHAT_MAX} characters.` };
   const { rows } = await db.query(
@@ -42270,7 +45815,14 @@ const MAIL_UPLOAD_JS = `<script>(function(){
 const MAIL_CSS = `<style>
 .mb-row{align-items:flex-start}
 .mb-row.is-unread .row-main b{color:#0B1F4B}
-.mb-row.is-unread::before{content:'';width:8px;height:8px;border-radius:50%;background:#1848B8;flex:0 0 8px;margin-top:7px}
+.mb-row.is-unread .mb-link::before{content:'';width:8px;height:8px;border-radius:50%;background:#1848B8;flex:0 0 8px;margin-top:7px}
+.mb-row:hover{background:#f7f9ff}
+.mb-tick{width:20px;height:20px;flex:0 0 20px;margin:2px 0 0;cursor:pointer;accent-color:#1848B8}
+.mb-link{display:flex;align-items:flex-start;gap:12px;flex:1 1 auto;min-width:0;color:inherit;text-decoration:none}
+.mb-bulk{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:2px 4px 10px;border-bottom:1px solid #eef1f8;margin-bottom:2px}
+.mb-all{display:flex;align-items:center;gap:8px;margin:0;text-transform:none;letter-spacing:0;font-weight:600;cursor:pointer}
+.mb-all input{width:20px;height:20px;margin:0;accent-color:#1848B8}
+.mb-bulk [data-mbcount]{flex:1 1 auto}
 .mb-states{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
 .mb-msg{border-top:1px solid #eef1f8;padding:12px 2px}
 .mb-msg:first-child{border-top:0}
@@ -42278,8 +45830,47 @@ const MAIL_CSS = `<style>
 .mb-who{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
 .mb-body{white-space:pre-wrap;line-height:1.5;margin:6px 0 0;overflow-wrap:anywhere}
 .mb-seen{font-size:12px;margin-top:6px}
-@media (max-width:640px){.mb-row{flex-wrap:wrap}.mb-row .row-end{flex:1 0 100%;padding-left:20px}.mb-states{justify-content:flex-start}}
+.mb-quote{border-left:3px solid #dbe4f8;padding:4px 0 4px 10px;margin:6px 0 0}
+.mb-quote .mb-body{margin:2px 0 0;font-size:13.5px}
+@media (max-width:640px){.mb-link{flex-wrap:wrap}.mb-link .row-main{flex:1 1 0;min-width:0}.mb-link .row-end{flex:1 0 100%;padding-left:20px}.mb-states{justify-content:flex-start}
+  .mb-bulk [data-mbgo]{flex:1 0 100%}}
 </style>`;
+
+/* The list's tick boxes: Select all, a count, and the buttons (Mark Done or
+   Reopen, and the owner's Delete or Restore) only once something is ticked.
+   Every button is off while one is saving; the one pressed says Saving…
+   Without the script the boxes and buttons still work, and the server
+   refuses an empty pick. */
+const MAIL_BULK_JS = `<script>(function(){
+  document.querySelectorAll('form[data-mbbulk]').forEach(function(f){
+    var all = f.querySelector('[data-mball]'), count = f.querySelector('[data-mbcount]'),
+        gos = [].slice.call(f.querySelectorAll('[data-mbgo]')),
+        ticks = [].slice.call(f.querySelectorAll('input.mb-tick')), busy = false,
+        labels = gos.map(function(g){ return g.textContent; });
+    function sync(){
+      var n = ticks.filter(function(t){ return t.checked; }).length;
+      all.checked = n > 0 && n === ticks.length; all.indeterminate = n > 0 && n < ticks.length;
+      count.textContent = n ? n + ' selected' : 'Tick the ones you want';
+      if (!busy) gos.forEach(function(g){ g.disabled = !n; });
+    }
+    all.addEventListener('change', function(){ ticks.forEach(function(t){ t.checked = all.checked; }); sync(); });
+    ticks.forEach(function(t){ t.addEventListener('change', sync); });
+    f.addEventListener('submit', function(e){
+      if (busy || !ticks.some(function(t){ return t.checked; })) { e.preventDefault(); return; }
+      var by = e.submitter;
+      /* Delete asks first, with how many (code review, 2026-11-29). */
+      if (by && by.hasAttribute('data-mbconfirm')
+          && !window.confirm(by.getAttribute('data-mbconfirm').replace('{n}', ticks.filter(function(t){ return t.checked; }).length))) {
+        e.preventDefault(); return;
+      }
+      busy = true;
+      /* After this tick, so the pressed button's name and value still go. */
+      setTimeout(function(){ gos.forEach(function(g){ g.disabled = true; }); if (by && gos.indexOf(by) >= 0) by.textContent = 'Saving…'; }, 0);
+    });
+    window.addEventListener('pageshow', function(e){ if (e.persisted) { busy = false; gos.forEach(function(g, i){ g.textContent = labels[i]; }); sync(); } });
+    sync();
+  });
+})();</script>`;
 
 /** The reply/read pills for a conversation, from `reader`'s side. */
 function mailStatePills(roster, reader, parts, msgs, seen) {
@@ -42289,22 +45880,49 @@ function mailStatePills(roster, reader, parts, msgs, seen) {
       : pill(`${mailNameOf(roster, s.reader)}: not read yet`, 'amber')).join('');
 }
 
+/** The project a conversation is about. project_id is the only record: one
+ *  started from a step gets the step's project when it is started, so taking
+ *  it off, or moving it, is never undone by the step (code review, 2026-11-29). */
+function mailProjectIdOf(t) {
+  return Number(t.project_id) || null;
+}
+
+/** The projects of these conversations: Map id → { id, title, assigned_to, archived_at }. */
+async function mailProjectsOf(threads) {
+  const ids = [...new Set(threads.map((t) => mailProjectIdOf(t)).filter(Boolean))];
+  if (!ids.length) return new Map();
+  const { rows } = await pool.query('SELECT id, title, assigned_to, archived_at FROM task_projects WHERE id = ANY($1)', [ids]);
+  return new Map(rows.map((r) => [r.id, r]));
+}
+
 /** What a conversation is about, as plain words: the list's rows. */
-function mailAboutText(t, tasksById) {
-  if (t.quote_code) return `order ${t.quote_code}`;
-  if (t.task_id) { const task = tasksById.get(t.task_id); return `task ${task ? task.title : `#${t.task_id}`}`; }
-  return '';
+function mailAboutText(t, tasksById, projectsById = new Map()) {
+  let base = '';
+  if (t.quote_code) base = t.customer_name || 'Customer order';
+  else if (t.task_id) { const task = tasksById.get(t.task_id); base = `task ${task ? task.title : `#${t.task_id}`}`; }
+  const proj = projectsById.get(mailProjectIdOf(t));
+  return [base, proj ? `project ${proj.title}` : ''].filter(Boolean).join(' · ');
 }
 
 /** What a conversation is about, as a link the reader can open. An order is
  *  linked only while they can open it: a share ends when the job is delivered
  *  or cancelled, and a teammate added to a helper's conversation about their
  *  own design job cannot open that job at all (code review, 2026-10-18). */
-async function mailAboutHtml(t, actor, tasksById) {
+async function mailAboutHtml(t, actor, tasksById, projectsById = new Map()) {
+  const base = await mailAboutBaseHtml(t, actor, tasksById);
+  /* The project is linked only for someone who may open it: the owner, and
+     the helper it is for. */
+  const proj = projectsById.get(mailProjectIdOf(t));
+  const project = !proj ? '' : projectVisibleTo(proj, actor)
+    ? `project <a href="/admin/projects/${Number(proj.id)}">${escEmail(proj.title)}</a>` : `project ${escEmail(proj.title)}`;
+  return [base, project].filter(Boolean).join(' &middot; ');
+}
+
+async function mailAboutBaseHtml(t, actor, tasksById) {
   if (t.quote_code) {
-    if (!await canOpenJob(t.quote_code, actor).catch(() => false)) return `order ${escEmail(t.quote_code)}`;
+    if (!await canOpenJob(t.quote_code, actor).catch(() => false)) return 'Restricted order';
     const tagged = actor.kind === 'staff' ? await ownerTaggedFor(t.quote_code, actor).catch(() => false) : false;
-    return `order <a href="${jobLinkFor(actor, t.quote_code, tagged)}">${escEmail(t.quote_code)}</a>`;
+    return `order <a href="${jobLinkFor(actor, t.quote_code, tagged)}">${escEmail(firstNameOf((await pool.query('SELECT name FROM quotes WHERE code = $1', [t.quote_code])).rows[0]?.name) || 'Open job')}</a>`;
   }
   if (t.task_id) {
     const task = tasksById.get(t.task_id);
@@ -42314,26 +45932,231 @@ async function mailAboutHtml(t, actor, tasksById) {
   return '';
 }
 
-/** The conversations about one order, for its job page: every one, Open and Done. */
-async function mailForOrder(code, actor) {
-  const reader = CHAN.readerKey(actor);
+/** Projects a person may put a conversation under: open ones they can see
+ *  (the owner every one, a helper the ones for them), newest first as on the
+ *  projects list, up to MAIL_PROJECT_CHOICES (code review, 2026-11-29: the
+ *  old 100, oldest key date first, hid new and undated projects). */
+const MAIL_PROJECT_CHOICES = 500;
+async function mailProjectChoices(actor) {
   const { rows } = await pool.query(
-    `SELECT t.* FROM mail_threads t WHERE t.quote_code = $2 AND ${MAIL_MINE_SQL}
-      ORDER BY t.status, t.last_message_at DESC LIMIT 50`, [reader, code]);
+    `SELECT id, title, assigned_to FROM task_projects WHERE archived_at IS NULL AND ($1::int IS NULL OR assigned_to = $1)
+      ORDER BY created_at DESC, id DESC LIMIT ${MAIL_PROJECT_CHOICES}`, [actor.kind === 'staff' ? actor.id : null]);
   return rows;
 }
 
-/** The job page's mailbox card: its conversations and a button to start one. */
+/** The project `id` if this person may put a conversation under it (open,
+ *  and theirs to see), else null. */
+async function mailProjectFor(id, actor) {
+  const n = intIn(id);
+  if (!n) return null;
+  const { rows: [p] } = await pool.query('SELECT id, title, assigned_to, archived_at FROM task_projects WHERE id = $1', [n]);
+  return p && !p.archived_at && projectVisibleTo(p, actor) ? p : null;
+}
+
+/** The open project a step belongs to, for a conversation started from that
+ *  step: { id, title, assigned_to }, else null. Not checked against who is
+ *  starting it: whoever may open the step may start a conversation about it,
+ *  and it follows its step's project even when that project is someone
+ *  else's (code review, 2026-11-29). */
+async function mailStepProject(id) {
+  const n = intIn(id);
+  if (!n) return null;
+  const { rows: [p] } = await pool.query('SELECT id, title, assigned_to, archived_at FROM task_projects WHERE id = $1', [n]);
+  return p && !p.archived_at ? p : null;
+}
+
+/** The project a conversation started from `task` (a step: { project_id,
+ *  assigned_to }) follows. The owner, and a helper whose step it is, get the
+ *  step's project whoever it is for; for an unassigned step a helper gets it
+ *  only when it is a project they can see, so a project's title never
+ *  reaches someone it is hidden from (code review, 2026-11-29). */
+async function mailStepProjectFor(task, actor) {
+  if (!task || !task.project_id) return null;
+  const mine = actor.kind !== 'staff' || Number(task.assigned_to) === Number(actor.id);
+  return mine ? mailStepProject(task.project_id) : mailProjectFor(task.project_id, actor);
+}
+
+/** The project picker on the new-conversation form and a conversation's page. */
+function mailProjectSelect(choices, pickedId, id = 'mb-project') {
+  return `<select id="${id}" name="project_id" style="max-width:420px">
+    <option value="">No project</option>${choices.map((p) => `<option value="${Number(p.id)}"${Number(p.id) === Number(pickedId) ? ' selected' : ''}>${escEmail(p.title)}</option>`).join('')}</select>`;
+}
+
+/** The latest `n` messages of each of these conversations, oldest first:
+ *  Map id → { list: [], total }. */
+async function mailLatestMessages(ids, n) {
+  const out = new Map(ids.map((id) => [id, { list: [], total: 0 }]));
+  if (!ids.length) return out;
+  const { rows } = await pool.query(
+    `SELECT * FROM (
+       SELECT m.id, m.thread_id, m.author, m.body, m.file_name, m.file_url, m.edited_at, m.created_at,
+              ROW_NUMBER() OVER (PARTITION BY m.thread_id ORDER BY m.id DESC) AS rn,
+              COUNT(*) OVER (PARTITION BY m.thread_id) AS total
+         FROM mail_messages m WHERE m.thread_id = ANY($1)) x
+      WHERE rn <= $2 ORDER BY id`, [ids, n]);
+  for (const r of rows) { const o = out.get(r.thread_id); o.total = Number(r.total) || 0; o.list.push(r); }
+  return out;
+}
+
+/** The project page's mailbox card: the conversations under the project that
+ *  this person is in (one started from a step is put under its project), each
+ *  with its latest messages, and a button to start one (owner, 2026-11-28).
+ *  `roster` is the one the project page already loaded. */
+async function mailProjectCard(p, actor, roster) {
+  const reader = CHAN.readerKey(actor);
+  const { rows: threads } = await pool.query(
+    `SELECT t.*, ${MAIL_FOLDER_CASE_SQL} AS folder FROM mail_threads t WHERE ${MAIL_MINE_SQL} AND t.project_id = $2
+      ORDER BY (t.status = 'open') DESC, t.last_message_at DESC LIMIT 50`, [reader, p.id]);
+  const ids = threads.map((t) => t.id);
+  const [parts, latest] = await Promise.all([mailParts(ids), mailLatestMessages(ids, 2)]);
+  const clip = (v) => MB.clip(v, 600);
+  const convo = (t) => {
+    const l = latest.get(t.id);
+    const more = l.total - l.list.length;
+    const state = t.folder === 'open' ? pill('Open', 'blue') : t.folder === 'archive' ? pill('Archived', 'neutral') : pill('Done', 'neutral');
+    return `<div class="mb-msg">
+      <div class="mb-who"><a href="/admin/mailbox/${Number(t.id)}"><b>${escEmail(t.subject)}</b></a> ${state}
+        <span class="muted" style="font-size:12.5px">with ${escEmail(MB.others(reader, parts.get(t.id)).map((k) => mailNameOf(roster, k)).join(', ') || 'nobody else')} &middot; ${escEmail(whenShort(t.last_message_at))}</span></div>
+      ${l.list.map((x) => `<div class="mb-quote">
+        <span class="muted" style="font-size:12.5px"><b>${escEmail(x.author === reader ? 'You' : mailNameOf(roster, x.author))}</b> &middot;
+          <a href="/admin/mailbox/${Number(t.id)}#m-${x.id}">${escEmail(whenShort(x.created_at))}</a>${x.edited_at ? ' &middot; edited' : ''}</span>
+        ${x.body ? `<div class="mb-body">${escEmail(clip(String(x.body)))}</div>` : ''}
+        ${x.file_url ? `<div><a href="/admin/mailbox/file/${x.id}">${escEmail(x.file_name || 'File')}</a></div>` : ''}</div>`).join('')}
+      <div class="row-sub" style="margin-top:6px"><a href="/admin/mailbox/${Number(t.id)}#reply">${more > 0 ? `${more} earlier message${more === 1 ? '' : 's'}: open the conversation` : 'Open the conversation'} &rarr;</a></div></div>`;
+  };
+  const start = p.archived_at ? '' : `<a href="/admin/mailbox/new?project=${Number(p.id)}">${actor.kind === 'staff' ? 'Message June about this project' : 'Message about this project'} →</a>`;
+  return `${MAIL_CSS}<div class="card" id="mailbox"><div class="card-title">Mailbox <span class="muted">conversations about this project</span>${start}</div>
+    <div class="muted" style="font-size:12.5px">Every conversation put under this project, or started from one of its steps.</div>
+    ${threads.length ? threads.map(convo).join('') : '<p class="muted" style="margin:8px 0 0">No conversations about this project yet.</p>'}</div>`;
+}
+
+/** The conversations about one order, for its job page: every one this
+ *  person is in, Open, Done and archived. A conversation is about the order
+ *  when its Order code is the order, or when its subject or any of its
+ *  messages mentions the code (owner, 2026-11-28: "when I reference an order
+ *  those messages should show in the order communication"). Open ones first. */
+async function mailForOrder(code, actor) {
+  const reader = CHAN.readerKey(actor);
+  const { rows } = await pool.query(
+    `SELECT t.*, ${MAIL_FOLDER_CASE_SQL} AS folder FROM mail_threads t WHERE ${MAIL_MINE_SQL}
+        AND (t.quote_code = $2 OR t.subject ~ $3 OR t.id IN (${MAIL_MENTION_IDS_SQL}))
+      ORDER BY (t.status = 'open') DESC, t.last_message_at DESC LIMIT 50`,
+    [reader, code, MB.orderMentionSql(code), MB.mentionLike(code), MAIL_NOTE_SUBJECT_RE]);
+  return rows;
+}
+
+/* The trigram index that answers MAIL_MENTION_IDS_SQL's ILIKE pre-check:
+   without it, finding the messages that mention an order reads every message
+   (owner OK'd the index, 2026-11-30). Made after listening and CONCURRENTLY
+   (code review, 2026-11-30): a plain CREATE INDEX blocks every new message
+   while it builds, and in initDB it held the deploy back from listening. A
+   build cut off part way (a deploy, a restart) leaves an invalid index that
+   IF NOT EXISTS would skip for ever, so that one is dropped and made again.
+   The search works without it, only slower, so a failure (no pg_trgm on the
+   database) is logged, never fatal. Returns what it did.
+   On a connection of its own (code review, 2026-11-30):
+   - an advisory lock, so a second copy starting during a build (an
+     overlapping deploy) leaves it alone instead of reading the half-made
+     index as a broken one and dropping it;
+   - time limits, so a transaction left open somewhere makes this a logged
+     failure that the next start tries again, not a wait for ever;
+   - a Client of its own, not one of the pool's, so the app keeps every
+     pool connection while a build waits or runs (code review, 2026-11-30);
+     closed afterwards, which lets go of the lock and the limits with it. */
+async function ensureMailMentionIndex() {
+  /* A connect that stalls would otherwise wait for ever, with nothing logged
+     or reported (code review, 2026-12-01); the pool's settings are left as
+     they are. */
+  const client = new Client({ ...PG_CONFIG, connectionTimeoutMillis: 30000 });
+  /* An open Client with no listener takes the process down when the
+     database drops the connection. */
+  client.on('error', (e) => console.error('mailbox mention index connection:', e.message));
+  try {
+    await client.connect();
+    await client.query("SET lock_timeout = '5min'");
+    await client.query("SET statement_timeout = '30min'");
+    const { rows: [{ got }] } = await client.query(`SELECT pg_try_advisory_lock(hashtext('mail_messages_body_trgm_idx')) AS got`);
+    if (!got) return 'being made by another copy';
+    await client.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');
+    const { rows: [ix] } = await client.query(
+      `SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('mail_messages_body_trgm_idx')`);
+    if (ix && ix.indisvalid) return 'there';
+    if (ix) await client.query('DROP INDEX CONCURRENTLY IF EXISTS mail_messages_body_trgm_idx');
+    await client.query('CREATE INDEX CONCURRENTLY IF NOT EXISTS mail_messages_body_trgm_idx ON mail_messages USING gin (body gin_trgm_ops)');
+    return ix ? 'made again' : 'made';
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
+/* The conversations with a message that mentions an order: $3 the word
+   match (MB.orderMentionSql), $4 the plain-text pre-check that rules out
+   most messages cheaply (MB.mentionLike), $5 MAIL_NOTE_SUBJECT_RE. One pass
+   over the messages, not one per conversation (code review, 2026-11-28).
+   The ILIKE is what mail_messages_body_trgm_idx answers, so keep it: the
+   regular expression alone would read every message again. */
+const MAIL_MENTION_IDS_SQL = `SELECT m.thread_id FROM mail_messages m JOIN mail_threads n ON n.id = m.thread_id
+   WHERE m.body ILIKE $4 AND m.body ~ $3
+     AND NOT (${mailNoteThreadSql('$5')} AND NOT EXISTS (SELECT 1 FROM mail_messages e WHERE e.thread_id = m.thread_id AND e.id < m.id))`;
+
+/* Messages a job page shows per conversation, of each kind. */
+const MAIL_ORDER_SHOWN = 3;
+
+/** The messages a job page shows for these conversations: the latest few that
+ *  mention the order and the latest few of the rest (for one linked by its
+ *  Order code that never names it), so a long conversation loads no more than
+ *  2 × MAIL_ORDER_SHOWN. Map id → { mention: [], latest: [], total }, oldest
+ *  first. */
+async function mailOrderMessages(ids, code) {
+  const out = new Map(ids.map((id) => [id, { mention: [], latest: [], total: 0 }]));
+  if (!ids.length) return out;
+  const { rows } = await pool.query(
+    `SELECT * FROM (
+       SELECT y.*, ROW_NUMBER() OVER (PARTITION BY y.thread_id, y.mentions ORDER BY y.id DESC) AS rn,
+              COUNT(*) OVER (PARTITION BY y.thread_id) AS total
+         FROM (SELECT m.id, m.thread_id, m.author, m.body, m.file_name, m.file_url, m.edited_at, m.created_at,
+                      (m.body ~ $2 AND NOT (${mailNoteThreadSql('$3')} AND m.id = MIN(m.id) OVER (PARTITION BY m.thread_id))) AS mentions
+                 FROM mail_messages m JOIN mail_threads n ON n.id = m.thread_id
+                WHERE m.thread_id = ANY($1)) y) x
+      WHERE rn <= ${MAIL_ORDER_SHOWN} ORDER BY id`, [ids, MB.orderMentionSql(code), MAIL_NOTE_SUBJECT_RE]);
+  for (const r of rows) {
+    const o = out.get(r.thread_id);
+    o.total = Number(r.total) || 0;
+    (r.mentions ? o.mention : o.latest).push(r);
+  }
+  return out;
+}
+
+/** The job page's mailbox card: each conversation about the order, with the
+ *  messages in it that mention the order (or, for one linked only by its
+ *  Order code, its latest messages), and a button to start one. Showing a
+ *  message here does not mark it seen: opening the conversation does. */
 async function mailOrderCard(code, actor) {
   const [threads, roster] = await Promise.all([mailForOrder(code, actor), staffRoster()]);
-  const parts = await mailParts(threads.map((t) => t.id));
+  const ids = threads.map((t) => t.id);
+  const [parts, shown] = await Promise.all([mailParts(ids), mailOrderMessages(ids, code)]);
   const reader = CHAN.readerKey(actor);
-  return `<div class="card" id="mailbox"><div class="card-title">Mailbox <span class="muted">conversations about this order</span>
+  const clip = (v) => MB.clip(v, 600);
+  const msgHtml = (t, x) => `<div class="mb-quote">
+      <span class="muted" style="font-size:12.5px"><b>${escEmail(x.author === reader ? 'You' : mailNameOf(roster, x.author))}</b> &middot;
+        <a href="/admin/mailbox/${Number(t.id)}#m-${x.id}">${escEmail(whenShort(x.created_at))}</a>${x.edited_at ? ' &middot; edited' : ''}</span>
+      ${x.body ? `<div class="mb-body">${escEmail(clip(String(x.body)))}</div>` : ''}
+      ${x.file_url ? `<div><a href="/admin/mailbox/file/${x.id}">${escEmail(x.file_name || 'File')}</a></div>` : ''}</div>`;
+  const convo = (t) => {
+    const s = shown.get(t.id);
+    const list = s.mention.length ? s.mention : s.latest;
+    const more = s.total - list.length;
+    const state = t.folder === 'open' ? pill('Open', 'blue') : t.folder === 'archive' ? pill('Archived', 'neutral') : pill('Done', 'neutral');
+    return `<div class="mb-msg">
+      <div class="mb-who"><a href="/admin/mailbox/${Number(t.id)}"><b>${escEmail(t.subject)}</b></a> ${state}
+        <span class="muted" style="font-size:12.5px">with ${escEmail(MB.others(reader, parts.get(t.id)).map((k) => mailNameOf(roster, k)).join(', ') || 'nobody else')} &middot; ${escEmail(whenShort(t.last_message_at))}</span></div>
+      ${list.map((x) => msgHtml(t, x)).join('')}
+      <div class="row-sub" style="margin-top:6px"><a href="/admin/mailbox/${Number(t.id)}#reply">${more > 0 ? `${more} more message${more === 1 ? '' : 's'} in it: open the conversation` : 'Open the conversation'} &rarr;</a></div></div>`;
+  };
+  return `${MAIL_CSS}<div class="card" id="mailbox"><div class="card-title">Mailbox <span class="muted">team conversations about this order</span>
       <a href="/admin/mailbox/new?code=${encodeURIComponent(code)}">${actor.kind === 'staff' ? 'Message June about this order' : 'Message a helper about this order'} →</a></div>
-    ${threads.length ? `<div class="rows">${threads.map((t) => `<a class="row-i" href="/admin/mailbox/${t.id}"><span class="row-main"><b>${escEmail(t.subject)}</b>
-      <div class="row-sub">with ${escEmail(MB.others(reader, parts.get(t.id)).map((k) => mailNameOf(roster, k)).join(', ') || 'nobody else')} &middot; ${escEmail(whenShort(t.last_message_at))}</div></span>
-      <span class="row-end">${t.status === 'done' ? pill('Done', 'neutral') : pill('Open', 'blue')}</span></a>`).join('')}</div>`
-      : '<p class="muted" style="margin:0">No conversations about this order yet.</p>'}</div>`;
+    <div class="muted" style="font-size:12.5px">For the team only; customers never see these. A conversation shows here when its order code is ${escEmail(code)}, or when its subject or a message mentions ${escEmail(code)}.</div>
+    ${threads.length ? threads.map(convo).join('') : '<p class="muted" style="margin:8px 0 0">No conversations about this order yet.</p>'}</div>`;
 }
 
 /** The dashboards' mailbox: open conversations, and Done ones with something
@@ -42341,11 +46164,12 @@ async function mailOrderCard(code, actor) {
  *  it), ones with something new first. Unread counts come from one query; only
  *  the rows shown load their messages, for the read/replied pills.
  *  { rows: html, unread: conversations with something new, open }. */
-async function mailDashboard(actor, limit = 8) {
+async function mailDashboard(actor, limit = 8, knownRoster) {
   const reader = CHAN.readerKey(actor);
   const { rows: threads } = await pool.query(
     `WITH mine AS (
-       SELECT t.*, (SELECT COUNT(*)::int FROM mail_messages m WHERE m.thread_id = t.id AND ${MAIL_UNSEEN_SQL}) AS unread
+       SELECT t.*, ${MAIL_FOLDER_CASE_SQL} AS folder,
+              (SELECT COUNT(*)::int FROM mail_messages m WHERE m.thread_id = t.id AND ${MAIL_UNSEEN_SQL}) AS unread
          FROM mail_threads t WHERE ${MAIL_MINE_SQL})
      SELECT * FROM mine WHERE status = 'open' OR unread > 0
       ORDER BY (unread > 0) DESC, last_message_at DESC LIMIT 100`, [reader]);
@@ -42354,11 +46178,11 @@ async function mailDashboard(actor, limit = 8) {
   const unreadAll = threads.filter((t) => t.unread).slice(0, 20);
   const readFirst = threads.filter((t) => !t.unread).slice(0, limit);
   const ids = [...new Set([...shown, ...unreadAll, ...readFirst].map((t) => t.id))];
-  const [{ parts, msgs, seen }, roster] = await Promise.all([mailDetails(ids), staffRoster()]);
+  const [{ parts, msgs, seen }, roster] = await Promise.all([mailDetails(ids), knownRoster || staffRoster()]);
   const rowOf = (t) => `<a class="row-i" href="/admin/mailbox/${t.id}"><span class="row-main"><b>${escEmail(t.subject)}</b>
       <div class="row-sub">with ${escEmail(MB.others(reader, parts.get(t.id)).map((k) => mailNameOf(roster, k)).join(', ') || 'nobody else')}${
-        t.quote_code ? ` &middot; order ${escEmail(t.quote_code)}` : ''} &middot; ${escEmail(whenShort(t.last_message_at))}</div></span>
-      <span class="row-end">${t.status === 'done' ? pill('Done', 'neutral') : ''}${t.unread ? pill(`${t.unread} new`, 'red') : mailStatePills(roster, reader, parts.get(t.id), msgs.get(t.id), seen)}</span></a>`;
+        t.quote_code ? ` &middot; ${escEmail(t.customer_name || "Customer order")}` : ''} &middot; ${escEmail(whenShort(t.last_message_at))}</div></span>
+      <span class="row-end">${t.folder === 'archive' ? pill('Archived', 'neutral') : t.folder === 'done' ? pill('Done', 'neutral') : ''}${t.unread ? pill(`${t.unread} new`, 'red') : mailStatePills(roster, reader, parts.get(t.id), msgs.get(t.id), seen)}</span></a>`;
   const rows = shown.map(rowOf).join('');
   /* The ones with nothing new, for a page that lists the new ones itself. */
   const readRows = readFirst.map(rowOf).join('');
@@ -42369,58 +46193,239 @@ async function mailDashboard(actor, limit = 8) {
   return { rows, readRows, unreadThreads, unread: threads.filter((t) => t.unread).length, open: threads.filter((t) => t.status === 'open').length };
 }
 
+/** A day on the shop's clock, for the Deleted folder: "Jan 13". */
+function mailDay(d) {
+  return d ? new Date(d).toLocaleDateString('en-US', { timeZone: SHOP_TZ, month: 'short', day: 'numeric' }) : '—';
+}
+
 app.get('/admin/mailbox', requireAdmin, async (req, res) => {
   const actor = currentActor() || OWNER_ACTOR;
   const reader = CHAN.readerKey(actor);
-  const folder = MB.folderOf(req.query.folder);
+  const owner = reader === 'owner';
+  /* The Deleted folder is the owner's alone. */
+  const asked = MB.folderOf(req.query.folder);
+  const folder = asked === 'deleted' && !owner ? 'open' : asked;
   const q = text(req.query.q, 80);
-  const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
+  /* A search for an order code, with or without its '#', finds the
+     conversations whose Order code it is, whose subject names it, and, as the
+     job page does, those that mention it in a message. Message text is read
+     only when the code is a real order, so an ordinary six-letter word costs
+     no pass over the messages (code review, 2026-11-28). The subject match
+     drops the '#', so "#AB12CD" finds a subject that says AB12CD (code
+     review, 2026-11-29). */
+  const qShape = q.trim().toUpperCase().replace(/^#/, '');
+  const qCode = QUOTE_CODE_RE.test(qShape) ? qShape : '';
+  const like = `%${(qCode || q).replace(/[\\%_]/g, '\\$&')}%`;
   try {
+    const isOrder = qCode
+      ? (await pool.query('SELECT 1 FROM quotes WHERE code = $1', [qCode])).rows.length > 0 : false;
+    /* The status test beside the folder lets the status index narrow the
+       list; the folder itself is still MAIL_FOLDER_CASE_SQL (code review,
+       2026-11-29). */
     const [{ rows: threads }, { rows: counts }, roster] = await Promise.all([
       pool.query(
-        `SELECT t.* FROM mail_threads t WHERE t.status = $2 AND ${MAIL_MINE_SQL}
-            AND ($3 = '' OR t.subject ILIKE $4 OR t.quote_code = UPPER($3))
-          ORDER BY t.last_message_at DESC LIMIT 200`, [reader, folder, q, like]),
-      pool.query(`SELECT t.status, COUNT(*)::int AS n FROM mail_threads t WHERE ${MAIL_MINE_SQL} GROUP BY t.status`, [reader]),
+        `SELECT t.*, (SELECT name FROM quotes WHERE code = t.quote_code AND $10) AS customer_name FROM mail_threads t WHERE ${MAIL_FOLDER_CASE_SQL} = $6 AND ${MAIL_LISTED_SQL}
+            AND ($6 = 'deleted' OR t.status = (CASE WHEN $6 = 'open' THEN 'open' ELSE 'done' END))
+            AND ($2 = '' OR t.subject ILIKE $7 OR t.quote_code = $8 OR ($10 AND EXISTS (SELECT 1 FROM quotes WHERE code = t.quote_code AND name ILIKE $7))
+                 OR ($9 AND t.id IN (${MAIL_MENTION_IDS_SQL})))
+          ORDER BY ${folder === 'deleted' ? 't.deleted_at DESC' : 't.last_message_at DESC'} LIMIT ${MB.BULK_MAX}`,
+        [reader, q, isOrder ? MB.orderMentionSql(qCode) : '$^.', isOrder ? MB.mentionLike(qCode) : '', MAIL_NOTE_SUBJECT_RE,
+          folder, like, qCode, isOrder, owner || actorLevel('quotes.view') === 'on']),
+      pool.query(
+        `SELECT ${MAIL_FOLDER_CASE_SQL} AS folder, COUNT(*)::int AS n FROM mail_threads t WHERE ${MAIL_LISTED_SQL} GROUP BY 1`, [reader]),
       staffRoster(),
     ]);
-    const n = Object.fromEntries(counts.map((c) => [c.status, c.n]));
+    const n = Object.fromEntries(counts.map((c) => [c.folder, c.n]));
     const { parts, msgs, seen } = await mailDetails(threads.map((t) => t.id));
     const taskIds = threads.map((t) => t.task_id).filter(Boolean);
     const tasksById = new Map(taskIds.length
       ? (await pool.query('SELECT id, title, done_at FROM staff_tasks WHERE id = ANY($1)', [taskIds])).rows.map((r) => [r.id, r]) : []);
+    const projectsById = await mailProjectsOf(threads);
     const rows = threads.map((t) => {
       const m = msgs.get(t.id);
       const last = m[m.length - 1];
+      /* Counted in Deleted too, so the owner sees she put away something she
+         never read (code review, 2026-11-29). */
       const unread = MB.unreadFor(reader, m, seen);
-      const about = mailAboutText(t, tasksById);
-      return `<a class="row-i mb-row${unread ? ' is-unread' : ''}" href="/admin/mailbox/${t.id}"><span class="row-main"><b>${escEmail(t.subject)}</b>
+      const about = mailAboutText(t, tasksById, projectsById);
+      /* The tick box sits beside the link, never inside it: a click on the
+         box ticks it, a click anywhere else opens the conversation. */
+      return `<div class="row-i mb-row${unread ? ' is-unread' : ''}">
+        <input type="checkbox" class="mb-tick" name="ids" value="${Number(t.id)}:${last ? Number(last.id) : 0}" aria-label="Select ${escEmail(t.subject)}">
+        <a class="mb-link" href="/admin/mailbox/${Number(t.id)}"><span class="row-main"><b>${escEmail(t.subject)}</b>
         <div class="row-sub">with ${escEmail(MB.others(reader, parts.get(t.id)).map((k) => mailNameOf(roster, k)).join(', ') || 'nobody else')}${
           about ? ` &middot; ${escEmail(about)}` : ''} &middot; ${escEmail(whenShort(t.last_message_at))}</div>
-        ${last ? `<div class="row-sub">${escEmail(mailNameOf(roster, last.author))}: ${escEmail((last.body || (last.file_name ? `sent ${last.file_name}` : '')).slice(0, 140))}</div>` : ''}</span>
-        <span class="row-end"><span class="mb-states">${unread ? pill(`${unread} new`, 'red') : ''}${mailStatePills(roster, reader, parts.get(t.id), m, seen)}</span></span></a>`;
+        ${last ? `<div class="row-sub">${escEmail(mailNameOf(roster, last.author))}: ${escEmail((last.body || (last.file_name ? `sent ${last.file_name}` : '')).slice(0, 140))}</div>` : ''}
+        ${t.deleted_at ? `<div class="row-sub">Deleted ${escEmail(mailDay(t.deleted_at))} &middot; erased for good ${escEmail(mailDay(MB.purgeDate(t.deleted_at)))}</div>` : ''}</span>
+        <span class="row-end"><span class="mb-states">${unread ? pill(`${unread} new`, 'red') : ''}${t.deleted_at ? pill('Deleted', 'amber') : mailStatePills(roster, reader, parts.get(t.id), m, seen)}</span></span></a></div>`;
     });
+    /* Each folder's action: Open ones can be marked Done, Done and archived
+       ones reopened; the owner can also delete them, and restore the
+       deleted ones (owner, 2026-11-29). */
+    const bulk = folder === 'deleted'
+      ? '<button type="submit" name="action" value="restore" class="btn" data-mbgo>Restore</button>'
+      : `${folder === 'open'
+        ? '<button type="submit" name="action" value="done" class="btn" data-mbgo>Mark Done</button>'
+        : '<button type="submit" name="action" value="open" class="btn btn-ghost" data-mbgo>Reopen</button>'}${
+        owner ? `<button type="submit" name="action" value="delete" class="btn btn-ghost" data-mbgo data-mbconfirm="Delete the {n} ticked? Nobody else will see them. They wait in Deleted for ${MB.PURGE_AFTER_DAYS} days, where you can restore them, then are erased for good.">Delete</button>` : ''}`;
+    const where = MAIL_FOLDER_LABEL[folder];
+    const deleteSay = owner
+      ? `Delete takes one off every list for everyone: it waits in Deleted, where only you see it, and is erased for good ${MB.PURGE_AFTER_DAYS} days later.`
+      : 'Only June can delete one.';
+    const emptyDone = n.archive
+      ? `Nothing marked Done in the last ${MB.ARCHIVE_AFTER_DAYS} days. Older ones are in <a href="/admin/mailbox?folder=archive">Archive</a>.`
+      : 'Nothing is Done yet.';
     res.set('Cache-Control', 'no-store');
     res.send(adminPage('Mailbox', `${MAIL_CSS}
-      ${pageHeader('Mailbox', 'One conversation per order or task. Mark one Done when it is finished: it leaves this list and your dashboard, and a reply brings it back. Nothing is ever deleted. Quick check-ins go in Team chat.',
+      ${pageHeader('Mailbox', `One conversation per order or task. Mark one Done when it is finished: it leaves this list and your dashboard, and a reply brings it back. Tick several to mark them Done together. Done ones move to Archive ${MB.ARCHIVE_AFTER_DAYS} days later. ${deleteSay} Quick check-ins go in Team chat.`,
         '<a class="btn" href="/admin/mailbox/new">New conversation</a>')}
       ${flash(req.query)}
       ${filterChips([
         { label: 'Open', href: '/admin/mailbox', on: folder === 'open', count: n.open || 0 },
         { label: 'Done', href: '/admin/mailbox?folder=done', on: folder === 'done', count: n.done || 0 },
+        { label: 'Archive', href: '/admin/mailbox?folder=archive', on: folder === 'archive', count: n.archive || 0 },
+        ...(owner ? [{ label: 'Deleted', href: '/admin/mailbox?folder=deleted', on: folder === 'deleted', count: n.deleted || 0 }] : []),
       ])}
       <form class="search" method="get" action="/admin/mailbox" role="search">
-        ${folder === 'done' ? '<input type="hidden" name="folder" value="done">' : ''}
-        <input type="search" name="q" value="${escEmail(q)}" maxlength="80" placeholder="Search subjects or an order code" aria-label="Search the mailbox">
+        ${folder !== 'open' ? `<input type="hidden" name="folder" value="${escEmail(folder)}">` : ''}
+        <input type="search" name="q" value="${escEmail(q)}" maxlength="80" placeholder="Search subjects or customers" aria-label="Search the mailbox">
         <button type="submit" class="btn btn-ghost">Search</button></form>
-      <div class="card">${rows.length ? `<div class="rows">${rows.join('')}</div>`
-        : emptyState(q ? `Nothing in ${folder === 'done' ? 'Done' : 'Open'} matches "${escEmail(q)}".`
-          : folder === 'done' ? 'Nothing is Done yet.' : 'No open conversations.',
+      ${folder === 'archive' ? `<p class="muted" style="margin:0 0 10px">Conversations marked Done more than ${MB.ARCHIVE_AFTER_DAYS} days ago. They are kept, with their messages and files, and still show on their order's or task's page. A reply or Reopen brings one back.</p>` : ''}
+      ${folder === 'deleted' ? `<p class="muted" style="margin:0 0 10px">Conversations you deleted. Only you see them: they are off every list, page, dashboard and alert. Each is erased for good, with its messages and files, ${MB.PURGE_AFTER_DAYS} days after it was deleted. Restore brings one back where it was.</p>` : ''}
+      <div class="card">${rows.length ? `<form method="post" action="/admin/mailbox/bulk" data-mbbulk>
+          <input type="hidden" name="folder" value="${escEmail(folder)}"><input type="hidden" name="q" value="${escEmail(q)}">
+          <div class="mb-bulk"><label class="mb-all"><input type="checkbox" data-mball aria-label="Select all ${rows.length} on this page"> Select all</label>
+            <span class="muted" data-mbcount aria-live="polite">Tick the ones you want</span>${bulk}</div>
+          <div class="rows">${rows.join('')}</div></form>${MAIL_BULK_JS}`
+        : emptyState(q ? `Nothing in ${where} matches "${escEmail(q)}".`
+          : folder === 'done' ? emptyDone : folder === 'archive' ? `Nothing here yet. Conversations marked Done more than ${MB.ARCHIVE_AFTER_DAYS} days ago are listed here.`
+            : folder === 'deleted' ? 'Nothing deleted.' : 'No open conversations.',
           folder === 'open' && !q ? '<a class="btn" href="/admin/mailbox/new">Start one</a>' : '')}</div>`, 'mailbox'));
   } catch (err) {
     console.error('mailbox failed:', err.message);
     res.status(500).send(adminPage('Mailbox', '<div class="card"><div class="warn">Could not load the mailbox. Refresh to try again.</div></div>', 'mailbox'));
   }
+});
+
+/* Tick several conversations and mark them Done (or, in Done and Archive,
+   reopen them) in one go (owner, 2026-11-28: "without clicking each one
+   individually"). Only conversations this person is in are touched, the same
+   rule as opening one. Each tick carries the newest message its row showed,
+   and Mark Done leaves open any conversation with a message after that, so a
+   reply that came in meanwhile is not put away unread. The ticked rows are
+   locked first: a reply being saved holds the same lock (see the reply
+   route), so it is either in before the check or waits until after.
+   The owner can also Delete ticked ones and Restore deleted ones (owner,
+   2026-11-29: "hidden but kept ... they delete permanently after 45 days"):
+   a Delete only sets deleted_at, and the hourly sweep erases a conversation
+   MB.PURGE_AFTER_DAYS later. The reply route checks deleted_at under its row
+   lock, so a reply racing a Delete is refused rather than lost into a
+   deleted one. Every bulk change is in the activity log with the
+   conversations it changed. */
+const MAIL_BULK_LOG = { done: 'mailbox bulk done', open: 'mailbox bulk reopened', delete: 'mailbox bulk deleted', restore: 'mailbox bulk restored' };
+app.post('/admin/mailbox/bulk', requireAdmin, async (req, res) => {
+  const b = req.body || {};
+  const actor = currentActor() || OWNER_ACTOR;
+  const reader = CHAN.readerKey(actor);
+  const asked = MB.folderOf(b.folder);
+  const folder = asked === 'deleted' && reader !== 'owner' ? 'open' : asked;
+  const to = mailListHref(folder, text(b.q, 80));
+  const action = MB.bulkAction(b.action);
+  const ticks = MB.pickTicks(b.ids);
+  if (!action) return back(res, to, 'err', 'Pick Mark Done or Reopen.');
+  if (!MB.mayBulk(reader, action)) return back(res, to, 'err', 'Only June can delete or restore conversations.');
+  if (ticks === null) return back(res, to, 'err', `Tick at most ${MB.BULK_MAX} at a time.`);
+  if (!ticks.length) return back(res, to, 'err', 'Tick at least one conversation first.');
+  const ids = ticks.map((x) => x.id);
+  const lasts = ticks.map((x) => x.last);
+  let changed = [], kept = 0, late = 0;
+  const client = await pool.connect().catch((e) => { console.error('mailbox bulk failed:', e.message); return null; });
+  if (!client) return back(res, to, 'err', 'That did not save. Try again.');
+  try {
+    await client.query('BEGIN');
+    if (action === 'delete' || action === 'restore') {
+      /* Locked in id order, as Mark Done and the purge lock them, so two at
+         once wait rather than deadlock (code review, 2026-11-29). $1 = 'owner'
+         again here, beside MB.mayBulk: the owner's alone. */
+      await client.query(`SELECT t.id FROM mail_threads t WHERE t.id = ANY($2::int[]) AND $1 = 'owner' ORDER BY t.id FOR UPDATE`, [reader, ids]);
+    }
+    if (action === 'delete') {
+      /* As Mark Done: one with a message after the one its row showed is
+         left alone, so a fresh reply is never put away unread. */
+      ({ rows: changed } = await client.query(
+        `UPDATE mail_threads t SET deleted_at = NOW()
+           FROM unnest($2::int[], $3::bigint[]) AS x(id, last)
+          WHERE t.id = x.id AND $1 = 'owner' AND t.deleted_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM mail_messages m WHERE m.thread_id = t.id AND m.id > x.last)
+          RETURNING t.id`, [reader, ids, lasts]));
+      ({ rows: [{ n: kept }] } = await client.query(
+        `SELECT COUNT(*)::int AS n FROM mail_threads t JOIN unnest($2::int[], $3::bigint[]) AS x(id, last) ON x.id = t.id
+          WHERE $1 = 'owner' AND t.deleted_at IS NULL
+            AND EXISTS (SELECT 1 FROM mail_messages m WHERE m.thread_id = t.id AND m.id > x.last)`, [reader, ids, lasts]));
+      /* Off everyone's bell and notifications list too. The bell's notices
+         are keyed 'mb:<id>:<message>' and made from what is unread, so after
+         a Restore the sweep makes the ones still due again, the owner's
+         included (code review, 2026-11-29). */
+      if (changed.length) {
+        await client.query(`DELETE FROM notifications WHERE kind = 'mail' AND ref LIKE ANY($1::text[])`, [changed.map((r) => `mb:${Number(r.id)}:%`)]);
+      }
+    } else if (action === 'restore') {
+      /* Not once its days are up: the purge may be removing its files. */
+      ({ rows: changed } = await client.query(
+        `UPDATE mail_threads t SET deleted_at = NULL
+          WHERE t.id = ANY($2::int[]) AND $1 = 'owner' AND t.deleted_at IS NOT NULL
+            AND t.deleted_at >= NOW() - interval '${Number(MB.PURGE_AFTER_DAYS)} days' RETURNING t.id`, [reader, ids]));
+      ({ rows: [{ n: late }] } = await client.query(
+        `SELECT COUNT(*)::int AS n FROM mail_threads t WHERE t.id = ANY($2::int[]) AND $1 = 'owner'
+            AND t.deleted_at < NOW() - interval '${Number(MB.PURGE_AFTER_DAYS)} days'`, [reader, ids]));
+    } else {
+      await client.query(`SELECT t.id FROM mail_threads t WHERE t.id = ANY($2::int[]) AND ${MAIL_MINE_SQL} ORDER BY t.id FOR UPDATE`, [reader, ids]);
+      if (action === 'done') {
+        ({ rows: changed } = await client.query(
+          `UPDATE mail_threads t SET status = 'done', done_at = NOW(), done_by = $1
+             FROM unnest($2::int[], $3::bigint[]) AS x(id, last)
+            WHERE t.id = x.id AND t.status = 'open' AND ${MAIL_MINE_SQL}
+              AND NOT EXISTS (SELECT 1 FROM mail_messages m WHERE m.thread_id = t.id AND m.id > x.last)
+            RETURNING t.id`, [reader, ids, lasts]));
+        ({ rows: [{ n: kept }] } = await client.query(
+          `SELECT COUNT(*)::int AS n FROM mail_threads t JOIN unnest($2::int[], $3::bigint[]) AS x(id, last) ON x.id = t.id
+            WHERE t.status = 'open' AND ${MAIL_MINE_SQL}
+              AND EXISTS (SELECT 1 FROM mail_messages m WHERE m.thread_id = t.id AND m.id > x.last)`, [reader, ids, lasts]));
+      } else {
+        ({ rows: changed } = await client.query(
+          `UPDATE mail_threads t SET status = 'open', done_at = NULL, done_by = NULL
+            WHERE t.id = ANY($2::int[]) AND t.status = 'done' AND ${MAIL_MINE_SQL} RETURNING t.id`, [reader, ids]));
+      }
+    }
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('mailbox bulk failed:', err.message);
+    return back(res, to, 'err', 'That did not save. Try again.');
+  } finally { client.release(); }
+  const n = changed.length;
+  /* The ids go in the detail; the request line itself is logged by the
+     mutation log (code review, 2026-11-29: no sentence in subject_id). */
+  if (n) logActivity(actor, MAIL_BULK_LOG[action], { type: 'mail' }, { ids: changed.map((r) => r.id), kept_open: kept || 0 });
+  const some = (k) => (k === 1 ? '1 conversation is' : `${k} conversations are`);
+  if (action === 'done') {
+    const said = n ? `${some(n)} Done and in the Done folder. A reply brings one back.` : 'Nothing was marked Done.';
+    const stayed = kept ? ` ${kept === 1 ? '1 stayed open: it has' : `${kept} stayed open: they have`} a new message since you loaded the page.` : '';
+    return back(res, to, n ? 'ok' : 'err', `${said}${stayed}`);
+  }
+  if (action === 'delete') {
+    if (n) notifyNow();
+    const said = n ? `${some(n)} deleted. They wait in Deleted for ${MB.PURGE_AFTER_DAYS} days, then are erased for good. Restore brings one back.` : 'Nothing was deleted.';
+    const left = kept ? ` ${kept === 1 ? '1 was left: it has' : `${kept} were left: they have`} a new message since you loaded the page.` : '';
+    return back(res, to, n ? 'ok' : 'err', `${said}${left}`);
+  }
+  if (action === 'restore') {
+    /* From a conversation's own page, back to it. */
+    const dest = n === 1 && String(b.from || '') === 'thread' ? `/admin/mailbox/${Number(changed[0].id)}` : to;
+    const tooLate = late ? ` ${late === 1 ? '1 was' : `${late} were`} deleted more than ${MB.PURGE_AFTER_DAYS} days ago and ${late === 1 ? 'is' : 'are'} being erased.` : '';
+    return back(res, dest, n ? 'ok' : 'err', `${n ? `${some(n)} restored, back in ${n === 1 ? 'its folder' : 'their folders'}.` : 'Nothing was restored.'}${tooLate}`);
+  }
+  return back(res, to, n ? 'ok' : 'err', n ? `${some(n)} open again, in the Open folder.` : 'Nothing was reopened.');
 });
 
 /** The new-conversation form. `v` is what to fill it with: from the link
@@ -42435,10 +46440,29 @@ async function mailNewPage(res, actor, v, status = 200) {
   const { rows: [q] } = code ? await pool.query('SELECT name FROM quotes WHERE code = $1', [code]) : { rows: [] };
   const taskId = intIn(v.task);
   const { rows: [task] } = taskId ? await pool.query(
-    'SELECT id, title, assigned_to FROM staff_tasks WHERE id = $1 AND ($2::int IS NULL OR assigned_to = $2 OR assigned_to IS NULL)',
+    'SELECT id, title, assigned_to, project_id FROM staff_tasks WHERE id = $1 AND ($2::int IS NULL OR assigned_to = $2 OR assigned_to IS NULL)',
     [taskId, staff ? actor.id : null]) : { rows: [] };
-  const subject = v.subject != null ? v.subject : code ? `Order ${code}${q && q.name ? ` — ${q.name}` : ''}` : task ? `Task: ${task.title}` : '';
-  const picked = new Set(v.to && v.to.length ? v.to : task && task.assigned_to ? [task.assigned_to] : []);
+  const projects = await mailProjectChoices(actor);
+  /* The step's own project is always offered, first, even when it is not
+     one of this person's, so the box does not quietly say No project. */
+  const stepProject = await mailStepProjectFor(task, actor);
+  if (stepProject && !projects.some((p) => Number(p.id) === Number(stepProject.id))) projects.unshift(stepProject);
+  /* The step's project is only the default: a project picked, or "No
+     project" picked (an empty value), wins (code review, 2026-11-29). */
+  const wantProject = v.project != null ? intIn(v.project) || null : (task && task.project_id) || null;
+  const project = projects.find((p) => Number(p.id) === Number(wantProject)) || null;
+  const subject = v.subject != null ? v.subject : code ? `Order for ${q && q.name || 'customer'}` : task ? `Task: ${task.title}`
+    : project ? `Project: ${project.title}` : '';
+  /* Who it is for, ticked already: the task's helper, else the project's. */
+  const picked = new Set(v.to && v.to.length ? v.to : task && task.assigned_to ? [task.assigned_to]
+    : project && project.assigned_to ? [project.assigned_to] : []);
+  /* "Discuss with the team" on a customer's note: their newest note, quoted,
+     for whoever may open the job page it is on (not a designer's own page). */
+  const { rows: [cn] } = code && v.about === 'note' && v.body == null
+    && (!staff || STAFF.levelOf(actor, 'quotes.view') === 'on' || await ownerTaggedFor(code, actor)) ? await pool.query(
+    `SELECT body FROM lead_notes WHERE quote_code = $1 AND (kind = 'customer_note' OR (kind = 'note' AND body LIKE 'Proof changes requested on the quote page:%'))
+      ORDER BY created_at DESC, id DESC LIMIT 1`, [code]) : { rows: [] };
+  const body = v.body != null ? v.body : cn ? `The customer wrote:\n"${String(cn.body).slice(0, 2000)}"\n\n` : '';
   const fileUrl = v.fileUrl && CHATFILES.fileUrlOk(v.fileUrl, QPHOTOS.cloudName()) ? v.fileUrl : '';
   res.status(status).set('Cache-Control', 'no-store');
   res.send(adminPage('New conversation', `${MAIL_CSS}
@@ -42454,13 +46478,14 @@ async function mailNewPage(res, actor, v, status = 200) {
       ${staff ? '' : '<div class="warn" data-tostat hidden>Tick who it is for.</div>'}
       <label for="mb-subject">Subject</label>
       <input id="mb-subject" name="subject" required maxlength="${MB.SUBJECT_MAX}" value="${escEmail(subject)}">
-      <label for="mb-code">Order code <span class="muted">(optional)</span></label>
-      <input id="mb-code" name="quote_code" maxlength="20" value="${escEmail(code || (v.err ? codeRaw : ''))}" placeholder="e.g. AB12CD" style="max-width:220px">
+      ${await taskOrderField(code)}
+      ${projects.length ? `<label for="mb-project">Project <span class="muted">(optional: it shows on the project's page)</span></label>
+      ${mailProjectSelect(projects, project ? project.id : null)}` : ''}
       ${task ? `<input type="hidden" name="task_id" value="${task.id}"><p class="muted" style="margin:8px 0 0">About the task <b>${escEmail(task.title)}</b></p>` : ''}
       <label for="mb-body">Message</label>
-      <textarea id="mb-body" name="body" rows="6" maxlength="${TEAM_CHAT_MAX}" placeholder="What do you need?">${escEmail(v.body || '')}</textarea>
+      <textarea id="mb-body" name="body" rows="6" maxlength="${TEAM_CHAT_MAX}" placeholder="What do you need?">${escEmail(body)}</textarea>
       <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
-        <input type="file" data-file accept="${CHATFILES.ACCEPT}" style="width:auto;max-width:100%;box-sizing:border-box" aria-label="Attach a file">
+        <input type="file" data-file style="width:auto;max-width:100%;box-sizing:border-box" aria-label="Attach a file">
         <input type="hidden" name="file_url" value="${escEmail(fileUrl)}"><input type="hidden" name="file_name" value="${escEmail(fileUrl ? v.fileName || 'File' : '')}">
         <span class="muted" data-fstat hidden></span></div>
       <button type="submit" style="margin-top:12px">Send</button>
@@ -42472,7 +46497,7 @@ app.get('/admin/mailbox/new', requireAdmin, async (req, res) => {
   const actor = currentActor() || OWNER_ACTOR;
   try {
     const to = intIn(req.query.to);
-    await mailNewPage(res, actor, { code: req.query.code, task: req.query.task, to: to ? [to] : [], err: text(req.query.err, 200) });
+    await mailNewPage(res, actor, { code: req.query.code, task: req.query.task, project: req.query.project, about: req.query.about, to: to ? [to] : [], err: text(req.query.err, 200) });
   } catch (err) {
     console.error('mailbox new failed:', err.message);
     res.status(500).send(adminPage('New conversation', '<div class="card"><div class="warn">Could not open the form. Refresh to try again.</div></div>', 'mailbox'));
@@ -42491,11 +46516,16 @@ app.post('/admin/mailbox', requireAdmin, async (req, res) => {
   const ids = MB.pickRecipients(b.to);
   const code = String(b.quote_code || '').trim().toUpperCase().replace(/^#/, '').slice(0, 20);
   const taskId = intIn(b.task_id);
+  /* Was the Project box on the form at all? Empty means "No project". */
+  const projectSent = Object.prototype.hasOwnProperty.call(b, 'project_id');
+  const projectPicked = MB.pickProject(b.project_id);
+  const projectAsked = projectPicked ? projectPicked.id : null;
   /* A refused send shows the form again with everything as it was. */
-  const again = (err) => mailNewPage(res, actor, { code, task: taskId, to: ids || [], subject: String(b.subject || '').slice(0, MB.SUBJECT_MAX), body, fileUrl, fileName, err }, 400)
+  const again = (err) => mailNewPage(res, actor, { code, task: taskId, project: projectSent ? (projectAsked || '') : undefined, to: ids || [], subject: String(b.subject || '').slice(0, MB.SUBJECT_MAX), body, fileUrl, fileName, err }, 400)
     .catch((e) => { console.error('mailbox form failed:', e.message); return back(res, '/admin/mailbox/new', 'err', err); });
   try {
     if (!subject) return await again('Give it a subject.');
+    if (projectSent && !projectPicked) return await again('Pick a project from the list, or No project.');
     if (ids === null) return await again(`Pick at most ${MB.MAX_RECIPIENTS} people.`);
     const roster = await staffRoster();
     /* Only working helpers can be written to, and never yourself. */
@@ -42504,10 +46534,24 @@ app.post('/admin/mailbox', requireAdmin, async (req, res) => {
     if (code && !(QUOTE_CODE_RE.test(code) && await canOpenJob(code, actor))) {
       return await again(`There is no order ${code} you can open. Codes are 6 or 10 letters and numbers.`);
     }
+    let stepProject = null;
     if (taskId) {
       const { rows } = await pool.query(
-        'SELECT 1 FROM staff_tasks WHERE id = $1 AND ($2::int IS NULL OR assigned_to = $2 OR assigned_to IS NULL)', [taskId, staff ? actor.id : null]);
+        'SELECT project_id, assigned_to FROM staff_tasks WHERE id = $1 AND ($2::int IS NULL OR assigned_to = $2 OR assigned_to IS NULL)', [taskId, staff ? actor.id : null]);
       if (!rows.length) return await again('That task is not one of yours.');
+      stepProject = await mailStepProjectFor(rows[0], actor);
+    }
+    /* A conversation started from a project's step follows the project,
+       unless the form said which project, or No project. The step's own
+       project may be picked by whoever may open the step; any other only
+       by someone who can see it. */
+    let projectId = null;
+    if (projectAsked) {
+      const proj = stepProject && Number(stepProject.id) === projectAsked ? stepProject : await mailProjectFor(projectAsked, actor);
+      if (!proj) return await again('That project is not one of yours, or it is archived. Pick another or No project.');
+      projectId = proj.id;
+    } else if (!projectSent && stepProject) {
+      projectId = stepProject.id;
     }
     const readers = [...new Set(['owner', author, ...to.map((id) => `staff:${id}`)])];
     const client = await pool.connect();
@@ -42532,8 +46576,8 @@ app.post('/admin/mailbox', requireAdmin, async (req, res) => {
       } else {
         /* Every start is its own conversation, even about the same order. */
         const { rows: [t] } = await client.query(
-          `INSERT INTO mail_threads (subject, quote_code, task_id, created_by) VALUES ($1, $2, $3, $4) RETURNING id`,
-          [subject, code || null, taskId, author]);
+          `INSERT INTO mail_threads (subject, quote_code, task_id, created_by, project_id) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+          [subject, code || null, taskId, author, projectId]);
         threadId = t.id;
         for (const r of readers) {
           await client.query('INSERT INTO mail_participants (thread_id, reader) VALUES ($1, $2) ON CONFLICT DO NOTHING', [threadId, r]);
@@ -42546,7 +46590,7 @@ app.post('/admin/mailbox', requireAdmin, async (req, res) => {
       throw e;
     } finally { client.release(); }
     if (refused) return await again(refused);
-    if (!repeat) logActivity(actor, 'mailbox started', { type: 'mail', id: threadId }, { subject, quote_code: code || null, task_id: taskId });
+    if (!repeat) logActivity(actor, 'mailbox started', { type: 'mail', id: threadId }, { subject, quote_code: code || null, task_id: taskId, project_id: projectId });
     return res.redirect(303, `/admin/mailbox/${threadId}`);
   } catch (err) {
     console.error('mailbox start failed:', err.message);
@@ -42557,7 +46601,8 @@ app.post('/admin/mailbox', requireAdmin, async (req, res) => {
 app.get('/admin/mailbox/:id', requireAdmin, async (req, res) => {
   const actor = currentActor() || OWNER_ACTOR;
   try {
-    const found = await mailThreadFor(req.params.id, actor);
+    /* The owner can still read a deleted one, and restore it. */
+    const found = await mailThreadFor(req.params.id, actor, { withDeleted: true });
     if (!found) {
       return res.status(404).send(adminPage('Mailbox', `<div class="card">${emptyState('That conversation is not one of yours.',
         '<a class="btn" href="/admin/mailbox">Mailbox</a>')}</div>`, 'mailbox'));
@@ -42571,7 +46616,22 @@ app.get('/admin/mailbox/:id', requireAdmin, async (req, res) => {
     const [roster, { msgs, seen }] = await Promise.all([staffRoster(), mailDetails([t.id])]);
     const m = msgs.get(t.id);
     const tasksById = new Map(t.task_id ? (await pool.query('SELECT id, title, done_at FROM staff_tasks WHERE id = $1', [t.task_id])).rows.map((r) => [r.id, r]) : []);
-    const about = await mailAboutHtml(t, actor, tasksById);
+    const projectsById = await mailProjectsOf([t]);
+    const about = await mailAboutHtml(t, actor, tasksById, projectsById);
+    /* Deleted: read only, with Restore, until it is restored or erased. */
+    const gone = !!t.deleted_at;
+    const lastShown = m.length ? Number(m[m.length - 1].id) : 0;
+    /* The owner, or whoever started it, can put it under a project later. */
+    const mayFile = !gone && (reader === 'owner' || t.created_by === reader);
+    const projects = mayFile ? await mailProjectChoices(actor) : [];
+    /* Its current project stays in the list even once archived, so saving
+       without changing it never takes it off. */
+    const current = t.project_id ? projectsById.get(Number(t.project_id)) : null;
+    if (current && !projects.some((p) => Number(p.id) === Number(current.id))) projects.push({ id: current.id, title: `${current.title}${current.archived_at ? ' (archived)' : ''}` });
+    const fileForm = mayFile && (projects.length || t.project_id) ? `<details class="card" id="project"><summary><b>Project</b> <span class="muted">${
+      t.project_id && projectsById.get(Number(t.project_id)) ? escEmail(projectsById.get(Number(t.project_id)).title) : 'none: put it under one so it shows on that project'}</span></summary>
+      <form method="post" action="/admin/mailbox/${Number(t.id)}/project" data-once class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">
+        ${mailProjectSelect(projects, t.project_id, 'mb-file-project')}<button type="submit" class="btn btn-ghost">Save</button></form></details>` : '';
     const owner = reader === 'owner';
     const msgHtml = m.map((x) => {
       const mine = x.author === reader;
@@ -42586,8 +46646,8 @@ app.get('/admin/mailbox/:id', requireAdmin, async (req, res) => {
         ${x.file_url ? `<div style="margin-top:6px"><a href="/admin/mailbox/file/${x.id}">${escEmail(x.file_name || 'File')}</a></div>` : ''}
         ${owner && x.original_body && x.original_body !== x.body ? `<details class="muted" style="margin-top:6px;font-size:12.5px"><summary>First wording</summary>
           <div class="mb-body">${escEmail(x.original_body)}</div></details>` : ''}
-        ${mine ? `<div class="mb-seen muted">${seenBy.join(' &middot; ')}</div>
-          <details style="margin-top:6px;font-size:13px"><summary>Edit</summary>
+        ${mine ? `<div class="mb-seen muted">${seenBy.join(' &middot; ')}</div>` : ''}
+        ${mine && !gone ? `<details style="margin-top:6px;font-size:13px"><summary>Edit</summary>
             <form method="post" action="/admin/mailbox/${t.id}/edit" data-once style="margin-top:6px">
               <input type="hidden" name="message_id" value="${x.id}">
               <textarea name="body" rows="3" maxlength="${TEAM_CHAT_MAX}" required>${escEmail(x.body)}</textarea>
@@ -42598,22 +46658,29 @@ app.get('/admin/mailbox/:id', requireAdmin, async (req, res) => {
     res.send(adminPage(t.subject, `${MAIL_CSS}
       ${pageHeader(t.subject, `With ${escEmail(MB.others(reader, parts).map((k) => mailNameOf(roster, k)).join(', ') || 'nobody else')}${
         about ? ` &middot; about ${about}` : ''} &middot; started by ${escEmail(t.created_by === reader ? 'you' : mailNameOf(roster, t.created_by))} ${escEmail(whenShort(t.created_at))}`,
-        `<form method="post" action="/admin/mailbox/${t.id}/status" data-once style="margin:0">
+        `${gone ? `<form method="post" action="/admin/mailbox/bulk" data-once style="margin:0">
+          <input type="hidden" name="action" value="restore"><input type="hidden" name="folder" value="deleted"><input type="hidden" name="from" value="thread">
+          <input type="hidden" name="ids" value="${Number(t.id)}:${lastShown}">
+          <button type="submit" class="btn">Restore</button></form>`
+        : `<form method="post" action="/admin/mailbox/${t.id}/status" data-once style="margin:0">
           <input type="hidden" name="status" value="${t.status === 'done' ? 'open' : 'done'}">
-          <button type="submit" class="btn${t.status === 'done' ? ' btn-ghost' : ''}">${t.status === 'done' ? 'Reopen' : 'Mark Done'}</button></form>
-         <a class="btn btn-ghost" href="/admin/mailbox${t.status === 'done' ? '?folder=done' : ''}">Mailbox</a>`)}
+          <input type="hidden" name="last" value="${lastShown}">
+          <button type="submit" class="btn${t.status === 'done' ? ' btn-ghost' : ''}">${t.status === 'done' ? 'Reopen' : 'Mark Done'}</button></form>`}
+         <a class="btn btn-ghost" href="${mailListHref(MB.folderOf(t.folder), '')}">Mailbox</a>`)}
       ${flash(req.query)}
-      ${t.status === 'done' ? `<div class="ok">Done ${escEmail(whenShort(t.done_at))}${t.done_by ? ` by ${escEmail(t.done_by === reader ? 'you' : mailNameOf(roster, t.done_by))}` : ''}. A reply reopens it.</div>` : ''}
+      ${gone ? `<div class="warn">You deleted this ${escEmail(mailDay(t.deleted_at))}. Nobody else can see it, and it is erased for good ${escEmail(mailDay(MB.purgeDate(t.deleted_at)))}. Restore brings it back where it was.</div>` : ''}
+      ${!gone && t.status === 'done' ? `<div class="ok">Done ${escEmail(whenShort(t.done_at))}${t.done_by ? ` by ${escEmail(t.done_by === reader ? 'you' : mailNameOf(roster, t.done_by))}` : ''}. A reply reopens it.</div>` : ''}
       <div class="card">${msgHtml || emptyState('No messages yet.')}</div>
-      <form method="post" action="/admin/mailbox/${t.id}/reply" class="card" data-mailform id="reply">
+      ${fileForm}
+      ${gone ? '' : `<form method="post" action="/admin/mailbox/${t.id}/reply" class="card" data-mailform id="reply">
         <label for="mb-reply">Reply</label>
         <textarea id="mb-reply" name="body" rows="4" maxlength="${TEAM_CHAT_MAX}"></textarea>
         <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
-          <input type="file" data-file accept="${CHATFILES.ACCEPT}" style="width:auto;max-width:100%;box-sizing:border-box" aria-label="Attach a file">
+          <input type="file" data-file style="width:auto;max-width:100%;box-sizing:border-box" aria-label="Attach a file">
           <input type="hidden" name="file_url"><input type="hidden" name="file_name">
           <span class="muted" data-fstat hidden></span></div>
         <button type="submit" style="margin-top:10px">Send reply</button>
-      </form>${MAIL_UPLOAD_JS}${SHIP_ONCE_JS}`, 'mailbox'));
+      </form>${MAIL_UPLOAD_JS}`}${SHIP_ONCE_JS}`, 'mailbox'));
   } catch (err) {
     console.error('mailbox thread failed:', err.message);
     res.status(500).send(adminPage('Mailbox', '<div class="card"><div class="warn">Could not load the conversation. Refresh to try again.</div></div>', 'mailbox'));
@@ -42629,12 +46696,18 @@ app.post('/admin/mailbox/:id/reply', requireAdmin, async (req, res) => {
     const { t, reader } = found;
     /* The message and the reopen are one step: a reply is never saved while
        the conversation stays Done, and never reported unsent once saved. The
-       row lock makes a Mark Done at the same moment wait its turn. */
+       row lock makes a Mark Done at the same moment wait its turn, and a
+       Delete that got in first is seen under it: the reply is refused, not
+       saved into a conversation nobody can open. */
     const client = await pool.connect();
     let added;
     try {
       await client.query('BEGIN');
-      await client.query('SELECT 1 FROM mail_threads WHERE id = $1 FOR UPDATE', [t.id]);
+      const { rows: [lock] } = await client.query('SELECT deleted_at FROM mail_threads WHERE id = $1 FOR UPDATE', [t.id]);
+      if (!lock || lock.deleted_at) {
+        await client.query('ROLLBACK');
+        return back(res, '/admin/mailbox', 'err', 'That conversation was deleted, so the reply was not sent.');
+      }
       added = await addMailMessage(client, { threadId: t.id, author: reader, body: text(b.body, TEAM_CHAT_MAX + 1),
         fileUrl: String(b.file_url || '').trim().slice(0, 400), fileName: CHATFILES.cleanName(b.file_name) || 'File' });
       /* A new message reopens a Done conversation (owner: "when it's over
@@ -42655,21 +46728,79 @@ app.post('/admin/mailbox/:id/reply', requireAdmin, async (req, res) => {
   }
 });
 
+/* Mark Done (or Reopen) one conversation from its page. The page posts the
+   newest message it showed, and Mark Done leaves the conversation open when
+   one has come in since, as the bulk route does: the row is locked first (the
+   reply route holds the same lock), then checked in a statement of its own so
+   it sees a reply that was being saved (code review, 2026-11-29). A form
+   from before this, with no `last`, marks it Done as it always did. */
 app.post('/admin/mailbox/:id/status', requireAdmin, async (req, res) => {
   const actor = currentActor() || OWNER_ACTOR;
-  const want = String((req.body || {}).status || '') === 'open' ? 'open' : 'done';
+  const b = req.body || {};
+  const want = String(b.status || '') === 'open' ? 'open' : 'done';
+  const last = /^\d{1,15}$/.test(String(b.last || '')) ? String(Number(b.last)) : null;
   try {
     const found = await mailThreadFor(req.params.id, actor);
     if (!found) return back(res, '/admin/mailbox', 'err', 'That conversation is not one of yours.');
     const { t, reader } = found;
     if (want === 'done') {
-      await pool.query(`UPDATE mail_threads SET status = 'done', done_at = NOW(), done_by = $2 WHERE id = $1 AND status = 'open'`, [t.id, reader]);
+      const client = await pool.connect();
+      let doneNow = 0, newer = false, now = null;
+      try {
+        await client.query('BEGIN');
+        await client.query('SELECT 1 FROM mail_threads WHERE id = $1 FOR UPDATE', [t.id]);
+        ({ rowCount: doneNow } = await client.query(
+          `UPDATE mail_threads SET status = 'done', done_at = NOW(), done_by = $2
+            WHERE id = $1 AND status = 'open' AND deleted_at IS NULL
+              AND ($3::bigint IS NULL OR NOT EXISTS (SELECT 1 FROM mail_messages m WHERE m.thread_id = $1 AND m.id > $3::bigint))`,
+          [t.id, reader, last]));
+        if (!doneNow && last) {
+          ({ rows: [{ newer }] } = await client.query(
+            'SELECT EXISTS (SELECT 1 FROM mail_messages m WHERE m.thread_id = $1 AND m.id > $2::bigint) AS newer', [t.id, last]));
+        }
+        if (!doneNow) ({ rows: [now] } = await client.query('SELECT status, deleted_at FROM mail_threads WHERE id = $1', [t.id]));
+        await client.query('COMMIT');
+      } catch (e) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw e;
+      } finally { client.release(); }
+      if (newer) return back(res, `/admin/mailbox/${t.id}`, 'err', 'Not marked Done: a new message came in since you opened it. Read it, then mark it Done.');
+      /* Nothing changed and it is not Done already: say so (code review, 2026-11-29). */
+      if (!doneNow && (!now || now.deleted_at)) return back(res, '/admin/mailbox', 'err', 'That conversation was deleted.');
+      if (!doneNow && now.status !== 'done') return back(res, `/admin/mailbox/${t.id}`, 'err', 'That did not save. Try again.');
       return back(res, '/admin/mailbox', 'ok', `"${t.subject}" is Done. It is in the Done folder, and a reply brings it back.`);
     }
-    await pool.query(`UPDATE mail_threads SET status = 'open', done_at = NULL, done_by = NULL WHERE id = $1`, [t.id]);
+    const { rowCount: reopened } = await pool.query(
+      `UPDATE mail_threads SET status = 'open', done_at = NULL, done_by = NULL WHERE id = $1 AND deleted_at IS NULL`, [t.id]);
+    if (!reopened) return back(res, '/admin/mailbox', 'err', 'That conversation was deleted.');
     return back(res, `/admin/mailbox/${t.id}`, 'ok', 'Reopened.');
   } catch (err) {
     console.error('mailbox status failed:', err.message);
+    return back(res, `/admin/mailbox/${intIn(req.params.id) || ''}`, 'err', 'That did not save. Try again.');
+  }
+});
+
+/* Put a conversation under a project, or under none: the owner, or whoever
+   started it, and only a project they can see that is not archived. */
+app.post('/admin/mailbox/:id/project', requireAdmin, async (req, res) => {
+  const actor = currentActor() || OWNER_ACTOR;
+  try {
+    const found = await mailThreadFor(req.params.id, actor);
+    if (!found) return back(res, '/admin/mailbox', 'err', 'That conversation is not one of yours.');
+    const { t, reader } = found;
+    if (reader !== 'owner' && t.created_by !== reader) return back(res, `/admin/mailbox/${t.id}`, 'err', 'Only June or whoever started it can change its project.');
+    const body = req.body || {};
+    const pick = Object.prototype.hasOwnProperty.call(body, 'project_id') ? MB.pickProject(body.project_id) : null;
+    if (!pick) return back(res, `/admin/mailbox/${t.id}#project`, 'err', 'Pick a project from the list, or No project.');
+    const asked = pick.id;
+    if ((asked || null) === (Number(t.project_id) || null)) return back(res, `/admin/mailbox/${t.id}`, 'ok', 'No change.');
+    const proj = asked ? await mailProjectFor(asked, actor) : null;
+    if (asked && !proj) return back(res, `/admin/mailbox/${t.id}#project`, 'err', 'That project is not one of yours, or it is archived.');
+    await pool.query('UPDATE mail_threads SET project_id = $2 WHERE id = $1', [t.id, proj ? proj.id : null]);
+    logActivity(actor, 'mailbox project', { type: 'mail', id: t.id }, { project_id: proj ? proj.id : null });
+    return back(res, `/admin/mailbox/${t.id}`, 'ok', proj ? `Put under the project "${proj.title}". It shows on that project's page.` : 'Taken off its project.');
+  } catch (err) {
+    console.error('mailbox project failed:', err.message);
     return back(res, `/admin/mailbox/${intIn(req.params.id) || ''}`, 'err', 'That did not save. Try again.');
   }
 });
@@ -42704,8 +46835,10 @@ app.get('/admin/mailbox/file/:id', requireAdmin, async (req, res) => {
   try {
     const actor = currentActor() || OWNER_ACTOR;
     const { rows: [m] } = await pool.query('SELECT thread_id, file_url, file_name FROM mail_messages WHERE id = $1', [id]);
-    const ok = m && await mailThreadFor(m.thread_id, actor);
-    const src = ok && m.file_url ? CHATFILES.downloadSource(m.file_url, QPHOTOS.cloudName()) : null;
+    /* The owner can still open a deleted conversation's files until it is erased. */
+    const ok = m && await mailThreadFor(m.thread_id, actor, { withDeleted: true });
+    /* A job message's discussion may hold the job's own files too. */
+    const src = ok && m.file_url ? jobNoteFileSrc(m.file_url) : null;
     if (!src) return res.status(404).send('That file is not in your mailbox.');
     await sendChatFile(res, src, m.file_name, 'mailbox');
   } catch (err) {
@@ -42714,6 +46847,69 @@ app.get('/admin/mailbox/file/:id', requireAdmin, async (req, res) => {
     else res.destroy(err);
   }
 });
+
+/* Conversations deleted more than MB.PURGE_AFTER_DAYS days ago, erased for
+   good with their messages and files (owner, 2026-11-29). Hourly in the
+   sweep, and once soon after a deploy, since on a day of deploys the hourly
+   sweep may never come round. */
+async function purgeDeletedMail() {
+  let r;
+  try {
+    r = await MAILPURGE.purgeDeleted({
+      db: pool, days: MB.PURGE_AFTER_DAYS,
+      fileSource: (url) => CHATFILES.downloadSource(url, QPHOTOS.cloudName()),
+      destroy: (src) => cloudinary.uploader.destroy(src.publicId, { resource_type: src.resourceType, invalidate: true })
+        .then((x) => { if (x && x.result && !['ok', 'not found'].includes(x.result)) throw new Error(`Cloudinary said ${x.result}`); }),
+      /* Its failures are caught and logged by the purge (tellFileError). */
+      onFileError: (e, url) => reportError('mailbox-purge:file', e, url),
+    });
+  } catch (e) {
+    /* A batch failed: what was erased before it still gets its alerts and
+       its log line (code review, 2026-12-01), then the sweep reports the
+       failure itself (code review, 2026-11-30). */
+    if (e && e.partial) {
+      /* The log line first and on its own, so an alert that fails never
+         takes it away; a clean-up failure stays in it too: with the
+         database down, the console is the one record left. Caught, so the
+         batch's own failure is always the one passed on. */
+      try {
+        const did = mailPurgeSummary(e.partial);
+        if (did) console.log(`mailbox purge before it failed: ${did}`);
+      } catch (x) { console.error('mailbox purge: logging a failed run:', x && x.message); }
+      mailPurgeAlerts(e.partial);
+    }
+    throw e;
+  }
+  mailPurgeAlerts(r);
+  return mailPurgeSummary(r);
+}
+
+/** What a purge run did, as one line for the sweep's log. */
+function mailPurgeSummary(r) {
+  return [r.threads ? `${r.threads} erased (${r.messages} messages, ${r.files} files)` : '',
+    r.waiting ? `${r.waiting} waiting on a file that did not go` : '', r.fileErrors ? `${r.fileErrors} files failed` : '',
+    r.scrubbed ? `${r.scrubbed} activity line(s) cleaned` : '',
+    r.scrubError ? `activity log clean-up failed: ${r.scrubError.message}` : ''].filter(Boolean).join(', ');
+}
+
+/** The purge's alerts for the owner's error digest: a log clean-up that
+ *  failed, and conversations erased with files that never went. A clean-up
+ *  failure is always its own alert, even when a batch failed too: matching
+ *  the two by their wording could hide one that failed for its own reason
+ *  (code review, 2026-12-01). Never throws: an alert that fails must not
+ *  turn a purge that worked into a failed one, or replace a batch's own
+ *  failure (code review, 2026-12-01). */
+function mailPurgeAlerts(r) {
+  const send = (kind, make) => {
+    try { Promise.resolve(reportError(kind, make())).catch(() => {}); } catch (x) { console.error(`${kind}: alert not sent:`, x && x.message); }
+  };
+  let scrubError, gaveUp;
+  try { ({ scrubError, gaveUp } = r); } catch (x) { console.error('mailbox purge: alerting:', x && x.message); return; }
+  if (scrubError) send('mailbox-purge:activity-log', () => scrubError);
+  if (gaveUp) {
+    send('mailbox-purge:gave-up', () => new Error(`${gaveUp} deleted conversation(s) erased after ${MAILPURGE.GIVE_UP_DAYS} days of failed file removals; their files may still be on Cloudinary`));
+  }
+}
 
 /* ── end Mailbox ─────────────────────────────────────────────────────────── */
 
@@ -42849,7 +47045,8 @@ async function sendChatAlerts() {
    Record-based kinds look back NOTIFY_LOOKBACK, so the first run after a
    deploy does not bring up months of history. */
 const NOTIFY_LOOKBACK_DAYS = 3;
-const APPROVAL_WORDS = { quote: 'a quote', message: 'a message to a customer', lead_email: 'an email to a lead', kb: 'a playbook change' };
+const APPROVAL_WORDS = { quote: 'a quote', message: 'a message to a customer', lead_email: 'an email to a lead', kb: 'a playbook change', blog: 'a blog post',
+  review_reply: 'a reply to a Google review' };
 
 /* A My Day section's anchor is made from its title; the approval notice links
    to the "To send" one, so both read the title from here. Route patterns, not
@@ -42890,6 +47087,11 @@ function approvalOutcome(a, helper, live = false) {
       link: live && a.quote_to_send ? `/admin/my-day#sec-${myDaySecKey(MY_DAY_TO_SEND)}` : jobOr() };
   }
   if (a.kind === 'kb') return { what: '. It is in the playbook now.', link: '/admin/my-day' };
+  if (a.kind === 'review_reply') return { what: '. It is on Google now.', link: may('/admin/reviews') ? '/admin/reviews#google-reply' : '/admin/my-day' };
+  if (a.kind === 'blog') {
+    const blogLink = may('/admin/blog/:id') && intIn(code) ? `/admin/blog/${intIn(code)}` : '/admin/my-day';
+    return { what: '. It is on the website now.', link: blogLink };
+  }
   return { what: '', link: '/admin/my-day' };
 }
 let notifyRunning = false;
@@ -42982,7 +47184,25 @@ let libraryWaitingCache = { at: 0, items: null, error: '' };
 /** Library designs submitted on the studio and waiting for the owner. The
  *  studio's webhook tells the bell too, but nothing on our side ever looked,
  *  so a missed webhook was a design waiting forever. Read every 5 minutes. */
-async function libraryWaiting({ studioOff = false } = {}) {
+/* One studio read at a time: page loads and the sweep share it. */
+let libraryWaitingRunning = null;
+/* Goes up when a design is decided here: a read begun before that is thrown
+   away, or it would put the decided design back on the list for 5 minutes. */
+let libraryWaitingGen = 0;
+function libraryWaitingReset() {
+  libraryWaitingGen++;
+  libraryWaitingRunning = null;
+  libraryWaitingCache = { at: 0, items: null, error: '' };
+}
+function libraryWaiting(opts = {}) {
+  if (opts.studioOff) return libraryWaitingRead(opts);
+  if (!libraryWaitingRunning) {
+    const run = libraryWaitingRead(opts).finally(() => { if (libraryWaitingRunning === run) libraryWaitingRunning = null; });
+    libraryWaitingRunning = run;
+  }
+  return libraryWaitingRunning;
+}
+async function libraryWaitingRead({ studioOff = false } = {}) {
   if (Date.now() - libraryWaitingCache.at < 5 * 60 * 1000) {
     if (libraryWaitingCache.items) return libraryWaitingCache.items;
     /* A studio that just failed is asked again in 5 minutes, not every
@@ -42990,7 +47210,8 @@ async function libraryWaiting({ studioOff = false } = {}) {
     if (libraryWaitingCache.error) throw Object.assign(new Error(libraryWaitingCache.error), { quiet: true });
   }
   if (studioOff) return [];
-  const fail = (msg) => { libraryWaitingCache = { at: Date.now(), items: null, error: msg }; throw new Error(msg); };
+  const gen = libraryWaitingGen;
+  const fail = (msg) => { if (gen === libraryWaitingGen) libraryWaitingCache = { at: Date.now(), items: null, error: msg }; throw new Error(msg); };
   let r, data;
   try {
     r = await studioFetch(`${STUDIO_BASE}/jt-library-admin.php`, { timeoutMs: 15000 });
@@ -42998,9 +47219,13 @@ async function libraryWaiting({ studioOff = false } = {}) {
   } catch (e) { fail(`design library could not be read: ${e.message}`); }
   if (!r.ok) fail(`design library answered HTTP ${r.status}`);
   if (!data || !data.ok || !Array.isArray(data.items)) fail('design library sent an unreadable list');
+  /* A design deleted in the designer itself closes its change task and alert here. */
+  await require('./tools/lib/design-changes').pruneGone(pool, data.items)
+    .catch((e) => console.error('design library clean-up failed:', e.message));
   const items = data.items.filter((x) => x && x.status === 'submitted' && Number.isSafeInteger(x.id))
     .map((x) => ({ kind: String(x.kind || ''), id: x.id, name: String(x.name || ''),
       submitted_by: x.settings && x.settings.submitted_by ? String(x.settings.submitted_by).slice(0, 80) : '' }));
+  if (gen !== libraryWaitingGen) return libraryWaiting();   // a design was decided while this read ran
   libraryWaitingCache = { at: Date.now(), items, error: '' };
   return items;
 }
@@ -43068,7 +47293,7 @@ async function readOwnerAlerts() {
     .then((r) => OWNER_ALERTS.taskAlerts(r.rows, roster, { today: TIMECLOCK.dayOf(new Date()) }));
 
   const notesP = Promise.all([
-    pool.query(`SELECT n.id, n.quote_code, n.author, n.body FROM job_notes n JOIN quotes q ON q.code = n.quote_code
+    pool.query(`SELECT n.id, n.quote_code, n.author, n.body, q.name FROM job_notes n JOIN quotes q ON q.code = n.quote_code
                  WHERE n.recipient = 'owner' AND n.addressed_at IS NULL AND q.cancelled_at IS NULL ORDER BY n.id DESC LIMIT 50`),
     pool.query(`SELECT id, title, quote_code FROM owner_followups WHERE done_at IS NULL ORDER BY created_at DESC LIMIT 50`),
   ]).then(([n, f]) => OWNER_ALERTS.noteAlerts(n.rows, f.rows, roster));
@@ -43076,8 +47301,7 @@ async function readOwnerAlerts() {
   const artP = Promise.all([
     pool.query(`SELECT a.quote_code, a.updated_at, q.name FROM art_requests a JOIN quotes q ON q.code = a.quote_code
                  WHERE a.status = 'submitted' AND q.cancelled_at IS NULL`),
-    pool.query(`SELECT a.quote_code, a.updated_at, q.name FROM art_requests a JOIN quotes q ON q.code = a.quote_code
-                 WHERE a.status = 'needs_info' AND q.cancelled_at IS NULL`),
+    pool.query(ART_QUESTIONS_SQL),
   ]).then(([s, q]) => OWNER_ALERTS.artAlerts({ submitted: s.rows, questions: q.rows }));
   /* No studio key (a local copy): the studio is off, so its notifications
      are neither made nor cleared, and the page does not call it a failure. */
@@ -43085,21 +47309,36 @@ async function readOwnerAlerts() {
      a studio key is set. */
   const studioOff = await fetchStudioOrders().then((f) => f.error === 'JT_INTERNAL_KEY not set').catch(() => false);
   const skipped = studioOff ? ['design library'] : [];
+  /* Books: statements to upload, rows to sort. No key is "off" (skipped, so
+     the bell clears nothing), and Books not answering is a failed part. */
+  const booksP = (async () => {
+    const today = booksClock();
+    const b = await booksFeed.read({ from: today.month, to: today.month });
+    if (b.off) { skipped.push('books'); return []; }
+    /* An old copy is not shown as today's: a statement uploaded since would
+       keep nagging. The section says Books could not be checked instead. */
+    if (!b.data || b.stale) throw new Error(b.error || 'Books did not answer');
+    return STATEMENTS.alertRows(b.data, { today: today.date, href: `${FINANCES_PATH}#from-the-bank` });
+  })();
   const libraryP = libraryWaiting({ studioOff }).then((library) => OWNER_ALERTS.artAlerts({ library }));
+  /* Helpers' held quotes with no request open (owner, 2026-11-25): in the
+     approvals group, so the dashboard, the bell and the badge agree. */
+  /* The full roster: a helper made inactive since still has a name. */
+  const heldP = Promise.all([pool.query(ORPHAN_HELD_SQL), staffRoster().catch(() => roster)])
+    .then(([{ rows: held }, everyone]) => OWNER_ALERTS.heldAlerts(held, everyone));
 
   const customersP = Promise.all([
     pool.query(UNANSWERED_REPLIES_SQL),
     pool.query(`SELECT code, name, proof_ok_at FROM quotes WHERE proof_ok_at > $1 AND cancelled_at IS NULL`, [new Date(since)]),
     pool.query(`SELECT n.id, n.quote_code, n.body, q.name FROM lead_notes n JOIN quotes q ON q.code = n.quote_code
                  WHERE n.kind = 'note' AND n.body LIKE 'Proof changes requested on the quote page:%' AND n.created_at > $1`, [new Date(since)]),
-    pool.query(`SELECT n.id, n.quote_code, n.body, q.name FROM lead_notes n JOIN quotes q ON q.code = n.quote_code
-                 WHERE n.kind = 'customer_note' AND n.created_at > $1`, [new Date(since)]),
     pool.query(`SELECT code, name, change_request FROM quotes
-                 WHERE NULLIF(btrim(change_request), '') IS NOT NULL AND cancelled_at IS NULL AND COALESCE(paid_amount,0) = 0`),
+                 WHERE NULLIF(btrim(change_request), '') IS NOT NULL AND ${QUOTE_IN_PLAY_SQL} AND COALESCE(paid_amount,0) = 0`),
     pool.query(`SELECT id, quote_code FROM stripe_disputes WHERE status = ANY($1::text[])`, [[...DISPUTE_OPEN]]),
-  ]).then(([replies, proofOk, proofChanges, notes, changes, disputes]) => OWNER_ALERTS.customerAlerts({
-    replies: replies.rows, proofOk: proofOk.rows, proofChanges: proofChanges.rows, notes: notes.rows,
-    changes: changes.rows, disputes: disputes.rows }));
+  ]).then(([replies, proofOk, proofChanges, changes, disputes]) => OWNER_ALERTS.customerAlerts({
+    replies: replies.rows, proofOk: proofOk.rows, proofChanges: proofChanges.rows,
+    changes: changes.rows, disputes: disputes.rows }))
+    .then(async (list) => [...list, ...await GOOTEN.alerts()]);
 
   /* No roster is no helpers to check, not "no problems": their sections
      say they could not be checked, and the bell clears nothing of theirs. */
@@ -43107,7 +47346,8 @@ async function readOwnerAlerts() {
   const parts = await Promise.all([
     part('hours', hoursP, null), part('training', trainingP, null), part('agreements', agreementsP, null),
     part('tasks', tasksP, null), part('job notes', notesP, null), part('art', artP, null),
-    part('design library', libraryP, null), part('customers', customersP, null)]);
+    part('design library', libraryP, null), part('held quotes', heldP, null), part('customers', customersP, null),
+    part('books', booksP, null)]);
   for (const p of parts) if (p) rows.push(...p);
   return { rows, failed, skipped, at: Date.now() };
 }
@@ -43142,17 +47382,18 @@ async function ownerNotices(roster, leads) {
       `SELECT id, name, rating, submitted_at FROM reviews
         WHERE submitted_at IS NOT NULL AND deleted_at IS NULL AND moderated_at IS NULL AND approved IS NOT TRUE`)),
     notifyPart('payments', pool.query(
-      `SELECT id, quote_code, amount, method FROM quote_payments
+      `SELECT id, quote_code, amount, method, (SELECT name FROM quotes WHERE code = quote_payments.quote_code) AS customer FROM quote_payments
         WHERE kind = 'payment' AND amount > 0 AND source <> 'backfill' AND created_at > NOW() - make_interval(days => $1)
         ORDER BY id DESC LIMIT 200`, [NOTIFY_LOOKBACK_DAYS])),
   ]);
   const out = [];
   if (leads) {
     for (const l of leads) {
-      if (new Date(l.created_at).getTime() < since) continue;
-      out.push({ recipient: 'owner', kind: 'lead', ref: String(l.id), link: '/admin/leads', title: `New lead: ${l.name || 'no name given'}` });
+      if (LEADBOARD.waitedFrom(l) < since) continue;
+      out.push({ recipient: 'owner', kind: 'lead', ref: LEADBOARD.noticeRef(l), link: '/admin/leads',
+        title: LEADBOARD.theyReplied(l) ? `${l.name || 'A lead'} replied` : `New lead: ${l.name || 'no name given'}` });
     }
-    await notifyClearResolved('owner', 'lead', leads.map((l) => String(l.id)));
+    await notifyClearResolved('owner', 'lead', leads.map(LEADBOARD.noticeRef));
   }
   /* Staff approvals stand on their own: they used to wait on the art read
      too, so a failed art query silently dropped every approval. */
@@ -43166,13 +47407,15 @@ async function ownerNotices(roster, leads) {
      hours, training, team and customers. A kind is cleared only when every
      source behind it was read, so a failed read never reads as "dealt with". */
   if (alerts) {
-    const ALERT_SOURCES = { approval: ['art'], art: ['art'], library: ['design library'], hours: ['hours'],
-      training: ['training'], team: ['agreements', 'tasks', 'job notes'], customer: ['customers'] };
+    const ALERT_SOURCES = { approval: ['art'], held: ['held quotes'], art: ['art'], library: ['design library'], hours: ['hours'],
+      training: ['training'], team: ['agreements', 'tasks', 'job notes'], customer: ['customers'], books: ['books'] };
     const { rows: hooked } = await pool.query(
       `SELECT DISTINCT regexp_replace(ref, ':.*$', '') AS key FROM notifications
         WHERE recipient = 'owner' AND kind = 'library' AND ref NOT LIKE 'poll:%'`).catch(() => ({ rows: [] }));
     const told = new Set(hooked.map((h) => h.key));
     for (const r of alerts.rows) {
+      /* A job message with a discussion rings as that Mailbox message. */
+      if (r.threaded) continue;
       if (r.kind === 'library' && told.has(r.ref.replace(/^poll:/, ''))) continue;
       out.push({ recipient: 'owner', kind: r.kind, ref: r.ref, link: r.href, title: r.title });
     }
@@ -43211,7 +47454,7 @@ async function ownerNotices(roster, leads) {
   if (pays) {
     for (const p of pays.rows) {
       out.push({ recipient: 'owner', kind: 'payment', ref: String(p.id), link: `/admin/production/${encodeURIComponent(p.quote_code)}`,
-        title: `Payment received: ${money(Number(p.amount))} on ${p.quote_code}${p.method ? ` (${p.method})` : ''}` });
+        title: `Payment received: ${money(Number(p.amount))} from ${p.customer || 'customer'}${p.method ? ` (${p.method})` : ''}` });
     }
   }
   /* Studio orders (design.jtees.net) in the bell (2026-11-05): a new paid
@@ -43227,7 +47470,7 @@ async function ownerNotices(roster, leads) {
     const fresh = feed.orders.filter((o) => studioLane(o) === 0 && new Date(o.created).getTime() >= studioSince);
     for (const o of fresh) {
       out.push({ recipient: 'owner', kind: 'studio_order', ref: String(Number(o.id)), link: `/admin/studio/${Number(o.id)}`,
-        title: `New studio order #${Number(o.id)} paid ${money(Number(o.paid))}${o.name ? ` (${o.name})` : ''}` });
+        title: `${o.name || 'Studio customer'} paid ${money(Number(o.paid))}` });
     }
     await notifyClearResolved('owner', 'studio_order', feed.orders.filter((o) => studioLane(o) === 0).map((o) => String(Number(o.id))));
     const hid = await hiddenStudio();
@@ -43279,7 +47522,9 @@ async function staffNotices(roster, leads) {
     const r = active.get(a.requested_by);
     if (!r) continue;
     const helper = { kind: 'staff', id: r.id, perms: r.perms };
-    const done = a.status === 'approved' ? approvalOutcome(a, helper) : { what: '', link: '/admin/my-day' };
+    /* A blog post sent back opens on its editor, where her note is shown. */
+    const done = a.status === 'approved' ? approvalOutcome(a, helper)
+      : { what: '', link: a.kind === 'blog' && intIn(a.subject_id) && STAFF.mayUseRoute(helper, 'GET', '/admin/blog/:id') ? `/admin/blog/${intIn(a.subject_id)}` : '/admin/my-day' };
     out.push({ recipient: `staff:${a.requested_by}`, kind: 'decided', ref: String(a.id), link: done.link,
       title: `June ${a.status === 'approved' ? 'approved' : 'sent back'} ${APPROVAL_WORDS[a.kind] || 'your request'}${
         a.status === 'rejected' && a.decision_note ? `: ${a.decision_note}` : ''}${done.what}` });
@@ -43290,12 +47535,12 @@ async function staffNotices(roster, leads) {
     for (const l of leads) {
       const r = l.assigned_to != null && active.get(Number(l.assigned_to));
       if (!r) continue;
-      theirs.get(r.id).push(String(l.id));
-      if (new Date(l.created_at).getTime() < since) continue;
+      theirs.get(r.id).push(LEADBOARD.noticeRef(l));
+      if (LEADBOARD.waitedFrom(l) < since) continue;
       const helper = { kind: 'staff', id: r.id, perms: r.perms };
-      out.push({ recipient: `staff:${r.id}`, kind: 'lead', ref: String(l.id),
+      out.push({ recipient: `staff:${r.id}`, kind: 'lead', ref: LEADBOARD.noticeRef(l),
         link: STAFF.mayUseRoute(helper, 'GET', '/admin/leads') ? '/admin/leads' : '/admin/my-day',
-        title: `A lead for you: ${l.name || 'no name given'}` });
+        title: LEADBOARD.theyReplied(l) ? `Your lead ${l.name || ''} replied`.replace(/\s+/g, ' ') : `A lead for you: ${l.name || 'no name given'}` });
     }
     for (const [id, refs] of theirs) await notifyClearResolved(`staff:${id}`, 'lead', refs);
   }
@@ -43387,6 +47632,9 @@ async function notifySweep() {
   try {
     const roster = await staffRoster({ activeOnly: true });
     await notifyPart('auto art', autoArtSweep());
+    /* Paid kits' photos to the enhancer, and answers to collect: on its own,
+       never holding the bell up (an enhancement can take a minute). */
+    kitEnhanceKick();
     const leads = await notifyPart('leads', unansweredLeads());
     const parts = await Promise.all([
       notifyPart('owner', ownerNotices(roster, leads)),
@@ -43395,6 +47643,7 @@ async function notifySweep() {
       notifyPart('backlog', backlogNotices(roster)),
     ]);
     const added = await notifyAdd(parts.flat().filter(Boolean));
+    await notifyPart('sent back', SENDBACKS.sweep(pool, notifyAdd));
     await notifyPart('messages', messageNotices(roster));
     const emailed = await notifyPart('emails', notifyEmails(roster));
     return added ? `${added} new${emailed ? `, ${emailed} emailed` : ''}` : '';
@@ -43607,6 +47856,41 @@ app.post('/admin/notifications/settings', requireAdmin, async (req, res) => {
 
 /* ── My Day ───────────────────────────────────────────────────────────────── */
 
+app.post('/admin/weekly-priority',requireAdmin,async(req,res)=>{
+  if(!isOwner())return res.sendStatus(403);
+  try{
+    await SHIFT_GUIDE.setPriority(pool,req.body||{});
+    return back(res,'/admin/dashboard#weekly-priority','ok','Priority updated. Refresh My Day to see the new focus.');
+  }catch{return back(res,'/admin/dashboard#weekly-priority','err','Could not save this week. Refresh and check the priority.');}
+});
+const teamChecklist = require('./tools/lib/team-progress').handler(pool,currentActor,isOwner,
+  async()=>listedStaff(await staffRoster()),SHIFT_GUIDE);
+app.get('/admin/my-day/checklist.json', requireAdmin, teamChecklist);
+app.post('/admin/my-day/checklist.json', requireAdmin, teamChecklist);
+app.get('/admin/shift-reports', requireAdmin, async (req,res)=>{
+  const actor=currentActor()||OWNER_ACTOR;
+  res.set('Cache-Control','no-store');
+  try{
+    const people=isOwner()?listedStaff(await staffRoster()):[];
+    const html=await SHIFT_GUIDE.history(pool,actor,people);
+    return res.send(adminPage('Shift Reports',pageHeader('Shift Reports','Morning plans and end-of-shift results')+flash(req.query)+html,'shiftreports'));
+  }catch{return res.status(500).send(adminPage('Shift Reports','Could not load reports. Please retry.','shiftreports'));}
+});
+app.post('/admin/shift-reports', requireAdmin, async (req,res)=>{
+  const actor=currentActor();
+  if(actor?.kind!=='staff'||!SHIFT_GUIDE.role(actor.name||''))return res.sendStatus(403);
+  let report;
+  try{report=await SHIFT_GUIDE.saveReport(pool,actor,req.body||{});}
+  catch{return back(res,'/admin/my-day','err','Could not confirm this report. Check Shift Reports and reload My Day before trying again.');}
+  if(!report)return back(res,'/admin/shift-reports','ok','Already submitted for today.');
+  try{
+    await SHIFT_GUIDE.deliver(sendEmail,emailOfReader([], 'owner'),actor.name,report.subject,report.body);
+    return back(res,'/admin/shift-reports','ok','Saved and submitted for email delivery.');
+  }catch{return back(res,'/admin/shift-reports','err','Report saved. Email could not be confirmed. June can read it here.');}
+});
+
+require('./tools/lib/games').registerGames(app, { pool, requireAdmin, currentActor, clientIp, fromAnotherSite });
+require('./tools/lib/quest').registerQuest(app, { requireAdmin, currentActor, adminPage, pool });
 app.get('/admin/my-day', requireAdmin, async (req, res) => {
   try {
     const actor = currentActor() || OWNER_ACTOR;
@@ -43654,8 +47938,7 @@ app.get('/admin/my-day', requireAdmin, async (req, res) => {
       const [e, incentives, guide] = await Promise.all([earningsFor(st), incentivesFor(me), payGuideHref()]);
       return { e, incentives, guide };
     })().catch((err) => { console.error('my day earnings failed:', err.message); return null; }) : null;
-    const waiting = leads.filter((l) => me == null || l.assigned_to == null || l.assigned_to === me)
-      .sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+    const waiting = leads.filter((l) => me == null || l.assigned_to == null || l.assigned_to === me);   // longest waiting first (LEADBOARD.toAnswer)
     const nextSteps = liveList.map((q) => ({ q, cl: quoteChecklist(q) })).filter((x) => x.cl.next).slice(0, 15);
     /* The quote email route's own gate (its route permission) and the check
        inside it (quotes.view on), not a copy of either. */
@@ -43664,7 +47947,9 @@ app.get('/admin/my-day', requireAdmin, async (req, res) => {
     // A helper's training until it is done, and the owner's latest note (two weeks).
     const art = await artQueues(actor);
     const addTaskForm = await taskAddForm({ back: '/admin/my-day', roster, owner: actor.kind !== 'staff' });
-    const shiftsCard = me ? (actor.timeZone ? '' : askTimeZoneCard()) + await myShiftsCard(me, actor.timeZone || SHIFTS.DEFAULT_STAFF_ZONE).catch((e) => { console.error('my day shifts failed:', e.message); return ''; }) : '';
+    const shiftPlanRows = me ? await shiftRows(me).catch(() => null) : [];
+    const shiftsCard = me ? (actor.timeZone ? '' : askTimeZoneCard()) + (shiftPlanRows ? await myShiftsCard(me, actor.timeZone || SHIFTS.DEFAULT_STAFF_ZONE, shiftPlanRows).catch(() => '') : '<div class="warn">Schedule unavailable. Check Work Schedule.</div>') : '';
+    const dayGuide = me ? await SHIFT_GUIDE.daily(pool,actor,shiftPlanRows,tasks.rows).catch(() => '<div class="warn">Daily guide unavailable. Check your tasks below.</div>') : '';
     const pins = PIN_CSS + artPinCard(await artUnacked(actor).catch(() => []), '/admin/my-day')
       + await jobNotesPinCard(actor, '/admin/my-day').catch((e) => { console.error('my day job notes failed:', e.message); return ''; });
     const training = me ? await Promise.all([trainingFor(me), coachingNotes(me, 1)])
@@ -43700,12 +47985,13 @@ app.get('/admin/my-day', requireAdmin, async (req, res) => {
       tourFor(actor).catch((e) => { console.error('My Day tour failed:', e.message); return null; }),
       projectCards(me, roster).catch((e) => { console.error('My Day projects failed:', e.message); return { html: '', open: 0 }; })]);
     res.send(adminPage('My Day', `
-      ${pageHeader(`My Day${actor.kind === 'staff' ? ` — ${actor.name}` : ''}`, 'Oldest first. Answer leads, then follow-ups, then the jobs.',
+      ${pageHeader(`My Day${actor.kind === 'staff' ? ` — ${actor.name}` : ''}`, 'Check urgent work first. Follow your shift plan and ask June when blocked.',
         '<a class="btn btn-ghost" href="/admin/playbook">Playbook</a>')}
       ${flash(req.query)}
       ${alertsBar(false)}
       ${pins}
       ${shiftsCard}
+      ${dayGuide}
       ${(() => {
         /* Ordered by what needs doing first (owner, 2026-10-18: "make sure
            employee dashboards are optimized"): people waiting on you, then
@@ -43734,7 +48020,7 @@ app.get('/admin/my-day', requireAdmin, async (req, res) => {
             show: art.todo.length > 0 || (STAFF.levelOf(actor, 'art.work') === 'on' && me != null), inner: () => artQueueRows(art.todo) },
           { title: MY_DAY_TO_SEND, short: 'To send', n: released.rows.length, show: me != null,
             inner: () => released.rows.map((q) => `
-        <div class="row-i" style="flex-wrap:wrap"><span class="row-main"><b><a href="/admin/production/${escEmail(q.code)}">${escEmail(q.code)}</a></b> ${escEmail(q.name || '')} &middot; ${money(q.total)}
+        <div class="row-i" style="flex-wrap:wrap"><span class="row-main"><b><a href="/admin/production/${escEmail(q.code)}">${escEmail(q.name || 'Customer')}</a></b> &middot; ${money(q.total)}
           <div class="msg" id="rel-${escEmail(q.code)}" style="white-space:pre-wrap">${escEmail(quoteMessages(q).initial)}</div>
           ${/* The quote email, sent from here (owner, 2026-11-20: approved, and then "nothing happens"). */ ''}
           ${!String(q.email || '').trim() ? '<div class="row-sub">No email on this quote. Copy the message and text it to them from the job page.</div>'
@@ -43754,14 +48040,18 @@ app.get('/admin/my-day', requireAdmin, async (req, res) => {
             inner: () => `${PROJECT_CSS}<p class="muted" style="margin:0 0 8px">Big work split into steps of about two hours. Do the pink step; the next one opens when it is completed.</p>${projects.html}` },
           { title: `Tasks (${tasks.rows.length})`, short: 'Tasks', n: tasks.rows.length, show: true, inner: () => taskGroups(tasks.rows, taskRow) },
           { title: 'Jobs with a next step', short: 'Jobs', n: nextSteps.length, show: can('quotes.view'), inner: () => nextSteps.map(({ q, cl }) => `
-        <div class="row-i"><span class="row-main"><a href="/admin/production/${escEmail(q.code)}"><b>${escEmail(q.code)}</b></a> ${escEmail(q.name || '')}
+        <div class="row-i"><span class="row-main"><a href="/admin/production/${escEmail(q.code)}"><b>${escEmail(q.name || 'Customer')}</b></a>
           <div class="row-sub">${escEmail(cl.next.label)}${cl.next.hint ? ` — ${escEmail(cl.next.hint)}` : ''}</div></span>
           <span class="row-end muted">${cl.done}/${cl.of}</span></div>`).join('') },
           { title: `Waiting on the customer (${art.customer.length})`, n: art.customer.length, show: true, inner: () => artQueueRows(art.customer) },
           { title: 'Waiting on the owner', n: mine.rows.length, show: true, inner: () => mine.rows.map((a) => `
-        <div class="row-i" style="flex-wrap:wrap"><span class="row-main" style="white-space:normal">${escEmail(a.kind)} ${escEmail(a.subject_id)}${a.decision_note
+        <div class="row-i" style="flex-wrap:wrap"><span class="row-main" style="white-space:normal">${a.kind === 'blog' && intIn(a.subject_id)
+          ? `Blog post: <a href="/admin/blog/${intIn(a.subject_id)}">${escEmail((a.payload && a.payload.title) || 'Untitled draft')}</a>`
+          : a.kind === 'review_reply' ? `Reply to ${a.payload && a.payload.name ? `${escEmail(a.payload.name)}'s` : 'a'} Google review`
+          : `${escEmail(a.kind)} ${escEmail(a.subject_id)}`}${a.decision_note
           ? `<div class="row-sub">Sent back: ${escEmail(a.decision_note)}</div>` : ''}${
           ['message', 'lead_email'].includes(a.kind) && a.payload && a.payload.text ? `<div class="pin-body" style="white-space:pre-wrap">${escEmail(a.payload.text)}</div>` : ''}${
+          a.kind === 'review_reply' && a.payload && a.payload.reply ? `<div class="pin-body" style="white-space:pre-wrap">${escEmail(a.payload.reply)}</div>` : ''}${
           heldMessageEditForm(a, '/admin/my-day')}</span>
           <span class="row-end">${pill(a.status === 'rejected' ? 'sent back' : 'waiting', a.status === 'rejected' ? 'amber' : 'blue')}</span></div>`).join('') },
           { title: `Completed this week (${doneLately.length})`, n: doneLately.length, show: me == null, inner: () => doneLately.map(taskRow).join('') },
@@ -46196,6 +50486,799 @@ async function playbookSave(req, res) {
 app.post('/admin/playbook', requireAdmin, playbookSave);
 app.post('/admin/playbook/:id', requireAdmin, playbookSave);
 
+/* ── The blog (tools/lib/blog.js) ─────────────────────────────────────────────
+   Posts uploaded in the back office as whole .html pages (owner, 2026-11-30:
+   "I want Myra to run our blog"; 2026-12-23 and 2026-12-26: the upload is the
+   only way to write one). A helper with blog.write uploads, previews and
+   sends a post; it waits on Approvals, and the owner's
+   Approve (or her own Publish on the post) puts it on the website ("she sends
+   it, I publish"). While a post is live, every change waits in `pending` until
+   it is published, so the page never changes before the owner has read it.
+   While one waits for her, the helper's copy is locked (Take it back to edit),
+   so what she approves is what she read. */
+
+const BLOG_DIR = path.join(__dirname, 'public', 'blog');
+const BLOG_STATUS = { draft: 'Draft', published: 'On the website', unpublished: 'Taken down' };
+const BLOG_GOAL = 2; // posts a month (owner, 2026-11-30)
+
+/** The latest request to June for each post: { subject_id → row }. */
+async function blogLastAsks(db = pool, ids = null) {
+  const { rows } = await db.query(
+    `SELECT DISTINCT ON (subject_id) id, subject_id, status, decision_note, decided_at, created_at, requested_by
+       FROM staff_approvals WHERE kind = 'blog' ${ids ? 'AND subject_id = ANY($1::text[])' : ''}
+      ORDER BY subject_id, created_at DESC`, ids ? [ids.map(String)] : []);
+  return new Map(rows.map((r) => [String(r.subject_id), r]));
+}
+const blogWaiting = (ask) => Boolean(ask && ['pending', 'processing'].includes(ask.status));
+/** Sent back and not yet dealt with: once June publishes the post herself
+ *  after sending it back (live, nothing waiting, published since), the old
+ *  note is over and no longer shown. */
+const blogSentBack = (p, ask) => Boolean(ask && ask.status === 'rejected'
+  && !(p && p.status === 'published' && !p.pending && ask.decided_at && new Date(p.updated_at) >= new Date(ask.decided_at)));
+
+/** Is this web address free for post `id`: no other post, no page file. */
+async function blogSlugFree(db, slug, id) {
+  if (slug === 'index' || require('node:fs').existsSync(path.join(BLOG_DIR, `${slug}.html`))) return false;
+  const { rows } = await db.query('SELECT 1 FROM blog_posts WHERE slug = $1 AND id <> $2', [slug, id || 0]);
+  return !rows.length;
+}
+async function blogFreeSlug(db, slug, id) {
+  if (await blogSlugFree(db, slug, id)) return slug;
+  const stem = slug.slice(0, BLOG.MAX.slug - 3).replace(/-+$/, '');
+  for (let n = 2; n < 10; n += 1) if (await blogSlugFree(db, `${stem}-${n}`, id)) return `${stem}-${n}`;
+  return `${slug.slice(0, BLOG.MAX.slug - 8).replace(/-+$/, '')}-${Date.now().toString(36)}`;
+}
+
+/** Puts post `id`'s working words on the website, inside the caller's
+ *  transaction with the post row locked. { errors } when it is not ready.
+ *  `facts`: blogQualityFacts, gathered before the row was locked. */
+async function blogPublishLocked(client, post, facts = {}) {
+  const cloud = QPHOTOS.cloudName();
+  const w = BLOG.working(post);
+  const errors = BLOG.readyErrors(w, { cloud, facts });
+  if (!post.published_at && !(await blogSlugFree(client, post.slug, post.id))) errors.push('Another page already uses this web address: change it, save, then publish.');
+  if (errors.length) return { errors };
+  await client.query(
+    `UPDATE blog_posts SET title = $2, description = $3, keyword = $4, category = $5, body = $6, hero_url = $7, hero_alt = $8,
+            format = $9, css = $10,
+            pending = NULL, status = 'published', published_at = COALESCE(published_at, NOW()), updated_at = NOW()
+      WHERE id = $1`, [post.id, w.title, w.description, w.keyword, w.category, w.body, w.hero_url || null, w.hero_alt || null,
+      'html', String(w.css || '')]);
+  /* A request still waiting for this post is answered by this publish. */
+  await client.query(`UPDATE staff_approvals SET status = 'approved', decided_at = NOW()
+                        WHERE kind = 'blog' AND subject_id = $1 AND status = 'pending'`, [String(post.id)]);
+  blogForget();
+  return { title: w.title, slug: post.slug };
+}
+
+/** Publish post `id` in its own transaction (Approvals). { gone } / { errors } / { title, slug }. */
+async function blogPublish(id) {
+  /* The quality check's facts first: the designer may take a few seconds, and no row is locked yet. */
+  const { rows: [before] } = id ? await pool.query('SELECT * FROM blog_posts WHERE id = $1', [id]) : { rows: [] };
+  const facts = before ? await blogQualityFacts(BLOG.working(before), null, { fresh: true }).catch(() => ({})) : {};
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [post] } = id ? await client.query('SELECT * FROM blog_posts WHERE id = $1 FOR UPDATE', [id]) : { rows: [] };
+    if (!post) { await client.query('ROLLBACK'); return { gone: true }; }
+    const out = await blogPublishLocked(client, post, facts);
+    await client.query(out.errors ? 'ROLLBACK' : 'COMMIT');
+    return out;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/* Published posts, newest first, kept a minute: the sitemap, the blog list
+   and every post read them. Forgotten at once on a publish or take-down. */
+let blogCache = { at: 0, rows: null };
+async function blogLive() {
+  if (blogCache.rows && Date.now() - blogCache.at < 60 * 1000) return blogCache.rows;
+  const { rows } = await pool.query(
+    `SELECT id, slug, title, description, keyword, category, body, hero_url, hero_alt, format, css, status, published_at, updated_at
+       FROM blog_posts WHERE status = 'published' AND format = 'html' ORDER BY published_at DESC, id DESC LIMIT 500`);
+  blogCache = { at: Date.now(), rows };
+  return rows;
+}
+function blogForget() { blogCache = { at: 0, rows: null }; }
+
+/* ── The blog's quality check (tools/lib/blog-quality.js): what only the
+   server knows. Owner, 2026-12-26: every uploaded page "go through a process
+   that confirms seo, backlinks, links to products, and more quality blog
+   qualifications ... Flag issues automatically or make the changes". */
+
+/* The sitemap's addresses, read once: the named pages (/contact,
+   /shop-designs, /clipart) are routes, not files. */
+const BLOG_SITEMAP = (() => {
+  try {
+    const xml = require('node:fs').readFileSync(path.join(__dirname, 'public', 'sitemap.xml'), 'utf8');
+    return new Set([...xml.matchAll(/<loc>https:\/\/www\.jtees\.net(\/[^<\s]*)<\/loc>/g)].map((m) => m[1]));
+  } catch (err) {
+    console.error('blog quality: sitemap.xml could not be read:', err.message);
+    return new Set();
+  }
+})();
+const BLOG_PUBLIC = path.join(__dirname, 'public');
+
+/** Is `p`, a decoded path, a page on www.jtees.net? `slugs`: the live posts'
+ *  addresses, or null when they could not be read (then any post counts). */
+function blogSitePage(p, slugs) {
+  const s = String(p || '');
+  if (!s.startsWith('/') || s.length > 300 || /\.\.|\\|\0/.test(s)) return false;
+  if (PARTNERS.isGatedPath(s) && !PARTNERS.on()) return false;
+  if (BLOG_SITEMAP.has(s)) return true;
+  const post = /^\/blog\/([a-z0-9]+(?:-[a-z0-9]+)*)\.html$/.exec(s);
+  if (post && (!slugs || slugs.has(post[1]))) return true;
+  const file = path.join(BLOG_PUBLIC, s.endsWith('/') ? `${s}index.html` : s);
+  if (!file.startsWith(BLOG_PUBLIC + path.sep)) return false;
+  try { return require('node:fs').statSync(file).isFile(); } catch (_) { return false; }
+}
+
+/** Which of our pages exist, and the other live posts (for "another post
+ *  aims at this keyword"). */
+async function blogSiteFacts() {
+  const live = await blogLive().catch((err) => { console.error('blog quality: live posts not read:', err.message); return null; });
+  const slugs = live ? new Set(live.map((r) => r.slug)) : null;
+  return {
+    pageExists: (p) => blogSitePage(p, slugs),
+    others: (live || []).map((r) => ({ slug: r.slug, title: r.title, keyword: r.keyword })),
+  };
+}
+
+/* What the designer said about each product link: kept `maxAge` (6 hours for
+   the editor; 5 minutes when a post is sent or published), or 1 minute when it
+   did not answer. Asked at DESIGNER_BASE, with only the number or slug
+   blog-quality.js read from the link: never the link itself. */
+const blogDesigner = new Map();
+async function blogDesignerSays(c, maxAge = 6 * 3600 * 1000) {
+  const hit = blogDesigner.get(c.key);
+  if (hit && Date.now() - hit.at < (hit.state === 'unknown' ? Math.min(60 * 1000, maxAge) : maxAge)) return hit.state;
+  const ask = c.check === 'product' ? `product.php?product_id=${Number(c.id)}`
+    : c.check === 'category' ? `products.php?category_id=${Number(c.id)}`
+      : `collection.php?c=${encodeURIComponent(c.id)}`;
+  let state = 'unknown';
+  try {
+    const r = await fetch(`${DESIGNER_BASE}/${ask}`, { redirect: 'manual', signal: AbortSignal.timeout(5000), headers: { Accept: 'text/html' } });
+    if (r.status === 404) state = 'missing';
+    else if (r.status === 200 && c.check === 'category') {
+      /* A category that is not there shows the whole shop, titled "Products — June's Tees". */
+      const title = (/<title>([^<]*)<\/title>/i.exec(await r.text()) || [])[1] || '';
+      state = !title ? 'unknown' : /^\s*Products\s*[—–-]/i.test(title) ? 'missing' : 'ok';
+    } else if (r.status === 200) state = 'ok';
+    if (!r.bodyUsed && r.body) await r.body.cancel().catch(() => {});
+  } catch (err) {
+    console.error('blog quality: the designer did not answer for', c.key, err.message);
+  }
+  blogDesigner.set(c.key, { state, at: Date.now() });
+  if (blogDesigner.size > 500) blogDesigner.delete(blogDesigner.keys().next().value);
+  return state;
+}
+
+/** Everything the quality check needs for post `p`: blogSiteFacts (or
+ *  `site`), plus what the designer said about its product links. Back within
+ *  about 6 seconds: a link not answered by then shows as not checked.
+ *  `fresh`: for a send or publish, nothing older than 5 minutes. */
+async function blogQualityFacts(p, site = null, { fresh = false } = {}) {
+  const facts = site || await blogSiteFacts();
+  if (!p || !BLOG.isPage(p)) return facts;
+  const work = BLOGQ.productChecks(BLOG.linksOf(p)).slice(0, 40);
+  const designer = new Map();
+  const maxAge = fresh ? 5 * 60 * 1000 : 6 * 3600 * 1000;
+  const worker = async () => { while (work.length) { const c = work.shift(); designer.set(c.key, await blogDesignerSays(c, maxAge)); } };
+  let timer;
+  const late = new Promise((r) => { timer = setTimeout(r, 6000); });
+  try {
+    await Promise.race([Promise.all([worker(), worker(), worker(), worker()]), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+  return { ...facts, designer: new Map(designer) };
+}
+
+/** A page file under public/, dressed for today like every other page. */
+const blogFiles = new Map();
+function blogRead(rel) {
+  if (!blogFiles.has(rel)) blogFiles.set(rel, require('node:fs').readFileSync(path.join(__dirname, 'public', rel), 'utf8'));
+  return blogFiles.get(rel);
+}
+function blogDress(html, rel) {
+  try { return SEASONAL.dressPage(html, rel); } catch (err) { console.error('seasonal page', rel, err.message); return html; }
+}
+function blogFileCards() {
+  try { return BLOG.fileCards(blogRead('blog/index.html')); } catch (err) { console.error('blog cards:', err.message); return []; }
+}
+function blogPostHtml(post, live, { preview = false } = {}) {
+  return blogDress(BLOG.pageHtml(blogRead(BLOG.SHELL), post,
+    { cloud: QPHOTOS.cloudName(), related: BLOG.related(post, live, blogFileCards()), preview }), `blog/${post.slug}.html`);
+}
+
+/** /blog/ with the posts written here first; with none, the page as it is. */
+async function blogIndexPage(req, res, next) {
+  try {
+    const posts = await blogLive();
+    if (!posts.length) return next();
+    const html = BLOG.withIndexCards(blogRead('blog/index.html'), BLOG.indexCards(posts, { cloud: QPHOTOS.cloudName() }));
+    return res.status(200).set('Cache-Control', 'public, max-age=0').type('html').send(blogDress(html, 'blog/index.html'));
+  } catch (err) {
+    console.error('blog list:', err.message);
+    return next();
+  }
+}
+
+/** /blog/<address>.html for a published post. A page file of that name is
+ *  always the file's (an address is never given to a post when one exists). */
+async function blogPostPage(req, res, next) {
+  const m = /^([a-z0-9]+(?:-[a-z0-9]+)*)\.html$/.exec(String(req.params.file || ''));
+  if (!m || !BLOG.validSlug(m[1]) || require('node:fs').existsSync(path.join(BLOG_DIR, `${m[1]}.html`))) return next();
+  try {
+    const live = await blogLive();
+    const post = live.find((p) => p.slug === m[1]);
+    if (!post) return next();
+    return res.status(200).set('Cache-Control', 'public, max-age=0').type('html').send(blogPostHtml(post, live));
+  } catch (err) {
+    console.error('blog post', m[1], err.message);
+    return next();
+  }
+}
+
+/* ── The back office ───────────────────────────────────────────────────────── */
+
+function blogStatusPills(p, ask) {
+  const out = [pill(BLOG_STATUS[p.status] || p.status, p.status === 'published' ? 'green' : p.status === 'unpublished' ? 'red' : 'neutral')];
+  if (blogWaiting(ask)) out.push(pill('with June', 'amber'));
+  else if (blogSentBack(p, ask)) out.push(pill('sent back', 'red'));
+  if (p.status === 'published' && p.pending) out.push(pill('changes not on the website yet', 'blue'));
+  return out.join(' ');
+}
+
+app.get('/admin/blog', requireAdmin, async (req, res) => {
+  try {
+    const [{ rows: posts }, roster, asks, { rows: [month] }] = await Promise.all([
+      pool.query(`SELECT id, slug, title, status, pending, author_id, created_at, updated_at, published_at
+                    FROM blog_posts ORDER BY COALESCE(published_at, created_at) DESC, id DESC LIMIT 300`),
+      staffRoster(), blogLastAsks(),
+      pool.query(`SELECT COUNT(*)::int AS n FROM blog_posts WHERE published_at >= date_trunc('month', NOW())`)]);
+    const waiting = posts.filter((p) => blogWaiting(asks.get(String(p.id))));
+    const row = (p) => {
+      const ask = asks.get(String(p.id));
+      return `<tr><td><a href="/admin/blog/${Number(p.id)}"><b>${escEmail((p.pending && p.pending.title) || p.title)}</b></a>
+          <div class="muted">/blog/${escEmail(p.slug)}.html</div></td>
+        <td>${blogStatusPills(p, ask)}${blogSentBack(p, ask) && ask.decision_note
+          ? `<div class="muted" style="margin-top:4px">June: ${escEmail(ask.decision_note)}</div>` : ''}</td>
+        <td class="muted">${escEmail(p.author_id ? nameOf(roster, p.author_id) : 'June')}</td>
+        <td class="muted" style="white-space:nowrap">${p.published_at ? `Live since ${escEmail(BLOG.monthYear(p.published_at))}` : `Started ${escEmail(whenShort(p.created_at))}`}</td>
+        <td>${p.status === 'published' ? `<a href="/blog/${escEmail(p.slug)}.html" target="_blank" rel="noopener">View</a>` : ''}</td></tr>`;
+    };
+    res.send(adminPage('Blog', `
+      ${pageHeader('Blog', 'Posts for jtees.net/blog. Upload the page (.html), work through the quality check beside it, preview it, then send it to June. She publishes it.',
+        '<a class="btn" href="/admin/blog/new">Upload a new post</a>')}
+      ${flash(req.query)}
+      <div class="card"><b>This month:</b> ${Number(month.n)} of ${BLOG_GOAL} posts published.
+        ${waiting.length ? ` &middot; ${waiting.length} waiting for June${isOwner() ? ': <a href="/admin/approvals">open Approvals</a>' : ''}.` : ''}
+        <div class="muted" style="margin-top:6px">How a post goes live: 1. Upload the page (.html). 2. Work through "Before it can go live" and the quality check. 3. Preview it. 4. Send it to June. 5. June publishes it, or sends it back with a note.</div></div>
+      <div class="card" style="overflow-x:auto">${posts.length ? `<table class="dt" style="width:100%"><thead><tr><th>Post</th><th>Where it is</th><th>Written by</th><th></th><th></th></tr></thead>
+        <tbody>${posts.map(row).join('')}</tbody></table>`
+        : emptyState('No posts uploaded here yet. The 13 older posts on jtees.net/blog are page files; new ones are uploaded here.',
+          '<a class="btn" href="/admin/blog/new">Upload the first one</a>')}</div>`, 'blog'));
+  } catch (err) {
+    console.error('blog list failed:', err.message);
+    res.status(500).send(adminPage('Blog', '<div class="card"><div class="warn">Could not load the blog.</div></div>', 'blog'));
+  }
+});
+
+/** The quality check of an uploaded page, as the card beside the editor. */
+function blogQualityCard(q) {
+  const mark = (i) => (i.unchecked ? '⚪' : i.ok ? '✅' : i.must ? '❌' : '⬜');
+  return `<div class="card"><b>Quality check</b> <span class="muted">${q.ok} of ${q.total} passed</span>
+    <div class="muted" style="margin-top:4px">Checked again every time this page is opened (each product answer from the designer is kept up to 6 hours, and asked again when it is sent or published). ❌ must be fixed before it can go live; ⬜ is advice; ⚪ could not be checked just now.</div>
+    ${BLOGQ.groups(q).map((g) => `<div style="margin-top:10px;font-weight:600">${escEmail(g.name)}</div>
+      <ul class="bl-ck">${g.items.map((i) => `<li>${mark(i)} ${escEmail(i.label)}${i.must && !i.ok ? ' <b style="color:#b91c1c">must fix</b>' : ''}${i.tip ? `<div class="t">${escEmail(i.tip)}</div>` : ''}</li>`).join('')}</ul>`).join('')}</div>`;
+}
+
+/** The editor for post `p` (null: a new one). `ask`: its latest request to
+ *  June. `facts`: blogQualityFacts for its page. A post is only ever an
+ *  uploaded page (owner, 2026-12-26: "remove the older way of writing ...
+ *  completely"); a row typed the first way shows as one still to upload. */
+function blogEditor(p, ask, query, facts = {}) {
+  const owner = isOwner();
+  const cloud = QPHOTOS.cloudName();
+  const w = p ? BLOG.working(p) : { title: '', slug: '', description: '', keyword: '', category: '', body: '', hero_url: '', hero_alt: '' };
+  const page = BLOG.hasPage(w);
+  const uploadUrl = p ? `/admin/blog/${Number(p.id)}/upload` : '/admin/blog/upload';
+  const uploadBox = (label) => `<label class="btn${p ? ' btn-ghost' : ''}" style="cursor:pointer">${label}<input type="file" id="bl-page" data-url="${uploadUrl}" accept=".html,.htm,text/html" hidden></label>
+        <span class="muted" id="bl-pgs" style="display:block;margin-top:6px"></span>`;
+  const pageHelp = `<div class="bl-help"><b>How the page is used</b>
+        <ul style="margin:6px 0 0 18px">
+          <li>Make the post as a whole page (like the holiday gift post) and save it as an .html file.</li>
+          <li>The website puts its own menu, products, reviews, quote form and footer around it, so the page's own header, menu and footer are left out.</li>
+          <li>The title, short description, main keyword, category and web address are read from the page. Check them here after uploading.</li>
+          <li>Pictures saved inside the page are moved to our photo storage. Pictures linked from other websites, scripts, embedded videos and forms are left out.</li>
+          <li>The page's own styles are kept, for the post only: they never change the rest of the website.</li>
+          <li>Give every section a heading (h2) and every picture alt text that says what it shows.</li>
+          <li>Every upload goes through the quality check beside the post: the main keyword in the title, short description, first 100 words and a heading; at least ${BLOGQ.RULES.minWords} words in ${BLOGQ.RULES.minSections} sections; links to ${BLOGQ.RULES.minPageLinks} of our other pages and ${BLOGQ.RULES.minProductLinks} of our products, every one of them a real page.</li>
+          <li>What has one right answer is fixed on upload, and the note at the top says what changed: a short description cut to fit, extra main headings, pictures described by their captions, links to our pages that moved.</li>
+        </ul></div>`;
+  /* Reads the chosen file and sends it; the saved post's page opens after. */
+  const uploadScript = `<script>
+    (function(){
+      var up = document.getElementById('bl-page'); if (!up) return;
+      var st = document.getElementById('bl-pgs');
+      up.addEventListener('change', function(){
+        var file = up.files && up.files[0]; if (!file) return;
+        var f = document.getElementById('blog-form');
+        if (f && f.getAttribute('data-dirty') === '1') { st.textContent = 'Save your changes first, then upload the page.'; up.value = ''; return; }
+        if (!/\.html?$/i.test(file.name) && file.type !== 'text/html') { st.textContent = 'Choose the .html file of the page.'; up.value = ''; return; }
+        if (file.size > ${BLOGPAGE.MAX_FILE}) { st.textContent = 'That page is over 15 MB. Make its pictures smaller and try again.'; up.value = ''; return; }
+        up.disabled = true;
+        st.textContent = 'Uploading. Pictures inside the page are moved to our photo storage, so this can take a minute…';
+        file.text().then(function(html){
+          return fetch(up.getAttribute('data-url'), { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html: html }) });
+        }).then(function(r){
+          if (r.ok && (r.headers.get('content-type') || '').indexOf('text/html') >= 0) { location.href = r.url; return; }
+          return r.json().catch(function(){ return {}; }).then(function(d){ throw new Error(d && d.error ? d.error : 'upload'); });
+        }).catch(function(e){
+          st.textContent = 'Not uploaded: ' + (e && e.message && e.message !== 'upload' && e.message !== 'Failed to fetch' ? e.message : 'try again.');
+          up.disabled = false; up.value = '';
+        });
+      });
+    })();
+    </script>`;
+  if (!p) {
+    return `
+    ${pageHeader('A new blog post', 'Upload the page. Nothing is on the website until June publishes it.', '<a class="btn btn-ghost" href="/admin/blog">All posts</a>')}
+    ${flash(query)}
+    <div class="card" style="max-width:780px">
+      <b>Upload the blog page</b>
+      <p class="muted" style="margin:4px 0 12px">The .html file of the post, with its pictures inside it.</p>
+      ${uploadBox('Upload the page (.html)')}
+    </div>
+    <div class="card" style="max-width:780px">${pageHelp}</div>
+    ${uploadScript}`;
+  }
+  const waiting = blogWaiting(ask);
+  const locked = waiting && !owner;
+  const live = p && p.status === 'published';
+  const slugFixed = Boolean(p && p.published_at);
+  const action = `/admin/blog/${Number(p.id)}`;
+  const ro = locked ? ' readonly' : '';
+  const ready = BLOG.readyErrors(w, { cloud, facts });
+  const q = page ? BLOG.quality(w, facts) : null;
+  const small = (attrs) => `<form method="post" action="${action}" style="display:inline" onsubmit="this.querySelector('button').disabled=true">${attrs}</form>`;
+  const notice = !p ? '' : waiting
+    ? `<div class="ok">Sent to June ${escEmail(whenShort(ask.created_at))}. ${owner ? 'Read the preview, then Publish below, or send it back with a note from <a href="/admin/approvals">Approvals</a>.' : 'It is locked while she reads it. To change something, take it back first.'}</div>`
+    : blogSentBack(p, ask) ? `<div class="warn">June sent it back${ask.decision_note ? `: ${escEmail(ask.decision_note)}` : '.'} Make the changes, then send it again.</div>`
+      : live && p.pending ? '<div class="ok">Your changes are saved but not on the website yet. The website shows the last published version until June publishes these.</div>' : '';
+  const photoBtn = (id, label) => locked ? '' : `<label class="btn btn-ghost" style="cursor:pointer">${label}<input type="file" id="${id}" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" hidden></label>`;
+  return `
+    ${pageHeader(p ? (w.title || 'Untitled draft') : 'A new blog post', p
+      ? `${blogStatusPills(p, ask)} &middot; jtees.net/blog/${escEmail(p.slug)}.html`
+      : 'Save often. Nothing is on the website until June publishes it.',
+      `<a class="btn btn-ghost" href="/admin/blog">All posts</a>${p ? ` <a class="btn btn-ghost" href="/admin/blog/${Number(p.id)}/preview" target="_blank" rel="noopener">Preview</a>` : ''}${live ? ` <a class="btn btn-ghost" href="/blog/${escEmail(p.slug)}.html" target="_blank" rel="noopener">On the website</a>` : ''}`)}
+    ${flash(query)}${notice}
+    <style>.bl-grid{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:16px;align-items:start}
+      .bl-grid>*{min-width:0}
+      /* minmax(0, ...): a plain 1fr column grows to its widest field, past a phone's screen. */
+      @media (max-width:900px){.bl-grid{grid-template-columns:minmax(0,1fr)}}
+      .bl-f label{display:block;margin-top:12px;font-weight:600}.bl-f input,.bl-f select,.bl-f textarea{width:100%;font-weight:400;margin-top:4px}
+      .bl-help{font-size:13px;line-height:1.5}
+      .bl-ck{list-style:none;padding:0;margin:0}.bl-ck li{padding:6px 0;border-top:1px solid #eef0f4;font-size:14px}.bl-ck .t{color:#6b7280;font-size:12px}
+      .bl-cover img{max-width:100%;border-radius:8px;margin-top:6px}</style>
+    <div class="bl-grid">
+      <form method="post" action="${action}" class="card bl-f" id="blog-form">
+        <input type="hidden" name="action" value="save">
+        <label>Title <span class="muted" id="bl-tn"></span><input name="title" maxlength="${BLOG.MAX.title}" value="${escEmail(w.title)}" placeholder="e.g. Graduation Shirts in Chicago: How to Order for Your Whole Family"${ro}></label>
+        <label>Web address <span class="muted">${slugFixed ? '(fixed: it is already on Google)' : '(small letters, numbers and dashes; made from the title if left empty)'}</span>
+          <input name="slug" maxlength="${BLOG.MAX.slug}" value="${escEmail(w.slug)}" placeholder="graduation-shirts-chicago-family"${slugFixed || locked ? ' readonly' : ''}></label>
+        <label>Main keyword <span class="muted">(what a customer types into Google)</span><input name="keyword" maxlength="${BLOG.MAX.keyword}" value="${escEmail(w.keyword)}" placeholder="graduation shirts Chicago"${ro}></label>
+        <label>Category <select name="category"${locked ? ' disabled' : ''}><option value="">Pick one</option>${BLOG.CATEGORIES.map((c) =>
+          `<option${w.category === c ? ' selected' : ''}>${escEmail(c)}</option>`).join('')}</select>${locked ? `<input type="hidden" name="category" value="${escEmail(w.category)}">` : ''}</label>
+        <label>Short description <span class="muted" id="bl-dn"></span> <span class="muted">(shown under the title in Google)</span>
+          <textarea name="description" rows="3" maxlength="${BLOG.MAX.description}"${ro}>${escEmail(w.description)}</textarea></label>
+        <label>Cover photo</label>
+        <div class="bl-cover" id="bl-cover">${w.hero_url && BLOG.imageOk(w.hero_url, cloud) ? `<img src="${escEmail(BLOG.imgSrc(w.hero_url, 640, 360))}" alt="">` : '<span class="muted">None yet. Use our own photo of real work.</span>'}</div>
+        <input type="hidden" name="hero_url" value="${escEmail(w.hero_url || '')}">
+        <div style="margin-top:6px">${photoBtn('bl-hero', 'Upload a cover photo')} <span class="muted" id="bl-hs"></span></div>
+        <label>What the cover photo shows <input name="hero_alt" maxlength="${BLOG.MAX.alt}" value="${escEmail(w.hero_alt || '')}" placeholder="e.g. Family in matching pink Class of 2027 shirts at a graduation"${ro}></label>
+        <label>The page</label>
+        ${page ? `<div class="bl-page">${(() => {
+          const n = BLOG.words(BLOG.textOf(w)), pics = BLOG.photosOf(w).length, hs = BLOG.headingsOf(w).length, ls = BLOG.linksOf(w).length;
+          return `${n} words &middot; ${hs} heading${hs === 1 ? '' : 's'} &middot; ${pics} picture${pics === 1 ? '' : 's'} &middot; ${ls} link${ls === 1 ? '' : 's'} &middot; about ${BLOG.minutesOf(w)} min to read`;
+        })()}<div class="muted" style="margin-top:4px"><a href="/admin/blog/${Number(p.id)}/preview" target="_blank" rel="noopener">See it as it will look</a></div></div>`
+        : '<div class="bl-page muted">No page uploaded yet. Upload the .html file of the post.</div>'}
+        <div style="margin:8px 0">${locked ? '' : uploadBox(page ? 'Upload a new version of the page' : 'Upload the page (.html)')}</div>
+        <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">${locked ? '' : `
+          <button type="submit" class="btn btn-ghost" value="save">Save draft</button>
+          ${owner ? `<button type="submit" class="btn" value="publish">${live ? 'Publish the changes' : 'Publish to the website'}</button>`
+            : `<button type="submit" class="btn" value="send">Save and send to June</button>`}`}
+        </div>
+      </form>
+      <div>
+        <div class="card"><b>Before it can go live</b>${ready.length
+          ? `<ul style="margin:8px 0 0 18px">${ready.map((e) => `<li>${escEmail(e)}</li>`).join('')}</ul>`
+          : '<div class="ok" style="margin-top:8px">Ready to send.</div>'}
+          ${p ? '<div class="muted" style="margin-top:6px">Checked on the last save.</div>' : ''}</div>
+        ${q && Array.isArray(p.upload_fixes) && p.upload_fixes.length ? `<div class="card"><b>Fixed for you on the last upload</b>
+          <ul style="margin:8px 0 0 18px">${p.upload_fixes.map((f) => `<li>${escEmail(String(f))}</li>`).join('')}</ul>
+          <div class="muted" style="margin-top:6px">Change them in the page and upload it again if any of them is not right.</div></div>` : ''}
+        ${q ? blogQualityCard(q) : ''}
+        <div class="card">${pageHelp}</div>
+        ${p ? `<div class="card">${waiting && !owner ? small(`<input type="hidden" name="action" value="takeback"><button type="submit" class="btn btn-ghost">Take it back to edit</button>`) : ''}
+          ${live && p.pending && !locked ? small(`<input type="hidden" name="action" value="discard"><button type="submit" class="btn btn-ghost">Throw away the changes</button>`) : ''}
+          ${owner && live ? small(`<input type="hidden" name="action" value="unpublish"><button type="submit" class="btn btn-ghost">Take it off the website</button>`) : ''}
+          ${owner && !p.published_at ? small(`<input type="hidden" name="action" value="delete"><button type="submit" class="btn btn-ghost">Delete this draft</button>`) : ''}
+          <div class="muted" style="margin-top:6px">Started ${escEmail(whenShort(p.created_at))}${p.published_at ? ` &middot; first published ${escEmail(whenShort(p.published_at))}` : ''}</div></div>` : ''}
+      </div>
+    </div>
+    <script>
+    (function(){
+      var f = document.getElementById('blog-form'); if (!f) return;
+      var desc = f.elements.description, title = f.elements.title;
+      function counts(){
+        document.getElementById('bl-dn').textContent = '(' + desc.value.length + ' characters; 120 to 160 is best)';
+        document.getElementById('bl-tn').textContent = '(' + title.value.length + ' characters; 30 to 60 is best)';
+      }
+      [desc, title].forEach(function(el){ if (el) el.addEventListener('input', counts); }); counts();
+      var dirty = false;
+      /* Choosing a page to upload is not a change to this form (it saves itself). */
+      f.addEventListener('input', function(e){ if (e.target && e.target.id === 'bl-page') return; dirty = true; f.setAttribute('data-dirty', '1'); });
+      window.addEventListener('beforeunload', function(e){ if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+      f.addEventListener('submit', function(e){
+        var s = e.submitter; f.elements.action.value = s && s.value ? s.value : 'save';
+        dirty = false;
+        [].forEach.call(f.querySelectorAll('button[type=submit]'), function(b){ b.disabled = true; });
+        if (s) s.textContent = 'Saving…';
+      });
+      ${CLD_UPLOAD_FN}
+      function upload(file, st, done){
+        if (!file) return;
+        if (!/^image\\//.test(file.type) && !/\\.(heic|heif)$/i.test(file.name)) { st.textContent = 'That is not a photo.'; return; }
+        if (file.size > ${CLOUDINARY_UPLOAD_MAX}) { st.textContent = 'That photo is over 10 MB. Make it smaller and try again.'; return; }
+        st.textContent = 'Uploading…';
+        fetch('/admin/api/blog-photo-signature', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+          .then(function(r){ if (!r.ok) throw new Error('signature'); return r.json(); })
+          .then(function(sig){
+            var fd = new FormData();
+            fd.append('file', file); fd.append('api_key', sig.apiKey); fd.append('timestamp', sig.timestamp);
+            fd.append('folder', sig.folder); fd.append('format', sig.format); fd.append('allowed_formats', sig.allowed_formats);
+            fd.append('signature', sig.signature);
+            return jtCldUpload(sig.cloud, fd, file.name);
+          })
+          .then(function(r){ return r.json(); })
+          .then(function(d){
+            if (!d || !d.secure_url || d.secure_url.indexOf('/image/upload/') < 0) throw new Error(d && d.error && d.error.message ? d.error.message : 'upload');
+            st.textContent = 'Uploaded.'; dirty = true; f.setAttribute('data-dirty', '1'); done(d.secure_url);
+          })
+          .catch(function(e){ st.textContent = 'The photo did not upload' + (e && e.message && e.message !== 'upload' && e.message !== 'signature' ? ' (' + e.message + ')' : '') + '. Try again.'; });
+      }
+      var hero = document.getElementById('bl-hero');
+      if (hero) hero.addEventListener('change', function(){
+        upload(hero.files[0], document.getElementById('bl-hs'), function(url){
+          f.elements.hero_url.value = url;
+          var box = document.getElementById('bl-cover'); box.textContent = '';
+          var img = document.createElement('img'); img.src = url.replace('/image/upload/', '/image/upload/c_fill,g_auto,w_640,h_360,f_auto,q_auto/'); img.alt = '';
+          box.appendChild(img);
+        });
+        hero.value = '';
+      });
+    })();
+    </script>
+    ${uploadScript}`;
+}
+
+app.get('/admin/blog/:id', requireAdmin, async (req, res) => {
+  const fresh = req.params.id === 'new';
+  const id = fresh ? null : intIn(req.params.id);
+  if (!fresh && !id) return res.redirect('/admin/blog');
+  try {
+    let post = null;
+    let ask = null;
+    if (id) {
+      ({ rows: [post] } = await pool.query('SELECT * FROM blog_posts WHERE id = $1', [id]));
+      if (!post) return back(res, '/admin/blog', 'err', 'That post no longer exists.');
+      ask = (await blogLastAsks(pool, [id])).get(String(id)) || null;
+    }
+    /* An uploaded page is checked again every time it is opened: links can break after it was uploaded. */
+    const w = post ? BLOG.working(post) : null;
+    const facts = w && BLOG.isPage(w) ? await blogQualityFacts(w).catch(() => ({})) : {};
+    res.send(adminPage('Blog', blogEditor(post, ask, req.query, facts), 'blog'));
+  } catch (err) {
+    console.error('blog editor failed:', err.message);
+    res.status(500).send(adminPage('Blog', '<div class="card"><div class="warn">Could not open the post.</div></div>', 'blog'));
+  }
+});
+
+/* The post as it will look, with its waiting changes, marked not for Google. */
+app.get('/admin/blog/:id/preview', requireAdmin, async (req, res) => {
+  const id = intIn(req.params.id);
+  try {
+    const { rows: [post] } = id ? await pool.query('SELECT * FROM blog_posts WHERE id = $1', [id]) : { rows: [] };
+    if (!post) return res.status(404).send(adminPage('Blog', '<div class="card"><div class="warn">That post no longer exists.</div></div>', 'blog'));
+    res.set('X-Robots-Tag', 'noindex, nofollow');
+    res.type('html').send(blogPostHtml(BLOG.working(post), await blogLive().catch(() => []), { preview: true }));
+  } catch (err) {
+    console.error('blog preview failed:', err.message);
+    res.status(500).send(adminPage('Blog', `<div class="card"><div class="warn">Could not show the preview.</div></div>`, 'blog'));
+  }
+});
+
+/* Save, send to June, publish, and the smaller actions, for a new post (id
+   null) or post `id`. Publishing, taking down and deleting are the owner's.
+   `upload`: an uploaded page, already cleaned (blogUpload): { form, note,
+   fixes } (fixes: what the quality check changed in it). */
+async function blogSave(req, res, id, upload = null) {
+  const b = req.body || {};
+  const ACTIONS = ['save', 'send', 'publish', 'takeback', 'discard', 'unpublish', 'delete'];
+  const action = ACTIONS.includes(b.action) ? b.action : 'save';
+  const owner = isOwner();
+  const actor = currentActor() || OWNER_ACTOR;
+  const staffId = actor.kind === 'staff' ? actor.id : null;
+  const here = id ? `/admin/blog/${id}` : '/admin/blog/new';
+  if (['publish', 'unpublish', 'delete'].includes(action) && !owner) return back(res, here, 'err', 'Only June can do that.');
+  /* A post starts only from an uploaded page (owner, 2026-12-26). */
+  if (!id && !upload) return back(res, '/admin/blog/new', 'err', 'Upload the page (.html) to start a post.');
+  /* The quality check's facts before any row is locked: the designer may take
+     a few seconds. A page's words only change by an upload, so the stored
+     ones are the ones checked. */
+  let facts = {};
+  /* Only when it can get as far as the check: a helper's send, June's publish,
+     and not while the post waits for June (that is refused below). */
+  if ((action === 'send' && !owner) || (action === 'publish' && owner)) {
+    const { rows: [before] } = upload || !id ? { rows: [] } : await pool.query('SELECT * FROM blog_posts WHERE id = $1', [id]);
+    const refused = !owner && id && blogWaiting((await blogLastAsks(pool, [id])).get(String(id)));
+    const pre = upload ? upload.form : before ? BLOG.working(before) : null;
+    if (!refused) facts = await blogQualityFacts(pre, null, { fresh: true }).catch(() => ({}));
+  }
+  const client = await pool.connect();
+  let done = false;
+  const finish = async (path, key, msg) => { await client.query(key === 'err' ? 'ROLLBACK' : 'COMMIT'); done = true; return back(res, path, key, msg); };
+  try {
+    await client.query('BEGIN');
+    let post = null;
+    if (id) {
+      ({ rows: [post] } = await client.query('SELECT * FROM blog_posts WHERE id = $1 FOR UPDATE', [id]));
+      if (!post) return await finish('/admin/blog', 'err', 'That post no longer exists.');
+    }
+    const ask = id ? (await blogLastAsks(client, [id])).get(String(id)) || null : null;
+    const waiting = blogWaiting(ask);
+
+    if (action === 'takeback') {
+      /* Only the helper who sent it: a teammate taking it back would withdraw
+         their request without telling them. */
+      if (waiting && !owner && ask.requested_by !== staffId) return await finish(here, 'err', `${nameOf(await staffRoster(), ask.requested_by)} sent it to June, so only they can take it back.`);
+      const r = await client.query(`UPDATE staff_approvals SET status = 'withdrawn', decided_at = NOW()
+                                     WHERE kind = 'blog' AND subject_id = $1 AND status = 'pending'`, [String(id)]);
+      if (!r.rowCount) return await finish(here, 'err', waiting ? 'June is deciding on it right now. Try again in a minute.' : 'It was not waiting for June.');
+      return await finish(here, 'ok', 'Taken back. You can edit it again; send it when it is ready.');
+    }
+    if (action === 'unpublish') {
+      if (post.status !== 'published') return await finish(here, 'err', 'It is not on the website.');
+      await client.query(`UPDATE blog_posts SET status = 'unpublished' WHERE id = $1`, [id]);
+      blogForget();
+      logActivity(actor, 'blog post taken down', { type: 'blog', id }, { slug: post.slug });
+      return await finish(here, 'ok', 'Taken off the website. The address now shows "page not found". Publish it again to put it back.');
+    }
+    if (action === 'delete') {
+      if (post.published_at) return await finish(here, 'err', 'A post that has been on the website is taken down, not deleted, so its address is never reused.');
+      await client.query(`UPDATE staff_approvals SET status = 'withdrawn', decided_at = NOW() WHERE kind = 'blog' AND subject_id = $1 AND status = 'pending'`, [String(id)]);
+      await client.query('DELETE FROM blog_posts WHERE id = $1', [id]);
+      logActivity(actor, 'blog draft deleted', { type: 'blog', id }, { title: post.title });
+      return await finish('/admin/blog', 'ok', 'Draft deleted.');
+    }
+    if (waiting && !owner) return await finish(here, 'err', 'It is with June now. Take it back to change it.');
+    if (action === 'discard') {
+      await client.query('UPDATE blog_posts SET pending = NULL WHERE id = $1', [id]);
+      return await finish(here, 'ok', 'Changes thrown away. The post is as it is on the website.');
+    }
+
+    /* save, send or publish: the form is saved first, every time. A post
+       keeps its page when its form is saved: the form never carries one, and
+       nothing but the upload may set it (a row typed the first way keeps its
+       old words, unseen, until a page replaces them). */
+    const cloud = QPHOTOS.cloudName();
+    let typed = upload ? upload.form : null;
+    if (!upload) {
+      const w = BLOG.working(post);
+      typed = { ...BLOG.fromForm(b, { cloud }), format: w.format, body: w.body, css: w.css || '' };
+    }
+    const form = BLOG.savable(typed);
+    const fmt = BLOG.isPage(form) ? 'html' : String(form.format || 'marks');
+    const css = fmt === 'html' ? String(form.css || '') : '';
+    let note = upload ? upload.note : '';
+    if (!post) {
+      const slug = await blogFreeSlug(client, form.slug, 0);
+      if (slug !== form.slug) note = ` The web address ${form.slug} was taken, so it is ${slug}.`;
+      ({ rows: [post] } = await client.query(
+        `INSERT INTO blog_posts (slug, title, description, keyword, category, body, hero_url, hero_alt, author_id, format, css)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *`,
+        [slug, form.title, form.description, form.keyword, form.category, form.body, form.hero_url || null, form.hero_alt || null, staffId, fmt, css]));
+    } else if (post.status === 'published') {
+      /* Live: the changes wait beside the live words until they are published. */
+      const changes = BLOG.changesFor(post, { ...form, format: fmt, css });
+      const saved = changes ? { ...changes, saved_at: new Date().toISOString(), saved_by: staffId } : null;
+      ({ rows: [post] } = await client.query('UPDATE blog_posts SET pending = $2::jsonb WHERE id = $1 RETURNING *', [id, saved ? JSON.stringify(saved) : null]));
+    } else {
+      let slug = post.slug;
+      if (!post.published_at && form.slug !== post.slug) {
+        slug = await blogFreeSlug(client, form.slug, id);
+        if (slug !== form.slug) note = ` The web address ${form.slug} was taken, so it is ${slug}.`;
+      }
+      ({ rows: [post] } = await client.query(
+        `UPDATE blog_posts SET slug = $2, title = $3, description = $4, keyword = $5, category = $6, body = $7, hero_url = $8, hero_alt = $9,
+                format = $10, css = $11, pending = NULL, updated_at = NOW() WHERE id = $1 RETURNING *`,
+        [id, slug, form.title, form.description, form.keyword, form.category, form.body, form.hero_url || null, form.hero_alt || null, fmt, css]));
+    }
+    const at = `/admin/blog/${post.id}`;
+    /* An upload: what the quality check changed in it, shown beside the post until the next upload. */
+    if (upload) await client.query('UPDATE blog_posts SET upload_fixes = $2::jsonb WHERE id = $1', [post.id, JSON.stringify((upload.fixes || []).slice(0, 20))]);
+
+    if (action === 'publish' && owner) {
+      if (post.status === 'published' && !post.pending) return await finish(at, 'ok', `Saved. Nothing has changed since it went live.${note}`);
+      const out = await blogPublishLocked(client, post, facts);
+      if (out.errors) return await finish(at, 'ok', `Saved, but not published yet: ${out.errors.slice(0, 3).join(' ')}${out.errors.length > 3 ? ` (and ${out.errors.length - 3} more, listed beside the post)` : ''}${note}`);
+      logActivity(actor, 'blog post published', { type: 'blog', id: post.id }, { slug: post.slug });
+      return await finish(at, 'ok', `Published: jtees.net/blog/${post.slug}.html${note}`);
+    }
+    if (action === 'send' && !owner) {
+      const w = BLOG.working(post);
+      const errors = BLOG.readyErrors(w, { cloud, facts });
+      if (errors.length) return await finish(at, 'ok', `Saved, but not sent yet: ${errors.slice(0, 3).join(' ')}${errors.length > 3 ? ` (and ${errors.length - 3} more, listed beside the post)` : ''}${note}`);
+      if (post.status === 'published' && !post.pending) return await finish(at, 'ok', `Saved. Nothing has changed since it went live, so there is nothing to send.${note}`);
+      await client.query(
+        `INSERT INTO staff_approvals (kind, subject_id, payload, reasons, requested_by) VALUES ('blog', $1, $2, $3, $4)`,
+        [String(post.id), JSON.stringify({ title: w.title, slug: post.slug, live: post.status === 'published',
+          words: BLOG.words(BLOG.textOf(w)), excerpt: BLOG.textOf(w).slice(0, 1200),
+          /* What June sees of its quality check: the tips still not done (the required ones all pass, or it was not sent). */
+          ...(BLOG.isPage(w) ? (() => { const q = BLOG.quality(w, facts); return { quality: BLOGQ.summary(q), tips: q.items.filter((i) => !i.ok).map((i) => i.label).slice(0, 8) }; })() : {}) }),
+        JSON.stringify(['Blog posts go to June before they are on the website.']), staffId]);
+      logActivity(actor, 'blog post sent to June', { type: 'blog', id: post.id }, { slug: post.slug });
+      /* After the commit, so the notice sweep can see the request. */
+      const sent = await finish(at, 'ok', `Sent to June. This page shows when she publishes it or sends it back.${note}`);
+      notifyNow();
+      return sent;
+    }
+    return await finish(at, 'ok', `Saved.${note}`);
+  } catch (err) {
+    if (!done) await client.query('ROLLBACK').catch(() => {});
+    console.error('blog save failed:', err.message);
+    reportError('blog-save', err, `post ${id || 'new'}`).catch(() => {});
+    if (!res.headersSent) return back(res, here, 'err', 'Could not save it. Try again: your words are still on this page if you go back.');
+  } finally {
+    client.release();
+  }
+}
+/** May this request upload a blog page: the owner, or a member of staff
+ *  with the agreement signed and "Write blog posts"? Checked before a large
+ *  body is read; requireAdmin then checks it all again on the route. */
+async function staffSignedInFirst(req, res, next) {
+  if (req.method !== 'POST') return next();
+  if (fromAnotherSite(req)) return res.status(403).json({ error: 'Forbidden' });
+  if (!cfAccess) return res.status(503).json({ error: 'Staff sign-in is not set up yet.' });
+  let email = null;
+  let staff = null;
+  try {
+    email = await CF_ACCESS.verifyAccessToken(req.get('cf-access-jwt-assertion'), cfAccess, cfKeyFor);
+    if (email && !cfAccess.owners.includes(email)) staff = await staffByEmail(email);
+  } catch (err) {
+    console.error('blog upload sign-in check failed:', err.message);
+    return res.status(503).json({ error: 'Please try again in a moment.' });
+  }
+  if (!email) return res.status(401).json({ error: 'Sign in again, then upload the page.' });
+  if (cfAccess.owners.includes(email)) return next();
+  const route = /^\/admin\/blog\/upload(?:[?#]|$)/.test(req.originalUrl) ? '/admin/blog/upload' : '/admin/blog/:id/upload';
+  if (!staff || !staff.agreementSigned || !STAFF.mayUseRoute(staff, 'POST', route)) return res.status(403).json({ error: 'You cannot upload blog posts.' });
+  return next();
+}
+
+/* A post uploaded as a whole page (tools/lib/blog-html.js; owner, 2026-12-23):
+   read and cleaned, the pictures inside it moved to the blog's photo folder,
+   then saved exactly as the form is (blogSave), as a new post or as a new
+   version of post `id`. A problem with the file is answered as JSON; a saved
+   one with blogSave's own redirect to the post, which the page follows. The
+   page's title, description, keyword, category and address come from the
+   file; what the file does not say is kept from the post. */
+async function blogUpload(req, res, id) {
+  res.set('Cache-Control', 'no-store');
+  const fail = (status, error) => res.status(status).json({ error });
+  const html = req.body && typeof req.body.html === 'string' ? req.body.html : '';
+  if (!html.trim()) return fail(400, 'That file is empty.');
+  if (html.length > BLOGPAGE.MAX_FILE) return fail(413, 'That page is over 15 MB. Make its pictures smaller and try again.');
+  const cloud = QPHOTOS.cloudName();
+  const ourImage = (u) => BLOG.ourPhoto(u, cloud);
+  let page;
+  try { page = BLOGPAGE.readUpload(html, { categories: BLOG.CATEGORIES, ourImage, coverOk: (u) => BLOG.imageOk(u, cloud) }); } catch (err) {
+    console.error('blog upload: could not read the page:', err.message);
+    return fail(400, 'That file could not be read as a web page. Upload the .html file of the post.');
+  }
+  if (!page.text) return fail(400, 'There are no words in that page. Upload the .html file of the post.');
+  /* What has one right answer is fixed now (blog-quality.js autoFix); the
+     rest of the quality check is flagged beside the post. */
+  const site = await blogSiteFacts();
+  const fixed = BLOGQ.autoFix(page, { pageExists: site.pageExists, redirect: legacyRedirect });
+  page.body = fixed.body;
+  page.description = fixed.description;
+  const pics = BLOGPAGE.dataImages(page.body);
+  if (pics.length > BLOGPAGE.MAX_IMAGES) return fail(400, `That page has ${pics.length} pictures in it; ${BLOGPAGE.MAX_IMAGES} is the most one post takes.`);
+  if (pics.length && !cloud) return fail(503, 'Picture uploads are not set up, so a page with pictures in it cannot be saved yet.');
+  let post = null;
+  if (id) {
+    ({ rows: [post] } = await pool.query('SELECT * FROM blog_posts WHERE id = $1', [id]));
+    if (!post) return fail(404, 'That post no longer exists.');
+    /* Refused before any picture is moved, as blogSave would refuse it after. */
+    if (blogWaiting((await blogLastAsks(pool, [id])).get(String(id))) && !isOwner()) return fail(409, 'It is with June now. Take it back to change it.');
+  }
+  const moved = new Map();
+  for (const u of pics) {
+    const img = BLOGPAGE.imageBytes(u);
+    if (img && img.buf.length > BLOGPAGE.MAX_IMAGE_BYTES) return fail(400, 'A picture in that page is over 10 MB. Make it smaller and try again.');
+  }
+  /* Everything that could still refuse it, before any picture is moved: the
+     page's size once its pictures are addresses (about 120 characters each). */
+  const inline = pics.reduce((n, u) => n + u.length * (page.body.split(u).length - 1), 0);
+  if (page.body.length - inline + pics.length * 120 > BLOGPAGE.MAX_BODY) return fail(413, 'That page is too long for one post.');
+  try {
+    for (const u of pics) {
+      const img = BLOGPAGE.imageBytes(u);
+      if (!img) continue;
+      /* Saved in a format the blog's addresses take (BLOG.imageOk), named by
+         its content: the same picture uploaded again is the one already there. */
+      const up = await uploadBuffer(img.buf, { folder: BLOG.FOLDER, image: true, format: img.type === 'png' ? 'png' : img.type === 'jpeg' ? 'jpg' : 'webp',
+        publicId: 'p' + crypto.createHash('sha256').update(img.buf).digest('hex').slice(0, 32) });
+      if (!up || !BLOG.imageOk(up.secure_url, cloud)) throw new Error('the photo storage gave back an address the blog does not take');
+      moved.set(u, up.secure_url);
+    }
+  } catch (err) {
+    console.error('blog upload: pictures not moved:', err.message);
+    reportError('blog-upload', err, `post ${id || 'new'}`).catch(() => {});
+    return fail(502, 'The pictures in that page could not be moved to our photo storage. Try again.');
+  }
+  /* Cleaned once more with the pictures in place: one that could not be read
+     is left out here rather than kept inside the page. */
+  const body = BLOGPAGE.sanitizeBody(BLOGPAGE.replaceImages(page.body, moved), { ourImage }).html;
+  if (body.length > BLOGPAGE.MAX_BODY) return fail(413, 'That page is too long for one post.');
+  const w = post ? BLOG.working(post) : {};
+  const form = {
+    title: page.title || w.title || '', slug: page.slug || w.slug || '',
+    description: page.description || w.description || '', keyword: page.keyword || w.keyword || '',
+    category: page.category || w.category || '',
+    hero_url: page.image || w.hero_url || '', hero_alt: page.image ? (page.imageAlt || w.hero_alt || '') : (w.hero_alt || ''),
+    body, css: page.css, format: 'html',
+  };
+  const n = BLOG.words(BLOGPAGE.textOf(body));
+  const pictures = BLOGPAGE.photos(body).length;
+  /* Kept short (the note shows 200 characters): the fixes and the quality check are listed beside the post. */
+  const nFix = fixed.changes.length;
+  const note = ` Page uploaded: ${n} words, ${pictures} picture${pictures === 1 ? '' : 's'}${moved.size ? ` (${moved.size} moved to our photo storage)` : ''}.${
+    nFix ? ` ${nFix} thing${nFix === 1 ? '' : 's'} fixed for you, listed beside it.` : ''}${BLOGPAGE.leftOutNote(page.left)}`;
+  req.body = { action: 'save' };
+  return blogSave(req, res, id, { form, note, fixes: fixed.changes });
+}
+app.post('/admin/blog/upload', requireAdmin, (req, res) => blogUpload(req, res, null));
+app.post('/admin/blog/:id/upload', requireAdmin, (req, res) => {
+  const id = intIn(req.params.id);
+  if (!id) return res.status(404).json({ error: 'That post no longer exists.' });
+  return blogUpload(req, res, id);
+});
+app.post('/admin/blog/:id', requireAdmin, (req, res) => {
+  const id = intIn(req.params.id);
+  if (!id) return res.redirect('/admin/blog');
+  return blogSave(req, res, id);
+});
+
+/* A signed upload into the blog's own photo folder: photos only, saved as
+   JPEG so every address ends the way BLOG.imageOk accepts. */
+app.post('/admin/api/blog-photo-signature', requireAdmin, (req, res) => {
+  const apiSecret = process.env.CLOUDINARY_API_SECRET || process.env.CLUDINARY_API_SECRET;
+  const cloud = QPHOTOS.cloudName();
+  if (!apiSecret || !cloud || !process.env.CLOUDINARY_API_KEY) return res.status(503).json({ error: 'Uploads are not set up.' });
+  const params = { folder: BLOG.FOLDER, timestamp: Math.round(Date.now() / 1000), format: 'jpg', allowed_formats: 'jpg,jpeg,png,webp,heic,heif' };
+  const signature = cloudinary.utils.api_sign_request(params, apiSecret);
+  res.set('Cache-Control', 'no-store');
+  res.json({ ...params, signature, cloud, apiKey: process.env.CLOUDINARY_API_KEY });
+});
+
 /* The customer replies, for the "Insert reply" picker on the job page. */
 app.get('/admin/api/playbook/replies', requireAdmin, async (req, res) => {
   res.set('Cache-Control', 'no-store');
@@ -46545,13 +51628,13 @@ const KB_ADDED = [
     tags: 'prospecting, new leads, find customers, outreach, quiet time, sales',
     body: `When no leads are waiting, find new ones. The aim is a few good prospects, not a long list.\n\n` +
 `**Who needs shirts soon**\n\n` +
-`- Schools, PTOs and booster clubs (spirit wear, field day, graduation)\n` +
+`- Booster clubs and parent groups (spirit wear, team events, graduation parties)\n` +
 `- Youth and adult sports leagues before a season starts\n` +
 `- Churches, camps and charity runs or walks\n` +
 `- Small businesses (staff shirts, uniforms, opening events)\n` +
 `- Family reunions, clubs, and Greek life\n\n` +
 `**Where to look**\n\n` +
-`- Google Maps and league or school websites near us\n` +
+`- Google Maps and league or club websites near us. Never a school, a district or school staff: we are not set up as a school vendor right now\n` +
 `- Local Facebook groups and events pages\n` +
 `- Past customers on Customers: a team that ordered last season will need shirts again\n\n` +
 `**What to do with each one**\n\n` +
@@ -46587,7 +51670,8 @@ const KB_ADDED = [
 `- No reply after 3 days: one short, friendly note. Any questions? The quote is good for 14 days. Then set the next follow-up date on the lead\n` +
 `- Never chase every day, and never offer a discount just to get a reply\n\n` +
 `**Spotting a bigger order**\n` +
-`- A business, school or team asking about one order often needs more: staff polos, embroidered jackets, new-hire kits, event shirts, reorders. Ask about them once, without pushing (/business)` },
+`- A business or team asking about one order often needs more: staff polos, embroidered jackets, new-hire kits, event shirts, reorders. Ask about them once, without pushing (/business)\n` +
+`- A school asking to buy from us: take their name and email and pass them to June. We are not set up as a school vendor right now` },
   { kind: 'faq', shortcut: 'wrongitems', title: 'Something is wrong with my order', needsReview: true,
     tags: 'mistake, wrong size, misprint, crooked, damaged, complaint, upset, fix',
     body: `Hi [name], I'm so sorry about this, especially with [their event/date] coming up. Let's get it fixed quickly.\n\n` +
@@ -46692,7 +51776,7 @@ const KB_ADDED = [
     body: `Two jobs that keep customers coming back.\n\n` +
 `**Reorders**\n` +
 `- The system already emails customers about a reorder about 90 days after they paid. When one replies, answer within the hour like any new enquiry, starting from their last order\n` +
-`- Go further for the best customers: schools, teams, churches and businesses that order every season. Check when they last ordered and what is coming up for them (a new season, a yearly event, new staff) and send a short personal note a few weeks before they need it (/reorder)\n` +
+`- Go further for the best customers: teams, churches and businesses that order every season. Check when they last ordered and what is coming up for them (a new season, a yearly event, new staff) and send a short personal note a few weeks before they need it (/reorder)\n` +
 `- Log every reorder conversation on the lead, with the next follow-up date\n\n` +
 `**Replying to reviews**\n` +
 `- Website reviews show on **Reviews**. Google reviews do not: check the Google Business profile each morning, paste a new one into **Reply to a Google review** on Reviews, then paste the reply back on Google. Reply to every one within two days\n` +
@@ -46752,7 +51836,7 @@ const KB_ADDED = [
     tags: 'quiet time, no messages, initiative, self-starter, what to do, follow up, leads, summary',
     body: `Nothing new, nothing assigned, June busy for a few hours? Here is a good way to spend it. Do the money first.\n\n` +
 `1. **Follow-ups (first 30 minutes).** Every open quote whose next follow-up is due (or older than 3 days with none set) gets a short friendly note and a new follow-up date; a quote you already followed up waits for its date. Most sales are won here\n` +
-`2. **New customers (about 90 minutes).** Youth sports leagues starting a season, schools and PTOs with events, churches, local businesses. Log each one on Leads with where you found them and why they need shirts now, then send a personal email to the best five. See "Finding new leads in quiet time"\n` +
+`2. **New customers (about 90 minutes).** Youth sports leagues starting a season, booster clubs and parent groups with events, churches, local businesses. Log each one on Leads with where you found them and why they need shirts now, then send a personal email to the best five. See "Finding new leads in quiet time"\n` +
 `3. **Social (about 40 minutes).** Answer comments and messages, and draft two posts from recent job photos for June to approve\n` +
 `4. **A summary for June (last 20 minutes).** Who you followed up, the leads you added, and anything waiting on her decision, so she starts with a clear list\n\n` +
 `Other good jobs: replying to Google reviews that have no reply yet (draft, then June approves), tidying lead records, learning a product you are unsure about.\n\n` +
@@ -46802,8 +51886,8 @@ const PAY_GUIDE_BODY_10PCT = `Everything you do for June's Tees happens here, an
 `You only see what your level allows. **Training** and **Design training**: the owner approves your quotes and messages before a customer sees them. **Supervised**: you send quotes up to $500; discounts still go to the owner. **Trusted**: you run sales day to day. Something that needs the owner shows as **waiting for approval**. That is normal; it is not an error.\n\n` +
 `**Money rules**\n` +
 `- Sales tax is set automatically on your quotes\n` +
-`- Customers pay the shop only: by the payment link on their quote, or cash or Zelle that you record. A message asking a customer to pay any other way is held for the owner\n` +
-`- Cash or Zelle you record shows **not confirmed** until the owner confirms it arrived, and counts for nothing until then\n` +
+`- Customers pay the shop only: by the payment link on their quote, or cash that you record. A message asking a customer to pay any other way is held for the owner\n` +
+`- Cash you record shows **not confirmed** until the owner confirms it arrived, and counts for nothing until then\n` +
 `- Refunds, corrections, write-offs, discounts beyond your level and sales credit are the owner's\n` +
 `- You cannot change a customer's name, email or phone on a quote that has been sent. Ask the owner\n\n` +
 `## How you are paid\n\n` +
@@ -46856,8 +51940,8 @@ const PAY_GUIDE_BODY_EASYPAY = `Everything you do for June's Tees happens here, 
 `You only see what your level allows. **Training** and **Design training**: the owner approves your quotes and messages before a customer sees them. **Supervised**: you send quotes up to $500; discounts still go to the owner. **Trusted**: you run sales day to day. Something that needs the owner shows as **waiting for approval**. That is normal; it is not an error.\n\n` +
 `**Money rules**\n` +
 `- Sales tax is set automatically on your quotes\n` +
-`- Customers pay the shop only: by the payment link on their quote, or cash or Zelle that you record. A message asking a customer to pay any other way is held for the owner\n` +
-`- Cash or Zelle you record shows **not confirmed** until the owner confirms it arrived, and counts for nothing until then\n` +
+`- Customers pay the shop only: by the payment link on their quote, or cash that you record. A message asking a customer to pay any other way is held for the owner\n` +
+`- Cash you record shows **not confirmed** until the owner confirms it arrived, and counts for nothing until then\n` +
 `- Refunds, corrections, write-offs, discounts beyond your level and sales credit are the owner's\n` +
 `- You cannot change a customer's name, email or phone on a quote that has been sent. Ask the owner\n\n` +
 `## How you are paid\n\n` +
@@ -46914,7 +51998,7 @@ const PAY_GUIDE_BODY_EASYPAY = `Everything you do for June's Tees happens here, 
 /* Owner, 2026-10-13: helpers clock in on the platform (the timeclock), keep
    TimeProof running alongside it, and are paid by Wise. The menu gained
    Schedule and My hours. The earlier text stays in `was`. */
-const PAY_GUIDE_BODY = PAY_GUIDE_BODY_EASYPAY
+const PAY_GUIDE_BODY_WISE = PAY_GUIDE_BODY_EASYPAY
   .replace("- **Design jobs** (designers): the jobs assigned to you, proofs and final art\n",
     "- **Design jobs** (designers): the jobs assigned to you, proofs and final art\n" +
     "- **Schedule**: every job in production, with its dates, files and messages. No prices\n" +
@@ -46925,11 +52009,21 @@ const PAY_GUIDE_BODY = PAY_GUIDE_BODY_EASYPAY
     "- 30 minutes with nothing happening on the site shows to the owner as a gap. The page asks at 25 minutes if you are still there. Working away from the screen (Photoshop, a call)? Say so in your clock-out note\n" +
     "- Each week the owner checks your clock hours against TimeProof and approves them. Approved hours are the hours you are paid\n")
   .replace("together through EasyPay, then records it here.", "together by **Wise**, then records it here. Wise sends it to your bank or Wise account in your own currency; set up a free Wise account and send the owner the email or details it asks for.");
+/* A conversation on the shop's pages is the helper's (owner, 2026-12-26: "If
+   myra lists it as a conversation myra gets credit. If they come from facebook
+   without an interaction with myra no credit"). */
+const PAY_GUIDE_BODY = PAY_GUIDE_BODY_WISE
+  .replace("They earn your commission, and so do their reorders for 12 months after your first sale to them\n",
+    "They earn your commission, and so do their reorders for 12 months after your first sale to them\n" +
+    "- **A conversation you log** (also yours): someone messages or comments on the shop's Facebook, Instagram or TikTok and you are the one answering. Add them on **Leads** and choose **\"A conversation I'm having\"**, with their email, phone or profile link, *before* you quote them. It is a rep lead, just like a customer you found. Ask for their email or phone in the conversation: known only by a profile, it waits for the owner's OK\n")
+  .replace("- **Shop lead**: anyone who came to the shop (the website, chat, ads, calls, messages, walk-ins) or that the shop already knew.",
+    "- **Shop lead**: anyone who came to the shop on their own, with no conversation with you (the website form or chat, ads, calls, emails, texts, walk-ins, someone who saw a post and filled in the form), or that the shop already knew.")
+  .replace("- If the shop has already heard from a customer you \"found\" (a quote", "- If the shop has already heard from a customer you \"found\" or log as a conversation (a quote");
 // tests/sales-credit.test.js checks every line replaced above is in the old text.
 KB_ADDED.push({ kind: 'sop', title: PAY_GUIDE_TITLE,
   tags: 'pay, wage, hourly, hours, commission, earnings, my earnings, how pay works, payday, timeproof, clock in, clock out, timeclock, my hours, wise, own lead, shop lead, reorder, platform, menu, getting started, rules',
   body: PAY_GUIDE_BODY,
-  was: [PAY_GUIDE_BODY_10PCT, PAY_GUIDE_BODY_EASYPAY], });
+  was: [PAY_GUIDE_BODY_10PCT, PAY_GUIDE_BODY_EASYPAY, PAY_GUIDE_BODY_WISE], });
 
 /* Every course lesson (tools/lib/courses), added once by title like the rest,
    so the owner's edits are kept. */
@@ -46989,6 +52083,23 @@ for (const [title, was, now] of [
     .replace('- Open **Details, photos & sizes**', '- Expand **Details, photos & sizes** below the item. Enter the garment color **Black**. The size boxes appear after the product is selected')
     .replace('- Tell the owner in Team chat: "Practice quote saved, total $___". The owner opens it, checks it, and signs off the step', '- After Save as draft, confirm the saved draft opens, copy its page link and tell June in Team chat: "Practice quote saved: [link]. Total $___; Qty 50; sizes total 50; front Screen Printing, 1 design color." June reviews the actual draft and signs off the step. If saving fails, keep the form open and send June the error; do not press Finish instead');
   a.was = [...(a.was || []), previous];
+}
+/* 2026-12-26: no schools (owner: "if have too become vendor then I dont have
+   the paperwork right now"). Unedited live copies of every older wording update. */
+for (const [title, was, now] of [
+  ['Finding new leads in quiet time', '- Schools, PTOs and booster clubs (spirit wear, field day, graduation)\n',
+    '- Booster clubs and parent groups (spirit wear, team events, graduation parties)\n'],
+  ['Finding new leads in quiet time', '- Google Maps and league or school websites near us\n',
+    '- Google Maps and league or club websites near us. Never a school, a district or school staff: we are not set up as a school vendor right now\n'],
+  ['Customer situations: what to do', '- A business, school or team asking about one order often needs more: staff polos, embroidered jackets, new-hire kits, event shirts, reorders. Ask about them once, without pushing (/business)',
+    '- A business or team asking about one order often needs more: staff polos, embroidered jackets, new-hire kits, event shirts, reorders. Ask about them once, without pushing (/business)\n- A school asking to buy from us: take their name and email and pass them to June. We are not set up as a school vendor right now'],
+  ['Reorders and replying to reviews', '- Go further for the best customers: schools, teams, churches and businesses that order every season.',
+    '- Go further for the best customers: teams, churches and businesses that order every season.'],
+  ['A quiet afternoon: a plan', 'Youth sports leagues starting a season, schools and PTOs with events, churches, local businesses.',
+    'Youth sports leagues starting a season, booster clubs and parent groups with events, churches, local businesses.'],
+]) {
+  const x = KB_ADDED.find((y) => y.title === title);
+  if (x && x.body.includes(now)) x.was = [...new Set([...(x.was || []).flatMap((w) => [w, w.split(now).join(was)]), x.body.split(now).join(was)])];
 }
 KB_ADDED.push(...TRAINING.lessonArticles());
 
@@ -47336,7 +52447,7 @@ async function notifyDelivery(b, kind, { note = '' } = {}) {
       }), moved ? 'delivery-moved' : 'delivery-booked');
     if (moved && b.phone) {
       await sendCustomerSms({ phone: b.phone, kind: 'transactional', ref: smsRef, quote: quoteCode,
-        msg: SMS.deliveryMoved({ ref: quoteCode || String(b.ref).slice(7), when, link }) });
+        msg: SMS.deliveryMoved({ first, when, link }) });
     }
   } else if (kind === 'out') {
     await sendDeliveryMail(b, `${what} is out for delivery`, deliveryEmailHtml({
@@ -47346,7 +52457,7 @@ async function notifyDelivery(b, kind, { note = '' } = {}) {
     }), 'delivery-out');
     if (b.phone) {
       await sendCustomerSms({ phone: b.phone, kind: 'transactional', ref: smsRef, quote: quoteCode,
-        msg: SMS.deliveryOut({ ref: quoteCode || String(b.ref).slice(7), window: b.window_label }) });
+        msg: SMS.deliveryOut({ first, window: b.window_label }) });
     }
   } else if (kind === 'delivered') {
     /* The notice the board promised: marked delivered said nothing to the
@@ -47629,7 +52740,7 @@ function deliveryCard(b, { partner, actions = true } = {}) {
   const act = (status, text, cls = 'btn btn-ghost') => `<form method="POST" action="/admin/delivery/job/${b.id}/status">
       <input type="hidden" name="status" value="${status}"><button type="submit" class="${cls}">${text}</button></form>`;
   return `<div class="dcard" id="d-${b.id}">
-    <h3><a href="/admin/delivery/job/${b.id}">${escEmail(deliveryOrderName(b.ref))}</a> ${pill(label, tone)}${
+    <h3><a href="/admin/delivery/job/${b.id}">${escEmail(b.name || 'Customer')}</a> ${pill(label, tone)}${
       b.overdue ? ' ' + pill('Past its day', 'red') : ''}${b.courier ? ' ' + pill('Courier: ' + b.courier.partner, 'neutral') : ''}</h3>
     <div class="dmeta"><b>${escEmail(b.phrase || DELIV.bookingPhrase(b))}</b> &middot; ${escEmail(b.zone_name || '')} &middot; fee ${money(b.fee)}<br>
       ${escEmail(b.name || '')}${b.phone ? ` &middot; <a href="tel:${escEmail(b.phone)}">${escEmail(b.phone)}</a>` : ''}<br>
@@ -47743,7 +52854,7 @@ app.get('/admin/delivery/job/:id', requireAdmin, async (req, res) => {
       <td>${escEmail(h.action)}${h.from ? ` from ${escEmail(h.from)}` : ''}${h.to ? ` to ${escEmail(h.to)}` : ''}${h.note ? `<br><span class="muted">${escEmail(h.note)}</span>` : ''}</td>
       <td>${escEmail(h.by)}</td></tr>`).join('');
     const body = `<style>${DELIVERY_CSS}</style>
-      ${pageHeader(`Delivery for ${deliveryOrderName(b.ref)}`, '', `<a class="btn btn-ghost" href="/admin/delivery">Back to the board</a>`)}
+      ${pageHeader(`Delivery for ${b.name || 'customer'}`, '', `<a class="btn btn-ghost" href="/admin/delivery">Back to the board</a>`)}
       ${deliveryFlash(req)}
       <div class="card">${deliveryCard(Object.assign({}, b, { phrase: DELIV.bookingPhrase(b) }), { partner: cfg.partner })}</div>
       ${live ? `<div class="card"><h2 style="margin-top:0">Move it</h2>
@@ -47927,7 +53038,7 @@ app.get('/admin/delivery/new', requireAdmin, async (req, res) => {
     const existing = await DELIVERY.byRef('quote:' + code);
     if (existing) return res.redirect(`/admin/delivery/job/${existing.id}`);
     if (!q.accepted_at || ['held', 'draft'].includes(q.status)) {
-      return res.send(adminPage('Book a delivery', `${pageHeader(`Book a delivery for ${code}`, escEmail(q.name || ''),
+      return res.send(adminPage('Book a delivery', `${pageHeader('Book a delivery', escEmail(q.name || ''),
         '<a class="btn btn-ghost" href="/admin/delivery">Back</a>')}
         <div class="card"><div class="warn">Delivery is booked for accepted jobs. This quote has not been accepted yet:
           the customer picks delivery when they accept it, or accept it for them first.</div></div>`, 'delivery'));
@@ -47937,7 +53048,7 @@ app.get('/admin/delivery/new', requireAdmin, async (req, res) => {
     const o = zip ? await DELIVERY.options({ zip, readyYmd: quoteReadyYmd(q) }) : null;
     const v = (k) => escEmail(String(req.query[k] != null ? req.query[k] : (a[k] || '')));
     const body = `<style>${DELIVERY_CSS}</style>
-      ${pageHeader(`Book a delivery for ${code}`, escEmail(q.name || ''), `<a class="btn btn-ghost" href="/admin/delivery">Back</a>`)}
+      ${pageHeader(`Book a delivery`, escEmail(q.name || ''), `<a class="btn btn-ghost" href="/admin/delivery">Back</a>`)}
       ${deliveryFlash(req)}
       <div class="card"><form method="GET" action="/admin/delivery/new">
         <input type="hidden" name="code" value="${code}">
@@ -48217,7 +53328,7 @@ function validateEnv() {
       `release ${monitoringRelease() || 'UNKNOWN (RAILWAY_GIT_COMMIT_SHA not set)'}` +
       (monitoringEnabled() ? '' : ' — BUT THE SDK DID NOT START, see the warning above'));
   }
-  /* Warn-only, because the shop still takes Zelle and cash and the storefront
+  /* Warn-only, because the shop still takes cash and the storefront
      must not be held down by a payment provider. But it is said at BOOT rather
      than left to a log line per request, because both of these fail quietly in
      the direction that costs money and nothing else announces them.
@@ -48279,6 +53390,14 @@ initDB()
     /* After listening, so it never holds up a deploy. */
     anchorUndatedPaidJobs().catch((e) => console.error('working dates from deposits:', e.message));
     archiveSettledHelpers().catch((e) => console.error('archiving settled helpers:', e.message));
+    ensureMailMentionIndex()
+      .then((did) => { if (did !== 'there') console.log(`mailbox mention index ${did}`); })
+      .catch((e) => {
+        console.error('mailbox mention index not made (order mentions read every message):', e.message);
+        /* To the owner's error digest too: the search still works, only
+           slower, so nothing else would ever say (code review, 2026-11-30). */
+        reportError('mailbox-mention-index', e).catch(() => {});
+      });
   }))
   .catch(err => {
     console.error('DB init failed, exiting:', err.message);

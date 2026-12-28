@@ -131,7 +131,7 @@ function registerCutSheets(app, { requireAdmin, isOwner, adminPage, pageHeader, 
 
   app.get('/admin/cut-sheets', requireAdmin, (req, res) => {
     if (!isOwner()) return res.status(403).send('Only the owner can make cut sheets.');
-    res.set('Cache-Control', 'no-store').send(adminPage('Cut sheet maker', pageHtml({ pageHeader }), 'cutsheets'));
+    res.set('Cache-Control', 'no-store').send(adminPage('Cut sheet maker', pageHtml({ pageHeader }), 'orders'));
   });
 
   app.post('/admin/cut-sheets/make', requireAdmin, (req, res) => {

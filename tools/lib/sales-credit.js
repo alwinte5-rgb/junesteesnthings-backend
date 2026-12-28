@@ -23,6 +23,15 @@
    overrules them if the shop has seen the customer before. The owner can
    change any label, with a reason, until commission on it is paid.
 
+   Owner, 2026-12-26: "If myra lists it as a conversation myra gets credit.
+   If they come from facebook without an interaction with myra no credit. My
+   systems are keeping up the posts. she earns credit from her work." So a
+   message or comment on the shop's own pages that a helper answers and logs
+   as "A conversation I'm having" is theirs, on the same checks as a customer
+   they found. Anyone who reaches the shop on their own (the website form or
+   chat, a text, an email, a call) is already on file by then, so the check
+   keeps them the shop's.
+
    tests/sales-credit.test.js. */
 
 const SALE_TYPES = {
@@ -89,10 +98,12 @@ function knownReason(seen, fmt = (d) => new Date(d).toISOString().slice(0, 10)) 
  *   by        'owner' | 'staff' | 'public' (the website, chat, a webhook)
  *   staffId   the helper adding it, when by === 'staff'
  *   foundIt   the helper says it is their own outreach
+ *   conversation  the helper is answering their message or comment on the
+ *             shop's pages and logs it (owner, 2026-12-26)
  *   known     knownReason() for the contact, '' if new
  *   heardRep  { id|null, typed } when a website customer names a salesperson
  */
-function classifyLead({ by, staffId = null, foundIt = false, known = '', heardRep = null, profileOnly = false }) {
+function classifyLead({ by, staffId = null, foundIt = false, conversation = false, known = '', heardRep = null, profileOnly = false }) {
   if (by === 'public') {
     if (heardRep && (heardRep.id || heardRep.typed)) {
       return { sale_type: 'pending', rep_id: heardRep.id || null,
@@ -106,6 +117,13 @@ function classifyLead({ by, staffId = null, foundIt = false, known = '', heardRe
        the shop's customers cannot be checked. The owner confirms it. */
     if (profileOnly) return { sale_type: 'pending', rep_id: staffId, reason: 'Found by the salesperson, known only by a social profile; waiting for the owner to check the shop does not already know them' };
     return { sale_type: 'rep', rep_id: staffId, reason: 'Found by the salesperson and registered before anyone else' };
+  }
+  /* Never "Found by the salesperson...": they wrote to us, so their number may
+     be texted and the automatic follow-ups may go (server.js isFoundLead). */
+  if (by === 'staff' && conversation) {
+    if (known) return { sale_type: 'shop', rep_id: null, reason: known };
+    if (profileOnly) return { sale_type: 'pending', rep_id: staffId, reason: 'A conversation the salesperson is having, known only by a social profile; waiting for the owner to check the shop does not already know them' };
+    return { sale_type: 'rep', rep_id: staffId, reason: 'A conversation the salesperson is having, logged before anyone else' };
   }
   if (by === 'staff') return { sale_type: 'shop', rep_id: null, reason: 'Contacted the shop' };
   return { sale_type: 'shop', rep_id: null, reason: 'Added by the owner' };
@@ -132,7 +150,12 @@ function classifyQuote({ reorder = null, lead = null, builder = null, now = Date
     return { sale_type: 'pending', credited_to: lead.rep_id || builder,
       reason: 'The customer named a salesperson; waiting for the owner' };
   }
-  return { sale_type: 'shop', credited_to: builder, reason: lead ? 'From a shop lead' : 'Shop customer' };
+  /* The shop's sale, credited to the shop (0), whoever built the quote
+     (owner, 2026-11-24: "Anything from the shop leads is me. Anything she
+     brings in from searching new leads are hers ... We paid for those
+     leads"). `builder` is kept for the signature; it no longer takes credit. */
+  void builder;
+  return { sale_type: 'shop', credited_to: 0, reason: lead ? 'From a shop lead' : 'Shop customer' };
 }
 
 /** The commission rate for a sale: their rate on their own leads, nothing on

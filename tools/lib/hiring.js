@@ -106,8 +106,8 @@ const WRITTEN = [
   },
   { id: 'quiet', part: 'initiative', minutes: 5, label: 'Quiet time',
     prompt: 'It is 1pm on a Tuesday. There are no new leads, no messages, and nothing has been assigned to you. The owner is busy until 4pm. Tell us exactly what you would do with those 3 hours, and why.',
-    rubric: 'Self-starter: names concrete, useful work without being told - following up on open quotes, finding new customers (schools, sports teams, churches, businesses with events coming up) and logging them, improving reply templates, tidying records, learning the products, preparing social posts. Specific and prioritised beats vague ("I would wait", "I would ask the owner what to do", "I would study" alone score low). Respects that the owner is busy.',
-    model: "1:00-1:30 Follow up every open quote older than 3 days with a short, friendly note, and set a new follow-up date on each lead. Most sales are won on the follow-up.\n1:30-3:00 Find new customers: youth sports leagues starting a season, schools and PTOs with events coming up, churches and local businesses. Add each one on Leads with where I found it and why they need shirts now, then send one personal email to the best five.\n3:00-3:40 Answer any social media comments and messages, and draft two posts from recent job photos for June to approve.\n3:40-4:00 Write June a short summary: who I followed up with, the new leads I added, and anything waiting on her decision, so her 4pm starts with a clear list.",
+    rubric: 'Self-starter: names concrete, useful work without being told - following up on open quotes, finding new customers (booster clubs and parent groups, sports teams, churches, businesses with events coming up; never schools, which need vendor paperwork the shop does not have) and logging them, improving reply templates, tidying records, learning the products, preparing social posts. Specific and prioritised beats vague ("I would wait", "I would ask the owner what to do", "I would study" alone score low). Respects that the owner is busy.',
+    model: "1:00-1:30 Follow up every open quote older than 3 days with a short, friendly note, and set a new follow-up date on each lead. Most sales are won on the follow-up.\n1:30-3:00 Find new customers: youth sports leagues starting a season, booster clubs and parent groups with events coming up, churches and local businesses. Add each one on Leads with where I found it and why they need shirts now, then send one personal email to the best five.\n3:00-3:40 Answer any social media comments and messages, and draft two posts from recent job photos for June to approve.\n3:40-4:00 Write June a short summary: who I followed up with, the new leads I added, and anything waiting on her decision, so her 4pm starts with a clear list.",
   },
   { id: 'improve', part: 'initiative', minutes: 6, label: 'What would you do for us?',
     prompt: 'Look at June\'s Tees online - our website (jtees.net), our Google reviews or our social media. Name one thing you would improve or try in your first month that nobody asked you to do, and how you would do it. Be specific.',
@@ -166,7 +166,7 @@ const INTERVIEW_GUIDE = [
     { q: 'If you ran our social media for a month, what would you post first and why?',
       listen: 'Our own job photos, happy teams (with permission), before-and-after Reels, seasonal ideas (back to school, sports seasons). Ties posts to getting quotes.' },
     { q: 'How would you find 10 new customers for custom shirts in Chicago this week?',
-      listen: 'Specific groups (leagues, schools, PTOs, churches, businesses with events), where to find them, logging each on Leads, one personal email each, no cold texting or spam.' },
+      listen: 'Specific groups (leagues, booster clubs, parent groups, churches, businesses with events; not schools), where to find them, logging each on Leads, one personal email each, no cold texting or spam.' },
     { q: 'Which tools are you fastest in, and is there one you would like us to use?',
       listen: 'Comfortable with Google Workspace and Canva; a sensible suggestion is a bonus. Probe any AI tools they name: how do they check the output?' }] },
   { section: 'Practical check (3 min)', questions: [
@@ -218,7 +218,7 @@ function roleOf(r) {
 function systemFor(r) {
   const role = roleOf(r);
   return `You are helping June, the owner of June's Tees & Things (a small custom apparel and printing
-shop in Chicago: screen printing, embroidery, DTF, signs, promo items; customers are schools, sports teams,
+shop in Chicago: screen printing, embroidery, DTF, signs, promo items; customers are sports teams, booster clubs,
 churches, businesses and families), choose ${role.job}, hired remotely from the Philippines.
 
 You will read one applicant's written answers to a timed test and mark each against its rubric. Be fair

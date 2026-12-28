@@ -137,24 +137,26 @@ test('art and library: art to approve keeps the bell ref it always had, so no du
   assert.equal(rows[2].href, '/admin/design-library?item=readymade-9');
 });
 
-test('customers: replies, proofs, notes, changes and chargebacks each have their own ref', () => {
+test('customers: replies, notes, proofs, changes and chargebacks each have their own ref', () => {
   const rows = A.customerAlerts({
-    replies: [{ code: 'AB12', name: 'Ann', last_in: '2026-11-18T10:00:00Z', body: 'hi' }],
+    replies: [{ code: 'AB12', name: 'Ann', last_in: '2026-11-18T10:00:00Z', body: 'hi' },
+      { code: 'CD34', name: 'Tyler', last_in: '2026-11-18T10:30:00Z', body: 'Need by Friday', is_note: true }],
     proofOk: [{ code: 'AB12', name: 'Ann', proof_ok_at: '2026-11-18T11:00:00Z' }],
     proofChanges: [{ id: 4, quote_code: 'AB12', name: 'Ann', body: 'Proof changes requested on the quote page: bigger logo' }],
-    notes: [{ id: 5, quote_code: 'AB12', name: 'Ann', body: 'Need by Friday' }],
     changes: [{ code: 'AB12', name: 'Ann', change_request: 'size L' }],
     disputes: [{ id: 6, quote_code: null }] });
-  assert.deepEqual(refs(rows).map((r) => r.split(':')[0]), ['reply', 'proof-ok', 'proof-chg', 'cnote', 'change', 'dispute']);
-  assert.equal(rows[2].sub, '"bigger logo"');
+  assert.deepEqual(refs(rows).map((r) => r.split(':')[0]), ['reply', 'reply', 'proof-ok', 'proof-chg', 'change', 'dispute']);
+  assert.equal(rows[1].title, 'Tyler left a note on their quote');
+  assert.equal(rows[1].href, '/admin/production/CD34#customer-notes');
+  assert.equal(rows[3].sub, '"bigger logo"');
   assert.ok(rows.every((r) => r.kind === 'customer' && r.group === 'customers'));
 });
 
 test('notes and follow-ups name who sent them', () => {
-  const rows = A.noteAlerts([{ id: 3, quote_code: 'AB12', author: 'staff:7', body: 'Customer wants blue' }],
+  const rows = A.noteAlerts([{ id: 3, quote_code: 'AB12', name: 'Kim', author: 'staff:7', body: 'Customer wants blue' }],
     [{ id: 2, title: 'Call the school back', quote_code: null }], [staff]);
   assert.deepEqual(refs(rows), ['note:3', 'followup:2']);
-  assert.match(rows[0].title, /^Myra left you a note on AB12/);
+  assert.match(rows[0].title, /^Myra left you a note on Kim/);
   assert.equal(rows[0].href, '/admin/production/AB12#notes');
 });
 
@@ -184,4 +186,11 @@ test('server: every source is read on its own and the bell clears a kind only wh
   assert.match(SRC, /reportError\('notifications', e, `notification part: \$\{name\}`\)/);
   // Menu badges for Hours, Training and Team.
   for (const b of ["badge: 'hours'", "badge: 'training'", "badge: 'team'"]) assert.ok(SRC.includes(b), b);
+});
+
+test('no yearly class-year reminder: a ready-made design\'s year is the customer\'s [YEAR] (owner 2026-12-13)', () => {
+  assert.ok(!A.GROUP_KEYS.includes('designs'), 'no Designs group to show');
+  assert.ok(!NOTIFY.kindsFor('owner').includes('designs'), 'no bell kind for it');
+  assert.ok(!/class year|class_year|classYear/.test(SRC), 'the sweep reads no class year from the designer');
+  assert.ok(!/class_year|classYear/.test(fs.readFileSync(path.join(__dirname, '..', 'tools', 'lib', 'kit.js'), 'utf8')), 'the kit feed keeps none');
 });

@@ -33,7 +33,9 @@ const CAPS = { perHelper: 2, shop: 2 };
 const LIMITS = { niche: 120, area: 80, note: 300 };
 
 const NICHES = {
-  schools:    { label: 'Schools and booster clubs', hint: 'schools, PTOs, booster clubs, school clubs and teams' },
+  /* No schools (owner, 2026-12-26: "if have to become vendor then I dont
+     have the paperwork right now"): the key stays, so past runs still read. */
+  schools:    { label: 'Booster clubs and parent groups', hint: 'booster clubs, parent groups and parent-run teams and clubs, never a school, a school district or school staff' },
   youth:      { label: 'Youth sports', hint: 'youth sports leagues, clubs, travel teams and camps' },
   churches:   { label: 'Churches and faith groups', hint: 'churches, ministries, youth groups and church events' },
   reunions:   { label: 'Family reunions', hint: 'family reunions, reunion committees and family association pages' },
@@ -94,8 +96,10 @@ const SYSTEM = `You find possible customers for June's Tees & Things, a
 Black-owned, women-owned custom apparel and printing shop in Chicago (screen
 printing, embroidery, DTF, banners and signs; pickup in Lakeview, local
 delivery, shipping anywhere in the US). Good customers order 12 or more
-shirts for a group: schools and booster clubs, youth sports, churches, family
-reunions, small businesses, events and fundraisers, clubs.
+shirts for a group: booster clubs and parent groups, youth sports, churches,
+family reunions, small businesses, events and fundraisers, clubs. Never a
+school, a school district or school staff: the shop is not set up as a
+school vendor.
 
 Search the web for real organisations of the kind asked, in the area asked,
 that are likely to need custom shirts or merch soon (an upcoming season,

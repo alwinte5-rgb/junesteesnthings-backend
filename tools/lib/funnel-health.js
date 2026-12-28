@@ -45,6 +45,10 @@ function funnelHealthHtml({ ga, db, esc }) {
     const ev = (n) => ga.events[n] || { now: 0, before: 0 };
     add('Visits (both sites)', ga.sessions);
     add('Opened the designer', ev('designer_open'));
+    /* The kit takes the occasion pages' main button once it is on, so it
+       sits beside the designer; no row until anyone has opened it. */
+    const kit = ev('kit_open');
+    if (kit.now || kit.before) add('Opened the kit', kit);
     add('Started a design', ev('design_started'));
     add('Added to cart', ev('add_to_cart'));
     add('Reached checkout', ev('begin_checkout'));

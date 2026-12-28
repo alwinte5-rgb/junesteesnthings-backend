@@ -28,6 +28,12 @@ const META = {
     /* Smallest run offered (owner, 2026-10-21: nothing overpriced): 25 cost
        $185 ($7.40 each); 250 is under $1 each. */
     sell_from: 250,
+    /* Any quantity from 250 can be typed (owner, 2026-11-24), not only the set
+       runs. SinaLite still sells set runs, so a quantity between them is
+       priced as the cheapest runs that cover it (eachFor), keeping the x2
+       rule on what the shop actually buys. Not any_qty: that prices between
+       runs below the run bought. */
+    typed_qty: true,
     url: 'https://sinalite.com/en_us/print-products/brochures/100lb-gloss-text.html',
     note: '100lb gloss text, full color, scored and tri-folded (scoring stops the fold cracking). Opens to 8.5" x 11".',
     materials: [{ key: '1s', label: 'Printed one side' }, { key: '2s', label: 'Printed both sides' }],
@@ -109,7 +115,15 @@ const META = {
      not in these prices — a two-sided job needs that added by hand. */
   mug: {
     name: 'Ceramic Mugs — 11oz, printed', label: 'Ceramic Mugs', group: 'Drinkware',
-    design: null, online: true, any_qty: true,
+    design: null, online: false, any_qty: true,
+    /* Off the quote form's product list (owner, 2026-11-25): the shop prints
+       its own mugs (tools/add-shop-mugs.js, $20.98 for one) and this one
+       priced one mug at $62. The row and family stay for agreed quotes
+       that hold it (server.js withoutRetired). */
+    retired: true,
+    /* What a line holding it becomes: the shop's own mug, so it is priced as
+       the designer prices it (owner, 2026-11-25). */
+    replaced_by: 'White Ceramic Sublimation Mug — 11.8 oz',
     url: 'https://sinalite.com/en_us/promotional-products/mugs/11oz-ceramic-mug.html',
     note: 'White 11oz ceramic mug, full-color sublimation print on one side. No minimum.',
     materials: [{ key: '1side', label: 'Printed one side' }],

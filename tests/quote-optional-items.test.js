@@ -208,7 +208,8 @@ test('required lines are priced before options, so they claim the freight', () =
   /* Options are then priced group by group (optKey), each group together. */
   assert.match(save, /\.sort\(\(x, y\) => \(Number\(isOptional\(x\)\) - Number\(isOptional\(y\)\)\)\s*\|\| \(isOptional\(x\) \? optKey\(x\) - optKey\(y\) : 0\) \|\| \(x - y\)\)/);
   assert.match(save, /for \(const i of lineOrder\)/);
-  assert.match(save, /else if \(!optional\) orderSharedSeen\.add\(a\.code\)/);
+  /* (Since 2026-12-08 the claim also marks the Signs365 delivery taken for the signs.) */
+  assert.match(save, /else if \(!optional\) \{ orderSharedSeen\.add\(a\.code\);/);
 });
 
 test('the stored subtotal leaves options out, and the approval gate counts them all', () => {

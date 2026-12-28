@@ -4,16 +4,15 @@
    through the chat"). The browser uploads straight to Cloudinary with a
    signature from /admin/api/chat-file-signature, into FOLDER, then sends the
    message with the file's address. The server keeps only addresses that are
-   this shop's Cloudinary, in FOLDER, with an allowed extension, so a message
-   can never link somewhere else. Kept apart from the SQL so it can be tested. */
+   this shop's Cloudinary, in FOLDER, so a message can never link somewhere
+   else. Any type of file goes (owner, 2026-12-22: "send any type of file to my
+   employee"): one is only ever handed over as a download (sendChatFile), never
+   opened as a page, and only IMAGE_EXTS are shown as a picture. Kept apart from the SQL so it can be tested. */
 
 const FOLDER = 'team_chat';
 /* Files on staff tasks (owner, 2026-10-14) follow the same rules in their own folder. */
 const TASK_FOLDER = 'task_files';
 const IMAGE_EXTS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif'];
-const EXTS = [...IMAGE_EXTS, 'pdf', 'ai', 'eps', 'svg', 'psd', 'tif', 'tiff', 'dst', 'pes', 'emb', 'exp',
-  'zip', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'ppt', 'pptx', 'txt', 'mp4', 'mov'];
-const ACCEPT = EXTS.map((e) => '.' + e).join(',');
 const NAME_MAX = 120;
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -22,10 +21,11 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 function parse(url, cloud, folder = FOLDER) {
   if (typeof url !== 'string' || url.length > 400 || !cloud || ![FOLDER, TASK_FOLDER].includes(folder)) return null;
   const m = new RegExp('^https://res\\.cloudinary\\.com/' + esc(cloud) +
-    '/(image|raw)/upload/(?:v\\d+/)?' + folder + '/[A-Za-z0-9_-]{1,120}\\.([A-Za-z0-9]{2,5})$').exec(url);
+    '/(image|raw)/upload/(?:v\\d+/)?' + folder + '/[A-Za-z0-9_-]{1,120}(?:\\.([A-Za-z0-9_-]{1,20}))?$').exec(url);
   if (!m) return null;
-  const ext = m[2].toLowerCase();
-  return EXTS.includes(ext) ? { type: m[1], ext } : null;
+  /* A file with no ending ("README") is kept raw; a picture always has one. */
+  const ext = (m[2] || '').toLowerCase();
+  return ext || m[1] === 'raw' ? { type: m[1], ext } : null;
 }
 function fileUrlOk(url, cloud, folder = FOLDER) { return !!parse(url, cloud, folder); }
 
@@ -72,4 +72,4 @@ function downloadSource(url, cloud, folder = FOLDER) {
     : { resourceType: 'image', publicId: file.replace(/\.[A-Za-z0-9]+$/, ''), format: p.ext, ext: p.ext };
 }
 
-module.exports = { FOLDER, TASK_FOLDER, pickTaskFiles, EXTS, ACCEPT, NAME_MAX, fileUrlOk, cleanName, fileOf, downloadSource };
+module.exports = { FOLDER, TASK_FOLDER, pickTaskFiles, NAME_MAX, fileUrlOk, cleanName, fileOf, downloadSource };

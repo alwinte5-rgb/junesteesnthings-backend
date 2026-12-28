@@ -283,7 +283,7 @@ test('run pooling reaches BOTH decorations', () => {
  */
 const RUN_SHARED = [
   { code: 'screens', label: 'Screens', kind: 'per_screen', rate: 25, runShared: true },
-  { code: 'design_setup', label: 'Design — setup', kind: 'once', rate: 30, runShared: true },
+  { code: 'design_setup', label: 'Setup fee', kind: 'once', rate: 30, runShared: true },
 ];
 const PER_PIECE = { code: 'unbagging', label: 'Unbagging', kind: 'per_piece', rate: 0.5 };
 
