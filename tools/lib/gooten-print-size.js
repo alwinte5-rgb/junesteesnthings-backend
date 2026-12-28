@@ -55,7 +55,7 @@ function printSizeService({ client = null, env = process.env, now = Date.now } =
          without a readable print box: a failure, never "no size". */
       const o = opts.find((x) => x.isDefault) || opts[0];
       if (!o || !o.spaces.length) return [];
-      const px = sidePx(GD.sidesOf(opts));
+      const px = sidePx(GD.sidesOf(opts, sku));
       if (!px.length) throw new Error('no readable print box');
       return px;
     } catch (e) {

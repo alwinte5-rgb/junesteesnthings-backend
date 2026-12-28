@@ -556,3 +556,69 @@ test('Add to designer route: a colour whose picture is too big is left out and n
   assert.match(r.html, /not written/);
   assert.strictEqual(saved.length, 1, 'a passing failure takes nothing off a product already in the designer');
 });
+
+/* Owner, 2026-12-28: "fix the 8 gooten products that failed they dont have a
+   designer image". Layers below are Gooten's own answers, read that day. */
+const L = (type, print, w, h, z, bg = '', overlay = '') => ({ type, print, box: { x1: 0, y1: 0, x2: w, y2: h }, z, bg, overlay });
+const T1 = (...layers) => [{ name: 'Single', isDefault: true, spaces: [{ id: 'a', name: 'Default', layers }] }];
+const FLAT = (w, h) => T1(L('Design', false, w, h, 0), L('Image', true, w, h, 1), L('Design', false, w, h, 2), L('Design', false, w, h, 3));
+
+test('flat prints: a metal print with no Gooten picture gets a plain sheet of its own shape; nothing else does', async () => {
+  for (const sku of ['MetalPrint_8X10', 'MetalPrint_12X18']) {
+    const [s] = GD.sidesOf(FLAT(3075, 2475), sku);
+    assert.strictEqual(s.bg, 'plain:3075x2475', sku);
+    assert.deepStrictEqual([s.W, s.H, s.overlays, s.print], [3075, 2475, [], { x1: 0, y1: 0, x2: 3075, y2: 2475 }]);
+  }
+  assert.deepStrictEqual(GD.sidesOf(FLAT(5088, 9504), 'CurtainSheer-50x96-SinglePanel'), [], 'a curtain is not a white rectangle');
+  for (const sku of ['Posters-8x10-Semi-Gloss', 'AcrylicPrint_1/4in_8x10']) assert.deepStrictEqual(GD.sidesOf(FLAT(3075, 2475), sku), [], 'made by Signs365');
+  assert.deepStrictEqual(GD.sidesOf(FLAT(3075, 2475)), [], 'no SKU: left out, as before');
+  const inset = T1(L('Design', false, 3075, 2475, 0), { ...L('Image', true, 0, 0, 1), box: { x1: 50, y1: 50, x2: 3025, y2: 2425 } });
+  assert.deepStrictEqual(GD.sidesOf(inset, 'MetalPrint_8X10'), [], 'a print smaller than the sheet is not a plain sheet');
+  assert.deepStrictEqual(GD.sidesOf(T1(L('Design', false, 9, 9, 0), L('Image', true, 9, 9, 1), L('Design', false, 9, 9, 2, '', CDN + 'frame.png')), 'MetalPrint_1'), [], 'a frame laid over nothing is not one either');
+  assert.strictEqual(GD.pictureColours(GD.sidesOf(FLAT(3075, 2475), 'MetalPrint_8X10')).size, 0, 'the drawn sheet names no colour');
+  const png = await GD.plainPng('plain:3075x2475');
+  assert.deepStrictEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1600, 1288]);
+  const calls = [];
+  const store = GD.designerStore({ cloudinary: { uploader: { upload: async (src, o) => { calls.push([src, o]);
+    return { public_id: o.public_id, width: 1600, height: 1288, secure_url: `https://res.cloudinary.com/c/image/upload/v1/${o.public_id}.png` }; } } },
+  mysql: async () => null, url: 'mysql://x', cloudReady: true, fetchImpl: async () => { throw new Error('nothing to fetch'); } });
+  const [side] = GD.sidesOf(FLAT(3075, 2475), 'MetalPrint_8X10');
+  assert.match(await store.picture(GD.pictureId(39, side.bg, side.overlays), side), /^https:\/\/res\.cloudinary\.com\/c\/image\/upload\/c_limit,w_1600\/v1\/gooten-blanks\/39-bg-/);
+  assert.strictEqual(calls.length, 1);
+  assert.match(calls[0][0], /^data:image\/png;base64,/);
+});
+
+test('store: a blank or overlay Cloudinary keeps but will not lay on (over 25 megapixels) is laid from its smaller copy', async () => {
+  const calls = [];
+  const size = { 'bg.jpg': [5088, 8352], 'ov.png': [1000, 1642], 'big.png': [11814, 15990] };
+  const cloudinary = { uploader: { upload: async (src, o) => {
+    calls.push([src, o]);
+    const cut = /c_limit,h_2400,w_2400/.test(src);
+    if (o.transformation && !cut) throw { message: 'Maximum image size is 25 Megapixels. Requested 42.5 Megapixels', http_code: 400 };
+    const [width, height] = size[src.split('/').pop()] || [1773, 2400];
+    return { public_id: o.public_id, width, height, secure_url: `https://res.cloudinary.com/c/image/upload/v1/${o.public_id}.jpg` };
+  } } };
+  const store = GD.designerStore({ cloudinary, mysql: async () => null, url: 'mysql://x', cloudReady: true, fetchImpl: async () => { throw new Error('nothing to fetch'); } });
+  const box = { x1: 0, y1: 0, x2: 5088, y2: 8352 };
+  await store.picture('gooten-blanks/263-0123456789abcdef0123', { W: 5088, H: 8352, bg: CDN + 'bg.jpg', overlays: [{ url: CDN + 'ov.png', box }] });
+  assert.strictEqual(calls.length, 3, 'blank, overlay, finished: no refused try');
+  const [src, o] = calls[2];
+  assert.match(src, /\/image\/upload\/c_limit,h_2400,w_2400\/v1\/gooten-blanks\/263-bg-/);
+  assert.deepStrictEqual([o.transformation[0].width, o.transformation[0].height], [1462, 2400], 'the overlay covers the smaller copy exactly');
+  calls.length = 0;
+  await store.picture('gooten-blanks/378-0123456789abcdef0123', { W: 11814, H: 15990, bg: CDN + 'big.png', overlays: [{ url: CDN + 'big.png', box: { x1: 0, y1: 0, x2: 11814, y2: 15990 } }] });
+  assert.match(calls[calls.length - 1][1].transformation[0].overlay, /-o1-small$/, 'a big overlay is laid from its small copy too');
+  /* The small copy refused: that colour is left out, never the whole Add. Any other failure is passed on. */
+  const failing = (err) => GD.designerStore({ cloudinary: { uploader: { upload: async (src, o) => { if (/-small$/.test(o.public_id)) throw err; return cloudinary.uploader.upload(src, o); } } },
+    mysql: async () => null, url: 'mysql://x', cloudReady: true, fetchImpl: async () => { throw new Error('nothing to fetch'); } });
+  const roll = { W: 11814, H: 15990, bg: CDN + 'big.png', overlays: [{ url: CDN + 'big.png', box: { x1: 0, y1: 0, x2: 11814, y2: 15990 } }] };
+  await assert.rejects(failing({ message: 'File size too large. Got 11000000.', http_code: 400 }).picture('gooten-blanks/378-1123456789abcdef0123', roll), GD.PictureTooBig);
+  await assert.rejects(failing(new Error('Cloudinary 503')).picture('gooten-blanks/378-2123456789abcdef0123', roll), (e) => !(e instanceof GD.PictureTooBig) && /503/.test(e.message));
+  assert.deepStrictEqual(GD.layable({ width: 5000, height: 5000, secure_url: 'https://res.cloudinary.com/c/image/upload/v1/x.png' }).cut, false, '25 megapixels exactly is allowed');
+});
+
+test('Gooten hosts: the ornaments’ storage account is one, a look-alike is not', () => {
+  assert.ok(GD.gootenPicture('https://printmeeappassets.blob.core.windows.net/product-porcelainornaments/x.png'));
+  for (const u of ['http://printmeeappassets.blob.core.windows.net/x.png', 'https://evil.blob.core.windows.net/x.png', 'https://xprintmeeappassets.blob.core.windows.net/x.png',
+    'https://printmeeappassets.blob.core.windows.net.evil.com/x.png']) assert.ok(!GD.gootenPicture(u), u);
+});
