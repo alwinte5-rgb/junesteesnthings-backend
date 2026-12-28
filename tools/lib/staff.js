@@ -347,6 +347,7 @@ const ROUTES = {
   'POST /admin/gooten/check': 'designs.manage',
   'POST /admin/gooten/check/ask': 'owner',
   'GET /admin/send-backs': 'owner',
+  'POST /admin/send-backs': 'owner',
   'POST /admin/gooten/check/photo': 'designs.manage',
   'POST /admin/gooten/check/photo/reset': 'designs.manage',
   'GET /admin/cost-review': 'owner',

@@ -416,8 +416,9 @@ function registerDesignLibrary(app, d) {
     await pool.query("UPDATE notifications SET read_at=NOW() WHERE recipient='owner' AND kind='library' AND read_at IS NULL AND (ref LIKE $1 OR ref=$2)", [key + ':%', 'poll:' + key]);
     const m = /^(\w+)-(\d+)$/.exec(key);
     if (closeTask) {
+      /* First, and on its own: neither list waits on the other. */
+      await SB.settle(pool, m[1], m[2], 'The design was approved, archived or deleted').catch(e => console.error('library fix list:', e.message));
       await CHANGES.closeTasks(pool, [CHANGES.refOf(m[1], m[2])]);
-      await SB.settle(pool, m[1], m[2], 'The design was approved, archived or deleted');
     }
   }
   app.post('/admin/design-library', requireAdmin, async (req,res) => {
@@ -568,7 +569,7 @@ function registerDesignLibrary(app, d) {
     try {
       /* Submitted again: the change request on it is answered. */
       await CHANGES.closeTasks(pool, [CHANGES.refOf(b.kind, b.id)]).catch(e => console.error('library change task:', e.message));
-      await SB.settle(pool, b.kind, b.id, 'Submitted again').catch(e => console.error('library fix list:', e.message));
+      await SB.settle(pool, b.kind, b.id, 'Submitted again', { announce: true }).catch(e => console.error('library fix list:', e.message));
       await notifyAdd([{recipient:'owner',kind:'library',ref,title:'Design awaiting approval: '+b.name,link}]);
       const {rows:[n]}=await pool.query("SELECT id,emailed_at FROM notifications WHERE recipient='owner' AND kind='library' AND ref=$1",[ref]);
       if (!n) throw new Error('Notification was not saved');

@@ -25557,7 +25557,7 @@ const GOOTEN = require('./tools/lib/gooten-orders').registerGooten(app, {
    gooten products in the designer. give him access to approve and send me a
    message for rejection"): tools/lib/gooten-checks.js. "Put every product
    with an approved price on sale" switches on only what passed it. */
-require('./tools/lib/send-backs').registerSendBacks(app, { pool, requireAdmin, adminPage, pageHeader, esc: escEmail });
+require('./tools/lib/send-backs').registerSendBacks(app, { pool, requireAdmin, adminPage, pageHeader, esc: escEmail, back: (...a) => back(...a) });
 require('./tools/lib/gooten-checks').registerChecks(app, {
   pool, requireAdmin, adminPage, pageHeader, esc: escEmail, rawBody: express.raw, notifyAdd,
   back: (...a) => back(...a),

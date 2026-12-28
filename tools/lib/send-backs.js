@@ -63,8 +63,10 @@ async function add(pool, items, note, who) {
 }
 
 /** The item moved on by itself (approved, published, archived, deleted,
- *  submitted again, or June took it over): nothing is left waiting on it. */
-async function settle(pool, kind, id, why) {
+ *  submitted again, or June took it over): nothing is left waiting on it.
+ *  A fix not announced yet is not announced either, unless `announce`. */
+async function settle(pool, kind, id, why, { announce = false } = {}) {
+  if (!announce) await pool.query("UPDATE send_backs SET reported_at = NOW() WHERE kind = $1 AND item_id = $2 AND status = 'fixed' AND reported_at IS NULL", [kind, Number(id)]);
   const { rowCount } = await pool.query(
     `UPDATE send_backs SET status = 'closed', outcome = $3, done_at = NOW() WHERE kind = $1 AND item_id = $2 AND ${WAITING}`,
     [kind, Number(id), String(why).slice(0, TEXT_MAX)]);
@@ -85,6 +87,15 @@ async function finish(pool, id, status, text) {
         AND NOT EXISTS (SELECT 1 FROM send_backs n WHERE n.kind = s.kind AND n.item_id = s.item_id AND n.id > s.id)))
       RETURNING *`, [Number(id), status, outcome]);
   return r || null;
+}
+
+/** June's answer to an entry waiting on her: it goes back to be fixed, the
+ *  answer under the note. false when it is no longer waiting on her. */
+async function answer(pool, id, text) {
+  const { rowCount } = await pool.query(
+    `UPDATE send_backs SET status = 'open', note = note || E'\\n\\nAsked: ' || outcome || E'\\nJune answered: ' || $2, outcome = '', created_at = NOW()
+      WHERE id = $1 AND status = 'june'`, [Number(id), text]);
+  return rowCount > 0;
 }
 
 async function waiting(pool) {
@@ -117,16 +128,18 @@ async function notices(pool) {
   for (const r of rows) {
     if (r.status === 'fixed' && r.staff_id) list.push({ recipient: `staff:${r.staff_id}`, kind: 'sendback', ref: `fixed:${r.id}:${at(r.done_at)}`, title: `Fixed, please check it again: ${nameOf(r)}`, link: linkOf(r) });
     if (r.status === 'june') list.push({ recipient: 'owner', kind: 'sendback', ref: `june:${r.id}:${at(r.created_at)}`, title: `Needs your decision: ${nameOf(r)}`, link: PAGE });
-    if (r.status === 'open' && r.overdue) list.push({ recipient: 'owner', kind: 'sendback', ref: `overdue:${r.id}:${at(r.created_at)}`, title: `Sent back over ${OVERDUE_DAYS} days ago and not fixed yet: ${nameOf(r)}`, link: PAGE });
   }
+  const some = (l) => l.slice(0, 3).map(nameOf).join(', ') + (l.length > 3 ? ` and ${l.length - 3} more` : '');
+  /* One line a day for all of them, never one each. */
+  const late = rows.filter((r) => r.status === 'open' && r.overdue);
+  if (late.length) list.push({ recipient: 'owner', kind: 'sendback', ref: `overdue:${new Date().toISOString().slice(0, 10)}`, title: `Sent back over ${OVERDUE_DAYS} days ago and not fixed yet (${late.length}): ${some(late)}`, link: PAGE });
   /* June's one line waits until nothing was finished for a while, so a whole
      round of fixes is one notification. */
   const done = rows.filter((r) => r.status === 'fixed');
   const last = Math.max(0, ...done.map((r) => at(r.done_at)));
   const report = done.length && Date.now() - last > QUIET_MINUTES * 60000 ? done.map((r) => r.id) : [];
   if (report.length) {
-    const names = done.slice(0, 3).map(nameOf).join(', ') + (done.length > 3 ? ` and ${done.length - 3} more` : '');
-    list.push({ recipient: 'owner', kind: 'sendback', ref: `done:${last}`, title: `Fixed and ready to check again (${done.length}): ${names}`, link: PAGE });
+    list.push({ recipient: 'owner', kind: 'sendback', ref: `done:${last}`, title: `Fixed and ready to check again (${done.length}): ${some(done)}`, link: PAGE });
   }
   return { list, report };
 }
@@ -146,20 +159,23 @@ async function sweep(pool, notifyAdd) {
 }
 
 /** The owner's page: what is waiting on her, what is being fixed, what is done. */
-function registerSendBacks(app, { pool, requireAdmin, adminPage, pageHeader, esc }) {
+function registerSendBacks(app, { pool, requireAdmin, adminPage, pageHeader, esc, back }) {
   const DAY = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric' });
   const day = (t) => (t ? DAY.format(new Date(t)) : '');
-  app.get('/admin/send-backs', requireAdmin, async (_req, res) => {
+  app.get('/admin/send-backs', requireAdmin, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const head = pageHeader('Sent back', 'Products and designs sent back while they were checked. Claude fixes them; only what needs your decision comes to you.');
+    const said = req.query.ok ? `<div class="ok">${esc(String(req.query.ok).slice(0, 300))}</div>` : req.query.err ? `<div class="warn">${esc(String(req.query.err).slice(0, 300))}</div>` : '';
     try {
       const [wait, done] = await Promise.all([waiting(pool), finished(pool)]);
       const row = (r) => `<div style="border-top:1px solid #E4E7EC;padding:10px 0"><a href="${esc(linkOf(r))}"><b>${esc(r.name || `${KINDS[r.kind]} ${r.item_id}`)}</b></a>
         <span class="muted">${esc(KINDS[r.kind])} · sent back by ${esc(r.by_name)}, ${esc(day(r.created_at))}</span>
         <div style="white-space:pre-wrap">${esc(r.note)}</div>
-        ${r.outcome ? `<div style="white-space:pre-wrap"><b>${r.status === 'june' ? 'Your decision' : r.status === 'fixed' ? `Fixed ${esc(day(r.done_at))}` : `Closed ${esc(day(r.done_at))}`}:</b> ${esc(r.outcome)}</div>` : ''}</div>`;
+        ${r.outcome ? `<div style="white-space:pre-wrap"><b>${r.status === 'june' ? 'Question for you' : r.status === 'fixed' ? `Fixed ${esc(day(r.done_at))}` : `Closed ${esc(day(r.done_at))}`}:</b> ${esc(r.outcome)}</div>` : ''}
+        ${r.status === 'june' ? `<form method="post" action="${PAGE}"><input type="hidden" name="id" value="${Number(r.id)}">
+          <label>Your answer <textarea name="answer" rows="2" maxlength="${TEXT_MAX}" required style="width:100%"></textarea></label><button type="submit">Send answer</button></form>` : ''}</div>`;
       const card = (title, list, none) => `<div class="card"><h2>${title} (${list.length})</h2>${list.length ? list.map(row).join('') : `<p class="muted">${none}</p>`}</div>`;
-      return res.send(adminPage('Sent back', head + card('Needs your decision', wait.filter((r) => r.status === 'june'), 'Nothing needs you.')
+      return res.send(adminPage('Sent back', head + said + card('Needs your decision', wait.filter((r) => r.status === 'june'), 'Nothing needs you.')
         + card('Being fixed', wait.filter((r) => r.status === 'open'), 'Nothing is waiting to be fixed.')
         + card('Done lately', done, 'Nothing yet.'), 'send-backs'));
     } catch (e) {
@@ -167,6 +183,17 @@ function registerSendBacks(app, { pool, requireAdmin, adminPage, pageHeader, esc
       return res.status(500).send(adminPage('Sent back', `${head}<div class="warn">This page could not be loaded. Try again in a minute.</div>`, 'send-backs'));
     }
   });
+  app.post('/admin/send-backs', requireAdmin, async (req, res) => {
+    const id = String((req.body || {}).id || ''), text = String((req.body || {}).answer || '').replace(/\r\n?/g, '\n').trim();
+    if (!/^\d{1,9}$/.test(id) || !text || text.length > TEXT_MAX) return back(res, PAGE, 'err', `Write your answer, up to ${TEXT_MAX} characters.`);
+    try {
+      return await answer(pool, id, text) ? back(res, PAGE, 'ok', 'Answer saved. It is back on the list to be fixed.')
+        : back(res, PAGE, 'err', 'That one is no longer waiting on you.');
+    } catch (e) {
+      console.error('send-backs answer:', e.message);
+      return back(res, PAGE, 'err', 'Your answer was not saved. Try again in a minute.');
+    }
+  });
 }
 
-module.exports = { KINDS, ensureTable, add, settle, finish, waiting, finished, latest, linkOf, notices, markReported, sweep, registerSendBacks };
+module.exports = { KINDS, ensureTable, add, settle, finish, answer, waiting, finished, latest, linkOf, notices, markReported, sweep, registerSendBacks };

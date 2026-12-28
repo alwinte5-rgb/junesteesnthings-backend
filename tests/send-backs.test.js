@@ -66,12 +66,17 @@ test('the command: list, one entry at a time, and words are needed', async () =>
 
 test('the page is the owner’s, escapes the notes, and the server runs the sweep and makes the table', async () => {
   assert.strictEqual(STAFF.permForRoute('GET', '/admin/send-backs'), 'owner');
-  let h;
-  SB.registerSendBacks({ get: (_p, _a, f) => { h = f; } }, { pool: poolOf([row({ status: 'june', note: '<script>x', outcome: 'Pick a color' })]), requireAdmin: () => {},
-    adminPage: (_t, b) => b, pageHeader: (t) => t, esc: (s) => String(s).replace(/</g, '&lt;') });
+  let h, post;
+  const said = [];
+  assert.strictEqual(STAFF.permForRoute('POST', '/admin/send-backs'), 'owner');
+  SB.registerSendBacks({ get: (_p, _a, f) => { h = f; }, post: (_p, _a, f) => { post = f; } }, { pool: poolOf([row({ status: 'june', note: '<script>x', outcome: 'Pick a color' })]), requireAdmin: () => {},
+    back: (_r, _p, k) => { said.push(k); }, adminPage: (_t, b) => b, pageHeader: (t) => t, esc: (s) => String(s).replace(/</g, '&lt;') });
   let html; const res = { set() { return res; }, status() { return res; }, send(b) { html = b; } };
-  await h({}, res);
+  await h({ query: {} }, res);
+  assert.match(html, /Question for you:<\/b> Pick a color/); assert.match(html, /name="answer"/);
   assert.match(html, /Needs your decision \(1\)/); assert.match(html, /&lt;script>x/); assert.doesNotMatch(html, /<script>x/);
+  await post({ body: { id: '1', answer: ' ' } }, res); await post({ body: { id: '1;', answer: 'x' } }, res); await post({ body: { id: '1', answer: 'red' } }, res);
+  assert.deepStrictEqual(said, ['err', 'err', 'ok']);
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
   assert.match(src, /await SENDBACKS\.ensureTable\(pool\)/);
   assert.match(src, /SENDBACKS\.sweep\(pool, notifyAdd\)/);
