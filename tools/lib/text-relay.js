@@ -153,6 +153,10 @@ function spoken(phone) {
 
 /** The owner's prompt when the reply could go to more than one customer. */
 function askText(list) {
+  if (list.every(f => f.quote_code && !isChat(f) && spoken(f.phone) !== 'their number')) {
+    return `Not sent: ${list.length} customers wrote just now. Start your reply with their phone number: ` +
+      list.map(f => `${f.name || 'Customer'} (${spoken(f.phone)})`).join(', ') + '.';
+  }
   return `Not sent: ${list.length} customers wrote just now. Start your reply with their code: ` +
     list.map((f) => !isChat(f) ? `${codeOf(f) || spoken(f.phone)} for ${f.name || 'the ' + String(f.phone).slice(-4) + ' number'}`
       : codeOf(f) ? `${codeOf(f)} for ${f.name || 'the website chat'}${f.chat ? ' (website chat)' : ''}`

@@ -200,10 +200,10 @@ function noteAlerts(notes, followups, roster) {
     ...(notes || []).map((n) => ({ group: 'team', kind: 'team', ref: `note:${Number(n.id)}`, tone: 'blue', icon: 'mail',
       /* Its discussion rings the bell itself (kind mail): see ownerNotices. */
       threaded: !!splitFiles(n.body).thread,
-      title: `${nameOf(n.author)} left you a note on ${n.quote_code}`, sub: splitFiles(n.body).words ? `"${clip(splitFiles(n.body).words)}"` : 'sent pictures or files',
+      title: `${nameOf(n.author)} left you a note on ${n.name || 'a customer order'}`, sub: splitFiles(n.body).words ? `"${clip(splitFiles(n.body).words)}"` : 'sent pictures or files',
       href: `/admin/production/${encodeURIComponent(n.quote_code)}#notes` })),
     ...(followups || []).map((f) => ({ group: 'team', kind: 'team', ref: `followup:${Number(f.id)}`, tone: 'amber', icon: 'alert',
-      title: clip(f.title, 110), sub: f.quote_code ? `follow-up on ${f.quote_code}` : 'follow-up for you', href: '/admin/approvals#followups' })),
+      title: clip(f.title, 110), sub: f.quote_code ? `follow-up on a customer order` : 'follow-up for you', href: '/admin/approvals#followups' })),
   ];
 }
 
@@ -214,8 +214,8 @@ function heldAlerts(held, roster) {
   /* Its own notice kind: a failed held read never stops staff approvals clearing. */
   /* Keyed by when it last came back (ORPHAN_HELD_SQL `since`): each time is a new notice. */
   return (held || []).map((q) => ({ group: 'approvals', kind: 'held', ref: `held:${q.code}:${q.since || q.held_at ? ms(q.since || q.held_at) : 0}`, tone: 'blue', icon: 'check',
-    title: q.created_by ? `${nameOf(q.created_by)}'s quote ${q.code} is held`
-      : q.reorder_of ? `Partner reorder ${q.code} waits for today's prices` : `Quote ${q.code} is held`,
+    title: q.created_by ? `${nameOf(q.created_by)}'s quote for ${q.name || 'a customer'} is held`
+      : q.reorder_of ? `Partner reorder waits for today's prices` : `Quote is held`,
     sub: `${q.name ? q.name + ': ' : ''}the customer cannot see it; open it to send`,
     href: `/admin/quote/${encodeURIComponent(q.code)}/edit` }));
 }
@@ -225,9 +225,9 @@ function heldAlerts(held, roster) {
 function artAlerts({ submitted = [], questions = [], library = [] }) {
   return [
     ...submitted.map((a) => ({ group: 'approvals', kind: 'approval', ref: `art:${a.quote_code}:${ms(a.updated_at)}`, tone: 'blue', icon: 'check',
-      title: `Art to approve on ${a.quote_code}`, sub: a.name ? `for ${a.name}` : 'final art is ready for you', href: '/admin/approvals' })),
+      title: `Art to approve`, sub: a.name ? `for ${a.name}` : 'final art is ready for you', href: '/admin/approvals' })),
     ...questions.map((a) => ({ group: 'approvals', kind: 'art', ref: `art-q:${a.quote_code}:${ms(a.updated_at)}`, tone: 'amber', icon: 'edit',
-      title: `The designer has a question on ${a.quote_code}`, sub: a.name ? `for ${a.name}: answer it on the job` : 'answer it on the job',
+      title: `The designer has a question`, sub: a.name ? `for ${a.name}: answer it on the job` : 'answer it on the job',
       href: `/admin/production/${encodeURIComponent(a.quote_code)}#art` })),
     ...library.map((r) => ({ group: 'approvals', kind: 'library', ref: `poll:${r.kind}-${Number(r.id)}`, tone: 'blue', icon: 'star',
       title: `Design awaiting approval: ${clip(r.name, 80)}`, sub: `${r.kind}${r.submitted_by ? `, from ${r.submitted_by}` : ''}`,
@@ -240,16 +240,16 @@ function customerAlerts({ replies = [], proofOk = [], proofChanges = [], changes
   const job = (code) => `/admin/production/${encodeURIComponent(code)}`;
   return [
     ...replies.map((r) => ({ group: 'customers', kind: 'customer', ref: `reply:${r.code}:${ms(r.last_in)}`, tone: 'amber', icon: 'mail',
-      title: r.is_note ? `${r.name || r.code} left a note on their quote` : `${r.name || r.code} is waiting for a reply`,
+      title: r.is_note ? `${r.name || 'Customer'} left a note on their quote` : `${r.name || 'Customer'} is waiting for a reply`,
       sub: r.body ? `"${clip(r.body)}"` : 'sent a picture', href: `${job(r.code)}#${r.is_note ? 'customer-notes' : 'messages'}` })),
     ...proofOk.map((q) => ({ group: 'customers', kind: 'customer', ref: `proof-ok:${q.code}:${ms(q.proof_ok_at)}`, tone: 'green', icon: 'check',
-      title: `${q.name || q.code} approved their proof`, sub: `${q.code}: ready for production`, href: job(q.code) })),
+      title: `${q.name || 'Customer'} approved their proof`, sub: `Ready for production`, href: job(q.code) })),
     ...proofChanges.map((n) => ({ group: 'customers', kind: 'customer', ref: `proof-chg:${Number(n.id)}`, tone: 'amber', icon: 'edit',
-      title: `${n.name || n.quote_code} asked for proof changes`, sub: `"${clip(String(n.body).replace(/^Proof changes requested on the quote page:\s*/, ''))}"`, href: job(n.quote_code) })),
+      title: `${n.name || 'Customer'} asked for proof changes`, sub: `"${clip(String(n.body).replace(/^Proof changes requested on the quote page:\s*/, ''))}"`, href: job(n.quote_code) })),
     ...changes.map((c) => ({ group: 'customers', kind: 'customer', ref: `change:${c.code}`, tone: 'blue', icon: 'edit',
-      title: `${c.name || c.code} asked for a change`, sub: `"${clip(c.change_request)}"`, href: job(c.code) })),
+      title: `${c.name || 'Customer'} asked for a change`, sub: `"${clip(c.change_request)}"`, href: job(c.code) })),
     ...disputes.map((d) => ({ group: 'customers', kind: 'customer', ref: `dispute:${Number(d.id)}`, tone: 'red', icon: 'alert',
-      title: `Chargeback${d.quote_code ? ` on ${d.quote_code}` : ''}`, sub: 'respond in Stripe', href: d.quote_code ? job(d.quote_code) : '/admin/orders' })),
+      title: `Chargeback${d.customer ? ' for ' + d.customer : ''}`, sub: 'respond in Stripe', href: d.quote_code ? job(d.quote_code) : '/admin/orders' })),
   ];
 }
 

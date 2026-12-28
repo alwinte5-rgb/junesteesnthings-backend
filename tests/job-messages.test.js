@@ -281,7 +281,7 @@ test('a long message is cut at a word with an ellipsis, and its time goes under 
 
 test('the quick messages fill the box, and one for a balance only when one is owed', async () => {
   const html = await card();
-  assert.match(html, /data-fill="Hi Ada! Your proof for order AB12CD is ready\./);
+  assert.match(html, /data-fill="Hi Ada! Your proof is ready\./);
   assert.doesNotMatch(html, /Balance due</);
 });
 
@@ -471,7 +471,7 @@ async function inboundText({ from = '+13125550199', body = 'Can I add 2 XL?', ow
 test('a customer\'s text comes to the owner\'s phone with who it is and a link to their job', async () => {
   const { ownerTexts, emails } = await inboundText();
   assert.strictEqual(ownerTexts.length, 1);
-  assert.match(ownerTexts[0], /^Text from Kim Lee \+13125550199 \(AB12CD\): "Can I add 2 XL\?" Reply here to answer them\. https:\/\/www\.jtees\.net\/admin\/production\/AB12CD#messages$/);
+  assert.match(ownerTexts[0], /^Text from Kim Lee \+13125550199 \(order\): "Can I add 2 XL\?" Reply here to answer them\. https:\/\/www\.jtees\.net\/admin\/production\/AB12CD#messages$/);
   assert.strictEqual(emails.length, 1, 'the email still goes too');
   const lead = await inboundText({ quote: null });
   assert.match(lead.ownerTexts[0], /\(new enquiry L7\).*\/admin\/leads#lead-7/);
@@ -506,7 +506,7 @@ const ann = { phone: '+13125550111', quote_code: 'FARYDGZMRY', lead_id: null, na
 test('the owner replying to a forwarded text answers that customer from the shop number, on their job', async () => {
   const r = await inboundText({ from: '+17738491854', body: 'Yes we can add 2 XL', forwards: [kim] });
   assert.deepStrictEqual(r.sent, [['+13125550199', "June's Tees: Yes we can add 2 XL"]]);
-  assert.deepStrictEqual(r.ownerTexts, ['Sent to Kim Lee (AB12CD).']);
+  assert.deepStrictEqual(r.ownerTexts, ['Sent to Kim Lee.']);
   assert.strictEqual(r.emails.length, 0, 'the owner\'s own text is not handled as a customer message');
   const ins = r.sql.find(([q]) => /INSERT INTO sms_messages/.test(q));
   assert.match(ins[0], /'manual'/, 'it counts as an answer on the dashboard');
@@ -516,7 +516,7 @@ test('the owner replying to a forwarded text answers that customer from the shop
 test('two customers within ten minutes: nobody is guessed at; a code picks one, and a word like Thanks is not a code', async () => {
   const both = await inboundText({ from: '+17738491854', body: 'Yes we can', forwards: [kim, ann] });
   assert.strictEqual(both.sent.length, 0);
-  assert.match(both.ownerTexts[0], /^Not sent: 2 customers wrote just now\. Start your reply with their code: AB12CD for Kim Lee, FARYDGZMRY for Ann Cole\.$/);
+  assert.match(both.ownerTexts[0], /^Not sent: 2 customers wrote just now\. Start your reply with their phone number: Kim Lee \(312 555 0199\), Ann Cole \(312 555 0111\)\.$/);
   const coded = await inboundText({ from: '+17738491854', body: 'farydgzmry: ready Friday', forwards: [kim, ann] });
   assert.deepStrictEqual(coded.sent, [['+13125550111', "June's Tees: ready Friday"]]);
   const thanks = await inboundText({ from: '+17738491854', body: 'Thanks so much Kim', forwards: [kim] });
@@ -528,12 +528,12 @@ test('no recent customer, or a customer who texted STOP: the owner is told it wa
   assert.strictEqual(none.sent.length, 0);
   assert.match(none.ownerTexts[0], /^Not sent: no customer has texted in the last day/);
   const stop = await inboundText({ from: '+17738491854', body: 'hello', forwards: [kim], twilioFails: 21610 });
-  assert.match(stop.ownerTexts[0], /^Not sent to Kim Lee \(AB12CD\): they have texted STOP/);
+  assert.match(stop.ownerTexts[0], /^Not sent to Kim Lee: they have texted STOP/);
 });
 
 test('a picture sent by text reaches the owner as a picture, is kept on the job, and is in the email', async () => {
   const r = await inboundText({ body: '', media: { NumMedia: '1', MediaUrl0: 'https://api.twilio.com/2010-04-01/Accounts/AC1/Messages/MM1/Media/ME1', MediaContentType0: 'image/jpeg' } });
-  assert.match(r.ownerTexts[0], /\(AB12CD\): "\(sent a picture\)"/);
+  assert.match(r.ownerTexts[0], /\(order\): "\(sent a picture\)"/);
   assert.deepStrictEqual(r.ownerPics[0], ['https://res.cloudinary.com/shop/image/upload/c_limit,w_1200,q_auto,f_jpg/v1/quote_photos/p0.jpg']);
   assert.match(r.emails[0].html, /<img src="https:\/\/res\.cloudinary\.com\/shop\/image\/upload\/c_limit,w_1200/);
   assert.match(r.emails[0].html, /saved with their files on the job/);
@@ -585,7 +585,7 @@ test('a proof message lists its links last; several proofs make one message', ()
   const one = P.proofMessage({ first: 'Walter', code: '36ABC5', url: PROOF_A });
   assert.ok(one.endsWith('\n\n' + PROOF_A));
   const two = P.proofMessage({ first: 'Walter', code: '36ABC5', urls: [PROOF_A, PROOF_B] });
-  assert.match(two, /^Hi Walter! Your 2 proofs for order 36ABC5 are ready, and we're excited for you to see them\./);
+  assert.match(two, /^Hi Walter! Your 2 proofs are ready, and we're excited for you to see them\./);
   assert.ok(two.endsWith('\n\n' + PROOF_A + '\n' + PROOF_B));
 });
 

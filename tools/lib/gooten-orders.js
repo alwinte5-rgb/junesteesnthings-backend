@@ -602,13 +602,14 @@ function registerGooten(app, d) {
     const code = studioKeyOf(req);
     if (!code) return res.redirect('/admin/production');
     const id = studioIdOf(code);
-    const head = pageHeader(`Gooten: studio order #${id}`, 'Send what this customer bought from Gooten. Nothing is ordered until you press Send.');
+    let head = pageHeader('Gooten studio order', 'Send what this customer bought from Gooten. Nothing is ordered until you press Send.');
     const studioLink = `<a href="${esc(new URL(studioBase()).origin)}/admin.php?lumise-page=order&amp;order_id=${id}" target="_blank" rel="noopener">Open the order in the studio</a>`;
     const nav = `<p><a href="/admin/production">Production board</a> &middot; ${studioLink} &middot; <a href="/admin/gooten">Gooten products</a></p>`;
     try {
       const job = await studioJob(code);
       const { rows } = await pool.query('SELECT * FROM gooten_orders WHERE quote_code = $1 ORDER BY id DESC', [code]);
       const o = job.order;
+      if (o && o.name) head = pageHeader('Gooten for ' + o.name, 'Check products and pricing before sending.');
       if (!o && !rows.length) return res.send(adminPage('Gooten', `${head}${nav}${saidHtml(req.query)}<div class="warn">${esc(job.why)}</div>`, 'gooten'));
       let summary = '', after = '', ask = '';
       if (o) {
@@ -792,7 +793,7 @@ function registerGooten(app, d) {
       /* A studio order (STUDIO-<id>) has no quote row: its own page. */
       const sid = studioIdOf(r.quote_code);
       return { group: 'customers', kind: 'customer', ref: `gooten:${Number(r.id)}:${r.status}`, tone, icon: 'alert',
-        title: `${title}: ${r.name || (sid ? `studio order #${sid}` : r.quote_code)}`, sub: `${r.quote_code}: ${sub}`,
+        title: `${title}: ${r.name || (sid ? 'Studio customer' : 'Customer')}`, sub,
         href: sid ? pathOf(r.quote_code) : `/admin/production/${encodeURIComponent(r.quote_code)}#gooten` };
     });
   }

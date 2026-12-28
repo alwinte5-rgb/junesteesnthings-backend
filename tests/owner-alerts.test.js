@@ -153,10 +153,10 @@ test('customers: replies, notes, proofs, changes and chargebacks each have their
 });
 
 test('notes and follow-ups name who sent them', () => {
-  const rows = A.noteAlerts([{ id: 3, quote_code: 'AB12', author: 'staff:7', body: 'Customer wants blue' }],
+  const rows = A.noteAlerts([{ id: 3, quote_code: 'AB12', name: 'Kim', author: 'staff:7', body: 'Customer wants blue' }],
     [{ id: 2, title: 'Call the school back', quote_code: null }], [staff]);
   assert.deepEqual(refs(rows), ['note:3', 'followup:2']);
-  assert.match(rows[0].title, /^Myra left you a note on AB12/);
+  assert.match(rows[0].title, /^Myra left you a note on Kim/);
   assert.equal(rows[0].href, '/admin/production/AB12#notes');
 });
 

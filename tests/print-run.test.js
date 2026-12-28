@@ -68,3 +68,45 @@ test('screen runs reject PNG, preserve SVG and PDF, and exclude unchecked jobs',
   assert.equal(Buffer.from(result[1][1]).toString(), '%PDF-1.5');
   assert.doesNotMatch(Buffer.from(result[2][1]).toString(), /Studio 5/);
 });
+
+test('mixed sizes split once per placement and skip optional items', () => {
+  const items = [{optional:true}, {qty:10, size_mix:{'3T':1,YS:2,M:2,XL:1,'2XL':4}, named_front:true}];
+  const lines = render.plan(items,null,()=>[
+    {loc:'front',method:{title:'DTF Chest Logo'}},
+    {loc:'back',method:{title:'Screen Printing'}}
+  ]);
+  assert.deepEqual(lines.map(l=>l.place),['Left chest','Full back']);
+  for (const line of lines) {
+    assert.ok(line.ready);
+    assert.deepEqual(line.rows.map(r=>[r.group,r.qty]),[[0,1],[2,2],[4,3],[5,4]]);
+  }
+});
+test('mismatches and unknown sizes need review, legacy fronts need confirmation', () => {
+  const lines = render.plan([{qty:4,size_mix:{S:2}}, {qty:1,size:'6XL'},
+    {qty:1,size:'M',method_id:1}],null,()=>[{loc:'front',method:{title:'DTF'}}]);
+  assert.deepEqual(lines.map(l=>l.ready),[false,false,true]);
+  assert.equal(lines[2].place,'');
+});
+test('order data cannot close the script or include arbitrary file hosts', () => {
+  const lines = render.plan([{name:'</script><img>',qty:2,size:'YM',method:'DTF',placement:'back',
+    files:[{url:'https://example.org/test.png',name:'test.png'}]}],null,()=>[]);
+  assert.deepEqual(lines[0].assets,[]);
+  assert.ok(!render([],String,lines).includes('</script><img>'));
+});
+
+test('names distinguish repeated customers without exposing codes in picker labels', () => {
+  const ids = ['Quote A','Studio 2'];
+  const page = render(ids, s=>s.replaceAll('<','&lt;'),ids.map(id=>({id,customer:'Pat <D>'})));
+  assert.ok(page.includes('value="Quote A">Pat &lt;D></option>'));
+  assert.ok(page.includes('value="Studio 2">Pat &lt;D> · Job 2</option>'));
+});
+
+test('team sizes only fill missing breakdowns with matching totals', () => {
+  const items = [{qty:4}, {qty:4,size_mix:{XL:4}}, {qty:5}];
+  const tally = {YS:1,M:3};
+  const lines = render.plan(items,null,()=>[{loc:'back',method:{title:'DTF'}}],[tally,tally,tally]);
+  assert.deepEqual(lines.map(l=>l.fromTeam),[true,false,true]);
+  assert.deepEqual(lines.map(l=>l.ready),[true,true,false]);
+  assert.deepEqual(lines[0].rows.map(r=>r.qty),[1,3]);
+  assert.equal(lines[1].rows[0].qty,4);
+});

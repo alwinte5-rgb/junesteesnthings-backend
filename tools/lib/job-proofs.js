@@ -49,7 +49,7 @@ function proofMessage({ first = '', code, url, urls }) {
   const list = (urls || [url]).filter(Boolean);
   const hi = `Hi${first ? ' ' + first : ''}`;
   const many = list.length > 1;
-  return `${hi}! Your ${many ? `${list.length} proofs` : 'proof'} for order ${code} ${many ? 'are' : 'is'} ready, and we're excited for you to see ${many ? 'them' : 'it'}. ` +
+  return `${hi}! Your ${many ? `${list.length} proofs` : 'proof'} ${many ? 'are' : 'is'} ready, and we're excited for you to see ${many ? 'them' : 'it'}. ` +
     'Take a look at the spelling, colors, size and placement. Reply "approved" and we\'ll get it printing, or just tell us what you\'d like changed.' +
     '\n\n' + list.join('\n');
 }
