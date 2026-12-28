@@ -8,9 +8,10 @@
  * with uniforms in its place.
  *
  * Every step is dated about a week or more before its campaign's first post in
- * the marketing calendar; the campaigns already running when this was written
- * (Valentine's, Black History Month, Easter) come first. The owner starts it
- * from Projects ("Steps from: Campaign graphics").
+ * the marketing calendar, none before the Feb 1 launch. Valentine's Day and
+ * Black History Month were in the first version; the owner took them out for
+ * 2027 (2026-12-28), and `revision` takes their steps off a project already
+ * started. The owner starts it from Projects ("Steps from: Campaign graphics").
  *
  * Built by a factory so it can use task-projects.js's helpers without a
  * circular require. */
@@ -24,7 +25,7 @@ module.exports = function campaignProject({ step, res, R, workDaysBetween }) {
   const designs = (label, c) => res(label, `https://design.jtees.net/collection.php?c=${c}`);
   const bigHeads = page('Big head cutouts page', '/services/big-head-cutouts.html');
 
-  const FIRST = '2027-01-07';
+  const FIRST = '2027-01-21';
   /* `campaign`: its id on the marketing calendar, so a project started late
      leaves out the campaigns that are already over. */
   const dated = (on, campaign, ...rest) => ({ ...step(workDaysBetween(FIRST, on), ...rest), on, campaign });
@@ -72,15 +73,6 @@ module.exports = function campaignProject({ step, res, R, workDaysBetween }) {
   ];
 
   const steps = [
-    small('2027-01-07', "Valentine's Day", { id: 'valentines',
-      show: 'wine glass gift sets, couples paint kits and couples shirts', look: 'black background, our hot pink, red hearts as the one decoration',
-      last: 'Order by January 31', links: [page("Valentine's Day page", '/occasions/valentines-day-gifts-chicago.html')],
-      first: 'If the frames are not finished, make this set first and turn it into the frames.',
-      why: 'Valentine\'s orders are open now and close January 31, so this one goes first.', example: '"Made for two": a couples shirt set on a plain background, "Order by January 31" on the last story.' }),
-    small('2027-01-13', 'Black History Month', { id: 'black-history-month',
-      show: 'family, church and group shirts and custom artwork', look: 'black background with red, green and gold accents, and our pink logo',
-      last: 'Order by February 14', links: [page('Black History Month page', '/occasions/black-history-month-shirts-chicago.html')],
-      why: 'Families, churches and groups wear these all of February, so the pictures have to be out in January.', example: '"Wear your history": a group order laid out flat, colors bright, no faces.' }),
     small('2027-01-21', 'Senior night (spring sports)', { id: 'senior-night-spring',
       show: 'big head cutouts, senior posters and parent shirts', look: 'the team\'s own colors, with a stadium light or a ball as the one decoration',
       last: 'Order by April 17', links: [bigHeads],
@@ -135,7 +127,16 @@ module.exports = function campaignProject({ step, res, R, workDaysBetween }) {
       why: 'Christmas runs for months, so it gets a full set, finished before posts start on September 20.', example: '"Matching for the photo": a family set from baby to grandpa, laid out by the tree.' }),
   ];
 
+  /* Taken out once per project (syncGradFunnel in server.js), never a step
+     that was started. The guide hash is the first version's. */
+  const revision = {
+    name: 'campaigns2027-drop-two',
+    guides: ['04811fff58cc163da50aa638645245007e051a6ff928ee4a73b4a75b0e4e1de7'],
+    campaigns: { added: [], removed: ["Valentine's Day: small set", 'Black History Month: small set'] },
+  };
+
   return {
+    revision,
     key: 'campaigns-2027',
     title: 'Campaign graphics 2027 (Ely)',
     summary: 'The pictures for every campaign this year, ready before each one starts. Most campaigns are a small set made from the master frames; family reunions and Christmas get a full set. Graduation has its own project.',

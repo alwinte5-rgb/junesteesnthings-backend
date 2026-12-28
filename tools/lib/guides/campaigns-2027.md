@@ -4,8 +4,6 @@ One look, many campaigns. You made one set of **master frames**. For each campai
 
 | Campaign | First post | Last day to order | Set |
 | --- | --- | --- | --- |
-| Valentine's Day | Now | Jan 31 | Small |
-| Black History Month | Now | Feb 14 | Small |
 | Senior night, spring | Feb 1 | Apr 17 | Small |
 | Easter | Feb 1 | Mar 14 | Small |
 | Mother's Day | Feb 1 | Apr 25 | Small |

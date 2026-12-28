@@ -17,14 +17,14 @@ const all = (p) => [p.title, p.summary, p.guide, ...p.steps.map((s) => JSON.stri
 const dates = (id) => CAL.datesFor(CAL.OCCASIONS.find((o) => o.id === id), 2027);
 
 /* Step title -> the calendar occasion it is for. */
-const FOR = { "Valentine's Day": 'valentines', 'Black History Month': 'black-history-month', 'Senior night (spring sports)': 'senior-night-spring', Easter: 'easter',
+const FOR = { 'Senior night (spring sports)': 'senior-night-spring', Easter: 'easter',
   "Mother's Day": 'mothers-day', Weddings: 'weddings', 'Family reunions': 'family-reunions', Juneteenth: 'juneteenth', "Father's Day": 'fathers-day', 'Fourth of July': 'july-4',
   Uniforms: 'uniforms', 'Senior night (fall sports)': 'senior-night-fall', 'Chicago Marathon': 'chicago-marathon', Halloween: 'halloween', Christmas: 'christmas' };
 const nameOf = (s) => s.title.replace(/: (small|full) set.*$/, '');
 
 test('a step for every campaign, in day order, on work days, each ready before its posts start', () => {
   const p = make();
-  assert.strictEqual(p.steps.length, 19);
+  assert.strictEqual(p.steps.length, 17);
   assert.ok(p.steps.length <= P.STEP_MAX);
   assert.deepStrictEqual([...new Set(p.steps.map(nameOf))].sort(), Object.keys(FOR).sort());
   for (let i = 0; i < p.steps.length; i += 1) {
@@ -36,8 +36,9 @@ test('a step for every campaign, in day order, on work days, each ready before i
     const by = start > '2027-02-01' ? start : '2027-02-01';
     assert.ok(s.starts_on < by, `${s.title}: ${s.starts_on} is before ${by}`);
   }
-  /* Every occasion on the calendar has a set, but graduation (its own project) and winter senior night (over by then). */
-  assert.deepStrictEqual(CAL.OCCASIONS.map((o) => o.id).filter((id) => !Object.values(FOR).includes(id)).sort(), ['graduation', 'senior-night-winter']);
+  /* Every occasion on the calendar has a set, but graduation (its own project), winter senior night (over by then)
+     and the two the owner took out for 2027. */
+  assert.deepStrictEqual(CAL.OCCASIONS.map((o) => o.id).filter((id) => !Object.values(FOR).includes(id)).sort(), ['black-history-month', 'graduation', 'senior-night-winter', 'valentines']);
 });
 
 test('the last days to order are the calendar\'s, on the steps and in the guide', () => {
@@ -48,7 +49,7 @@ test('the last days to order are the calendar\'s, on the steps and in the guide'
     if (m) assert.strictEqual(m[1], CAL.longDate(e.orderBy).split(', ')[1], s.title);
   }
   const short = (t) => CAL.shortDate(t).split(',')[0];
-  for (const [label, id] of [["Valentine's Day", 'valentines'], ['Easter', 'easter'], ["Mother's Day", 'mothers-day'], ['Family reunions', 'family-reunions'], ['Juneteenth', 'juneteenth'],
+  for (const [label, id] of [['Easter', 'easter'], ["Mother's Day", 'mothers-day'], ['Family reunions', 'family-reunions'], ['Juneteenth', 'juneteenth'],
     ["Father's Day", 'fathers-day'], ['Fourth of July', 'july-4'], ['Chicago Marathon', 'chicago-marathon'], ['Halloween', 'halloween'], ['Graduation and prom', 'graduation']]) {
     const row = p.guide.split('\n').find((l) => l.startsWith(`| ${label} |`));
     assert.ok(row.includes(`| ${short(dates(id).orderBy)} |`), row);
@@ -69,7 +70,6 @@ test('one per helper; started late, no step is in the past; nothing is cut off',
   assert.ok(late.steps.every((s) => s.starts_on >= '2027-03-15'));
   /* Easter closed the day before (Mar 14): it and everything over before it are left out. */
   assert.deepStrictEqual(late.steps.map(nameOf).slice(0, 3), ['Senior night (spring sports)', "Mother's Day", 'Weddings']);
-  assert.ok(make('2027-02-15').steps.every((s) => !["Valentine's Day", 'Black History Month'].includes(nameOf(s))));
   assert.strictEqual(make('2028-01-10'), null, 'nothing left: no project');
   assert.match(src, /if \(!p\) return back\(res, backTo, 'err', 'The 2027 campaigns are over\./);
   for (const s of P.CAMPAIGN_PROJECT.steps) assert.strictEqual(s.campaign, FOR[nameOf(s)], s.title);
@@ -108,4 +108,19 @@ test('Projects offers it, makes it for the helper picked, and says so when they 
   assert.match(src, /<option value="campaigns">Campaign graphics: a set for each 2027 campaign<\/option>/);
   assert.match(src, /else if \(season === 'campaigns'\) \{[\s\S]{0,160}PROJECTS\.campaignProject\(\{ today: shopToday\(\), assignedTo: assignTo \}\)/);
   assert.match(src, /already has the campaign graphics project/);
+});
+
+test("Valentine's Day and Black History Month come off a project already started, and nothing else does", () => {
+  const rev = P.CAMPAIGN_PROJECT.revision;
+  const now = make().steps.map((s, i) => ({ id: i + 3, title: s.title, how_to: s.how_to, starts_on: s.starts_on, touched: false }));
+  const old = (touched) => [{ id: 1, title: "Valentine's Day: small set", how_to: 'x', starts_on: '2027-01-07', touched },
+    { id: 2, title: 'Black History Month: small set', how_to: 'x', starts_on: '2027-01-13', touched: false }, ...now];
+  const plan = P.reviseSteps(old(false), P.CAMPAIGN_PROJECT, rev.campaigns, { today: '2026-12-28' });
+  assert.deepStrictEqual([plan.stale, plan.remove, plan.add, plan.kept], [true, [1, 2], [], []]);
+  assert.ok(plan.update.every((u) => !u.starts_on), 'no day moves');
+  assert.deepStrictEqual(P.reviseSteps(old(true), P.CAMPAIGN_PROJECT, rev.campaigns, { today: '2026-12-28' }).kept, [1], 'a started step is kept');
+  assert.strictEqual(P.reviseSteps(now, P.CAMPAIGN_PROJECT, rev.campaigns, { today: '2026-12-28' }).stale, false, 'a new project is left alone');
+  assert.ok(!rev.guides.includes(P.guideHash(P.CAMPAIGN_PROJECT.guide)));
+  assert.doesNotMatch(all(make()), /Valentine|Black History/);
+  assert.match(src, /auto_ref LIKE 'campaigns:2027:%' AND archived_at IS NULL/);
 });
