@@ -37,6 +37,7 @@ function extractConst(anchor) {
   return src.slice(start, src.indexOf('];', start) + 2);
 }
 
+globalThis.__studioBoardJOBS = require('../tools/lib/studio-jobs');
 globalThis.__studioBoardSTAFF = require('../tools/lib/staff');
 globalThis.__studioBoardRUSHFLAG = require('../tools/lib/rush-flag');
 const lib = vm.runInThisContext(`(function () {
@@ -49,6 +50,7 @@ const lib = vm.runInThisContext(`(function () {
   const firstTouchLabel = () => '';
   const parseFirstTouch = () => null;
   const STAFF = globalThis.__studioBoardSTAFF;
+  const STUDIOJOBS = globalThis.__studioBoardJOBS;
   const RUSHFLAG = globalThis.__studioBoardRUSHFLAG;
   const OWNER_ACTOR = { kind: 'owner', id: null, perms: null };
   let actor = null;
@@ -63,6 +65,9 @@ const lib = vm.runInThisContext(`(function () {
   ${extractFn('studioExemptChip')}
   ${extractFn('studioCard')}
   ${extractFn('studioOrdersSection')}
+  ${extractFn('milestoneAsk')}
+  ${extractFn('askAttrs')}
+  ${extractFn('studioMovedText')}
   ${extractFn('studioBoardNote')}
   const STUDIO_BOARD_ERRORS = ${src.slice(src.indexOf('const STUDIO_BOARD_ERRORS = ') + 'const STUDIO_BOARD_ERRORS = '.length, src.indexOf('};', src.indexOf('const STUDIO_BOARD_ERRORS = ')) + 1)};
   return { studioRemovable, JOB_STAGES, studioStage, studioLane, studioCard, studioOrdersSection, studioBoardNote: (q) => studioBoardNote(q), STUDIO_BOARD_ERRORS,
@@ -113,9 +118,9 @@ test('under the board: only unpaid orders and left checkouts, with a way to reac
     abandoned: [{ id: 9, total: 55, created: '2026-11-04 10:00:00', name: 'Lee', email: 'lee@example.com', phone: '(773) 555-0199', items: [{ name: 'Tee', qty: 12 }] }],
   };
   const html = lib.studioOrdersSection(feed, { unpaidOnly: true });
-  assert.doesNotMatch(html, /Order #1</, 'a paid order is a lane card, not a list row');
-  assert.doesNotMatch(html, /Order #3</);
-  assert.match(html, /Order #2</);
+  assert.doesNotMatch(html, /order_id=1"/, 'a paid order is a lane card, not a list row');
+  assert.doesNotMatch(html, /order_id=3"/);
+  assert.match(html, /order_id=2"/);
   assert.match(html, /Not paid yet/);
   assert.match(html, /555-0100/);
   assert.match(html, /Left checkout/);
@@ -128,8 +133,8 @@ test('under the board: only unpaid orders and left checkouts, with a way to reac
 test('the All orders page still lists every studio order', () => {
   const feed = { error: null, orders: [order({ id: 1 }), order({ id: 3, status: 'shipped' })], abandoned: [{ id: 9, total: 1 }] };
   const html = lib.studioOrdersSection(feed, { heading: false });
-  assert.match(html, /Order #1</);
-  assert.match(html, /Order #3</);
+  assert.match(html, /order_id=1"/);
+  assert.match(html, /order_id=3"/);
   assert.doesNotMatch(html, /Left checkout/);
 });
 
@@ -142,7 +147,7 @@ test('a failed feed is said, not shown as "nothing waiting"', () => {
 test('the board puts studio cards in the lanes and counts them', () => {
   assert.match(src, /studio: studio\.orders\.filter\(\(o\) => studioLane\(o\) === i\)/);
   assert.match(src, /\$\{c\.jobs\.length \+ c\.studio\.length\}/);
-  assert.match(src, /c\.studio\.map\(\(o\) => studioCard\(o, disputes, gootenOf\)\)/);
+  assert.match(src, /c\.studio\.map\(\(o\) => studioCard\(o, disputes, gootenOf, boardSent\)\)/);
 });
 
 test('a studio order with Gooten items: the button that sends them, and where they stand', () => {
@@ -195,7 +200,7 @@ test('a shipped order from weeks ago is not waiting to arrive', () => {
   assert.strictEqual(lib.studioLane(order({ status: 'shipped', updated: old })), null);
   assert.strictEqual(lib.studioLane(order({ status: 'shipped', shipped_at: NOW })), OUT);
   const html = lib.studioOrdersSection({ error: null, orders: [order({ id: 4, status: 'shipped', shipped_at: old })], abandoned: [] }, { unpaidOnly: true });
-  assert.doesNotMatch(html, /Order #4</, 'nor is it listed under the board');
+  assert.doesNotMatch(html, /order_id=4"/, 'nor is it listed under the board');
 });
 
 test('money received wins over a pending status', () => {
@@ -210,10 +215,10 @@ test('nothing that needs someone falls off the board', () => {
     order({ id: 8, status: 'complete', paid: 0 }),
   ] };
   const html = lib.studioOrdersSection(feed, { unpaidOnly: true });
-  assert.match(html, /Order #5</, 'shipped but still owing');
-  assert.match(html, /Order #6</, 'refunded before it shipped');
+  assert.match(html, /order_id=5"/, 'shipped but still owing');
+  assert.match(html, /order_id=6"/, 'refunded before it shipped');
   assert.match(html, /don&rsquo;t produce/);
-  assert.doesNotMatch(html, /Order #8</, 'delivered is done');
+  assert.doesNotMatch(html, /order_id=8"/, 'delivered is done');
 });
 
 test('an unpaid order shows the phone the feed sends in ship_to', () => {
@@ -238,9 +243,9 @@ test('Remove: only on unpaid orders and left checkouts, and a removed one leaves
     orders: [order({ id: 2, status: 'pending', paid: 0 }), order({ id: 3, status: 'pending', paid: 0 }), order({ id: 6, refunded: 40 })],
     abandoned: [{ id: 9, total: 5, name: 'Lee' }, { id: 10, total: 5, name: 'Ann' }] };
   const html = lib.studioOrdersSection(feed, { unpaidOnly: true, hidden: new Set(['order:3', 'checkout:10', 'order:6']) });
-  assert.match(html, /Order #2</);
-  assert.doesNotMatch(html, /Order #3</);
-  assert.match(html, /Order #6</, 'a refunded paid order cannot be removed, so a stray hide never hides it');
+  assert.match(html, /order_id=2"/);
+  assert.doesNotMatch(html, /order_id=3"/);
+  assert.match(html, /order_id=6"/, 'a refunded paid order cannot be removed, so a stray hide never hides it');
   assert.match(html, /<b>#9<\/b>/);
   assert.doesNotMatch(html, /<b>#10<\/b>/);
   assert.match(html, /name="kind" value="order"><input type="hidden" name="id" value="2"/);
@@ -249,7 +254,7 @@ test('Remove: only on unpaid orders and left checkouts, and a removed one leaves
 });
 
 test('the Remove route checks the feed, not the form', () => {
-  const route = src.slice(src.indexOf("app.post('/admin/studio/hide', requireAdmin"), src.indexOf("app.post('/admin/studio/:id/delivered'"));
+  const route = (() => { const i = src.indexOf("app.post('/admin/studio/hide', requireAdmin"); return src.slice(i, src.indexOf('\n});', i)); })();
   assert.ok(route.length > 100, 'the route exists and is admin-only');
   assert.match(route, /if \(feed\.error\) return/, 'refused when the studio cannot be checked');
   assert.match(route, /studioRemovable\(o\)/);
@@ -265,7 +270,7 @@ test('Remove is shown only to someone allowed to use it', () => {
   try {
     lib.as({ kind: 'staff', id: 4, perms: { 'quotes.view': 'on' } });
     assert.doesNotMatch(draw(), /studio\/hide/, 'a helper without leads.dismiss sees no Remove');
-    assert.match(draw(), /Order #2</, 'but still sees the order');
+    assert.match(draw(), /order_id=2"/, 'but still sees the order');
     lib.as({ kind: 'staff', id: 4, perms: { 'quotes.view': 'on', 'leads.dismiss': 'on' } });
     assert.match(draw(), /name="id" value="2"/);
     lib.as(null);
@@ -277,12 +282,12 @@ test('Remove messages name what it was, and the route uses the board feed', () =
   assert.match(lib.studioBoardNote({ studio_removed: '9', studio_kind: 'checkout' }), /Left checkout <b>#9<\/b> is off this board/);
   assert.match(lib.studioBoardNote({ studio_err: 'not-removable', studio_id: '2', studio_kind: 'order' }), /Studio order <b>#2<\/b> is still on the board: it has a payment/);
   assert.match(lib.studioBoardNote({ studio_err: 'checkout-gone', studio_id: '9', studio_kind: 'checkout' }), /Left checkout <b>#9<\/b> is no longer/);
-  const route = src.slice(src.indexOf("app.post('/admin/studio/hide', requireAdmin"), src.indexOf("app.post('/admin/studio/:id/delivered'"));
+  const route = (() => { const i = src.indexOf("app.post('/admin/studio/hide', requireAdmin"); return src.slice(i, src.indexOf('\n});', i)); })();
   assert.doesNotMatch(route, /_studioCache\.at = 0/, 'no fresh studio fetch on every Remove');
 });
 
 test('an order missing from the feed is not called paid', () => {
   assert.match(lib.studioBoardNote({ studio_err: 'order-gone', studio_id: '3', studio_kind: 'order' }), /Studio order <b>#3<\/b> is not in the studio/);
-  const route = src.slice(src.indexOf("app.post('/admin/studio/hide', requireAdmin"), src.indexOf("app.post('/admin/studio/:id/delivered'"));
+  const route = (() => { const i = src.indexOf("app.post('/admin/studio/hide', requireAdmin"); return src.slice(i, src.indexOf('\n});', i)); })();
   assert.match(route, /known \? 'not-removable' : 'order-gone'/);
 });

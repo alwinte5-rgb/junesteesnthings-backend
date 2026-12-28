@@ -188,7 +188,7 @@ test('the operator pages all go through adminPage', () => {
   for (const marker of [
     "adminPage('Books'",
     "adminPage(h.name || 'Customer'",
-    "adminPage(`${q.code} — production`",
+    "adminPage(`${q.name || \'Customer\'} — production`",
     "adminPage('Reviews'",
     "adminPage(VIEW === 'work' ? 'Production' : 'Quotes'",
     /* Renamed from 'Studio orders' when the page grew to hold every shop order

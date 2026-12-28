@@ -33,7 +33,7 @@ test('the check covers what the owner named: works, sizes, canvas, picture, See 
   assert.match(ask, /76 of them/);
   for (const c of C.CHECKS) assert.ok(ask.includes(c.label));
   assert.match(ask, /front picture is there to download too \(the "Front pictures" tab has them all\): add our logo to them/);
-  assert.match(C.sentBackMessage('Comforters', 'King picture is a queen'), /^Gooten product check: I sent back Comforters\.\nKing picture is a queen/);
+  assert.match(ask, /it gets fixed, and you are told when to check it again/);
 });
 
 test('server.js registers the check with the designer connection the Gooten page uses', () => {
@@ -62,9 +62,9 @@ const PIC = 'https://res.cloudinary.com/dhjtzewsx/image/upload/c_limit,w_1600/v1
 function setup({ who = { kind: 'staff', id: 7, name: 'Ely' }, designerRows = [{ id: '901', gid: '43', active: '0', thumb: PIC }, { id: '904', gid: '81', active: '1', thumb: null }],
   helpers = [{ id: 7, name: 'Ely' }], failWrite = false, mayUse = (m, r) => r !== '/admin/gooten/check/ask' || who.kind === 'owner',
   photo = async (gid) => `https://res.cloudinary.com/dhjtzewsx/image/upload/c_limit,w_1600/v1798330000/jtees/gooten-photos/g${gid}-0123456789abcdef.png`,
-  keepsWrite = true } = {}) {
+  keepsWrite = true, failList = false, fixes = [] } = {}) {
   const uploads = [], updates = [], dropped = [], reads = [];
-  const routes = {}, checks = new Map(), messages = [];
+  const routes = {}, checks = new Map(), messages = [], list = [], settled = [], told = [];
   const app = { get: (p, ...h) => { routes[`GET ${p}`] = h[h.length - 1]; }, post: (p, ...h) => { routes[`POST ${p}`] = h[h.length - 1]; } };
   const pool = { query: async (sql, params = []) => {
     if (/FROM gooten_checks/.test(sql)) return { rows: [...checks.values()] };
@@ -74,6 +74,13 @@ function setup({ who = { kind: 'staff', id: 7, name: 'Ely' }, designerRows = [{ 
       checks.set(String(gid), { gid, status, note, ticks: JSON.parse(ticks), staff_id: staff, by_name: name, checked_at: new Date('2026-12-26T18:00:00Z') });
       return { rowCount: 1, rows: [] };
     }
+    if (/INSERT INTO send_backs/.test(sql)) {
+      if (failList) throw new Error('list down');
+      list.push({ kind: params[0][0], id: params[1][0], name: params[2][0], note: params[3], staff: params[4], by: params[5] });
+      return { rowCount: 1, rows: [] };
+    }
+    if (/UPDATE send_backs SET status = 'closed'/.test(sql)) { settled.push([params[0], params[1]]); return { rowCount: 1, rows: [] }; }
+    if (/SELECT DISTINCT ON \(item_id\) \* FROM send_backs/.test(sql)) return { rows: fixes };
     if (/INSERT INTO team_messages/.test(sql)) {
       const [staff, body] = params;
       const fromOwner = /SELECT \$1, true/.test(sql);
@@ -99,6 +106,7 @@ function setup({ who = { kind: 'staff', id: 7, name: 'Ely' }, designerRows = [{ 
   C.registerChecks(app, { pool, requireAdmin: () => {}, adminPage: (t, b) => b, pageHeader: (t) => `<h1>${t}</h1>`,
     back: (res, path, key, msg) => res.redirect(`${path}|${key}=${msg}`), esc: (s) => String(s).replace(/</g, '&lt;'),
     mayUse, designer, chosen: pick, actor: () => who, designHelpers: async () => helpers, studioBase: () => 'https://design.example',
+    notifyAdd: async (l) => { told.push(...l); return l.length; },
     rawBody: () => (req, res, next) => next() });
   const call = async (key, { body = {}, query = {} } = {}) => {
     const out = {};
@@ -107,7 +115,7 @@ function setup({ who = { kind: 'staff', id: 7, name: 'Ely' }, designerRows = [{ 
     await routes[key]({ body, query, params: {} }, res);
     return out;
   };
-  return { call, checks, messages, uploads, updates, dropped, reads, rows: designerRows };
+  return { call, checks, messages, list, settled, told, uploads, updates, dropped, reads, rows: designerRows };
 }
 
 test('page: each product opens in the designer, names its sizes, shows no price or cost', async () => {
@@ -146,25 +154,36 @@ test('approve: saved with who and every tick; the page says it, no message sent'
   assert.match(html, /Approved<\/span> <span class="muted">by Ely, Dec 26/);
 });
 
-test('send back: needs a note; the helper’s note reaches the owner as a message from them, once', async () => {
+test('send back: needs a note; it goes on the fix list, not to the owner', async () => {
   const t = setup();
   const bad = await t.call('POST /admin/gooten/check', { body: { gid: '43', decision: 'reject' } });
   assert.match(bad.to, /err=Say what is wrong/);
   assert.strictEqual(t.checks.size, 0);
   const body = { gid: '43', decision: 'reject', note: 'The white mug shows black. Ask: one side or both?', tick_works: 'on' };
   const r = await t.call('POST /admin/gooten/check', { body });
-  assert.match(r.to, /ok=Canvas Wraps sent back; June has your note as a message\./);
-  await t.call('POST /admin/gooten/check', { body });   // a double click
-  assert.deepStrictEqual(t.messages, [{ staff: 7, fromOwner: false, body: C.sentBackMessage('Canvas Wraps', body.note) }]);
+  assert.match(r.to, /ok=Canvas Wraps sent back\. It is on the fix list, and you will be told when it is fixed\.$/);
+  assert.deepStrictEqual(t.list, [{ kind: 'gooten', id: 43, name: 'Canvas Wraps', note: body.note, staff: 7, by: 'Ely' }]);
+  assert.deepStrictEqual([t.messages, t.told], [[], []], 'June is not messaged');
   assert.strictEqual(t.checks.get('43').status, 'rejected');
   const { html } = await t.call('GET /admin/gooten/check');
   assert.match(html, /The white mug shows black/);
   assert.match(html, /name="tick_works" checked/);
-  /* The owner sending one back is recorded, with no message to herself. */
+  /* The owner's own send-back is fixed too. */
   const o = setup({ who: { kind: 'owner', id: null, name: 'Owner' } });
   await o.call('POST /admin/gooten/check', { body });
   assert.strictEqual(o.checks.get('43').by_name, 'June');
-  assert.deepStrictEqual(o.messages, []);
+  assert.deepStrictEqual(o.list.map((x) => [x.staff, x.by]), [[null, 'June']]);
+});
+
+test('approving closes the fix list entry; a lost list write is said; a fix shows on the card', async () => {
+  const t = setup();
+  await t.call('POST /admin/gooten/check', { body: { gid: '43', decision: 'approve', ...all } });
+  assert.deepStrictEqual(t.settled, [['gooten', 43]]);
+  const f = setup({ failList: true });
+  assert.match((await f.call('POST /admin/gooten/check', { body: { gid: '43', decision: 'reject', note: 'x' } })).to, /err=.*did not reach the fix list\. Press Send back again/);
+  const s = setup({ fixes: [{ item_id: 43, status: 'fixed', outcome: 'The <canvas> is right now', done_at: '2026-12-27T18:00:00Z' }] });
+  await s.call('POST /admin/gooten/check', { body: { gid: '43', decision: 'reject', note: 'cut off' } });
+  assert.match((await s.call('GET /admin/gooten/check')).html, /Fixed Dec 27, please check it again:<\/b> The &lt;canvas> is right now/);
 });
 
 test('a decision on a product not in the designer, or a failed save, is refused and said', async () => {
@@ -187,9 +206,10 @@ test('sending back a product already on sale says it is still on sale; it is nev
   const t = setup();
   const body = { gid: '81', decision: 'reject', note: 'The duvet picture is a pillow.' };
   const r = await t.call('POST /admin/gooten/check', { body });
-  assert.match(r.to, /sent back; June has your note as a message\. It is still on sale until June switches it off\./);
-  assert.deepStrictEqual(t.messages, [{ staff: 7, fromOwner: false, body: C.sentBackMessage('Duvet Covers', body.note, true) }]);
-  assert.match(t.messages[0].body, /It is still on sale: switch it off in the designer admin/);
+  assert.match(r.to, /told when it is fixed\. It is still on sale until June switches it off\./);
+  assert.strictEqual(t.told.length, 1, 'switching off a live product is the owner’s call, so she hears of it');
+  assert.match(t.told[0].title, /^Sent back while it is on sale: Duvet Covers/);
+  assert.strictEqual(t.told[0].recipient, 'owner');
   const o = setup({ who: { kind: 'owner', id: null, name: 'Owner' } });
   assert.match((await o.call('POST /admin/gooten/check', { body })).to, /It is still on sale: switch it off in the designer admin if it should not sell\./);
 });

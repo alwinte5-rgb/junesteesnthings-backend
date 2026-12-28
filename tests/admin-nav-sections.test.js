@@ -56,6 +56,7 @@ const OWNER = { kind: 'owner', id: null, name: 'Owner', perms: null };
 /* Pages that are deliberately not menu entries, each with the reason. Anything
    else under /admin that answers a GET without a :param must be in the menu. */
 const NOT_A_MENU_PAGE = {
+  '/admin/cut-sheets': 'the Make a cut sheet button on Orders, for the owner',
   '/admin/sso': 'the studio sign-in handoff, not a page',
   '/admin/inventory': 'JSON from Clover, not a page',
   '/admin/data': 'JSON kept for old readers',

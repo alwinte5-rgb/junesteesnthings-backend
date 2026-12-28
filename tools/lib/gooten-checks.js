@@ -10,9 +10,9 @@
  * A helper with the design back end (staff.js designs.manage) opens each
  * chosen product in the designer (editor.php opens one that is still
  * switched off), goes down the list below, then approves it or sends it back
- * with a note. A send-back reaches the owner as a team chat message from that
- * helper. "Put every product with an approved price on sale"
- * (gooten-shelves.js) switches on only the products approved here, so nothing
+ * with a note. A send-back goes on the fix list (send-backs.js; owner,
+ * 2026-12-27), and the helper is told when it is fixed. "Put every product
+ * with an approved price on sale" (gooten-shelves.js) switches on only the products approved here, so nothing
  * goes on sale before someone has tried it.
  *
  * The page shows no cost and no price: a helper never sees what the shop pays
@@ -20,6 +20,7 @@
  * are named only. */
 
 const P = require('./gooten-prices');
+const SB = require('./send-backs');
 const { dejson, sq } = require('./db');
 const { PHOTO_FOLDER, PictureTooBig } = require('./gooten-designer');
 
@@ -75,18 +76,13 @@ function parseDecision(body, ids) {
   return { gid, decision, note, ticks };
 }
 
-/** The chat line the owner gets when a helper sends a product back. */
-function sentBackMessage(name, note, live = false) {
-  return `Gooten product check: I sent back ${name}.\n${note}\n${live ? 'It is still on sale: switch it off in the designer admin if it should not sell.\n' : ''}(Open "Gooten product check" in the menu to see it.)`;
-}
-
 /** The chat line that asks a helper to check them (the owner's button). */
 function askMessage(count) {
   return [
     `Please check every Gooten product in the designer (${count} of them). Open "Gooten product check" in your menu: each product has an "Open in the designer" link.`,
     'For each one, check:',
     ...CHECKS.map((c) => `- ${c.label}`),
-    'If it is all right, tick the checks and press Approve. If anything is wrong, or the customer needs to be asked something, press Send back and say what: it comes to me as a message.',
+    'If it is all right, tick the checks and press Approve. If anything is wrong, or the customer needs to be asked something, press Send back and say what: it gets fixed, and you are told when to check it again.',
     'Nothing goes on sale until you approve it.',
     'Each product\u2019s front picture is there to download too (the "Front pictures" tab has them all): add our logo to them.',
   ].join('\n');
@@ -139,7 +135,7 @@ const isReplacedPhoto = (url) => PICTURE_RE.test(String(url || '')) && String(ur
 function registerChecks(app, d) {
   const { pool, requireAdmin, adminPage, pageHeader, back, esc, mayUse, designer, chosen, rawBody,
           actor = () => ({ kind: 'owner', id: null, name: 'Owner' }), designHelpers = async () => [],
-          studioBase = () => 'https://design.jtees.net' } = d;
+          notifyAdd = async () => 0, studioBase = () => 'https://design.jtees.net' } = d;
   const ids = () => new Set(chosen.map((c) => String(c.id)));
   const PATH = '/admin/gooten/check';
 
@@ -173,8 +169,9 @@ function registerChecks(app, d) {
     const said = req.query.ok ? `<div class="ok">${esc(String(req.query.ok).slice(0, 300))}</div>`
       : req.query.err ? `<div class="warn">${esc(String(req.query.err).slice(0, 300))}</div>` : '';
     try {
-      const [checks, rows, table] = await Promise.all([
+      const [checks, fixes, rows, table] = await Promise.all([
         readChecks(pool),
+        SB.latest(pool, 'gooten').catch((e) => { console.error('gooten check: fix list failed:', e.message); return new Map(); }),
         designerRows({ front: true }).catch((e) => { console.error('gooten check: designer read failed:', e.message); return null; }),
         P.saleTable(pool).catch((e) => { console.error('gooten check: sale table failed:', e.message); return null; }),
       ]);
@@ -198,7 +195,7 @@ function registerChecks(app, d) {
         counts.missing ? ` · ${counts.missing} not in the designer yet (the owner adds them)` : ''}</p>
         ${rows ? '' : '<div class="warn">The designer’s database could not be read just now, so the designer links are missing. Reload in a minute.</div>'}
         <details><summary>What to check on each product</summary><ol>${CHECKS.map((x) => `<li>${esc(x.label)}</li>`).join('')}</ol>
-        <p class="muted">A product that is not on sale yet still opens with "Open in the designer". Add to cart may refuse it while it is off; any other error counts. Approve only when every check is right. Send back says what is wrong, or what the customer needs to be asked: it comes to June as a message.</p></details></div>`;
+        <p class="muted">A product that is not on sale yet still opens with "Open in the designer". Add to cart may refuse it while it is off; any other error counts. Approve only when every check is right. Send back says what is wrong, or what the customer needs to be asked: it gets fixed, and you are told when to check it again.</p></details></div>`;
 
       let ask = '';
       if (mayUse('POST', `${PATH}/ask`)) {
@@ -238,6 +235,12 @@ function registerChecks(app, d) {
             <button type="submit" class="secondary">Use the original picture again</button></form>` : ''}</div></div>`;
         return front + photo;
       };
+      /* A sent-back product that has been fixed since says so, to be checked again. */
+      const fixed = (k, ck) => {
+        const f = fixes.get(k);
+        return ck && ck.status === 'rejected' && f && f.status === 'fixed'
+          ? `<div class="ok" style="white-space:pre-wrap"><b>Fixed ${esc(day(f.done_at))}, please check it again:</b> ${esc(f.outcome)}</div>` : '';
+      };
       const card = ({ c, ck, row }) => {
         const k = String(c.id);
         const chip = !ck ? '<span class="muted">Not checked yet</span>'
@@ -256,6 +259,7 @@ function registerChecks(app, d) {
               <button type="submit" name="decision" value="reject" class="secondary">Send back</button></div></form>`;
         return `<details class="card" id="g-${esc(k)}"${req.query.open === k ? ' open' : ''}><summary><b>${esc(c.name)}</b> · ${chip}</summary>
           ${ck && ck.status === 'rejected' && ck.note ? `<div class="warn" style="white-space:pre-wrap">${esc(ck.note)}</div>` : ''}
+          ${fixed(k, ck)}
           ${row === undefined && rows ? '<p class="muted">Not in the designer yet.</p>' : ''}
           ${rows ? '' : '<p class="muted">The designer could not be read just now: reload in a minute to check this one.</p>'}
           ${links}${picture(c, row)}<p class="muted">${sizesOf(k)}</p>${form}</details>`;
@@ -311,21 +315,27 @@ function registerChecks(app, d) {
          ON CONFLICT (gid) DO UPDATE SET status = EXCLUDED.status, note = EXCLUDED.note, ticks = EXCLUDED.ticks,
            staff_id = EXCLUDED.staff_id, by_name = EXCLUDED.by_name, checked_at = NOW()`,
         [Number(got.gid), got.decision, got.note, JSON.stringify(got.ticks), staff, name]);
-      /* A helper's send-back goes to the owner as a message from them (the
-         owner's own send-back is already hers). The same line twice within
-         seconds (a double click) is sent once, as team chat does. */
-      if (got.decision === 'rejected' && staff) {
-        await pool.query(
-          `INSERT INTO team_messages (staff_id, from_owner, body)
-           SELECT $1, false, $2 WHERE NOT EXISTS (
-             SELECT 1 FROM team_messages WHERE staff_id = $1 AND from_owner = false AND body = $2 AND created_at > NOW() - interval '10 seconds')`,
-          [staff, sentBackMessage(item.name, got.note, row.active)]);
+      /* The decision is saved; a failure from here on is said as that. */
+      if (got.decision === 'approved') {
+        await SB.settle(pool, 'gooten', got.gid, `Approved by ${name}`).catch((e) => console.error('gooten check: fix list not closed:', e.message));
+      } else {
+        try { await SB.add(pool, [{ kind: 'gooten', id: got.gid, name: item.name }], got.note, who); }
+        catch (e) {
+          console.error('gooten check: not on the fix list:', e.message);
+          return back(res, at(got.gid), 'err', `${item.name} is marked sent back, but it did not reach the fix list. Press Send back again.`);
+        }
+        /* Still on sale with something wrong: switching it off is the owner's call, so she hears of it at once. */
+        if (staff && row.active) {
+          await notifyAdd([{ recipient: 'owner', kind: 'sendback', ref: `live:${got.gid}:${new Date().toISOString().slice(0, 10)}`,
+            title: `Sent back while it is on sale: ${item.name}. Switch it off if it should not sell`, link: SB.linkOf({ kind: 'gooten', item_id: got.gid }) }])
+            .catch((e) => console.error('gooten check: owner not told of a live send-back:', e.message));
+        }
       }
       /* Sending back never takes a product off sale: that is the owner's call. */
       const live = got.decision === 'rejected' && row.active
         ? (staff ? ' It is still on sale until June switches it off.' : ' It is still on sale: switch it off in the designer admin if it should not sell.') : '';
       return back(res, at(got.gid), 'ok', got.decision === 'approved' ? `${item.name} approved.`
-        : `${item.name} sent back${staff ? '; June has your note as a message' : ''}.${live}`);
+        : `${item.name} sent back. It is on the fix list${staff ? ', and you will be told when it is fixed' : ''}.${live}`);
     } catch (e) {
       console.error('gooten check save:', e.message);
       return back(res, at(got.gid), 'err', 'That was not saved. Try again in a minute.');
@@ -439,4 +449,4 @@ function registerChecks(app, d) {
 }
 
 module.exports = {
-  frontPicture, PICTURE_RE, photoKind, isReplacedPhoto, PHOTO_MAX, CHECKS, KEYS, NOTE_MAX, ensureTable, readChecks, statusOf, parseDecision, sentBackMessage, askMessage, registerChecks };
+  frontPicture, PICTURE_RE, photoKind, isReplacedPhoto, PHOTO_MAX, CHECKS, KEYS, NOTE_MAX, ensureTable, readChecks, statusOf, parseDecision, askMessage, registerChecks };

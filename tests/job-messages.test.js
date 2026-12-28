@@ -45,11 +45,11 @@ function grab(startText, endText) {
 function route(signature) {
   const at = src.indexOf(signature);
   assert.notStrictEqual(at, -1, `${signature} not found`);
-  return src.slice(at, src.indexOf('\n});', at));
+  return src.slice(at, src.indexOf(signature.startsWith('const ') ? '\n};' : '\n});', at));
 }
 /* The job-page route and the sender it shares with /admin/approvals. */
 function msgRoute() {
-  return route("app.post('/admin/quote/:code/message', requireAdmin") + '\n' + lift('sendJobMessage');
+  return route('const messageRoute = async') + '\n' + lift('sendJobMessage') + '\n' + lift('messageJob');
 }
 
 /* ── The record ─────────────────────────────────────────────────────────── */
@@ -177,7 +177,7 @@ function card({ stopped = false, history = [], smsOn = true, consent = true, q =
     /* The shared browser upload helper (2026-10-06), as server.js defines it. */
     CLOUDINARY_UPLOAD_MAX: 10 * 1024 * 1024, CLD_UPLOAD_FN: 'function jtCldUpload(){}',
     /* The reminders still to come (2026-10-15). */
-    FOLLOWUPS: require('../tools/lib/followups'), process: { env: {} },
+    FOLLOWUPS: require('../tools/lib/followups'), STUDIOJOBS: require('../tools/lib/studio-jobs'), process: { env: {} },
     currentActor: () => actor, WAITING_SHOWN: 10,
     staffRoster: async () => [{ id: 7, name: 'Eli Ramos' }],
     isUnsubscribed: async () => unsubscribed, marketingBlocked: async () => unsubscribed, actorLevel: (k) => (k === 'customers.message' ? messageLevel : 'on'),
@@ -281,7 +281,7 @@ test('a long message is cut at a word with an ellipsis, and its time goes under 
 
 test('the quick messages fill the box, and one for a balance only when one is owed', async () => {
   const html = await card();
-  assert.match(html, /data-fill="Hi Ada! Your proof for order AB12CD is ready\./);
+  assert.match(html, /data-fill="Hi Ada! Your proof is ready\./);
   assert.doesNotMatch(html, /Balance due</);
 });
 
@@ -289,7 +289,9 @@ test('the quick messages fill the box, and one for a balance only when one is ow
 
 test('sending is admin only, and answers on the job page from a fixed list', () => {
   const r = msgRoute();
-  assert.match(r, /QUOTE_CODE_RE\.test\(code\)/);
+  assert.match(r, /const code = messageCode\(req\);\s+if \(!code\) return/);
+  assert.match(lift('messageCode'), /QUOTE_CODE_RE\.test\(code\)/);
+  assert.match(src, /app\.post\('\/admin\/quote\/:code\/message', requireAdmin, messageRoute\);/);
   // The job page for whoever sent it: production, or a designer's own page.
   assert.match(r, /res\.redirect\(`\$\{jobPath\(code\)\}\?\$\{key\}=\$\{encodeURIComponent\(value\)\}#messages`\)/);
   const card = lift('jobMessagesCard');
@@ -299,14 +301,14 @@ test('sending is admin only, and answers on the job page from a fixed list', () 
 
 test('an empty or over-long message is refused before anything is sent', () => {
   const r = msgRoute();
-  assert.ok(r.indexOf("answer('msg_err', 'empty')") < r.indexOf('SELECT * FROM quotes'));
+  assert.ok(r.indexOf("answer('msg_err', 'empty')") < r.indexOf('await messageJob(code)'));
   assert.match(r, /len = await textLength\(code, text\)[\s\S]*if \(len > \(channel === 'text' \? 300 : MESSAGE_MAX\)\)/);
   assert.match(r, /\.replace\(\/\[\\r\\n\]\+\/g, ' '\)/, 'a subject is one line');
 });
 
 test('a double press is one message', () => {
   const r = msgRoute();
-  assert.ok(r.indexOf("recentJobMessages.has(key)") < r.indexOf('SELECT * FROM quotes'));
+  assert.ok(r.indexOf("recentJobMessages.has(key)") < r.indexOf('await messageJob(code)'));
   assert.match(r, /ref: 'manual:' \+ key\.slice\(0, 32\)/, 'and a text is keyed too, by the dedupe index');
   assert.match(r, /recentJobMessages\.delete\(key\)/, 'a send that did not happen can be tried again');
 });
@@ -319,7 +321,7 @@ function messageRoute(o = {}) {
   let handler;
   const sent = [];
   const sandbox = {
-    app: { post: (_path, _gate, fn) => { handler = fn; } }, requireAdmin: null,
+    STUDIOJOBS: require('../tools/lib/studio-jobs'), studioJob: async () => null, studioContacted: async () => {},
     QUOTE_CODE_RE: vm.runInThisContext(grab('const QUOTE_CODE_RE = ', ';').slice('const QUOTE_CODE_RE = '.length, -1)),
     crypto: require('node:crypto'), recentJobMessages: new Map(),
     pool: { query: async (sql) => (/FROM job_proofs/.test(sql) ? (opts.proofsFail ? Promise.reject(new Error('db down')) : { rows: opts.proofs || [] })
@@ -341,7 +343,8 @@ function messageRoute(o = {}) {
   };
   sandbox.MESSAGE_MAX = 10000;
   vm.createContext(sandbox);
-  vm.runInContext(lift('proofsForText') + '\n' + lift('textLength') + '\n' + lift('sendJobMessage') + '\n' + route("app.post('/admin/quote/:code/message', requireAdmin") + '\n});', sandbox);
+  vm.runInContext(lift('proofsForText') + '\n' + lift('textLength') + '\n' + lift('messageJob') + '\n' + lift('messageCode') + '\n' + lift('mayMessageJob') + '\n' + lift('sendJobMessage') + '\n' + route('const messageRoute = async') + '\n};\nthis.messageRoute = messageRoute;', sandbox);
+  handler = sandbox.messageRoute;
   const send = async (body) => {
     let location = null;
     await handler({ params: { code: 'AB12CD' }, body }, { redirect: (u) => { location = u; } });
@@ -385,7 +388,7 @@ test('a text keeps the shape every customer text has', () => {
   const r = msgRoute();
   // `words`: the message with this job's proof links taken out (they go as pictures).
   assert.match(r, /body: `June's Tees: \$\{smsPlain\(words\.replace\(\/\\s\+\/g, ' '\)\.replace\([^\n]*, ''\), 300\)\}\$\{/);
-  assert.match(r, /' ' \+ smsShort\(quoteLink\(code\)\)\} Reply STOP to opt out\.`/, 'their order page goes on every text, short and branded');
+  assert.match(r, /smsShort\(quoteLink\(code\)\)\)\} Reply STOP to opt out\.`/, 'their order page goes on every text, short and branded');
   assert.match(r, /kind: 'transactional'/);
   const { plain } = require('../tools/lib/sms-templates');
   const body = `June's Tees: ${plain('x'.repeat(400), 300)} https://www.jtees.net/q/ABCDEFGHIJ Reply STOP to opt out.`;
@@ -446,6 +449,7 @@ async function inboundText({ from = '+13125550199', body = 'Can I add 2 XL?', ow
     RELAY: require('../tools/lib/text-relay'), QUOTE_CODE_RE: /^(?:[A-Z0-9]{6}|[A-Z0-9]{10})$/,
     twilioSend: async (to, b) => { if (twilioFails) throw Object.assign(new Error('nope'), { twilioCode: twilioFails }); sent.push([to, b]); return { sid: 'SMx' }; },
     markLeadResponded: async () => {},
+    STUDIOJOBS: require('../tools/lib/studio-jobs'), studioJobFor: async () => '',
     textToLead: async () => (quote ? { quote } : { lead: 7 }),
     sendOwnerSms: async (b, pics = []) => { ownerTexts.push(b); ownerPics.push(pics); return true; },
     TMEDIA: require('../tools/lib/text-media'),
@@ -471,7 +475,7 @@ async function inboundText({ from = '+13125550199', body = 'Can I add 2 XL?', ow
 test('a customer\'s text comes to the owner\'s phone with who it is and a link to their job', async () => {
   const { ownerTexts, emails } = await inboundText();
   assert.strictEqual(ownerTexts.length, 1);
-  assert.match(ownerTexts[0], /^Text from Kim Lee \+13125550199 \(AB12CD\): "Can I add 2 XL\?" Reply here to answer them\. https:\/\/www\.jtees\.net\/admin\/production\/AB12CD#messages$/);
+  assert.match(ownerTexts[0], /^Text from Kim Lee \+13125550199 \(order\): "Can I add 2 XL\?" Reply here to answer them\. https:\/\/www\.jtees\.net\/admin\/production\/AB12CD#messages$/);
   assert.strictEqual(emails.length, 1, 'the email still goes too');
   const lead = await inboundText({ quote: null });
   assert.match(lead.ownerTexts[0], /\(new enquiry L7\).*\/admin\/leads#lead-7/);
@@ -506,7 +510,7 @@ const ann = { phone: '+13125550111', quote_code: 'FARYDGZMRY', lead_id: null, na
 test('the owner replying to a forwarded text answers that customer from the shop number, on their job', async () => {
   const r = await inboundText({ from: '+17738491854', body: 'Yes we can add 2 XL', forwards: [kim] });
   assert.deepStrictEqual(r.sent, [['+13125550199', "June's Tees: Yes we can add 2 XL"]]);
-  assert.deepStrictEqual(r.ownerTexts, ['Sent to Kim Lee (AB12CD).']);
+  assert.deepStrictEqual(r.ownerTexts, ['Sent to Kim Lee.']);
   assert.strictEqual(r.emails.length, 0, 'the owner\'s own text is not handled as a customer message');
   const ins = r.sql.find(([q]) => /INSERT INTO sms_messages/.test(q));
   assert.match(ins[0], /'manual'/, 'it counts as an answer on the dashboard');
@@ -516,7 +520,7 @@ test('the owner replying to a forwarded text answers that customer from the shop
 test('two customers within ten minutes: nobody is guessed at; a code picks one, and a word like Thanks is not a code', async () => {
   const both = await inboundText({ from: '+17738491854', body: 'Yes we can', forwards: [kim, ann] });
   assert.strictEqual(both.sent.length, 0);
-  assert.match(both.ownerTexts[0], /^Not sent: 2 customers wrote just now\. Start your reply with their code: AB12CD for Kim Lee, FARYDGZMRY for Ann Cole\.$/);
+  assert.match(both.ownerTexts[0], /^Not sent: 2 customers wrote just now\. Start your reply with their phone number: Kim Lee \(312 555 0199\), Ann Cole \(312 555 0111\)\.$/);
   const coded = await inboundText({ from: '+17738491854', body: 'farydgzmry: ready Friday', forwards: [kim, ann] });
   assert.deepStrictEqual(coded.sent, [['+13125550111', "June's Tees: ready Friday"]]);
   const thanks = await inboundText({ from: '+17738491854', body: 'Thanks so much Kim', forwards: [kim] });
@@ -528,12 +532,12 @@ test('no recent customer, or a customer who texted STOP: the owner is told it wa
   assert.strictEqual(none.sent.length, 0);
   assert.match(none.ownerTexts[0], /^Not sent: no customer has texted in the last day/);
   const stop = await inboundText({ from: '+17738491854', body: 'hello', forwards: [kim], twilioFails: 21610 });
-  assert.match(stop.ownerTexts[0], /^Not sent to Kim Lee \(AB12CD\): they have texted STOP/);
+  assert.match(stop.ownerTexts[0], /^Not sent to Kim Lee: they have texted STOP/);
 });
 
 test('a picture sent by text reaches the owner as a picture, is kept on the job, and is in the email', async () => {
   const r = await inboundText({ body: '', media: { NumMedia: '1', MediaUrl0: 'https://api.twilio.com/2010-04-01/Accounts/AC1/Messages/MM1/Media/ME1', MediaContentType0: 'image/jpeg' } });
-  assert.match(r.ownerTexts[0], /\(AB12CD\): "\(sent a picture\)"/);
+  assert.match(r.ownerTexts[0], /\(order\): "\(sent a picture\)"/);
   assert.deepStrictEqual(r.ownerPics[0], ['https://res.cloudinary.com/shop/image/upload/c_limit,w_1200,q_auto,f_jpg/v1/quote_photos/p0.jpg']);
   assert.match(r.emails[0].html, /<img src="https:\/\/res\.cloudinary\.com\/shop\/image\/upload\/c_limit,w_1200/);
   assert.match(r.emails[0].html, /saved with their files on the job/);
@@ -585,7 +589,7 @@ test('a proof message lists its links last; several proofs make one message', ()
   const one = P.proofMessage({ first: 'Walter', code: '36ABC5', url: PROOF_A });
   assert.ok(one.endsWith('\n\n' + PROOF_A));
   const two = P.proofMessage({ first: 'Walter', code: '36ABC5', urls: [PROOF_A, PROOF_B] });
-  assert.match(two, /^Hi Walter! Your 2 proofs for order 36ABC5 are ready, and we're excited for you to see them\./);
+  assert.match(two, /^Hi Walter! Your 2 proofs are ready, and we're excited for you to see them\./);
   assert.ok(two.endsWith('\n\n' + PROOF_A + '\n' + PROOF_B));
 });
 
@@ -708,7 +712,7 @@ test('the consent route: owner only, needs the box and a note, order texts only,
 test('a text sent by hand needs no consent row, only no STOP; automatic ones still need consent', () => {
   const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'server.js'), 'utf8');
   assert.match(src, /\|\| \(\(orderUpdate \|\| staffSent\) && kind === 'transactional' && !\(await saidStop\(to\)\)\);/);
-  const send = src.slice(src.indexOf('async function sendJobMessage('), src.indexOf("app.post('/admin/quote/:code/message'"));
+  const send = src.slice(src.indexOf('async function sendJobMessage('), src.indexOf('const messageRoute = async'));
   assert.match(send, /kind: 'transactional', quote: code, staffSent: true,/);
   /* The reminder sweeps pass no staffSent: they keep the consent rule. */
   for (const t of ['quoteFollowup', 'depositReminder', 'balanceReminder', 'pickupReminder']) {

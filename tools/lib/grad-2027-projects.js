@@ -42,6 +42,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
   const bigHeads = res('Big head cutouts page', 'https://www.jtees.net/services/big-head-cutouts.html');
   const leads = res('Back office → Leads', '/admin/leads');
   const quotes = res('Back office → Quotes', '/admin/quotes');
+  const library = res('Back office → Design library, hidden graduation designs', '/admin/design-library?shown=hidden&q=graduation');
   const chat = res('Back office → Team chat', '/admin/team-chat');
   const capcut = res('CapCut (free video editor)', 'https://www.capcut.com/');
 
@@ -55,7 +56,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
   /* ── Together steps: one in each project, same day ──────────────────────── */
 
   const KICKOFF = '2027-01-04';
-  const FLYER = '2027-01-21';
+  const FLYER = '2027-01-14';   // was Jan 21 (ELY_EARLIER_REVISION)
   const FEB_REVIEW = '2027-02-25';
   const MAY_REVIEW = '2027-05-27';
   const WRAP = '2027-07-07';
@@ -66,6 +67,14 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
      changes to the projects made before it. */
   const LAUNCH_KIT = 'Launch kit for June: ads, Instagram bio and the GRAD auto-reply';
   const FUNNEL_TEST = 'Test the grad funnel from your own phone';
+  /* The grad designs go live (owner, 2026-12-27: "add task for ely to go
+     through and approve designs ... Site goes live Feb 1st"): the party kit
+     builder shows live designs only. Three sittings, done a week ahead. */
+  const APPROVE_SMALL = 'Approve the grad signs, buttons and fans';
+  const APPROVE_STOLES = 'Approve the graduation stoles';
+  const APPROVE_SHIRTS = 'Approve the graduation shirts';
+  const APPROVE_HOW = (what) => `1. Open the Design library (link below): it lists the hidden graduation designs. Pick ${what} under Collection and press Filter artwork.\n2. Look at every design at full size. Check: the words are spelled right, nothing is cut off at the edge, the sample name, school and photo spots are there to change, and nobody's real name, face or school logo is left in it.\n3. Good ones: tick them (or "Select all on this page" after you have looked at each one) and press Switch on.\n4. A design that needs work: fix it now if it is quick. If not, leave it off and write its name and what is wrong in your note.\n5. If one will not switch on, the page says why. When it asks for a preview, open it, press "Prepare artwork preview", then switch it on.\n6. Not sure we may sell it (a school logo, a team, a brand)? Leave it off and ask June.\n7. When you finish, open the graduation designs in the online designer (link below) and check a few on your phone.`;
+  const APPROVE_WHY = 'The graduation party kit builder opens to customers on Feb 1, and it only shows designs that are switched on. Most of our grad designs are still hidden.';
   const MERGED_8_QUESTIONS = 'The 8 questions for every grad lead';
   const EMAIL_PICTURES_ON = '2027-03-15';   // was Apr 1: prom emails start about Mar 20
 
@@ -110,11 +119,11 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           done: ['Kickoff held with Myra', 'Your Team chat thread "Grad Era 2027" exists', 'The agreed dates written in your note'],
           proof: 'A screenshot of the Team chat thread, or the dates in your note.',
           proof_required: false,
-          example: 'Note: "Kickoff done. Myra sends the school date list by Jan 6. I send the flyer draft Jan 21. Weekly check-in in our thread every Monday."',
+          example: 'Note: "Kickoff done. Myra sends the school date list by Jan 6. I send the flyer draft Jan 14. Weekly check-in in our thread every Monday."',
           time: '30 minutes',
           resources: [chat, page],
         }),
-      e('2027-01-05', 'Grad product lineup: what we sell and what is missing',
+      e(KICKOFF, 'Grad product lineup: what we sell and what is missing',
         'Check every graduation product in the online designer and list what is missing, so June can add the new grad products before launch.',
         '1. Ask Myra for her cheat sheet in your Team chat thread: it says what customers ask about each product.\n2. Open the graduation designs, the stole and big heads (links below).\n3. For each product we push (family shirts, stoles, big heads, yard signs, banners and backdrops, prom send-off shirts, class-of skirts) write: is it live, how many templates it has, and one thing that would make it sell better (Myra\'s customer questions help here).\n4. List new grad products we should add (June says more are coming). For each: what it is, who buys it, and a link to an example.\n5. Attach the list. June decides what is added and sets every price.',
         {
@@ -127,7 +136,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           time: twoHours,
           resources: [collection, stole, bigHeads],
         }),
-      e('2027-01-06', 'The campaign look: headline, colors, fonts, hero sketch',
+      e('2027-01-05', 'The campaign look: headline, colors, fonts, hero sketch',
         'Settle the look every piece will share, and get June\'s yes before you build anything from it.',
         '1. Headline: start from the team\'s line "Their Moment. Your Pride." Write it and two supporting lines.\n2. Colors: black and gold for graduation, with June\'s pink logo on every piece so it still reads as June\'s.\n3. Pick one headline font and one script font for the whole campaign.\n4. Sketch the hero: a family in matching grad shirts, the grad in a stole, a yard sign or banner behind them.\n5. Attach it all on one page and send June the link in Team chat.',
         {
@@ -140,7 +149,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           time: twoHours,
           resources: [page],
         }),
-      e('2027-01-07', 'Photo and video shot list for June',
+      e('2027-01-05', 'Photo and video shot list for June',
         'June photographs the real samples in the shop. Tell her exactly what to shoot, so the posts, page and ads show our own work.',
         '1. List 10 photos: the family shirt set laid out, a stole close-up, a stole on a hanger, big heads on sticks, a yard sign outside, a banner, the prom squad set, a class-of skirt, the press opening on a grad shirt, a bag of named shirts ready for pickup.\n2. List 6 short video clips (5 to 10 seconds, phone held upright): the press lifting, peeling a transfer, folding a family set, a stole being unrolled, big heads being cut, a finished order in a bag.\n3. For each, say the angle and the background (plain, light, no clutter, no dust).\n4. Attach the list and send it to June in Team chat.',
         {
@@ -153,7 +162,20 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           time: '1 hour',
           resources: [page],
         }),
-      e('2027-01-11', 'Four graduation family shirt designs',
+      e('2027-01-06', APPROVE_SMALL,
+        'Look at every hidden grad yard sign, button and fan, and switch on the ones that are ready to sell.',
+        APPROVE_HOW('"Graduation Yard Signs", then "Graduation Buttons", then "Graduation Fans"'),
+        {
+          why: APPROVE_WHY,
+          gives: ['A yes or no on anything you are not sure about'],
+          done: withRules(['Every hidden grad sign, button and fan looked at', 'Good ones switched on', 'The rest listed with what is wrong']),
+          proof: 'How many you switched on, and the ones you sent back with why.',
+          proof_required: true,
+          example: '"Switched on 21 signs, 38 buttons, 14 fans. Off: button 12, the school name is cut off on the right."',
+          time: twoHours,
+          resources: [library, collection],
+        }),
+      e('2027-01-06', 'Four graduation family shirt designs',
         'Four designs families can pick and change in the online designer, each with the grad\'s name and year as their own text.',
         '1. "Proud Family of a Class of 2027 Graduate" with the grad\'s name.\n2. A role design: one layout, a line per shirt (Proud Mom, Proud Dad, Proud Grandma, Little Brother).\n3. A photo shirt with space for the grad\'s photo, name and school.\n4. A bold "Class of 2027" design with the school name, in two colors.\n5. Build each in Affinity with names, years and school as separate text layers (the designer makes those editable).\n6. Check each on a white, a black and a gold shirt.\n7. Attach the Affinity file and an SVG plus 300 dpi PNG of each.',
         {
@@ -166,7 +188,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           time: twoHours,
           resources: [collection],
         }),
-      e('2027-01-13', 'Prom send-off designs',
+      e('2027-01-07', 'Prom send-off designs',
         'Three prom send-off designs and one send-off sign layout, in prom colors the family can change.',
         '1. "Prom Squad" shirt with the year on the sleeve (see the pink and gold set on the page).\n2. "Prom Mom" and "Prom Dad" shirts that match it.\n3. A send-off design with the couple\'s names and the date.\n4. A yard sign layout: "[Name]\'s Prom Send-Off" with a photo spot.\n5. Names, dates and years as separate text layers.\n6. Attach Affinity files plus SVG and PNG.',
         {
@@ -179,7 +201,20 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           time: twoHours,
           resources: [page],
         }),
-      e('2027-01-15', 'Kindergarten and 8th grade designs',
+      e('2027-01-08', APPROVE_STOLES,
+        'Look at every hidden stole design and switch on the ones that are ready to sell.',
+        APPROVE_HOW('"Graduation Stoles"'),
+        {
+          why: APPROVE_WHY,
+          gives: ['A yes or no on anything you are not sure about'],
+          done: withRules(['Every hidden stole looked at, both sides', 'Good ones switched on', 'The rest listed with what is wrong']),
+          proof: 'How many you switched on, and the ones you sent back with why.',
+          proof_required: true,
+          example: '"Switched on 131 stoles. Off: 9, the photo spot covers the name."',
+          time: 'About 3 hours',
+          resources: [library, collection],
+        }),
+      e('2027-01-11', 'Kindergarten and 8th grade designs',
         'Three designs for the younger grads: kindergarten, 8th grade, and a class-of skirt or denim layout.',
         '1. Kindergarten: "Class of 2039" (the year they finish high school) with the child\'s name.\n2. 8th grade: "8th Grade Graduate, Class of 2027" with the name and school.\n3. A class-of layout for skirts and denim: name, "Class of", year down the panels (see the skirts on the page).\n4. Separate text layers, checked on white and the school colors.\n5. Attach Affinity files plus SVG and PNG.',
         {
@@ -192,7 +227,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           time: twoHours,
           resources: [page, collection],
         }),
-      e('2027-01-19', 'Yard sign, banner and backdrop layouts',
+      e('2027-01-11', 'Yard sign, banner and backdrop layouts',
         'Layouts for the signs families put outside and the banners and backdrops for the party, ready for when they switch on in the designer.',
         '1. Three yard signs (24 x 18): "Congratulations [Name], Class of 2027", a photo sign, and a school-colors sign.\n2. Two banners (2 x 6 ft): a party banner with the name and photo, and a "Congrats Grad" banner with no name, for a team or group party.\n3. One photo backdrop (8 x 8 ft): a repeating pattern of the name and year, for photos at the party.\n4. Names, years, photos and school colors as their own layers.\n5. Attach Affinity files plus PDF.',
         {
@@ -204,6 +239,19 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           example: 'Yard sign: black background, gold "CONGRATULATIONS", the grad\'s name in white, "Class of 2027" under it, school logo spot bottom right.',
           time: twoHours,
           resources: [res('Banners and signs page', 'https://www.jtees.net/services/banners-signs.html')],
+        }),
+      e('2027-01-12', APPROVE_SHIRTS,
+        'Look at every hidden grad shirt design and switch on the ones that are ready to sell.',
+        APPROVE_HOW('"Graduation Shirts"'),
+        {
+          why: APPROVE_WHY,
+          gives: ['A yes or no on anything you are not sure about'],
+          done: withRules(['Every hidden grad shirt looked at', 'Good ones switched on', 'The rest listed with what is wrong', 'June told in Team chat that the grad designs are ready for Feb 1']),
+          proof: 'How many you switched on, and the ones you sent back with why.',
+          proof_required: true,
+          example: '"Switched on 230 shirts. Off: 17, list attached. June, the grad designs are ready for the kit."',
+          time: 'About 4 hours, over two days if you need it',
+          resources: [library, collection],
         }),
       e(FLYER, FLYER_ELY,
         'Myra writes what parent groups (booster clubs, teams, churches) need to know; you turn it into a one-page flyer and an email picture.',
@@ -218,7 +266,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           time: twoHours,
           resources: [chat, page],
         }),
-      e('2027-01-25', 'Campaign hero, website banner, email header and ad pictures',
+      e('2027-01-14', 'Campaign hero, website banner, email header and ad pictures',
         'The hero from your sketch, cut for every place it goes.',
         '1. Hero 1920 x 1080 from June\'s photos (or licensed stock if a photo is missing): a family in matching grad shirts.\n2. Website banner 1920 x 800 and a 1080 x 1080 phone crop.\n3. Email header 1200 x 600.\n4. Ad pictures 1080 x 1080 and 1080 x 1920.\n5. Check each on a phone: every word readable.',
         {
@@ -231,9 +279,9 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           time: twoHours,
           resources: [page],
         }),
-      e('2027-01-26', LAUNCH_KIT,
+      e('2027-01-15', LAUNCH_KIT,
         'Everything June needs to switch on for Feb 1 besides the posts: the Instagram bio, the automatic answer to a "GRAD" DM, and the ads, ready for her to turn on. You never post or spend.',
-        '1. Instagram bio: write the line and the link, for example "Grad shirts, stoles and big heads, made in Lakeview. Text GRAD to (773) 900-4592" and jtees.net/graduation. Make a "GRAD" story highlight cover in the campaign look.\n2. The automatic Instagram answer: copy "The Instagram GRAD answer" from the campaign guide (change it only if June asks), so June can paste it into Meta Business Suite\'s automatic replies for the word GRAD. Instagram DMs are answered by hand until she does.\n3. Two Meta ads from your Jan 25 ad pictures, each a picture plus a caption of 2 short lines and "Learn more" to jtees.net/graduation: one family shirts and a stole, one big heads and prom send-offs.\n4. A Google search ad: 3 headlines (30 characters at most) and 2 descriptions (90 at most), sending people to jtees.net/graduation.\n5. No prices, discounts or dates June has not given you.\n6. Attach it all on one page and send June the link in Team chat. June sets the budget and switches each one on.',
+        '1. Instagram bio: write the line and the link, for example "Grad shirts, stoles and big heads, made in Lakeview. Text GRAD to (773) 900-4592" and jtees.net/graduation. Make a "GRAD" story highlight cover in the campaign look.\n2. The automatic Instagram answer: copy "The Instagram GRAD answer" from the campaign guide (change it only if June asks), so June can paste it into Meta Business Suite\'s automatic replies for the word GRAD. Instagram DMs are answered by hand until she does.\n3. Two Meta ads from your Jan 14 ad pictures, each a picture plus a caption of 2 short lines and "Learn more" to jtees.net/graduation: one family shirts and a stole, one big heads and prom send-offs.\n4. A Google search ad: 3 headlines (30 characters at most) and 2 descriptions (90 at most), sending people to jtees.net/graduation.\n5. No prices, discounts or dates June has not given you.\n6. Attach it all on one page and send June the link in Team chat. June sets the budget and switches each one on.',
         {
           why: 'Feb 1 is also the day the ads can start and families start typing GRAD. A kit that is ready lets June switch everything on in ten minutes, and the ad pictures you made yesterday get used.',
           gives: ['June\'s yes, the ad budget and the switch-on (hers)'],
@@ -244,8 +292,8 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           time: twoHours,
           resources: [page, bigHeads],
         }),
-      e('2027-01-27', 'The graduation page: photos and a phone check',
-        'Check how the graduation page and the grad designs in the online designer look, on your phone, and send June the photos and fixes that would make them sell better. Myra tests the buttons and the GRAD text tomorrow.',
+      e('2027-01-15', 'The graduation page: photos and a phone check',
+        'Check how the graduation page and the grad designs in the online designer look, on your phone, and send June the photos and fixes that would make them sell better. Myra tests the buttons and the GRAD text on Jan 28.',
         '1. Open the page on your phone and on a computer.\n2. Open the graduation designs in the online designer (link below): are your January designs there? Open one and change the name: does it change?\n3. Check the class years in the questions at the bottom ("Class of 2027", "Class of 2039") are this season\'s.\n4. Is the first photo the best grad photo we have? Send a better one if you have it (1200 px wide, no faces without permission).\n5. List up to 6 gallery photos from June\'s new shots to swap in.\n6. Note anything that looks broken or hard to read.\n7. Attach the photos and the list; June asks Claude to update the page.',
         {
           why: 'Every ad, post, email and the Instagram bio link point to this page, and families design from the grad designs. It is the shop window for the whole season.',
@@ -257,7 +305,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           time: '1 hour',
           resources: [page, collection],
         }),
-      e('2027-01-28', 'Eight flat product mockups',
+      e('2027-01-19', 'Eight flat product mockups',
         'One clean product picture for each thing we sell this season, 1080 x 1350.',
         '1. Family shirt set (adult, kid, toddler).\n2. Stole.\n3. Big heads.\n4. Yard sign.\n5. Banner.\n6. Prom squad set.\n7. Class-of skirt.\n8. A team shirt with a name on the back, for a group order.\nPlain background, print easy to read, logo small in a corner. Use June\'s photos where they exist.',
         {
@@ -490,7 +538,7 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
           done: ['Kickoff held with Ely', 'School date list sent to Ely', 'Agreed dates in your note'],
           proof: 'A screenshot of the Team chat thread, or the dates in your note.',
           proof_required: false,
-          example: '"Kickoff done. Flyer from Ely Jan 21. I start group emails Feb 1. Monday check-ins in our thread."',
+          example: '"Kickoff done. Flyer from Ely Jan 14. I start group emails Feb 1. Monday check-ins in our thread."',
           time: '30 minutes',
           resources: [chat],
         }),
@@ -812,7 +860,45 @@ module.exports = function gradProjects({ step, res, R, RULES_DONE, workDaysBetwe
     sales: { added: [], removed: [], moved: {} },
   };
 
+  /* Ely's three "Approve the grad designs" steps, put into the project he
+     already has. Myra's project has no part in it (no `sales`). */
+  const APPROVE_REVISION = {
+    name: 'grad2027-approve-designs',
+    guides: [],
+    design: { additive: true, added: [APPROVE_SMALL, APPROVE_STOLES, APPROVE_SHIRTS], removed: [], moved: {} },
+  };
+
+  /* Ely's January is pulled forward (owner, 2026-12-27: "adjust the dates so he
+     can get more done. We still have a complete rebrand"): up to about four
+     hours of steps a day instead of two, same order, done Jan 19 instead of
+     Jan 28, so Jan 20 to 29 is free for the rebrand. The flyer is a shared
+     step, so Myra's half moves with it. A step already started, or one the
+     owner moved herself, keeps its day. `guides`: the guide as it was on main
+     at 29b7fa9 (2026-12-27). */
+  const ELY_EARLIER_REVISION = {
+    name: 'grad2027-ely-earlier',
+    guides: ['68cf4a9f710c3dfdcb9b19e4cd9e49d10177e57984a6ff06460c2ef395b0a0ac'],
+    design: { added: [], removed: [], moved: {
+      'Grad product lineup: what we sell and what is missing': { from: '2027-01-05' },
+      'The campaign look: headline, colors, fonts, hero sketch': { from: '2027-01-06' },
+      'Photo and video shot list for June': { from: '2027-01-07' },
+      [APPROVE_SMALL]: { from: '2027-01-08' },
+      'Four graduation family shirt designs': { from: '2027-01-11' },
+      'Prom send-off designs': { from: '2027-01-13' },
+      [APPROVE_STOLES]: { from: '2027-01-14' },
+      'Kindergarten and 8th grade designs': { from: '2027-01-15' },
+      'Yard sign, banner and backdrop layouts': { from: '2027-01-19' },
+      [APPROVE_SHIRTS]: { from: '2027-01-20' },
+      [FLYER_ELY]: { from: '2027-01-21' },
+      'Campaign hero, website banner, email header and ad pictures': { from: '2027-01-25' },
+      [LAUNCH_KIT]: { from: '2027-01-26' },
+      'The graduation page: photos and a phone check': { from: '2027-01-27' },
+      'Eight flat product mockups': { from: '2027-01-28' },
+    } },
+    sales: { added: [], removed: [], moved: { [FLYER_MYRA]: { from: '2027-01-21' } } },
+  };
+
   return { GRAD_2027_DESIGN: DESIGN, GRAD_2027_SALES: SALES, GRAD_2027_REVISION: FUNNEL_REVISION,
     /* In order, each once per project (server.js syncGradFunnel). */
-    GRAD_2027_REVISIONS: [FUNNEL_REVISION, NO_SCHOOLS_REVISION, FINDER_LABEL_REVISION] };
+    GRAD_2027_REVISIONS: [FUNNEL_REVISION, NO_SCHOOLS_REVISION, FINDER_LABEL_REVISION, APPROVE_REVISION, ELY_EARLIER_REVISION] };
 };

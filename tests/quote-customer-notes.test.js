@@ -54,11 +54,16 @@ test('public notes show only customer notes, with escaped bodies, and notes also
   assert.match(src, /id="accept-note" name="customer_note"/);
 });
 test('same-count size swaps are detected; estimate includes delivery and postage', () => {
-  const text = src.slice(src.indexOf('      function lineChanged('), src.indexOf('      function estimate(){'));
+  const text = src.slice(src.indexOf('      function sameSizes('), src.indexOf('      function estimate(){'));
   const changed = vm.runInNewContext(text + '\nlineChanged', { QITEMS: [{ qty: 10, size_mix: { M: 5, '2XL': 5 } }] });
   assert.equal(changed(0, { qty: 10, mix: { M: 4, '2XL': 6 } }), true);
   assert.equal(changed(0, { qty: 10, mix: { M: 5, '2XL': 5, '3XL': 0 } }), false);
   assert.equal(changed(0, { qty: 11, mix: { M: 5, '2XL': 6 } }), true);
+  const lineQty = (item, boxes) => vm.runInNewContext(src.slice(src.indexOf('      function lineQty('), src.indexOf('      function estimate(){')) + '\nlineQty', { QITEMS: [item],
+    document: { querySelectorAll: () => boxes.map(([sz, value]) => ({ name: 'sz_0_' + sz, value })) } })(0).qty;
+  assert.equal(lineQty({ qty: 24, size_mix: { S: 0, M: 0 } }, [['S', ''], ['M', '']]), 24, 'sizes not picked yet: the estimate keeps the quantity');
+  assert.equal(lineQty({ qty: 24, size_mix: { S: 0, M: 0 } }, [['S', '4'], ['M', '']]), 4);
+  assert.equal(lineQty({ qty: 30, size_mix: { 'One Size': 30 } }, [['One Size', '30']]), 30);
   assert.match(src, /var total = net \+ tax \+ delivery \+ \$\{Number\(t.shipping\) \|\| 0\}/);
   assert.match(src, /acceptButton.disabled = window.jtQuoteEditsPending/);
 });

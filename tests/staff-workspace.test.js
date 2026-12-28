@@ -251,7 +251,7 @@ test('Remove takes a request off the list without sending it or telling the help
 });
 
 test('a helper in training writes a message; it is held, not sent', () => {
-  const r = route("app.post('/admin/quote/:code/message', requireAdmin");
+  const r = route('const messageRoute = async');
   assert.ok(r.indexOf("actorLevel('customers.message') === 'approval'") < r.indexOf('sendJobMessage('));
 });
 
@@ -510,7 +510,7 @@ test('team chat lines are text, never markup', () => {
   assert.match(line, /escEmail\(f\.name\)/, 'a file name is escaped');
   assert.match(page, /lineHtml = \(m\) => chatLineHtml\(/);
   assert.match(page, /bd\.textContent = m\.body \|\| ''/);
-  assert.match(page, /tg\.textContent = '[^']*' \+ m\.tag\.code/, 'a polled order tag is text');
+  assert.match(page, /tg\.textContent = '[^']*' \+ m\.tag\.name/, 'a polled order tag is text');
   assert.match(page, /b\.textContent = x\.body \|\| ''/, 'an edit arriving by poll is text');
   assert.match(line, /escEmail\(j\.original\)/, 'the first wording is escaped');
   assert.match(line, /escEmail\(j\.tag\.href\)/);

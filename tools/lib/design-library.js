@@ -1,6 +1,7 @@
 'use strict';
 
 const CHANGES = require('./design-changes');
+const SB = require('./send-backs');
 const { favorOfProduct } = require('./party-favors');
 const KINDS = new Set(['template', 'readymade', 'clipart']);
 /* Tiles, not full forms: more designs to a page (owner, 2026-11-23). */
@@ -242,7 +243,12 @@ function libraryPageScript() {
 
 function registerDesignLibrary(app, d) {
   const { requireAdmin, isOwner, adminPage, pageHeader, esc, studioFetch, getCatalog, requireInternalKey,
-    notifyAdd, sendEmail, NOTIFY_EMAIL, pool, invalidate, rawBody, designChanges } = d;
+    notifyAdd, sendEmail, NOTIFY_EMAIL, pool, invalidate, rawBody, designChanges, actor = () => ({ kind: 'owner' }) } = d;
+  /* A helper with the design back end sends a design back to the fix list
+     (send-backs.js; owner, 2026-12-27), never to the designers as if June had
+     asked: they are often the one who would get it. */
+  const helper = () => { const a = actor(); return a && a.kind === 'staff' ? a : null; };
+  const ON_LIST = 'on the fix list. You will be told when to check again.';
   /* The owner, or a helper the owner gave the design back end (staff.js
      designs.manage, owner 2026-12-21). Every route below checks it. */
   const mayManage = typeof d.mayManageDesigns === 'function' ? d.mayManageDesigns : isOwner;
@@ -257,7 +263,10 @@ function registerDesignLibrary(app, d) {
     if (!data.ok || !Array.isArray(data.items)) throw new Error('Invalid design library response');
     return data.items;
   }
-  async function publicRead(){if(!cache||Date.now()-at>60000){cache=(await read(true)).map(cleanDesignCard).filter(Boolean);at=Date.now();}return cache;}
+  /* `kit`: the occasion kit with this design picked (d.kitLinks, kit.js), on a
+     design that is in one. A designer too slow or down only means no button. */
+  async function withKits(items){try{const links=typeof d.kitLinks==='function'?await d.kitLinks():null;if(!links||!links.size)return items;return items.map(r=>r.kind!=='clipart'&&links.has(r.id)?{...r,kit:links.get(r.id)}:r);}catch(e){console.error('design-library kits:',e.message);return items;}}
+  async function publicRead(){if(!cache||Date.now()-at>60000){cache=await withKits((await read(true)).map(cleanDesignCard).filter(Boolean));at=Date.now();}return cache;}
   require('./public-design-gallery').registerPublicGallery(app,{read:publicRead});
   app.get('/api/design-library', async (_req, res) => {
     try {
@@ -409,7 +418,11 @@ function registerDesignLibrary(app, d) {
   async function settled(key, closeTask = true) {
     await pool.query("UPDATE notifications SET read_at=NOW() WHERE recipient='owner' AND kind='library' AND read_at IS NULL AND (ref LIKE $1 OR ref=$2)", [key + ':%', 'poll:' + key]);
     const m = /^(\w+)-(\d+)$/.exec(key);
-    if (closeTask) await CHANGES.closeTasks(pool, [CHANGES.refOf(m[1], m[2])]);
+    if (closeTask) {
+      /* First, and on its own: neither list waits on the other. */
+      await SB.settle(pool, m[1], m[2], 'The design was approved, archived or deleted').catch(e => console.error('library fix list:', e.message));
+      await CHANGES.closeTasks(pool, [CHANGES.refOf(m[1], m[2])]);
+    }
   }
   app.post('/admin/design-library', requireAdmin, async (req,res) => {
     /* The page's script asks for JSON and stays where it is; a plain form post
@@ -445,10 +458,16 @@ function registerDesignLibrary(app, d) {
        deleting or the designer submitting again answers it. */
     try { if (b.action !== 'save') await settled(b.kind+'-'+b.id, ['publish', 'archive'].includes(b.action)); }
     catch (e) { console.error('library alerts:', e.message); }
-    if (b.action === 'changes') {
+    if (b.action === 'changes' && helper()) {
+      try {
+        await SB.add(pool, [{ kind: b.kind, id: b.id, name: (data.item && data.item.name) || b.name }], String(b.note).trim(), helper());
+        message = `Sent back: it is ${ON_LIST}`;
+      } catch (e) { console.error('library fix list:', e.message); warn = true; message = 'Sent back for changes, but it did not reach the fix list. Press Request changes again.'; }
+    } else if (b.action === 'changes') {
       try {
         const t = await CHANGES.requestChanges(designChanges, { kind: b.kind, id: b.id, name: (data.item && data.item.name) || b.name,
           note: String(b.note).trim(), submittedBy: data.item && data.item.settings && data.item.settings.submitted_by });
+        await SB.settle(pool, b.kind, b.id, 'June asked the designer for changes').catch(e => console.error('library fix list:', e.message));
         const who = t.names.join(' and ') || 'the designer';
         warn = !t.told;
         message = !t.told ? 'Sent back for changes, but nobody on the team has Artwork access, so no one was told.'
@@ -496,8 +515,14 @@ function registerDesignLibrary(app, d) {
     let message = 'Nothing was sent back.', warn = failed.length > 0;
     if (done.length) {
       const n = done.length + (done.length === 1 ? ' design' : ' designs');
-      try {
+      if (helper()) {
+        try {
+          await SB.add(pool, done, note, helper());
+          message = `Sent back ${n}, now ${ON_LIST}`;
+        } catch (e) { console.error('library fix list (many):', e.message); warn = true; message = `Sent back ${n} for changes, but they did not reach the fix list. Select them and press Request changes again.`; }
+      } else try {
         const t = await CHANGES.requestChangesMany(designChanges, { items: done, note });
+        for (const it of done) await SB.settle(pool, it.kind, it.id, 'June asked the designer for changes').catch(e => console.error('library fix list:', e.message));
         if (!t.told) { warn = true; message = `Sent back ${n} for changes, but nobody on the team has Artwork access, so no one was told.`; }
         else message = `Sent ${n} to ${t.names.join(' and ') || 'the designer'}: one task on My Day${t.emailed ? ' and an email' : ''}.${t.emailed ? '' : ' No email went out.'}`;
       } catch (e) { console.error('library change request (many):', e.message); warn = true; message = `Sent back ${n} for changes, but the designer could not be told. Select them and press Request changes again.`; }
@@ -547,6 +572,7 @@ function registerDesignLibrary(app, d) {
     try {
       /* Submitted again: the change request on it is answered. */
       await CHANGES.closeTasks(pool, [CHANGES.refOf(b.kind, b.id)]).catch(e => console.error('library change task:', e.message));
+      await SB.settle(pool, b.kind, b.id, 'Submitted again', { announce: true }).catch(e => console.error('library fix list:', e.message));
       await notifyAdd([{recipient:'owner',kind:'library',ref,title:'Design awaiting approval: '+b.name,link}]);
       const {rows:[n]}=await pool.query("SELECT id,emailed_at FROM notifications WHERE recipient='owner' AND kind='library' AND ref=$1",[ref]);
       if (!n) throw new Error('Notification was not saved');

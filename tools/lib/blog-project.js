@@ -4,7 +4,9 @@
  * a thoughtful and engaging blog is key to SEO"; 2 posts a month). Written in
  * the back office's blog editor (tools/lib/blog.js) and published by June.
  *
- * A plan step, then 14 posts, December to June, each dated the day it is
+ * A plan step, then 13 posts, December to June (14 until 2026-12-27: the
+ * school staff one went with "no schools"; NO_SCHOOLS below brings a project
+ * made before that up to date), each dated the day it is
  * sent to June (re-dated 2026-12-09, when it shipped), then a look back. Topics run ahead of their season, because a
  * post needs weeks before Google shows it. The owner starts it from Projects
  * ("Steps from: Run the blog") for whoever writes the blog.
@@ -25,8 +27,11 @@ module.exports = function blogProject({ step, res, R, workDaysBetween }) {
   const FIRST = '2026-12-10';
   const dated = (on, ...rest) => ({ ...step(workDaysBetween(FIRST, on), ...rest), on });
 
+  const POSTS = 13;
+  const PLAN = 'The plan: 13 topics and keywords to June 30';
+
   /** One post: its topic, keyword, the pages it sends readers to and why now. */
-  const post = (on, n, topic, keyword, links, why, example) => dated(on, `Blog post ${n} of 14: ${topic}`,
+  const post = (on, n, topic, keyword, links, why, example) => dated(on, `Blog post ${n} of ${POSTS}: ${topic}`,
     `Write a post for the keyword "${keyword}", check it and send it to June today. Link it to ${links.map((l) => l.label).join(' and ')}.`,
     [
       `1. Search "${keyword}" on Google in a private window. Read the top 3 results and the "People also ask" questions. Write down what they all answer and what they miss.`,
@@ -64,14 +69,14 @@ module.exports = function blogProject({ step, res, R, workDaysBetween }) {
         time: 'About 2 hours',
         resources: [editor, blog],
       }),
-    dated('2026-12-14', 'The plan: 14 topics and keywords to June 30',
-      'Check the 14 topics in this project against Google, suggest better ones where you find them, and get June\'s yes.',
-      '1. Read steps 3 to 16: each is a suggested topic with a keyword and a date.\n2. Search each keyword on Google in a private window. Are people asking about it ("People also ask", the searches at the bottom)? Does a post of ours already answer it?\n3. Swap any weak topic for a better one from your missing-topics list: same season, a product we sell.\n4. Send June the list of 14 in Team chat: date, topic, keyword, the page it sends readers to.\n5. When she says yes, she renames any step you changed.',
+    dated('2026-12-14', PLAN,
+      'Check the 13 topics in this project against Google, suggest better ones where you find them, and get June\'s yes.',
+      '1. Read steps 3 to 15: each is a suggested topic with a keyword and a date.\n2. Search each keyword on Google in a private window. Are people asking about it ("People also ask", the searches at the bottom)? Does a post of ours already answer it?\n3. Swap any weak topic for a better one from your missing-topics list: same season, a product we sell.\n4. Send June the list of 13 in Team chat: date, topic, keyword, the page it sends readers to.\n5. When she says yes, she renames any step you changed.',
       {
-        why: 'Fourteen posts that each win one search are worth more than fifty that compete with each other. Planning them now also lets Ely and June get the photos ready.',
+        why: 'Thirteen posts that each win one search are worth more than fifty that compete with each other. Planning them now also lets Ely and June get the photos ready.',
         gives: ['June\'s yes, or her changes, and the step titles renamed'],
-        done: ['14 topics, each with a keyword, a date and the page it links to', 'No two posts for the same keyword, and none that repeats one of our 13', 'June\'s yes recorded in your note'],
-        proof: 'The list of 14.',
+        done: ['13 topics, each with a keyword, a date and the page it links to', 'No two posts for the same keyword, and none that repeats one of our 13', 'June\'s yes recorded in your note'],
+        proof: 'The list of 13.',
         proof_required: true,
         example: '"Jan 6: Galentine\'s Day shirts, keyword galentines day shirts, links to the Valentine\'s page and the online designer."',
         time: 'About 2 hours',
@@ -89,10 +94,10 @@ module.exports = function blogProject({ step, res, R, workDaysBetween }) {
       [page('the Valentine\'s page', '/occasions/valentines-day-gifts-chicago.html'), page('custom t-shirts', '/services/custom-tshirts-chicago.html')],
       'Friend groups plan Galentine\'s outings in January. A post up early catches them before they buy somewhere else.',
       'Title: "Galentine\'s Day Shirts for Your Crew: Ideas and How to Order in Chicago".'),
-    post('2027-01-20', 4, 'Black History Month shirts for schools, churches and groups', 'black history month shirts',
+    post('2027-01-20', 4, 'Black History Month shirts for families, churches and groups', 'black history month shirts',
       [page('the Black History Month page', '/occasions/black-history-month-shirts-chicago.html'), page('the church group post', '/blog/church-group-shirts-chicago.html')],
-      'Schools, churches and teams order Black History Month shirts in late January for February events.',
-      'Title: "Black History Month Shirts for Schools, Churches and Groups in Chicago". Show designs we can print, and how a group orders sizes for everyone.'),
+      'Families, churches and teams order Black History Month shirts in late January for February events.',
+      'Title: "Black History Month Shirts for Families, Churches and Groups in Chicago". Show designs we can print, and how a group orders sizes for everyone.'),
     post('2027-02-03', 5, 'prom send-off shirts', 'prom send off shirts',
       [grad, page('custom t-shirts', '/services/custom-tshirts-chicago.html')],
       'Prom send-offs are big in Chicago families, and almost nobody near us writes about them. This one can rank fast.',
@@ -129,10 +134,6 @@ module.exports = function blogProject({ step, res, R, workDaysBetween }) {
       [page('custom t-shirts', '/services/custom-tshirts-chicago.html'), page('embroidery', '/services/embroidery.html')],
       'Businesses plan summer picnics and outings in late spring, and a business that orders once often orders every year.',
       'Title: "Company Picnic and Staff Outing Shirts: A Simple Guide for Busy Office Managers".'),
-    post('2027-06-16', 14, 'shirts for teachers and school staff', 'school staff shirts',
-      [page('custom t-shirts', '/services/custom-tshirts-chicago.html'), page('the hoodies post', '/blog/custom-hoodie-tips.html')],
-      'Schools order staff shirts in summer for the first day back in August. A post up in June catches the planners.',
-      'Title: "Custom Shirts for Teachers and School Staff: Spirit Days, First Days and Field Trips".'),
     dated('2027-06-29', 'Look back: what worked, and the next six months',
       'See which posts are showing on Google and bringing customers, and plan July to December with June.',
       '1. For each of your posts, search its keyword on Google in a private window. Write down which page of results it is on (or "not yet").\n2. Ask June which posts customers have mentioned, and whether Google Search Console shows clicks for them.\n3. Pick the three posts that did best: what do they have in common?\n4. Suggest 12 topics for July to December (back to school, Halloween, Christmas, team season...), each with a keyword and a date.\n5. Send it to June in Team chat.',
@@ -148,7 +149,26 @@ module.exports = function blogProject({ step, res, R, workDaysBetween }) {
       }),
   ];
 
+  /* No schools (owner, 2026-12-27): the school staff post goes, the Black
+     History Month one is for families, and the rest count to 13. Read once per
+     project by server.js syncGradFunnel, untouched steps only; `retitle` is
+     old title -> new. `guides`: every blog.md a project can have been made
+     with, PROJECTS.guideHash of each version on main to 2026-12-26. */
+  const titles = steps.map((s) => s.title).filter((t) => /^Blog post /.test(t));
+  const wasTitle = (t) => t.replace(` of ${POSTS}: `, ' of 14: ').replace('for families, churches and groups', 'for schools, churches and groups');
+  const NO_SCHOOLS = {
+    name: 'blog2027-no-schools',
+    guides: ['3866989eebff9061e0a8c4d4f5824614fb447e582602dbefbce7f5c8eb4c0d71', 'b14e8c4fb65c7262d87808aec5fc054c892dc4daaeda79195d00c139a06d03f2',
+      'd2db33475fb1e6934061ac9f8fd7e31e32f1228f37266ec0de6fe89da76e404e', 'fb78e17b5da1ddfbbab98385cec9dc74d53c3d65cf40f2fe421cde6aa96e1da5'],
+    blog: {
+      added: [], moved: {},
+      removed: ['Blog post 14 of 14: shirts for teachers and school staff'],
+      retitle: { ...Object.fromEntries(titles.map((t) => [wasTitle(t), t])), 'The plan: 14 topics and keywords to June 30': PLAN },
+    },
+  };
+
   return {
+    revision: NO_SCHOOLS,
     key: 'blog',
     title: 'Run the blog: 2 posts a month',
     summary: 'You run the June\'s Tees blog at jtees.net/blog: two posts a month, December to June, each answering a question customers type into Google and sending them to a page where they can order. You write them in Back office → Blog and send each to June, who publishes it. ChatGPT may help you plan and draft; the words, the facts and the photos are ours.',

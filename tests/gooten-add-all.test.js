@@ -60,9 +60,10 @@ function setup({ store = new Map(), chosen = [{ id: 10, name: 'Throws' }, { id: 
 }
 const until = async (ok) => { for (let i = 0; i < 400 && !ok(); i += 1) await new Promise((r) => setTimeout(r, 5)); assert.ok(ok(), 'the run finished'); };
 
-test('the chosen list is the owner’s 76 products, each once, with the three blankets', () => {
-  assert.strictEqual(CHOSEN.length, 76);
-  assert.strictEqual(new Set(CHOSEN.map((c) => c.id)).size, 76);
+test('the chosen list is the owner’s 74 products, each once, with the three blankets', () => {
+  assert.strictEqual(CHOSEN.length, 74);
+  assert.strictEqual(new Set(CHOSEN.map((c) => c.id)).size, 74);
+  assert.ok(!CHOSEN.some((c) => [39, 105].includes(c.id)), 'posters and acrylic prints come from Signs365 (owner, 2026-12-28)');
   for (const [id, name] of [[78, 'Fleece Blankets'], [193, 'Fleece Sherpa Blankets'], [99, 'Woven Blankets'], [387, 'Denim Jackets']]) {
     assert.ok(CHOSEN.some((c) => c.id === id && c.name === name), name);
   }

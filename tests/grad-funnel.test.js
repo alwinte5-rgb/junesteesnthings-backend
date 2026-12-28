@@ -65,6 +65,13 @@ const ELY_OLD = [
   [PICTURES, '2027-04-01'], ['May and June posts: order-by countdown', '2027-04-28'],
   ['Together with Myra: mid-season review (30 minutes)', '2027-05-27'], ['Together with Myra: wrap-up and the holiday playbook', '2027-07-07'],
 ];
+/* The funnel pass is checked on today's January days: Ely's were pulled forward
+   on 2026-12-27 by a pass of their own (grad2027-ely-earlier, at the end). */
+for (const row of ELY_OLD) {
+  const now = find(ELY, row[0]) || (row[0] === 'Together with Myra: school and group flyer' ? find(ELY, 'Together with Myra: parent group flyer') : null);
+  // The page check now shares the launch kit's day; a step put in goes after its equals, so here it keeps its old day.
+  if (now && row[0] !== PICTURES && row[0] !== 'The graduation page: photos and a phone check') row[1] = now.on;
+}
 const MYRA_OLD = MYRA.steps.filter((s) => s.title !== FUNNEL_TEST).map((s) => [s.title, s.on]);
 MYRA_OLD.splice(MYRA_OLD.findIndex(([t]) => t === 'Together with Ely: campaign kickoff (30 minutes)') + 1, 0, [MERGED, '2027-01-06']);
 const rows = (list, more = {}) => list.map(([title, on], i) => ({ id: i + 1, title, step_no: i + 1, starts_on: on, started: false, done: false, touched: false, ...(more[title] || {}) }));
@@ -72,10 +79,10 @@ const rows = (list, more = {}) => list.map(([title, on], i) => ({ id: i + 1, tit
 /* ── What the steps say ─────────────────────────────────────────────────── */
 
 test('the funnel steps: added, merged, moved, and both projects still fit', () => {
-  assert.strictEqual(ELY.steps.length, 21);
+  assert.strictEqual(ELY.steps.length, 24, '21 and the three design approvals (2026-12-27)');
   assert.strictEqual(MYRA.steps.length, 29);
   assert.ok(ELY.steps.length <= P.STEP_MAX && MYRA.steps.length <= P.STEP_MAX);
-  assert.strictEqual(find(ELY, LAUNCH_KIT).on, '2027-01-26');
+  assert.strictEqual(find(ELY, LAUNCH_KIT).on, '2027-01-15');
   assert.strictEqual(find(MYRA, FUNNEL_TEST).on, '2027-01-28', 'a work day before the Feb 1 launch');
   assert.strictEqual(find(MYRA, MERGED), undefined);
   assert.strictEqual(find(ELY, PICTURES).on, '2027-03-15');
@@ -90,7 +97,7 @@ test('the funnel steps: added, merged, moved, and both projects still fit', () =
       assert.ok(FLOW.shapeBrief(s.brief), s.title);
     }
   }
-  for (const day of ['2027-01-04', '2027-01-21', '2027-02-25', '2027-05-27', '2027-07-07']) {
+  for (const day of ['2027-01-04', '2027-01-14', '2027-02-25', '2027-05-27', '2027-07-07']) {
     assert.ok(ELY.steps.some((s) => s.on === day && /^Together/.test(s.title)) && MYRA.steps.some((s) => s.on === day && /^Together/.test(s.title)), day);
   }
 });
@@ -140,7 +147,7 @@ test('the launch kit never posts, spends or prices anything, and the guide has t
   assert.match(guide, /\*\*The Instagram GRAD answer\*\*/);
   const answer = guide.slice(guide.indexOf('**The Instagram GRAD answer**'));
   assert.match(answer.split('\n')[1], /^"Congrats to your grad!.*jtees\.net\/graduation.*text GRAD to \(773\) 900-4592\."$/);
-  assert.match(guide, /\| Jan 26 \| Launch kit/);
+  assert.match(guide, /\| Jan 15 \| Launch kit/);
   assert.match(guide, /\| Jan 28 \| Test every way in/);
 });
 
@@ -188,7 +195,7 @@ test('started, done or worked-on steps are never changed or removed; renamed one
 test("Ely's old project: the launch kit in, the email pictures moved only while still on April 1", () => {
   const r = P.reviseSteps(rows(ELY_OLD), ELY, REV.design, { today: '2026-12-02' });
   assert.ok(r.stale);
-  assert.deepStrictEqual(r.add.map((s) => [s.title, s.starts_on]), [[LAUNCH_KIT, '2027-01-26']]);
+  assert.deepStrictEqual(r.add.map((s) => [s.title, s.starts_on]), [[LAUNCH_KIT, '2027-01-15']]);
   assert.deepStrictEqual(r.remove, []);
   const pic = r.update.find((u) => u.id === ELY_OLD.findIndex(([t]) => t === PICTURES) + 1);
   assert.strictEqual(pic.starts_on, '2027-03-15');
@@ -224,7 +231,7 @@ const OLD_GUIDE = 'The guide the projects were made with.\n';
 function run({ projects = { 'mcal:graduation:2027': { id: 4, assigned_to: 7, created_by: null, guide: OLD_GUIDE },
   'mcal:graduation:2027:sales': { id: 5, assigned_to: 9, created_by: null, guide: OLD_GUIDE } },
 steps = { 4: rows(ELY_OLD), 5: rows(MYRA_OLD).map((r) => ({ ...r, id: r.id + 100 })) }, claimed = [], today = '2026-12-02', failAt = null,
-revisions = [{ ...REV, guides: [P.guideHash(OLD_GUIDE)] }] } = {}) {
+revisions = [{ ...REV, guides: [P.guideHash(OLD_GUIDE)] }], blogs = [] } = {}) {
   const sql = [];
   let nextId = 1000;
   /* The project's steps as the database holds them, so the order is worked
@@ -262,7 +269,7 @@ revisions = [{ ...REV, guides: [P.guideHash(OLD_GUIDE)] }] } = {}) {
     PROJECTS: { ...P, GRAD_2027_REVISION: revisions[0], GRAD_2027_REVISIONS: revisions },
     FLOW, JSON, String, Set, Map, Error, console: { log() {}, error() {} },
     shopToday: () => today,
-    pool: { connect: async () => client },
+    pool: { connect: async () => client, query: async () => ({ rows: blogs.map((auto_ref) => ({ auto_ref })) }) },
     reportError: async (...a) => { errors.push(a); },
   };
   vm.createContext(sandbox);
@@ -298,7 +305,7 @@ test('both old projects get the pass once: claimed, reworded, merged step out, n
   assert.strictEqual(JSON.stringify(dargs), JSON.stringify([[100 + MYRA_OLD.findIndex(([t]) => t === MERGED) + 1], 5]));
   // The new steps, with their days, the assignee and the full brief.
   const ins = r.sql.filter(([s]) => /INSERT INTO staff_tasks/.test(s));
-  assert.deepStrictEqual(ins.map(([, a]) => [a[0], a[1], a[5], a[7]]), [[LAUNCH_KIT, 7, 4, '2027-01-26'], [FUNNEL_TEST, 9, 5, '2027-01-28']]);
+  assert.deepStrictEqual(ins.map(([, a]) => [a[0], a[1], a[5], a[7]]), [[LAUNCH_KIT, 7, 4, '2027-01-15'], [FUNNEL_TEST, 9, 5, '2027-01-28']]);
   assert.ok(ins.every(([, a]) => JSON.parse(a[4]).done.length));
   // Each project ends in the new preset's order, numbered 1..n.
   const order = r.sql.filter(([s]) => /UPDATE staff_tasks t SET step_no = v\.n/.test(s));
@@ -312,9 +319,11 @@ test('both old projects get the pass once: claimed, reworded, merged step out, n
     const [, [ids, nums, p]] = order.find(([, a]) => a[2] === pid);
     /* Ely's old project still has the two school titles: the no-schools pass (next) renames them. */
     const NS = P.GRAD_2027_REVISIONS[1].design;
+    /* The design approvals come in a later pass of their own. */
+    const then = preset.steps.filter((s) => !P.GRAD_2027_REVISIONS[3].design.added.includes(s.title));
     const was = (t) => (pid === 4 && NS.added.includes(t) ? NS.removed[NS.added.indexOf(t)] : t);
-    assert.strictEqual(JSON.stringify(ids.map((id) => titleOf(pid).get(id))), JSON.stringify(preset.steps.map((s) => was(s.title))), preset.key);
-    assert.strictEqual(JSON.stringify(nums), JSON.stringify(preset.steps.map((_, i) => i + 1)));
+    assert.strictEqual(JSON.stringify(ids.map((id) => titleOf(pid).get(id))), JSON.stringify(then.map((s) => was(s.title))), preset.key);
+    assert.strictEqual(JSON.stringify(nums), JSON.stringify(then.map((_, i) => i + 1)));
     assert.strictEqual(p, pid);
   }
   const guides = r.sql.filter(([s]) => /UPDATE task_projects SET guide/.test(s));
@@ -359,7 +368,7 @@ test('no room: its steps are kept and it is reported once (claimed); a failure r
   assert.ok(!r.sql.some(([s]) => /UPDATE staff|DELETE|INSERT INTO staff_tasks/.test(s)));
   assert.ok(r.sql.some(([s]) => /UPDATE task_projects SET guide/.test(s)));
   assert.strictEqual(r.errors.length, 1);
-  assert.match(r.errors[0][1].message, /project 5 would have 31 steps after grad2027-funnel \(30 at most\): its steps are left as they are/);
+  assert.match(r.errors[0][1].message, /Project 5 would have 31 steps after grad2027-funnel \(30 at most\): its steps are left as they are/);
   assert.strictEqual(r.sql[r.sql.length - 1][0], 'COMMIT', 'claimed, so the report comes once, not at every boot');
 
   const broken = run({ failAt: 'DELETE FROM staff_tasks' });
@@ -397,7 +406,7 @@ test('it runs at boot after the Challenge sync, and a failure is reported, not f
 const NOSCH = P.GRAD_2027_REVISIONS[1];
 
 test('no schools: nobody is sent to sell to a school, and the family\'s school details stay', () => {
-  assert.deepStrictEqual(P.GRAD_2027_REVISIONS.map((r) => r.name), ['grad2027-funnel', 'grad2027-no-schools', 'grad2027-finder-label'], 'the funnel pass first, each once');
+  assert.deepStrictEqual(P.GRAD_2027_REVISIONS.map((r) => r.name), ['grad2027-funnel', 'grad2027-no-schools', 'grad2027-finder-label', 'grad2027-approve-designs', 'grad2027-ely-earlier'], 'the funnel pass first, each once');
   assert.strictEqual(P.GRAD_2027_REVISIONS[0], REV);
   // The guide main had at cbb98e8 (the funnel pass wrote it): checked against `git show cbb98e8:tools/lib/guides/grad-era-2027.md`.
   assert.deepStrictEqual(NOSCH.guides, ['3bc2f6622e93607d5c72a107ee54bcca9c11f1af453c920fcda7fd3fb9ec804a']);
@@ -436,8 +445,8 @@ test('no schools: a project made before it swaps the school steps for the group 
   assert.deepStrictEqual(dels, [[4, NOSCH.design.removed.map((t) => idOf(ely, t))], [5, NOSCH.sales.removed.map((t) => idOf(myra, t))]]);
   const ins = r.sql.filter(([s]) => /INSERT INTO staff_tasks/.test(s)).map(([, a]) => [a[0], a[5], a[7]]);
   assert.deepStrictEqual(ins, [
-    ['Together with Myra: parent group flyer', 4, '2027-01-21'], ['February posts: parent groups and early families', 4, '2027-02-01'],
-    ['Together with Ely: words for the parent group flyer', 5, '2027-01-21'], ['Challenge: a second group email, to test which gets more replies', 5, '2027-01-26'],
+    ['Together with Myra: parent group flyer', 4, '2027-01-14'], ['February posts: parent groups and early families', 4, '2027-02-01'],
+    ['Together with Ely: words for the parent group flyer', 5, '2027-01-14'], ['Challenge: a second group email, to test which gets more replies', 5, '2027-01-26'],
     ['Launch: email the first 20 parent groups', 5, '2027-02-01'],
   ], 'on their own days');
   const g = r.sql.filter(([s]) => /UPDATE task_projects SET guide/.test(s)).map(([, a]) => [a[0], a[1] === guide]);
@@ -476,7 +485,7 @@ test('finder label: the old Find option name is reworded on an untouched step, o
   const myra = rows(MYRA.steps.map((st) => [st.title, st.on])).map((x) => ({ ...x, id: x.id + 100,
     how_to: x.title === FORTY ? oldHowTo : find(MYRA, x.title).how_to }));
   const r = run({ projects: { 'mcal:graduation:2027:sales': { id: 5, assigned_to: 9, created_by: null, guide: OLD_GUIDE } },
-    steps: { 5: myra }, claimed: ['grad2027-funnel:5', 'grad2027-no-schools:5'], today: '2026-12-28', revisions: P.GRAD_2027_REVISIONS });
+    steps: { 5: myra }, claimed: ['grad2027-funnel:5', 'grad2027-no-schools:5'], today: '2026-12-28', revisions: P.GRAD_2027_REVISIONS.slice(0, 4) });
   await r.f();
   const claims = r.sql.filter(([s]) => /INSERT INTO once_fixes/.test(s)).map(([, a]) => a[0]);
   assert.deepStrictEqual(claims, ['grad2027-funnel:5', 'grad2027-no-schools:5', 'grad2027-finder-label:5']);
@@ -505,4 +514,99 @@ test('finder label: a started Dec 16 step keeps its words; a project already up 
   await r2.f();
   assert.deepStrictEqual(r2.sql.filter(([s]) => /INSERT INTO once_fixes/.test(s)).map(([, a]) => a[0]), ['grad2027-finder-label:5']);
   assert.ok(!r2.sql.some(([s]) => /UPDATE staff_tasks|INSERT INTO staff_tasks|DELETE FROM staff_tasks|UPDATE task_projects SET guide/.test(s)), 'a project with the new words is left exactly as it is');
+});
+
+/* Ely approves the grad designs before the kit opens (owner, 2026-12-27: "add
+   task for ely to go through and approve designs ... Site goes live Feb 1st"). */
+const APPROVE = P.GRAD_2027_REVISIONS[3];
+const NEW3 = ['Approve the grad signs, buttons and fans', 'Approve the graduation stoles', 'Approve the graduation shirts'];
+const DONE3 = ['grad2027-funnel', 'grad2027-no-schools', 'grad2027-finder-label'].flatMap((n) => [`${n}:4`, `${n}:5`]);
+
+test('approve designs: Ely\'s project gets the three steps on their days, once; nothing else changes; Myra\'s is not touched', async () => {
+  assert.deepStrictEqual(APPROVE.design.added, NEW3);
+  const before = ELY.steps.filter((s) => !NEW3.includes(s.title));
+  const ely = rows(before.map((s) => [s.title, s.on])).map((x) => ({ ...x, how_to: find(ELY, x.title).how_to }));
+  const r = run({ steps: { 4: ely, 5: [] }, claimed: DONE3, today: '2026-12-28', revisions: P.GRAD_2027_REVISIONS });
+  await r.f();
+  const ins = r.sql.filter(([s]) => /INSERT INTO staff_tasks/.test(s)).map(([, a]) => [a[0], a[1], a[5], a[7]]);
+  assert.deepStrictEqual(ins.map(([t, , pid, on]) => [t, pid, on]), [[NEW3[0], 4, '2027-01-06'], [NEW3[1], 4, '2027-01-08'], [NEW3[2], 4, '2027-01-12']]);
+  assert.ok(ins.every(([, who]) => who === ins[0][1] && who), 'given to whoever has the project');
+  assert.ok(!r.sql.some(([s]) => /DELETE FROM staff_tasks|UPDATE task_projects SET guide/.test(s)));
+  assert.ok(!r.sql.some(([, a]) => Array.isArray(a) && a[0] === 'grad2027-approve-designs:5'), 'not her project');
+  for (const t of NEW3) {
+    const s = find(ELY, t);
+    assert.ok(s.on < '2027-02-01', 'before the kit opens');
+    assert.match(s.how_to, /Switch on/);
+  }
+  /* Made from the new steps already: claimed, never doubled. */
+  const fresh = rows(ELY.steps.map((s) => [s.title, s.on])).map((x) => ({ ...x, how_to: find(ELY, x.title).how_to }));
+  const r2 = run({ steps: { 4: fresh, 5: [] }, claimed: DONE3, today: '2026-12-28', revisions: P.GRAD_2027_REVISIONS });
+  await r2.f();
+  assert.ok(!r2.sql.some(([s]) => /INSERT INTO staff_tasks|UPDATE staff_tasks t SET description/.test(s)));
+});
+
+/* The blog project loses its school post (owner, 2026-12-27). */
+test('blog, no schools: untouched posts are renamed to 13, the school post goes, done ones keep their name, once', async () => {
+  const B = P.BLOG_PROJECT, REV_B = B.revision, SCHOOL = REV_B.blog.removed[0];
+  const back = Object.fromEntries(Object.entries(REV_B.blog.retitle).map(([was, now]) => [now, was]));
+  assert.strictEqual(Object.keys(back).length, 14, '13 posts and the plan');
+  const old = [...B.steps.map((s) => [back[s.title] || s.title, s.on]), [SCHOOL, '2027-06-16']];
+  const first = 'Blog post 1 of 14: custom graduation stoles';
+  const have = rows(old, { [first]: { touched: true, done: true } }).map((x) => ({ ...x, how_to: 'old words' }));
+  const r = run({ projects: { 'blog:2027:9': { id: 7, assigned_to: 9, created_by: null, guide: 'June wrote her own.' } }, steps: { 7: have }, today: '2026-12-28', revisions: [], blogs: ['blog:2027:9'] });
+  assert.strictEqual(await r.f(), 1);
+  const idOf = (t) => have.find((x) => x.title === t).id;
+  const upd = r.sql.filter(([s]) => /UPDATE staff_tasks t SET description/.test(s)).map(([, a]) => a);
+  assert.ok(!upd.some((a) => a[0] === idOf(first)), 'the finished post is left alone');
+  const bhm = upd.find((a) => a[0] === idOf('Blog post 4 of 14: Black History Month shirts for schools, churches and groups'));
+  assert.strictEqual(bhm[7], 'Blog post 4 of 13: Black History Month shirts for families, churches and groups');
+  assert.ok(!upd.some((a) => /of 14/.test(a[7] || '')));
+  assert.deepStrictEqual(r.sql.filter(([s]) => /DELETE FROM staff_tasks/.test(s)).map(([, a]) => a[0]), [[idOf(SCHOOL)]]);
+  assert.ok(!r.sql.some(([s]) => /INSERT INTO staff_tasks|SET guide/.test(s)), 'nothing added, her guide kept');
+  const again = run({ projects: { 'blog:2027:9': { id: 7, assigned_to: 9, created_by: null, guide: '' } }, steps: { 7: have }, claimed: ['blog2027-no-schools:7'], revisions: [], blogs: ['blog:2027:9'] });
+  assert.strictEqual(await again.f(), 0);
+  assert.ok(!REV_B.guides.includes(P.guideHash(B.guide)), 'the new guide never reads as an old one');
+  assert.doesNotMatch(B.steps.map((s) => s.title + JSON.stringify(s)).join(' '), /for schools|school staff|teachers/i);
+});
+
+/* Ely's January pulled forward (owner, 2026-12-27: "adjust the dates so he can
+   get more done. We still have a complete rebrand, and graduation"). */
+const EARLIER = P.GRAD_2027_REVISIONS[4];
+const beforeEarlier = (preset, moved) => rows(preset.steps.map((s) => [s.title, moved[s.title] ? moved[s.title].from : s.on]))
+  .map((x) => ({ ...x, how_to: find(preset, x.title).how_to }));
+
+test("Ely's January: grad prep done by Jan 19, at most two steps a day, in the same order, Jan 20 to 29 free", () => {
+  const days = ELY.steps.map((s) => s.on);
+  assert.deepStrictEqual(days, [...days].sort(), 'steps still run in day order');
+  const jan = ELY.steps.filter((s) => s.on < '2027-02-01');
+  assert.strictEqual(jan.length, 16);
+  assert.strictEqual(jan.at(-1).on, '2027-01-19');
+  const perDay = {};
+  for (const s of jan) {
+    perDay[s.on] = (perDay[s.on] || 0) + 1;
+    assert.ok(![0, 6].includes(new Date(s.on + 'T12:00:00Z').getUTCDay()), s.title);
+    assert.notStrictEqual(s.on, '2027-01-18', 'the holiday stays free');
+  }
+  assert.ok(Object.values(perDay).every((n) => n <= 2));
+  for (const [preset, moved] of [[ELY, EARLIER.design.moved], [MYRA, EARLIER.sales.moved]]) {
+    for (const [t, m] of Object.entries(moved)) assert.ok(find(preset, t) && find(preset, t).on < m.from, t);
+  }
+  assert.ok(!EARLIER.guides.includes(P.guideHash(guide)), 'the new guide must not read as the old one');
+  assert.match(find(ELY, LAUNCH_KIT).how_to, /your Jan 14 ad pictures/);
+  assert.strictEqual(find(ELY, 'Campaign hero, website banner, email header and ad pictures').on, '2027-01-14', 'the day the launch kit names');
+});
+
+test("Ely's January: a live project moves once, with Myra's half of the flyer; started steps and days June picked stay", async () => {
+  const LOOK = 'The campaign look: headline, colors, fonts, hero sketch', MOCKUPS = 'Eight flat product mockups';
+  const ely = beforeEarlier(ELY, EARLIER.design.moved).map((x) => (x.title === LOOK ? { ...x, touched: true, started: true }
+    : x.title === MOCKUPS ? { ...x, starts_on: '2027-01-29' } : x));
+  const myra = beforeEarlier(MYRA, EARLIER.sales.moved).map((x) => ({ ...x, id: x.id + 100 }));
+  const r = run({ steps: { 4: ely, 5: myra }, claimed: [], today: '2026-12-28', revisions: [EARLIER] });
+  assert.strictEqual(await r.f(), 2);
+  const title = new Map([...ely, ...myra].map((x) => [x.id, x.title]));
+  const moved = r.sql.filter(([s, a]) => /UPDATE staff_tasks t SET description/.test(s) && a[5]).map(([, a]) => [title.get(a[0]), a[5], a[6]]);
+  const want = [...Object.keys(EARLIER.design.moved).filter((t) => t !== LOOK && t !== MOCKUPS).map((t) => [t, find(ELY, t).on, find(ELY, t).on]),
+    ...Object.keys(EARLIER.sales.moved).map((t) => [t, '2027-01-14', '2027-01-14'])];
+  assert.deepStrictEqual(moved.sort(), want.sort());
+  assert.ok(!r.sql.some(([s]) => /DELETE FROM staff_tasks|INSERT INTO staff_tasks/.test(s)), 'nothing added or taken out');
 });

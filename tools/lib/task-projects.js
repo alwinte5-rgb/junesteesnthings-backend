@@ -14,6 +14,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { escHtml } = require('./html-escape');
+const CAL = require('./marketing-calendar');
 
 const DAY = 86400000;
 /* 20 until Myra's Grad Era project gained nine Challenge steps (owner,
@@ -240,6 +241,24 @@ const SALES_PRESETS = { 'graduation:2027': GRAD_2027_SALES };
    "Steps from: Run the blog" (blogProject). */
 const BLOG_PROJECT = require('./blog-project')({ step, res, R, workDaysBetween });
 
+/* The year's campaign graphics (owner, 2026-12-27), started from Projects with
+   "Steps from: Campaign graphics" (campaignProject). */
+const CAMPAIGN_PROJECT = require('./campaign-project')({ step, res, R, workDaysBetween });
+
+/** The campaign graphics project for helper `assignedTo`: one per helper. A
+ *  campaign whose orders have closed by the first day is left out; null once
+ *  none is left. */
+function campaignProject({ today: todayIso, now = new Date(), assignedTo }) {
+  const soonest = workdayOnOrAfter(validDate(todayIso) || ymd(now));
+  const { title, summary, guide, key_date, key_label, first } = CAMPAIGN_PROJECT;
+  const steps = CAMPAIGN_PROJECT.steps.filter((s) => {
+    const e = CAL.datesFor(CAL.OCCASIONS.find((o) => o.id === s.campaign), 2027);
+    return ymd(e.noCutoff ? e.end : e.orderBy) >= soonest;
+  });
+  if (!steps.length) return null;
+  return { title, summary, guide, key_date, key_label, auto_ref: `campaigns:2027:${Number(assignedTo)}`, steps: dateSteps(steps, first > soonest ? first : soonest) };
+}
+
 /** The blog project for helper `assignedTo`: one per helper (its auto_ref). */
 function blogProject({ today: todayIso, now = new Date(), assignedTo }) {
   const today = validDate(todayIso) || ymd(now);
@@ -385,8 +404,14 @@ function reviseSteps(have, preset, rev, { today }) {
   const byTitle = new Map(preset.steps.map((s) => [s.title, s]));
   const removed = new Set(rev.removed || []);
   const moved = rev.moved || {};
+  const retitle = rev.retitle || {};
   const out = { update: [], remove: [], kept: [], add: [], stale: false };
-  for (const r of have) {
+  for (const row of have) {
+    /* `retitle`: an untouched step takes its new title and is then the
+       preset's step of that name. A started one keeps its own. */
+    const renamedTo = !row.touched && Object.hasOwn(retitle, row.title) ? retitle[row.title] : null;
+    const r = renamedTo ? { ...row, title: renamedTo } : row;
+    if (renamedTo) out.stale = true;
     const mvFrom = Object.hasOwn(moved, r.title) ? moved[r.title].from : null;
     const was = byTitle.get(r.title);
     if (removed.has(r.title) || (mvFrom && r.starts_on === mvFrom)
@@ -398,6 +423,7 @@ function reviseSteps(have, preset, rev, { today }) {
     const s = byTitle.get(r.title);
     if (!s || r.touched) continue;
     const u = { id: r.id, description: s.description, how_to: s.how_to, brief: s.brief };
+    if (renamedTo) u.title = renamedTo;
     const mv = Object.hasOwn(moved, r.title) ? moved[r.title] : null;
     if (mv && r.starts_on === mv.from && validDate(s.on)) {
       u.starts_on = workdayOnOrAfter(s.on > today ? s.on : today);
@@ -407,6 +433,9 @@ function reviseSteps(have, preset, rev, { today }) {
   }
   const titles = new Set(have.map((r) => r.title));
   const wanted = new Set(rev.added || []);
+  /* `additive`: a pass that only puts steps in has nothing old to spot, so a
+     project without them is the one made before it. */
+  if (rev.additive && [...wanted].some((t) => !titles.has(t))) out.stale = true;
   /* A renamed step (`renamed`: new title -> old title) whose old step someone
      has started stays as it is, and its new one is not added beside it: two
      steps for one job, one saying the opposite (code review, 2026-12-26). */
@@ -597,6 +626,6 @@ function ymdOf(v) {
 }
 
 module.exports = {
-  RULES, RULES_DONE, CHRISTMAS_2026, GRAD_2027_DESIGN, GRAD_2027_SALES, GRAD_2027_REVISION, GRAD_2027_REVISIONS, SEASON_PRESETS, SALES_PRESETS, BLOG_PROJECT, blogProject, STEP_MAX, TITLE_MAX, GUIDE_MAX, guideHtml,
+  RULES, RULES_DONE, CHRISTMAS_2026, GRAD_2027_DESIGN, GRAD_2027_SALES, GRAD_2027_REVISION, GRAD_2027_REVISIONS, SEASON_PRESETS, SALES_PRESETS, BLOG_PROJECT, blogProject, CAMPAIGN_PROJECT, campaignProject, STEP_MAX, TITLE_MAX, GUIDE_MAX, guideHtml,
   addWorkDays, workDaysBetween, workdayOnOrAfter, validDate, seasonSteps, seasonProject, dateSteps, placeSteps, reviseSteps, guideHash, stepStates, canStart, shapeStepEdit, timelineSvg, ymdOf, withDay,
 };

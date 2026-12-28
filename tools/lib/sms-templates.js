@@ -59,28 +59,28 @@ const T = {
   // Quote orders (the admin board)
   paymentReceived: ({ code, amount, stillDue, first, link }) => ({
     template: 'payment-received',   // the caller's ref is the payment itself
-    body: `${BRAND}: Thank you${hi(first) ? ', ' + hi(first) : ''}! We got your ${money(amount)} payment for order ${plain(code, 12)}.` +
+    body: `${BRAND}: Thank you${hi(first) ? ', ' + hi(first) : ''}! We got your ${money(amount)} payment for your order.` +
       (Number(stillDue) > 0 ? ` The balance of ${money(stillDue)} is due before pickup or delivery.` : " You're all paid up.") +
       ` Your order: ${lnk(link)} ${STOP}`,
   }),
   inProduction: ({ code, first, link }) => ({
     template: 'in-production',
-    body: `${BRAND}: Good news${hi(first) ? ', ' + hi(first) : ''}! Your order ${plain(code, 12)} is in production. We'll text you the moment it's ready. Details: ${lnk(link)} ${STOP}`,
+    body: `${BRAND}: Good news${hi(first) ? ', ' + hi(first) : ''}! Your order is in production. We'll text you the moment it's ready. Details: ${lnk(link)} ${STOP}`,
   }),
   readyForPickup: ({ code, first, link }) => ({
     template: 'ready',
-    body: `${BRAND}: ${hi(first) ? hi(first) + ', y' : 'Y'}our order ${plain(code, 12)} is ready! Pickup: ${PICKUP}. ${PICKUP_SMS} ${lnk(link)} ${STOP}`,
+    body: `${BRAND}: ${hi(first) ? hi(first) + ', y' : 'Y'}our order is ready! Pickup: ${PICKUP}. ${PICKUP_SMS} ${lnk(link)} ${STOP}`,
   }),
   // Ready, for local delivery: the delivery board tells them the day.
   finished: ({ code, first, link }) => ({
     template: 'ready',
-    body: `${BRAND}: ${hi(first) ? hi(first) + ', y' : 'Y'}our order ${plain(code, 12)} is finished and looking great! We'll bring it to you on your delivery day. Details: ${lnk(link)} ${STOP}`,
+    body: `${BRAND}: ${hi(first) ? hi(first) + ', y' : 'Y'}our order is finished and looking great! We'll bring it to you on your delivery day. Details: ${lnk(link)} ${STOP}`,
   }),
   shipped: ({ code, tracking, first, link }) => {
     const t = plain(tracking, 40);
     return {
       template: t ? 'shipped:' + t : 'shipped',
-      body: `${BRAND}: ${hi(first) ? hi(first) + ', y' : 'Y'}our order ${plain(code, 12)} is on its way!` + (t ? ` Tracking: ${t}.` : '') +
+      body: `${BRAND}: ${hi(first) ? hi(first) + ', y' : 'Y'}our order is on its way!` + (t ? ` Tracking: ${t}.` : '') +
         ` Details: ${lnk(link)} ${STOP}`,
     };
   },
@@ -93,22 +93,22 @@ const T = {
   // The one follow-up on a quote that has gone quiet (sendQuoteFollowUps).
   quoteFollowup: ({ code, first, link }) => ({
     template: 'quote-followup',
-    body: `${BRAND}: Hi${hi(first) ? ' ' + hi(first) : ''}, just checking in on your quote ${plain(code, 12)}. Happy to adjust colors, sizes or quantities, just reply here. Your quote: ${lnk(link)} ${STOP}`,
+    body: `${BRAND}: Hi${hi(first) ? ' ' + hi(first) : ''}, just checking in on your quote. Happy to adjust colors, sizes or quantities, just reply here. Your quote: ${lnk(link)} ${STOP}`,
   }),
   // Accepted, no deposit yet (sendDepositReminders).
   depositReminder: ({ code, amount, first, link }) => ({
     template: 'deposit-reminder',
-    body: `${BRAND}: Hi${hi(first) ? ' ' + hi(first) : ''}, thanks for approving quote ${plain(code, 12)}! Your ${money(amount)} deposit secures your place in our order cycle; a late deposit may delay your order. Pay here: ${lnk(link)} ${STOP}`,
+    body: `${BRAND}: Hi${hi(first) ? ' ' + hi(first) : ''}, thanks for approving your quote! Your ${money(amount)} deposit secures your place in our order cycle; a late deposit may delay your order. Pay here: ${lnk(link)} ${STOP}`,
   }),
   // Deposit in, balance still owed (sendBalanceReminders).
   balanceReminder: ({ code, due, first, link }) => ({
     template: 'balance-reminder',
-    body: `${BRAND}: Hi${hi(first) ? ' ' + hi(first) : ''}, your order ${plain(code, 12)} is coming along nicely! The balance of ${money(due)} is due before pickup or delivery. Pay here: ${lnk(link)} ${STOP}`,
+    body: `${BRAND}: Hi${hi(first) ? ' ' + hi(first) : ''}, your order is coming along nicely! The balance of ${money(due)} is due before pickup or delivery. Pay here: ${lnk(link)} ${STOP}`,
   }),
   // Ready for pickup two working days and not collected (sendPickupReminders).
   pickupReminder: ({ code, first, link }) => ({
     template: 'pickup-reminder',
-    body: `${BRAND}: Hi${hi(first) ? ' ' + hi(first) : ''}, your order ${plain(code, 12)} is ready and waiting for you! ${PICKUP}, 4th floor. Call/text (773) 900-4592 an hour before you come. ${lnk(link)} ${STOP}`,
+    body: `${BRAND}: Hi${hi(first) ? ' ' + hi(first) : ''}, your order is ready and waiting for you! ${PICKUP}, 4th floor. Call/text (773) 900-4592 an hour before you come. ${lnk(link)} ${STOP}`,
   }),
 
   // Marketing: the "your work is saved" popup. Two segments when a cart link is
@@ -128,31 +128,31 @@ const T = {
   }),
 
   // Design-studio orders (design.jtees.net)
-  studioOrderPlaced: ({ orderId }) => ({
+  studioOrderPlaced: ({ first }) => ({
     template: 'studio-order-placed',
-    body: `${BRAND}: Thank you! Order #${plain(orderId, 10)} is in and we can't wait to make it. We'll text you when it ships or is ready. ${short(SITE)} ${STOP}`,
+    body: `${BRAND}: Thank you${hi(first) ? ', ' + hi(first) : ''}! Your order is in and we can't wait to make it. We'll text you when it ships or is ready. ${short(SITE)} ${STOP}`,
   }),
   // A studio order the customer chose to collect (checkout's pickup option).
-  studioOrderReady: ({ orderId }) => ({
+  studioOrderReady: ({ first }) => ({
     template: 'studio-ready',
-    body: `${BRAND}: Your order #${plain(orderId, 10)} is ready! Pickup: ${PICKUP}. ${PICKUP_SMS} ${short(SITE)} ${STOP}`,
+    body: `${BRAND}: ${hi(first) ? hi(first) + ', y' : 'Y'}our order is ready! Pickup: ${PICKUP}. ${PICKUP_SMS} ${short(SITE)} ${STOP}`,
   }),
   // Local delivery (the delivery board). The caller's ref is per change, so a
   // second move is texted as well as the first. Two segments with the link:
   // it is the customer's only way to pick another time without calling.
-  deliveryMoved: ({ ref, when, link }) => ({
+  deliveryMoved: ({ first, when, link }) => ({
     template: 'delivery-moved',
-    body: `${BRAND}: Heads up, your delivery for order ${plain(ref, 12)} is now ${plain(when, 40)}. Need a different time? ${short(link)} ${STOP}`,
+    body: `${BRAND}: ${hi(first) ? 'Hi ' + hi(first) + ', y' : 'Y'}our delivery is now ${plain(when, 40)}. Need a different time? ${short(link)} ${STOP}`,
   }),
-  deliveryOut: ({ ref, window }) => ({
+  deliveryOut: ({ first, window }) => ({
     template: 'delivery-out',
-    body: `${BRAND}: Your order ${plain(ref, 12)} is out for delivery today, ${plain(window, 20)}! Questions? Text (773) 900-4592. ${short(SITE)} ${STOP}`,
+    body: `${BRAND}: ${hi(first) ? hi(first) + ', y' : 'Y'}our order is out for delivery today, ${plain(window, 20)}! Questions? Text (773) 900-4592. ${short(SITE)} ${STOP}`,
   }),
-  studioOrderShipped: ({ orderId, tracking }) => {
+  studioOrderShipped: ({ first, tracking }) => {
     const t = plain(tracking, 40);
     return {
       template: t ? 'studio-shipped:' + t : 'studio-shipped',
-      body: `${BRAND}: Your order #${plain(orderId, 10)} is on its way!` + (t ? ` Tracking: ${t}.` : '') + ` ${short(SITE)} ${STOP}`,
+      body: `${BRAND}: ${hi(first) ? hi(first) + ', y' : 'Y'}our order is on its way!` + (t ? ` Tracking: ${t}.` : '') + ` ${short(SITE)} ${STOP}`,
     };
   },
 };

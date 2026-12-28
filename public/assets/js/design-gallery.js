@@ -22,7 +22,10 @@
     var bd=el('div','dg-card-body'),h=el('h2'),title=el('a',null,r.name);title.href=r.link;h.appendChild(title);bd.appendChild(h);
     if(r.collection)bd.appendChild(el('p',null,r.collection));
     if(r.from_price!=null)bd.appendChild(el('p',null,'From $'+r.from_price.toFixed(2)+' · front printing included'));
-    var go=el('a','dg-cta',r.kind==='clipart'?'Use this artwork →':'Customize this design →');go.href=r.link;bd.appendChild(go);box.appendChild(bd);return box;
+    var go=el('a','dg-cta',r.kind==='clipart'?'Use this artwork →':'Customize this design →');go.href=r.link;bd.appendChild(go);
+    /* The occasion kit with this design picked; only our own kit page's address. */
+    if(typeof r.kit==='string'&&/^\/kit\?o=[a-z0-9-]+&d=\d+$/.test(r.kit)){var kit=el('a','dg-kit','Build a kit with this design');kit.href=r.kit;kit.setAttribute('data-from','design_kit');bd.appendChild(kit);}
+    box.appendChild(bd);return box;
   }
   function draw(){stops.forEach(function(s){s();});stops=[];grid.replaceChildren();var q=search.value.toLowerCase().trim(),c=collection.value;
     var source=seasonOnly?window.JteesSeasonal.mixed(items):items;var list=source.filter(function(r){return(seasonOnly|| (kind==='clipart'?r.kind==='clipart':r.kind!=='clipart'))&&(!c||r.collection===c)&&(!q||(r.name+' '+r.collection).toLowerCase().indexOf(q)>-1);});

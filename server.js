@@ -118,6 +118,7 @@ const PLANNER = require('./tools/lib/project-planner');
 const FOLLOWUPS = require('./tools/lib/followups');
 const SNOOZE = require('./tools/lib/quote-snooze');
 const INBOUND = require('./tools/lib/inbound-email');
+const STUDIOJOBS = require('./tools/lib/studio-jobs');
 const JUNEMAIL = require('./tools/lib/june-mail');
 const IMAPLITE = require('./tools/lib/imap-lite');
 const MIMELITE = require('./tools/lib/mime-lite');
@@ -549,6 +550,8 @@ const PG_CONFIG = {
    (ensureMailMentionIndex), so both connect with the same settings; that
    job adds a connect time limit of its own. */
 const pool = new Pool(PG_CONFIG);
+/* What helpers send back, for Claude to fix (owner, 2026-12-27). */
+const SENDBACKS = require('./tools/lib/send-backs');
 /* Every delivery booking is made, moved and freed through this one store,
    whichever checkout asked (tools/lib/delivery-store.js). */
 const DELIVERY = createDeliveryStore(pool);
@@ -1391,6 +1394,23 @@ async function initDB() {
   /* "No reply needed" on a customer's message: replies before this are not
      counted as waiting on the dashboard (2026-10-06). */
   await pool.query(`ALTER TABLE quotes ADD COLUMN IF NOT EXISTS replies_handled_at TIMESTAMPTZ`).catch(() => {});
+  /* Studio orders (design.jtees.net) the shop talks to customers about here
+     (2026-11-23). The order stays the studio's; this is who placed it (copied
+     from the feed, so their text or email finds it without asking the studio),
+     when work started, and which replies need no answer. Its messages are in
+     client_emails and sms_messages under STUDIO-<order id>. */
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS studio_jobs (
+      order_id           INTEGER PRIMARY KEY,
+      name               TEXT NOT NULL DEFAULT '',
+      email              TEXT NOT NULL DEFAULT '',
+      phone              TEXT NOT NULL DEFAULT '',   -- last ten digits
+      paid               BOOLEAN NOT NULL DEFAULT FALSE,
+      placed_at          TIMESTAMPTZ,
+      production_at      TIMESTAMPTZ,
+      contacted_at       TIMESTAMPTZ,                -- the shop last wrote to them from its page
+      replies_handled_at TIMESTAMPTZ
+    )`).catch((e) => console.error('studio_jobs:', e.message));
   /* Customer texts forwarded to the owner's phone, so a reply to one can go
      back to that customer (tools/lib/text-relay.js, 2026-10-06). */
   await pool.query(`
@@ -2505,6 +2525,7 @@ async function initStaffTables() {
      log and the webhook outbox (tools/lib/wholesale-routes.js). */
   await WHOLESALE.ensureTables(pool);
   await require('./tools/lib/gooten-orders').ensureTables(pool);
+  await SENDBACKS.ensureTable(pool);
   await repairSentAsDelivered().catch((e) => console.error('sent-as-delivered repair failed:', e.message));
   /* After the server is listening: it calls Twilio and Cloudinary. */
   setTimeout(() => repairTextPictures().catch((e) => console.error('text picture repair failed:', e.message)), 30 * 1000).unref();
@@ -3700,15 +3721,23 @@ const brevo = joinBusinessList(keepFirstSource(keepContactsWhenPhoneFails(explai
   headers: { 'api-key': process.env.BREVO_API_KEY, 'Content-Type': 'application/json' },
 }), 'Brevo'))));
 
-/** New business contacts join the Brevo "Business" list (owner, 2026-11-14:
- *  "add new businesses"), on the client every contact write passes through, so
- *  no way in — quote form, checkout, chat, a quote the shop builds — can miss
- *  it. A business is an email on a custom domain (tools/lib/business-contact.js;
- *  BREVO_BUSINESS_LIST_ID picks the list, "off" stops it). The list is only
- *  ever added to the write, never removed, so a contact already on it stays.
- *  The list must never cost a contact: if Brevo refuses a write the list was
- *  added to, the same write (phone and source already settled by the other
- *  interceptors) is sent once more with only that list taken back out.
+/** The join lists, added on the client every contact write passes through, so
+ *  no way in — quote form, checkout, chat, a quote the shop builds, the quote
+ *  attribute sync — can miss them:
+ *  - "All contacts" (owner, 2026-11-26: "fix the pipeline so my emails go to
+ *    all contacts"; BREVO_ALL_LIST_ID, default 12): every contact except our
+ *    own, test and typo domains. Campaigns go to this list.
+ *  - "Business" (owner, 2026-11-14: "add new businesses"; BREVO_BUSINESS_LIST_ID,
+ *    default 11): emails on a custom domain.
+ *  Lists are only ever added to the write, never removed. So every write puts
+ *  the person back on them, just as list 2 always has: the way to keep someone
+ *  off the campaign list is to unsubscribe them (emailBlacklisted, below), not
+ *  to take them off the list by hand in Brevo.
+ *  The lists must never cost a contact: if Brevo refuses a write over a list,
+ *  the same write (phone and source already settled by the other interceptors)
+ *  is retried without one added list, then without the other, then without
+ *  both, so one missing list never takes the other with it.
+ *  jtNoBusinessList skips this whole rule (both lists).
  *  tests/business-contact.test.js. */
 function joinBusinessList(instance) {
   instance.interceptors.request.use((cfg) => {
@@ -3717,21 +3746,27 @@ function joinBusinessList(instance) {
     /* An unsubscribe (pushOptoutToBrevo) is not someone getting in touch: it
        must never put a person on, or create them in, a marketing list. */
     if (body && 'emailBlacklisted' in body) return cfg;
-    const next = BUSINESS.withBusinessList(body);
+    const next = BUSINESS.withJoinLists(body);
     if (!body || next === body) return cfg;
-    return { ...cfg, data: next, jtBusinessListId: next.listIds[next.listIds.length - 1] };
+    const had = Array.isArray(body.listIds) ? body.listIds : [];
+    const added = next.listIds.filter((id) => !had.includes(id));
+    /* What to take back out, in order, if Brevo refuses a list: each one
+       alone first, then all of them. */
+    const drops = added.length > 1 ? [...added.map((id) => [id]), added] : [added];
+    return { ...cfg, data: next, jtFullListIds: next.listIds, jtListDrops: drops };
   });
   instance.interceptors.response.use(null, (err) => {
     const cfg = err && err.config;
     const body = contactWriteBody(cfg);
     const status = err && err.response ? err.response.status : 0;   // only a refusal of the write itself; a dead key or outage is not retried
     const said = String((err && err.response && err.response.data && err.response.data.message) || '');
-    if (!cfg || !cfg.jtBusinessListId || cfg.jtNoBusinessList || !body || (status !== 400 && status !== 404)
+    if (!cfg || !cfg.jtListDrops || !cfg.jtListDrops.length || !body || (status !== 400 && status !== 404)
         || !/\blist/i.test(said)) return Promise.reject(err);   // a refusal about anything else is not ours to retry
-    console.warn('brevo: contact write refused with the business list added; sending it without —',
+    const [drop, ...rest] = cfg.jtListDrops;
+    console.warn(`brevo: contact write refused with list(s) added; sending it without list ${drop.join(', ')} —`,
       err.response && err.response.data && err.response.data.message || err.message);
-    const listIds = (Array.isArray(body.listIds) ? body.listIds : []).filter((id) => id !== cfg.jtBusinessListId);
-    return instance.request({ ...cfg, data: { ...body, listIds }, jtNoBusinessList: true });
+    const listIds = cfg.jtFullListIds.filter((id) => !drop.includes(id));
+    return instance.request({ ...cfg, data: { ...body, listIds }, jtNoBusinessList: true, jtListDrops: rest });
   });
   return instance;
 }
@@ -3904,8 +3939,28 @@ async function brevoCatchUp() {
   return synced ? `${synced} synced` : '';
 }
 
+/** Says out loud, once at startup, when the all-contacts list id points at a
+ *  list that is missing or is not the "All contacts" list: Brevo accepts a
+ *  write to ANY list that exists, so a wrong id would file every contact on
+ *  the wrong list with no error at all. */
+async function checkAllContactsList() {
+  const id = BUSINESS.everyoneListId();
+  if (!id || !process.env.BREVO_API_KEY) return;
+  try {
+    const { data } = await brevo.get(`/contacts/lists/${id}`, { timeout: 8000 });
+    const name = String((data && data.name) || '');
+    if (!/all contacts/i.test(name)) {
+      console.warn(`BREVO_ALL_LIST_ID: list ${id} is named "${name.slice(0, 60)}", not "All contacts"; every new contact is being added to it`);
+    }
+  } catch (e) {
+    const code = e.response && e.response.status;
+    console.warn(`BREVO_ALL_LIST_ID: could not confirm list ${id}${code === 404 ? ' (it does not exist)' : ''}: ${e.message}`);
+  }
+}
+
 // Upsert a tawk.to chat/ticket contact. Chat leads go to their own list when
-// BREVO_TAWK_LIST_ID is set, otherwise they fall back to the main list.
+// BREVO_TAWK_LIST_ID is set, otherwise they fall back to the main list. Like
+// every contact, they also join the all-contacts list (joinBusinessList).
 async function syncTawkContactToBrevo({ name, email }, { late = false } = {}) {
   if (isSpamName(name)) {
     console.warn('syncTawkContactToBrevo: skipping spam contact:', name);
@@ -4491,6 +4546,7 @@ function saleTypePill(type, repName) {
 /** Where a job opens for whoever is signed in: the full job page, or the
  *  designer's page for someone who may not see prices or contact details. */
 function jobPath(code) {
+  if (STUDIOJOBS.idOf(code)) return STUDIOJOBS.adminPath(code);
   return actorLevel('quotes.view') === 'on' ? `/admin/production/${code}` : `/admin/design/${code}`;
 }
 
@@ -4624,7 +4680,8 @@ const gradPriceRateLimit = makeRateLimit(120, 60 * 60 * 1000);
 const kitRateLimit = makeRateLimit(300, 60 * 60 * 1000);
 /* A kit ORDER makes a lead and a quote and emails the customer: the quote
    form's own pace, a few an hour. */
-const kitOrderRateLimit = makeRateLimit(6, 60 * 60 * 1000);
+const kitOrderRateLimit = makeRateLimit(6, 60 * 60 * 1000);   // kits sent; a try sent back for a fix is not counted
+const kitTryRateLimit = makeRateLimit(40, 60 * 60 * 1000);    // every try
 
 /* One day's distinct rows per kind are capped, so a flood of made-up paths
    cannot grow the table without limit; the count on an existing row still
@@ -5389,6 +5446,56 @@ const TWILIO_INBOUND_URL = (process.env.TWILIO_WEBHOOK_URL || 'https://www.jtees
 /* A row whose phone is the caller's, by its last ten digits ($1). */
 const SAME_PHONE_SQL = `right(regexp_replace(COALESCE(phone, ''), '\\D', '', 'g'), 10) = $1`;
 
+/** The studio order (STUDIO-<id>) a customer's text or email is about, or ''
+ *  when it is not about one: no order of theirs in the last four months, or
+ *  they also have a quote and that is the newer, or the one the shop last wrote
+ *  to them about, or an open enquiry newer than the order. Only an order that was paid, or that the shop has written to
+ *  them about: someone who left a checkout and texts is still a new enquiry.
+ *  A failed lookup is reported and answers '', the way it was before. */
+async function studioJobFor({ phone = '', email = '' }) {
+  const digits = String(phone || '').replace(/\D/g, '').slice(-10);
+  const addr = String(email || '').trim().toLowerCase();
+  if (digits.length !== 10 && !addr) return '';
+  const byPhone = digits.length === 10;
+  const key = byPhone ? digits : addr;
+  try {
+    const { rows: [s] } = await pool.query(
+      `SELECT order_id, COALESCE(placed_at, contacted_at) AS at, GREATEST(placed_at, contacted_at) AS active FROM studio_jobs
+        WHERE ${byPhone ? 'phone' : 'email'} = $1 AND (paid OR contacted_at > NOW() - INTERVAL '60 days')
+          AND GREATEST(placed_at, contacted_at) > NOW() - INTERVAL '120 days'
+        ORDER BY GREATEST(placed_at, contacted_at) DESC, order_id DESC LIMIT 1`, [key]);
+    if (!s) return '';
+    const code = STUDIOJOBS.keyOf(s.order_id);
+    const { rows: [q] } = await pool.query(
+      `SELECT code, created_at AS at FROM quotes
+        WHERE ${byPhone ? SAME_PHONE_SQL : 'lower(trim(email)) = $1'} ORDER BY created_at DESC LIMIT 1`, [key]);
+    /* The last thing the shop sent them about either, by email or text: they
+       answer by whichever is handy. */
+    const { rows: [m] } = await pool.query(
+      `SELECT quote_code, created_at FROM (
+         SELECT quote_code, created_at FROM client_emails WHERE quote_code = ANY($1::text[]) AND status = 'sent'
+         UNION ALL
+         SELECT quote_code, created_at FROM sms_messages WHERE quote_code = ANY($1::text[]) AND status IN ('sent', 'delivered')) o
+        WHERE created_at > NOW() - INTERVAL '30 days' ORDER BY created_at DESC LIMIT 1`, [[code, ...(q ? [q.code] : [])]]);
+    /* An open enquiry of theirs that is newer than anything about the order:
+       they are answering that. Left to the rules for leads. */
+    const { rows: [l] } = await pool.query(
+      `SELECT MAX(GREATEST(s.created_at, COALESCE((SELECT MAX(n.created_at) FROM lead_notes n
+                WHERE n.submission_id = s.id AND n.kind IN ('text', 'email', 'call')), s.created_at))) AS at
+         FROM submissions s
+        WHERE ${byPhone ? SAME_PHONE_SQL : 'lower(trim(email)) = $1'} AND (s.dismissed_at IS NULL OR s.dismiss_reason = ANY($2))
+          AND NOT EXISTS (SELECT 1 FROM quotes q2 WHERE q2.from_submission_id = s.id)`, [key, LEADFU.REOPEN_REASONS]);
+    const active = Math.max(new Date(s.active || s.at || 0).getTime(), m && m.quote_code === code ? new Date(m.created_at).getTime() : 0);
+    if (l && l.at && new Date(l.at).getTime() > active) return '';
+    const picked = STUDIOJOBS.pickJob({ studio: { code, at: s.at }, quote: q || null, lastOut: m ? m.quote_code : '' });
+    return STUDIOJOBS.idOf(picked) ? picked : '';
+  } catch (e) {
+    console.error('studio order lookup failed:', e.message);
+    reportError('studio-job-lookup', e).catch(() => {});
+    return '';
+  }
+}
+
 /* A text from a number with no job in the last four months is a new enquiry,
    kept as a lead (source 'text') so it can be quoted from Leads. A second
    text while that lead is still open is added to it as a note, not a second
@@ -5397,6 +5504,9 @@ async function textToLead(from, text, sid) {
   const digits = String(from).replace(/\D/g, '').slice(-10);
   if (digits.length !== 10) return {};
   const samePhone = SAME_PHONE_SQL;
+  /* Their studio order, when that is what this is about (studioJobFor). */
+  const studio = await studioJobFor({ phone: digits });
+  if (studio) return { quote: studio };
   const { rows: jobs } = await pool.query(
     `SELECT code FROM quotes WHERE ${samePhone} AND created_at > NOW() - INTERVAL '120 days'
       ORDER BY created_at DESC LIMIT 1`, [digits]);
@@ -5635,8 +5745,10 @@ async function closeQuoteLinkLead(phone, formLeadId) {
  *  Into the job's customer artwork when it belongs to a job, so it is with
  *  her other files; else into the message folder. Returns [{url, name, type}];
  *  a file that cannot be fetched or kept is reported and left out. */
-async function saveTextMedia(list, quoteCode) {
+async function saveTextMedia(list, code) {
   const out = [];
+  // A studio order has no quote to hold files: its pictures stay on the message.
+  const quoteCode = STUDIOJOBS.idOf(code) ? null : code;
   if (!list.length) return out;
   const auth = 'Basic ' + Buffer.from(`${String(process.env.TWILIO_ACCOUNT_SID || '').trim()}:${String(process.env.TWILIO_AUTH_TOKEN || '').trim()}`).toString('base64');
   const day = new Date().toLocaleDateString('en-CA', { timeZone: SHOP_TZ });
@@ -5753,6 +5865,11 @@ async function phoneOwner(phone) {
   const digits = String(phone || '').replace(/\D/g, '').slice(-10);
   if (digits.length !== 10) return {};
   try {
+    const studio = await studioJobFor({ phone: digits });
+    if (studio) {
+      const { rows: [s] } = await pool.query('SELECT name FROM studio_jobs WHERE order_id = $1', [STUDIOJOBS.idOf(studio)]);
+      return { quote_code: studio, name: (s && s.name) || '' };
+    }
     const { rows: [job] } = await pool.query(
       `SELECT code, name FROM quotes WHERE ${SAME_PHONE_SQL} ORDER BY created_at DESC LIMIT 1`, [digits]);
     if (job) return { quote_code: job.code, name: job.name || '' };
@@ -5813,6 +5930,14 @@ async function relayOwnerReply(text, sid, ownerMedia = []) {
   if (pick.badNumber) return sendOwnerSms('Not sent: that does not look like a full 10-digit number. Start with the number, e.g. 312 555 0199 then your message.');
   if (pick.ask) return sendOwnerSms(RELAY.askText(pick.ask));
   let to = pick.to;
+  if (pick.studio) {
+    /* A studio order named by its number, with no text of theirs forwarded
+       yet: to the buyer's own phone, or nobody. Never the last texter. */
+    const { rows: [s] } = await pool.query('SELECT name, phone FROM studio_jobs WHERE order_id = $1', [STUDIOJOBS.idOf(pick.studio)]);
+    const phone = s && normalizeUsPhone(s.phone);
+    if (!phone) return sendOwnerSms(`Not sent: ${s ? `there is no phone number on ${pick.studio}` : `there is no order ${pick.studio}`}.`);
+    to = { phone, quote_code: pick.studio, lead_id: null, name: s.name || '' };
+  }
   if (pick.byNumber) {
     /* A number the owner typed (owner, 2026-11-17: "I want to be able to
        contact who I want"). The same guards as CALL, for every typed number:
@@ -5832,7 +5957,7 @@ async function relayOwnerReply(text, sid, ownerMedia = []) {
     else if (own.lead_id) to = { ...to, lead_id: own.lead_id, name: own.name || '' };
   }
   const code = RELAY.codeOf(to);
-  const label = `${to.name || VOICE.pretty(normalizeUsPhone(to.phone) || to.phone)}${code ? ` (${code})` : ''}`;
+  const label = `${to.name || VOICE.pretty(normalizeUsPhone(to.phone) || to.phone)}${code && !to.quote_code ? ` (${code})` : ''}`;
   const words = smsPlain(String(pick.body).replace(/^\s*june['\u2019]?s\s+tees\s*(&\s*things\s*)?[:,-]\s*/i, ''), 600);
   if (!words && !ownerMedia.length) return sendOwnerSms(`Not sent to ${label}: the message was empty.`);
   /* A website chat (its forward has no phone): answered by email and text. */
@@ -5900,17 +6025,19 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
      '\\D' is doubled: in a template string '\D' is just 'D'. */
   const sid = String(req.body.MessageSid || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 64);
   let kept = null;
+  /* Their studio order instead, when that is what they are writing about. */
+  const studioCode = await studioJobFor({ phone: from });
   if (sid) {
     kept = await pool.query(
       `INSERT INTO sms_messages (phone, kind, ref, template, body, status, twilio_sid, quote_code)
        VALUES ($1, 'inbound', $2, 'reply', $3, 'received', $4,
-               (SELECT code FROM quotes
+               COALESCE(NULLIF($6::text, ''), (SELECT code FROM quotes
                  WHERE length(regexp_replace(COALESCE(phone,''), '\\D', '', 'g')) >= 10
                    AND right(regexp_replace(COALESCE(phone,''), '\\D', '', 'g'), 10) = right($5, 10)
-                 ORDER BY created_at DESC LIMIT 1))
+                 ORDER BY created_at DESC LIMIT 1)))
        ON CONFLICT DO NOTHING
        RETURNING id, quote_code`,
-      [from, 'in:' + sid, text, sid, from.replace(/\D/g, '')])
+      [from, 'in:' + sid, text, sid, from.replace(/\D/g, ''), studioCode])
       .then((r) => r.rows[0] || null)
       .catch((e) => { console.error('inbound text not kept:', e.message); return null; });
   }
@@ -5967,11 +6094,13 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
          answer 30 text messages"): it is on Leads and in the email below, and
          their next text comes to her as usual. */
       if (owner && from.replace(/\D/g, '').slice(-10) !== owner && !linkSent && !linkLater) {
-        const who = lead.quote ? await pool.query('SELECT name FROM quotes WHERE code = $1', [lead.quote])
+        const who = lead.quote ? await (STUDIOJOBS.idOf(lead.quote)
+          ? pool.query('SELECT name FROM studio_jobs WHERE order_id = $1', [STUDIOJOBS.idOf(lead.quote)])
+          : pool.query('SELECT name FROM quotes WHERE code = $1', [lead.quote]))
           .then((r) => (r.rows[0] && r.rows[0].name) || '').catch(() => '') : '';
-        const link = lead.quote ? `${PUBLIC_BASE_URL}/admin/production/${encodeURIComponent(lead.quote)}#messages`
+        const link = lead.quote ? `${PUBLIC_BASE_URL}${STUDIOJOBS.adminPath(lead.quote)}#messages`
           : lead.lead ? `${PUBLIC_BASE_URL}/admin/leads#lead-${Number(lead.lead)}` : '';
-        const tag = lead.quote ? lead.quote : lead.reopened ? 'lead L' + Number(lead.lead) + ', let go automatically, back on Leads'
+        const tag = lead.quote ? 'order' : lead.reopened ? 'lead L' + Number(lead.lead) + ', let go automatically, back on Leads'
           : lead.lead ? 'new enquiry L' + Number(lead.lead) : 'new enquiry';
         const sent = await sendOwnerSms(`Text from ${smsPlain(who, 40) || from}${who ? ' ' + from : ''} (${tag}): ` +
           `"${smsPlain(said, 400)}"${gradSent ? ' We texted them the grad questions.'
@@ -5993,8 +6122,8 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
           <blockquote style="border-left:3px solid #1848B8;margin:0;padding:6px 12px">${escEmail(said)}</blockquote>
           ${pictures.map((u) => `<p style="margin:10px 0"><img src="${escEmail(u)}" alt="" style="max-width:100%;height:auto;border-radius:8px"></p>`).join('')}
           ${media.filter((m) => !TMEDIA.smallUrl(m.url)).map((m) => `<p><a href="${escEmail(m.url)}">${escEmail(m.name)}</a></p>`).join('')}
-          ${media.length && lead.quote ? '<p>It is saved with their files on the job.</p>' : ''}
-          ${lead.quote ? `<p><a href="${PUBLIC_BASE_URL}/admin/production/${encodeURIComponent(lead.quote)}">Open their job</a></p>`
+          ${media.length && lead.quote && !STUDIOJOBS.idOf(lead.quote) ? '<p>It is saved with their files on the job.</p>' : ''}
+          ${lead.quote ? `<p><a href="${PUBLIC_BASE_URL}${STUDIOJOBS.adminPath(lead.quote)}">Open their job</a></p>`
             : lead.lead ? `<p><a href="${PUBLIC_BASE_URL}/admin/leads#lead-${Number(lead.lead)}">It is in Leads</a>, ready to quote.</p>` : ''}
           ${linkSent ? '<p>We texted them the quote form link.</p>' : linkLater ? '<p>The quote form link goes to them after 9am unless you text them first.</p>' : ''}
           <p style="color:#6b7280">Call or text them back at this number. Replies to this email do not reach them.</p>`,
@@ -6117,9 +6246,24 @@ async function keepInboundEmail(m) {
       else otherSender = byAddr;
     }
   }
+  /* A reply about a studio order goes to studio-<id>@ (2026-11-23). The number
+     is sequential, so it is filed only when the sender is who the shop wrote
+     to about it; anyone else reaches the shop's inbox, named as not matching. */
+  let otherStudio = 0;
+  const studioId = !quote ? INBOUND.studioFrom(m.raw, INBOUND_DOMAIN) : 0;
+  if (studioId && !autoReply) {
+    const key = STUDIOJOBS.keyOf(studioId);
+    const { rows } = await pool.query(
+      `SELECT 1 FROM client_emails WHERE quote_code = $1 AND lower(trim(to_email)) = $2 AND status = 'sent' LIMIT 1`, [key, m.from]);
+    if (m.from && rows.length) quote = key;
+    else otherStudio = studioId;
+  }
+  if (!quote && !leadRow && !otherSender && !otherStudio && !autoReply && m.from) {
+    quote = await studioJobFor({ email: m.from });
+  }
   /* Written to the shop's own address by an old email, or the code was
      mangled: their latest job from the last four months, by email address. */
-  if (!quote && !leadRow && !otherSender && !autoReply && m.from) {
+  if (!quote && !leadRow && !otherSender && !otherStudio && !autoReply && m.from) {
     const { rows } = await pool.query(
       `SELECT code FROM quotes WHERE lower(email) = $1 AND created_at > NOW() - INTERVAL '120 days'
         ORDER BY created_at DESC LIMIT 1`, [m.from]);
@@ -6128,7 +6272,7 @@ async function keepInboundEmail(m) {
   /* No job either: their newest open lead by address. */
   /* Open, or let go by the follow-ups (so a fresh email to the shop's own
      address brings it back too); never one the shop let go by hand. */
-  if (!quote && !leadRow && !otherSender && !autoReply && m.from) {
+  if (!quote && !leadRow && !otherSender && !otherStudio && !autoReply && m.from) {
     const { rows } = await pool.query(
       `SELECT id, dismissed_at, dismiss_reason FROM submissions WHERE lower(trim(email)) = $1
           AND (dismissed_at IS NULL OR dismiss_reason = ANY($2))
@@ -6187,7 +6331,7 @@ async function keepInboundEmail(m) {
   await sendEmail({
     to: NOTIFY_EMAIL, promo: false, replyTo: m.from || undefined,
     urgent: true,   // a customer wrote: never held for the daily summary (owner, 2026-10-19)
-    subject: `${quote ? `Reply on ${quote}` : lead ? 'Lead reply' : 'Email'} from ${m.fromName || m.from}: ${m.subject}`.slice(0, 200),
+    subject: `${STUDIOJOBS.idOf(quote) ? `Reply on studio order ${STUDIOJOBS.labelOf(quote)}` : quote ? `Reply on ${quote}` : lead ? 'Lead reply' : 'Email'} from ${m.fromName || m.from}: ${m.subject}`.slice(0, 200),
     html: `<p><b>${escEmail(who)}</b> ${quote ? 'replied about their order' : lead ? 'replied to the shop about their enquiry' : 'wrote to the shop'}:</p>
       <blockquote style="border-left:3px solid #1848B8;margin:0;padding:6px 12px;white-space:pre-wrap">${escEmail(m.text || '(no text)')}</blockquote>
       ${m.files.length ? `<p>&#128206; ${m.files.map((f) => escEmail(f.name)).join(', ')}${quote ? ' (on the job page)' : ''}</p>` : ''}
@@ -6197,6 +6341,7 @@ async function keepInboundEmail(m) {
           : closed ? 'It was let go, so it is under All on Leads; quote it from there if it is back on.'
           : 'It is kept there, and its automatic follow-ups wait for your answer.'}</p>`
         : otherSender ? `<p>It was sent to <a href="${PUBLIC_BASE_URL}/admin/leads?status=all#lead-${otherSender}">lead #${otherSender}</a>'s reply address from a different email, so it was not put on the lead. If it is them, log it there as &ldquo;Their email&rdquo;: that pauses the lead's automatic follow-ups.</p>`
+        : otherStudio ? `<p>It was sent to <a href="${PUBLIC_BASE_URL}${STUDIOJOBS.adminPath(STUDIOJOBS.keyOf(otherStudio))}">studio order #${otherStudio}</a>'s reply address from an email the shop has not written to about it, so it was not put on the order.</p>`
         : '<p style="color:#6b7280">No job matched this sender, so it is not on a job page.</p>'}
       <p style="color:#6b7280">Reply to this email to answer them directly.</p>`,
   });
@@ -7166,6 +7311,9 @@ function makeRateLimit(maxReqs, windowMs) {
     entry.count++;
     store.set(ip, entry);
     if (entry.count > maxReqs) return res.status(429).json({ error: 'Too many requests' });
+    /* A try sent back for a fix (a mistyped phone) can be given back by its
+       route, so typos never lock a customer out (tools/lib/kit.js). */
+    req.rateRefund = () => { entry.count = Math.max(0, entry.count - 1); };
     next();
   };
 }
@@ -12968,6 +13116,7 @@ const ADMIN_NAV = [
   { key: 'design-requests', href: '/admin/design-requests', label: 'Design requests', icon: 'layers' },
   { key: 'design-library', href: '/admin/design-library', label: 'Design library', icon: 'layers' },
   { key: 'gooten-check', href: '/admin/gooten/check', label: 'Gooten product check', icon: 'check' },
+  { key: 'send-backs', href: '/admin/send-backs', label: 'Sent back', icon: 'check', ownerOnly: true },
   { key: 'dashboard',  href: '/admin/dashboard',     label: 'Dashboard',  icon: 'grid',   badge: 'jobnotes' },
   { key: 'tasks',      href: '/admin/tasks',         label: 'Tasks',      icon: 'check' },
   { key: 'leads',      href: '/admin/leads',         label: 'Leads',      icon: 'inbox',  badge: 'leads' },
@@ -13022,7 +13171,7 @@ const ADMIN_SECTIONS = [
   { key: 'mine',      label: 'My work',   icon: 'check',  items: ['myday', 'design', 'schedule', 'earnings', 'mystats', 'clock', 'myschedule'] },
   { key: 'today',     label: 'Today',     icon: 'grid',   items: ['dashboard', 'notifications', 'tasks', 'shiftreports', 'mailbox', 'chat'] },
   { key: 'sales',     label: 'Sales',     icon: 'inbox',  items: ['leads', 'quotes', 'customers', 'softleads'] },
-  { key: 'jobs',      label: 'Jobs',      icon: 'layers', items: ['production','orders','shipping','gooten','gooten-check','delivery','deliveryset'] },
+  { key: 'jobs',      label: 'Jobs',      icon: 'layers', items: ['production','orders','shipping','gooten','gooten-check','send-backs','delivery','deliveryset'] },
   { key: 'designs', label: 'Designs & studio', icon: 'edit', items: ['artwork','design-library','design-requests','studio-controls','studio-products','studio-pricing','studio-fonts','studio-collections','studio-ai','studio-uploads'] },
   { key: 'marketing', label: 'Marketing', icon: 'star',   items: ['reviews', 'discounts', 'partners', 'calendar', 'campaign', 'blog'] },
   { key: 'money',     label: 'Money',     icon: 'dollar', items: ['money', 'costs', 'certificates', 'exports', 'pay'] },
@@ -14168,11 +14317,11 @@ function productGroupOf(name) {
 
 
   res.send(quotePage('New quote', `
-    <h1>${isEdit ? 'Edit quote ' + escEmail(existing.code)
+    <h1>${isEdit ? 'Edit quote for ' + escEmail(existing.name || 'customer')
         : lead ? 'New quote for ' + escEmail(lead.name || 'this enquiry')
-        : reorderOf ? 'Reorder of ' + escEmail(reorderOf.code) : 'New quote'}</h1>
+        : reorderOf ? 'Reorder for ' + escEmail(reorderOf.name || 'customer') : 'New quote'}</h1>
     ${lead ? `<div class="sub">From the website enquiry on ${fmtDate(lead.created_at)}</div>` : ''}
-    ${reorderOf ? `<div class="sub">The lines from <a href="/admin/production/${escEmail(reorderOf.code)}">${escEmail(reorderOf.code)}</a>
+    ${reorderOf ? `<div class="sub">The lines from <a href="/admin/production/${escEmail(reorderOf.code)}">the previous order</a>
       (${fmtDate(reorderOf.created_at)}), copied across. Lines priced from the price list use today's prices, so check sizes, quantities and the total, then save.</div>` : ''}
     <div class="sub">${exam ? 'Practice only: enter this scenario, then press Check my quote. No quote is saved or sent.' : isEdit
       ? 'Their link stays the same — it updates the moment you save.'
@@ -17954,7 +18103,7 @@ async function saveQuoteRoute(req, res) {
       }
       logActivity(actor, 'quote held for approval', { type: 'quote', id: code }, { total, reasons: gate.reasons });
       return res.send(adminPage('Waiting for approval', `
-        ${pageHeader(`Quote ${code} is waiting for approval`, `${escEmail(name || email || phone || '')} &middot; ${money(total)}`)}
+        ${pageHeader(`Quote waiting for approval`, `${escEmail(name || email || phone || '')} &middot; ${money(total)}`)}
         <div class="card">
           <p>The customer cannot see it yet. ${actor.kind === 'owner'
             ? 'Release it from Approvals when it is ready.'
@@ -17973,7 +18122,7 @@ async function saveQuoteRoute(req, res) {
       logActivity(actor, 'quote draft saved', { type: 'quote', id: code }, { total });
       if (upsellReturn) return res.redirect(303, `/admin/quote/${code}/edit?up=1`);
       return res.send(adminPage('Draft saved', `
-        ${pageHeader(`Draft ${code} saved`, `${escEmail(name || email || phone || 'No contact yet')} &middot; ${money(total)}`)}
+        ${pageHeader(`Draft saved`, `${escEmail(name || email || phone || 'No contact yet')} &middot; ${money(total)}`)}
         <div class="card">
           <p><b>The customer cannot see it yet.</b> Nothing was sent, and it is not counted in your figures.</p>
           <p class="muted" style="margin-top:6px">When it is ready, open it and press <b>Finish &amp; get the message</b>.
@@ -18033,8 +18182,8 @@ async function saveQuoteRoute(req, res) {
     const askDesign = ask.fees;
 
     res.send(quotePage('Quote ready', `
-      <h1>Quote ${escEmail(code)}${q.revision > 1 ? ` <span class="muted" style="font-size:14px">rev ${q.revision}</span>` : ''}</h1>
-      <div class="sub">${escEmail(name || phone || email || 'No contact on file')} &middot; ${money(total)}
+      <h1>Quote for ${escEmail(name || "customer")}${q.revision > 1 ? ` <span class="muted" style="font-size:14px">rev ${q.revision}</span>` : ''}</h1>
+      <div class="sub">${money(total)}
         &middot; deposit ${money(deposit)} &middot; good through ${fmtDate(validUntil)}</div>
       ${emailed ? (emailed.ok
         ? `<div class="card"><div class="ok">Emailed to ${escEmail(emailed.to)}.</div></div>`
@@ -18347,6 +18496,20 @@ function orderedSizeKeys(item, catalog) {
     if (ib === -1) return -1;
     return ia - ib;
   });
+}
+
+/** The number each size box starts from: the sizes the line was saved with. A
+ *  line can carry a quantity and no sizes (a "One Size" stole from the kit; a
+ *  team order whose sizes come later). With one size to pick, every piece is
+ *  that size. With several the boxes stay empty and the line keeps its own
+ *  quantity until a size is typed. The page, its estimate and the changes
+ *  route all start here, so an untouched box is never a change (2026-12-28: a
+ *  note alone asked for "1 -> 0" and put Accept and Pay on hold). */
+function startSizes(item, keys) {
+  const mix = (item && item.size_mix) || {}, out = {};
+  for (const sz of keys) out[sz] = parseInt(mix[sz], 10) || 0;
+  if (keys.length === 1 && !out[keys[0]]) out[keys[0]] = parseInt(item && item.qty, 10) || 0;
+  return out;
 }
 
 /* What the customer's browser needs to re-price their own lines, and NOTHING
@@ -19108,10 +19271,15 @@ app.get('/q/:code', async (req, res) => {
       return row ? Number(row.upcharge) || 0 : 0;
     };
 
-    const sizeInputs = (i, ix) => orderedSizeKeys(i, catalog)
-      .map((sz) => {
-        const asked = pendingSize(pendingLine(q, ix), sz);
-        const n = asked !== null ? asked : (parseInt((i.size_mix || {})[sz], 10) || 0);
+    /* A line with a quantity and no sizes yet: its boxes are empty, not 0, and
+       a line above them says so. */
+    const boxStart = (i, ix) => {
+      const keys = orderedSizeKeys(i, catalog), start = startSizes(i, keys), line = pendingLine(q, ix);
+      return keys.map((sz) => { const asked = pendingSize(line, sz); return [sz, asked !== null ? asked : start[sz]]; });
+    };
+    const unsized = (i, ix) => Number(i.qty) > 0 && boxStart(i, ix).every(([, n]) => !n) && !Object.keys(i.size_mix || {}).length;
+    const sizeInputs = (i, ix) => boxStart(i, ix)
+      .map(([sz, n]) => {
         const up = upchargeFor(i, sz);
         /* The extended-size surcharge is shown ON the box the customer types
            into. Printed once at the bottom of the quote it reads as a mystery
@@ -19122,7 +19290,7 @@ app.get('/q/:code', async (req, res) => {
           <span style="font-size:10px;color:${up > 0 ? '#b45309' : 'transparent'}">${up > 0 ? '+' + money(up) : '&nbsp;'}</span>
           <input form="changeform" type="number" min="0" max="10000" step="1"
                  class="cq" data-line="${ix}"
-                 name="sz_${ix}_${escEmail(sz)}" value="${n}"
+                 name="sz_${ix}_${escEmail(sz)}" value="${unsized(i, ix) ? '' : n}" placeholder="0"
                  style="width:56px;padding:4px;font-size:13px;text-align:center"></label>`;
       }).join(' ');
 
@@ -19172,7 +19340,7 @@ app.get('/q/:code', async (req, res) => {
       const head = !inGroup || members[0] === ix;
 
       return `
-      <tr${opt ? ` data-optline="${ix}"` : ''}>
+      <tr class="qline"${opt ? ` data-optline="${ix}"` : ''}>
         <td${inGroup ? ' style="border-left:3px solid #9db8f3;padding-left:10px"' : ''}>
           ${opt && head ? `<label style="display:flex;align-items:center;gap:8px;margin:0 0 6px;cursor:pointer;
                     text-transform:none;letter-spacing:0;font-size:14px;font-weight:700;color:#1848B8">
@@ -19205,8 +19373,10 @@ app.get('/q/:code', async (req, res) => {
         </td>
         <td class="num">${!canEditQty ? i.qty
           : orderedSizeKeys(i, catalog).length
-            ? `<div style="display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end">${sizeInputs(i, ix)}</div>
-               <div class="muted" style="font-size:11px;margin-top:4px">now ${i.qty}</div>`
+            ? `<div class="qsizes">${sizeInputs(i, ix)}</div>
+               <div class="muted" style="font-size:11px;margin-top:4px;white-space:normal">${unsized(i, ix)
+                 ? `<b>${i.qty} ${Number(i.qty) === 1 ? 'piece' : 'pieces'}</b>, sizes not picked yet. Type how many of each.`
+                 : `now ${i.qty}`}</div>`
             : `<input form="changeform" type="number" min="0" max="${QSIGNS.MAX_QTY}" step="1"
                       class="cq" data-line="${ix}"
                       name="qty_${ix}" value="${pendingLine(q, ix) ? (parseInt(pendingLine(q, ix).qty, 10) || 0) : (parseInt(i.qty, 10) || 0)}"
@@ -19276,7 +19446,26 @@ app.get('/q/:code', async (req, res) => {
             you choose how to pay after.</p>
         </div>` : ''}
 
-        <table class="items"><thead><tr>
+        <style>
+        .qsizes{display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end}
+        /* On a phone every item is a block: its words, then its boxes, then
+           each and amount on one line. As a table the Amount column ran off
+           the side of the screen (2026-12-28). */
+        @media (max-width:560px){
+          .qtable,.qtable tbody{display:block}
+          .qtable thead{display:none}
+          .qtable tr{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;border-bottom:1px solid #f0f3f9}
+          .qtable td{border-bottom:0;min-width:0}
+          .qtable td:first-child{text-align:left;white-space:normal}
+          .qtable tr.qline td:first-child,.qtable tr.qline td:nth-child(2){grid-column:1 / -1}
+          .qtable tr.qline td:nth-child(2),.qtable tr.qline td:nth-child(3){text-align:left}
+          .qtable tr.qline td:nth-child(2)::before{content:'Quantity';display:block;font-size:12px;color:#6b7280}
+          .qtable tr.qline td:nth-child(3)::before{content:'Each ';font-size:12px;color:#6b7280}
+          .qtable tr[data-addon-row] td:nth-child(2),.qtable tr[data-addon-row] td:nth-child(3){display:none}
+          .qsizes{justify-content:flex-start}
+        }
+        </style>
+        <table class="items qtable"><thead><tr>
           <th>Item</th><th class="num">Qty</th><th class="num">Each</th><th class="num">Amount</th>
         </tr></thead><tbody>
           ${lines}
@@ -19557,7 +19746,7 @@ ${quotePricingSource()}
       var LINES = ${JSON.stringify(customerLinePricing(q.items || [], catalog))};
       var QITEMS = ${JSON.stringify((q.items || []).map((i) => ({
         qty: Number(i.qty) || 0, line_total: Number(i.line_total) || 0,
-        size_mix: i.size_mix || {},
+        size_mix: startSizes(i, orderedSizeKeys(i, catalog)),
         /* The each the page SHOWS, which carries any supplier charge shown
            inside the item's price (customerLineFigures). */
         unit_price: customerLineFigures(i).each,
@@ -19643,14 +19832,18 @@ ${quotePricingSource()}
             qty += v;
           } else { qty = v; }
         });
+        /* No size moved: the line keeps the quantity it was priced at, which
+           its boxes do not add up to when the sizes are not picked yet. */
+        if (mix && sameSizes(ix, mix)) qty = (QITEMS[ix] || {}).qty || 0;
         return { qty: qty, mix: mix };
       }
+      function sameSizes(ix, mix){
+        var old = (QITEMS[ix] || {}).size_mix || {};
+        return Object.keys(old).concat(Object.keys(mix)).every(function(sz){ return (Number(old[sz]) || 0) === (Number(mix[sz]) || 0); });
+      }
       function lineChanged(ix, lq){
-        var before = QITEMS[ix] || {};
-        if (lq.qty !== (before.qty || 0)) return true;
-        if (!lq.mix) return false;
-        var old = before.size_mix || {}, keys = Object.keys(old).concat(Object.keys(lq.mix));
-        return keys.some(function(sz){ return (Number(old[sz]) || 0) !== (Number(lq.mix[sz]) || 0); });
+        if (lq.qty !== ((QITEMS[ix] || {}).qty || 0)) return true;
+        return !!lq.mix && !sameSizes(ix, lq.mix);
       }
       function estimate(){
         var moved = false, sub = 0, sharedSeen = {};
@@ -22152,11 +22345,11 @@ function describeRequestedEdits(items, requested) {
        whose key order JSONB has already scrambled. So the ARRAY drives both the
        comparison and the order it is reported in, and a size the original order
        did not contain reads as 0 -> n rather than being skipped. */
-    const sizes = [];
-    for (const entry of (Array.isArray(r.sizes) ? r.sizes : [])) {
-      const sz = entry && entry.size;
-      if (!sz) continue;
-      const was = parseInt((it.size_mix || {})[sz], 10) || 0;
+    const sizes = [], asked = (Array.isArray(r.sizes) ? r.sizes : []).filter((e) => e && e.size);
+    const start = startSizes(it, asked.map((e) => e.size));
+    for (const entry of asked) {
+      const sz = entry.size;
+      const was = start[sz];
       const now = parseInt(entry.n, 10) || 0;
       if (was !== now) sizes.push({ size: sz, was, now });
     }
@@ -22284,16 +22477,19 @@ app.post('/q/:code/changes', orderRateLimit, async (req, res) => {
            quote's own number: the page fills the boxes the same way. */
         const asked = pendingLine(q, ix);
         if (keys.length) {
+          const start = startSizes(it, keys);
           const sizes = []; let total = 0;
           for (const sz of keys) {
             const raw = one(b['sz_' + ix + '_' + sz]);
             const prev = pendingSize(asked, sz);
             const n = raw === undefined || String(raw).trim() === ''
-              ? (prev !== null ? prev : (parseInt((it.size_mix || {})[sz], 10) || 0))
+              ? (prev !== null ? prev : start[sz])
               : Math.max(0, Math.min(10000, parseInt(raw, 10) || 0));
             sizes.push({ size: sz, n }); total += n;
           }
-          return { qty: total, sizes };
+          /* No size moved: the quantity stands, though the boxes of a line
+             whose sizes are not picked yet add up to 0. */
+          return { qty: sizes.some((s) => s.n !== start[s.size]) ? total : (parseInt(it.qty, 10) || 0), sizes };
         }
         const raw = one(b['qty' + '_' + ix]);
         /* A single-quantity line (signs, SinaLite runs) goes to the sized-item
@@ -23269,7 +23465,7 @@ app.get(FINANCES_PATH, requireAdmin, async (req, res) => {
           <tr style="border-top:1px solid #e5e7eb">
             <td style="padding:7px 4px;white-space:nowrap">${new Date(u.created_at).toISOString().slice(0, 10)}</td>
             <td style="padding:7px 4px">
-              ${u.order_ref ? `design studio order #${escEmail(String(u.order_ref))}`
+              ${u.order_ref ? `Studio order`
                 : u.client_ref ? escEmail(String(u.client_ref))
                 : `<span class="muted">${escEmail(String(u.stripe_pi || 'unknown'))}</span>`}
               ${u.customer_name ? `<span class="muted"> — ${escEmail(String(u.customer_name))}</span>` : ''}
@@ -24411,7 +24607,7 @@ function reinstateForm(q, back = '') {
   /* Only for an account that may use it, like every other control. */
   if (!STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'POST', '/admin/quote/:code/reinstate')) return '';
   return `<form method="POST" action="/admin/quote/${escEmail(q.code)}/reinstate" style="display:inline;margin:0"
-      onsubmit="if(!confirm('Reinstate ${escEmail(q.code)} at the same prices, good for 14 more days?'))return false;var b=this.querySelector('button');b.disabled=true;b.textContent='Reinstating…';return true">
+      onsubmit="if(!confirm('Reinstate this quote at the same prices, good for 14 more days?'))return false;var b=this.querySelector('button');b.disabled=true;b.textContent='Reinstating…';return true">
     <input type="hidden" name="back" value="${back === 'job' ? 'job' : ''}">
     <button type="submit" class="btn btn-ghost" style="padding:8px 16px;font-size:13px">Reinstate (14 days)</button></form>`;
 }
@@ -24710,7 +24906,7 @@ KIT.register(app, { requireAdmin, rateLimit: kitRateLimit, getCatalog, getFeed: 
   /* The order (tools/lib/kit.js placeOrder): the quote form's own enquiry
      guards and save, and the quote email staff send with "Email it". */
   order: {
-    guard: [countFormFailures('kit'), kitOrderRateLimit, rejectBots, allowMissingTurnstile, verifyTurnstile],
+    guard: [countFormFailures('kit'), kitTryRateLimit, kitOrderRateLimit, rejectBots, allowMissingTurnstile, verifyTurnstile],
     pool, isValidEmail, reportError, clientIp, parseFirstTouch, parseSmsConsent, recordSmsConsent,
     metaLead: (eventId, s, req) => sendMetaLead(eventId, s, req, 'kit'),
     saveQuote: (fields) => saveQuoteInternally(fields, KIT_ACTOR),
@@ -24771,9 +24967,12 @@ function dealLineOf(it) {
 let HOMEPICKS = null;
 const LIBRARY = require('./tools/lib/design-library').registerDesignLibrary(app, {
   homeShelf: (items) => (HOMEPICKS ? HOMEPICKS.homeShelf(items) : null),
+  /* "Build a kit with this design", once the kit is on (tools/lib/kit.js). */
+  kitLinks: async () => (KIT.KIT_ON ? KIT.kitLinks(await SPOTS.within(getOccasionFeed(), 1500)) : null),
   requireAdmin, isOwner, mayManageDesigns, designsManagerHashes, adminPage, pageHeader, esc: escEmail, studioFetch, getCatalog,
   requireInternalKey, notifyAdd, sendEmail, NOTIFY_EMAIL, pool, rawBody: express.raw,
   designChanges: { pool, designersOnRoster, isValidEmail, pinEmail, esc: escEmail, notifyNow },
+  actor: () => currentActor() || OWNER_ACTOR,
   /* A design decided here leaves the owner's alert list at once, not on the
      next 5-minute library read. */
   invalidate: () => { _shopCache.at = 0; libraryWaitingReset(); ownerAlertsCache = null; },
@@ -25546,14 +25745,21 @@ const GOOTEN = require('./tools/lib/gooten-orders').registerGooten(app, {
      3). Both defined further down the file. */
   studioOrder: (id) => fetchStudioOrder(id),
   studioBase: () => STUDIO_BASE,
+  /* Which Gooten products have a finished product page (owner, 2026-12-27). */
+  finishedPages: async () => {
+    const r = await studioFetch(`${STUDIO_BASE}/jt-gooten-pages-ready.php`, { timeoutMs: 15000 });
+    if (!r.ok) throw new Error(`designer jt-gooten-pages-ready.php answered ${r.status}`);
+    return r.json();
+  },
 });
 
 /* The Gooten product check (owner, 2026-12-26: "I want Ely to check all the
    gooten products in the designer. give him access to approve and send me a
    message for rejection"): tools/lib/gooten-checks.js. "Put every product
    with an approved price on sale" switches on only what passed it. */
+require('./tools/lib/send-backs').registerSendBacks(app, { pool, requireAdmin, adminPage, pageHeader, esc: escEmail, back: (...a) => back(...a) });
 require('./tools/lib/gooten-checks').registerChecks(app, {
-  pool, requireAdmin, adminPage, pageHeader, esc: escEmail, rawBody: express.raw,
+  pool, requireAdmin, adminPage, pageHeader, esc: escEmail, rawBody: express.raw, notifyAdd,
   back: (...a) => back(...a),
   mayUse: (method, route) => STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, method, route),
   designer: GOOTEN_DESIGNER,
@@ -25743,7 +25949,7 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
         .map((l) => `${Number(l.qty) || 1} &times; ${escEmail(String(l.name || '').slice(0, 60))}`).join(', ');
       return `
         <tr>
-          <td><a href="${STUDIO_BASE}/admin.php?lumise-page=order&order_id=${encodeURIComponent(id)}" target="_blank" rel="noopener">#${id}</a>
+          <td><a href="${STUDIO_BASE}/admin.php?lumise-page=order&order_id=${encodeURIComponent(id)}" target="_blank" rel="noopener">${escEmail(o.name || 'Studio customer')}</a>
             ${RUSHFLAG.rushChip(RUSHFLAG.rushOfStudio(o))}
             <div class="muted" style="font-size:12px">${items || 'no items listed'}</div></td>
           <td class="num">${fmtDate(o.created)}</td>
@@ -25781,7 +25987,7 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
         : (r.accepted_at ? 'accepted, unpaid' : r.status);
       return `
         <tr>
-          <td><a href="/admin/production/${r.code}">${escEmail(r.code)}</a> <a class="muted" style="font-size:12px" href="/q/${r.code}?staff=1" target="_blank" rel="noopener">customer view</a>
+          <td><a href="/admin/production/${r.code}">${escEmail(r.name || 'Open job')}</a> <a class="muted" style="font-size:12px" href="/q/${r.code}?staff=1" target="_blank" rel="noopener">customer view</a>
             ${isOrdered(r) ? `&middot; <a style="font-size:12px" href="/admin/quote/new?reorder=${encodeURIComponent(r.code)}">reorder</a>` : ''}
             <div class="muted" style="font-size:12px">${escEmail(quoteSummary(r.items))}</div></td>
           <td class="num">${fmtDate(r.created_at)}</td>
@@ -25815,11 +26021,11 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
       </div>
       <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px">
         <a class="btn" href="/admin/quote/new?customer=${encodeURIComponent(q)}">New quote for them</a>
-        ${lastOrder ? `<a class="btn btn-ghost" href="/admin/quote/new?reorder=${encodeURIComponent(lastOrder.code)}">Reorder ${escEmail(lastOrder.code)}</a>` : ''}
+        ${lastOrder ? `<a class="btn btn-ghost" href="/admin/quote/new?reorder=${encodeURIComponent(lastOrder.code)}">Repeat last order</a>` : ''}
       </div>
       ${theirNotes.length ? `<div class="card" id="customer-notes" style="border-color:#c7d7fb;background:#f7faff;margin-top:12px"><b>Notes from the customer</b>
         ${theirNotes.map((n) => `<div style="margin-top:8px;white-space:pre-wrap"><span class="muted" style="font-size:12.5px">${escEmail(whenShort(n.created_at))} &middot;
-          <a href="/admin/production/${escEmail(n.quote_code)}#customer-notes">${escEmail(n.quote_code)}</a></span><br>${escEmail(n.body)}</div>`).join('')}</div>` : ''}
+          <a href="/admin/production/${escEmail(n.quote_code)}#customer-notes">${escEmail(h.quotes.find(r => r.code === n.quote_code)?.name || "Open job")}</a></span><br>${escEmail(n.body)}</div>`).join('')}</div>` : ''}
 
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin:14px 0">
         <div class="card" style="flex:1 1 150px;margin:0;text-align:center">
@@ -25883,7 +26089,7 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
           <thead><tr><th>Date</th><th>Quote</th><th>How</th><th class="num">Amount</th></tr></thead>
           <tbody>${payHistory.map(pmt => `<tr>
             <td class="muted" style="white-space:nowrap">${dayShort(pmt.created_at)}</td>
-            <td><a href="/admin/production/${escEmail(pmt.quote_code)}" style="color:#1848B8">${escEmail(pmt.quote_code)}</a></td>
+            <td><a href="/admin/production/${escEmail(pmt.quote_code)}" style="color:#1848B8">${escEmail(pmt.name || 'Open job')}</a></td>
             <td class="muted">${escEmail(pmt.method)}${pmt.kind !== 'payment' ? ` · <i>${escEmail(pmt.kind)}</i>` : ''}${
               Number(pmt.fee) > 0 ? ` · fee ${money(pmt.fee)}` : ''}</td>
             <td class="num" style="color:${Number(pmt.amount) < 0 ? '#b91c1c' : '#111827'}">${money(pmt.amount)}</td>
@@ -26230,6 +26436,37 @@ function booksClock(at = new Date()) {
 }
 let _studioCache = { at: 0, orders: [], carts: [], abandoned: [], error: null };
 
+/** Keep who placed each order (studio_jobs), and put when the shop started it
+ *  on the feed's own rows, so the board's lanes know. Never throws: the board
+ *  must not fail over it. A failed read keeps the last known starts, so a
+ *  fault never sends started work back to To start. */
+async function keepStudioJobs(d) {
+  const orders = Array.isArray(d && d.orders) ? d.orders : [];
+  const known = new Map((_studioCache.orders || []).map((o) => [Number(o.id), o.production_at || null]));
+  for (const o of orders) o.production_at = known.get(Number(o.id)) || null;
+  const list = STUDIOJOBS.contacts(orders, Array.isArray(d && d.abandoned) ? d.abandoned : []);
+  if (!list.length) return;
+  try {
+    /* A row is only rewritten when something about it changed. */
+    await pool.query(
+      `INSERT INTO studio_jobs AS j (order_id, name, email, phone, paid, placed_at)
+       SELECT x.id, x.name, x.email, x.phone, x.paid, x.placed_at
+         FROM jsonb_to_recordset($1::jsonb) AS x(id int, name text, email text, phone text, paid boolean, placed_at timestamptz)
+       ON CONFLICT (order_id) DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email, phone = EXCLUDED.phone,
+              paid = EXCLUDED.paid, placed_at = EXCLUDED.placed_at
+        WHERE (j.name, j.email, j.phone, j.paid, j.placed_at)
+              IS DISTINCT FROM (EXCLUDED.name, EXCLUDED.email, EXCLUDED.phone, EXCLUDED.paid, EXCLUDED.placed_at)`,
+      [JSON.stringify(list)]);
+    const { rows } = await pool.query('SELECT order_id, production_at FROM studio_jobs WHERE order_id = ANY($1::int[])',
+      [orders.map((o) => Number(o.id)).filter((n) => STUDIOJOBS.keyOf(n))]);
+    const started = new Map(rows.map((r) => [Number(r.order_id), r.production_at]));
+    for (const o of orders) o.production_at = started.get(Number(o.id)) || null;
+  } catch (e) {
+    console.error('studio jobs not kept:', e.message);
+    reportError('studio-jobs', e).catch(() => {});
+  }
+}
+
 async function fetchStudioOrders() {
   if (Date.now() - _studioCache.at < 60000) return _studioCache;
   const key = process.env.JT_INTERNAL_KEY;
@@ -26238,6 +26475,7 @@ async function fetchStudioOrders() {
     const r = await studioFetch(`${STUDIO_BASE}/orders_feed.php`);
     if (!r.ok) throw new Error(`feed answered ${r.status}`);
     const d = await r.json();
+    await keepStudioJobs(d);
     return (_studioCache = { at: Date.now(),
       orders: Array.isArray(d.orders) ? d.orders : [],
       /* Older deploys of the feed do not send this. Defaulting to [] rather
@@ -26322,12 +26560,13 @@ function studioFullyRefunded(o) {
 
 /** The Production lane a studio order sits in (JOB_STAGES index), or null when
  *  it is not production work: unpaid, fully refunded, or delivered. The
- *  studio has one status, so a paid order waits in To start until it ships. */
+ *  studio has one status, so a paid order waits in To start until the shop
+ *  starts it here (studio_jobs.production_at) or it ships. */
 const STUDIO_SHIPPED_DAYS = 14;
 function studioLane(o, now = Date.now()) {
   const st = String(o.status || '').toLowerCase();
   if (!(Number(o.paid) > 0) || studioFullyRefunded(o) || st === 'complete' || st === 'cancel') return null;
-  if (st !== 'shipped') return 0;
+  if (st !== 'shipped') return o.production_at ? JOB_STAGES.findIndex((x) => x.key === 'production') : 0;
   /* Nothing on jtees.net could mark a studio order delivered before
      2026-11-05, so years of them sit at `shipped`. Only a recent one is
      still waiting to arrive; an older one is treated as delivered. */
@@ -26378,7 +26617,25 @@ const STUDIO_BOARD_ERRORS = {
   'hide-unreachable': 'is still on the board: the studio could not be reached to check it is unpaid. Try again in a minute.',
   'hide-failed': 'is still on the board: saving the removal failed. Try again.',
   failed: 'was not marked delivered: the studio said no. Open it in the studio to see why.',
+  'stage-gone': 'is not in the studio’s list right now, so it was not moved. Reload the page and try again.',
+  'stage-unreachable': 'was not moved: the studio could not be reached to check it. Try again in a minute.',
+  'stage-out': 'has already shipped or been delivered, so it was not moved.',
+  'stage-unpaid': 'has no payment on it, so it was not started.',
+  'stage-cancelled': 'is cancelled, so it was not started.',
+  'stage-refunded': 'was refunded in full, so it was not started.',
+  'stage-certificate': 'waits on its tax certificate, so it was not started. Check it on Certificates first.',
+  'stage-failed': 'was not moved: saving it failed. Try again.',
 };
+/** What a move of a studio order did, from its link: { ok, text } or null. */
+function studioMovedText(query) {
+  const to = { production: 'It is in production now.', start: 'It is back in To start.' };
+  if (!Object.hasOwn(to, String(query.studio_moved || ''))) return null;
+  const told = String(query.studio_told || '');
+  return { ok: told !== 'failed' && told !== 'text-only', text: to[String(query.studio_moved)] + (told === 'sent' ? ' The customer has been told.'
+    : told === 'text-only' ? ' The text went, but the email did not.'
+    : told === 'failed' ? ' The message to the customer did NOT go: write to them in Messages.' : '') };
+}
+
 function studioBoardNote(query) {
   const num = (v) => (/^\d{1,9}$/.test(String(v || '')) ? Number(v) : 0);
   const done = num(query.studio_done);
@@ -26387,7 +26644,9 @@ function studioBoardNote(query) {
   const err = Object.hasOwn(STUDIO_BOARD_ERRORS, String(query.studio_err || '')) ? STUDIO_BOARD_ERRORS[String(query.studio_err)] : '';
   /* Which one: a studio order, or a checkout left unpaid (studio_kind). */
   const what = query.studio_kind === 'checkout' ? 'Left checkout' : 'Studio order';
-  return (done ? `<div class="card" style="margin-bottom:12px;background:#e7f6ec;color:#166534">Studio order <b>#${done}</b> marked delivered.</div>` : '')
+  const moved = errId && !err ? studioMovedText(query) : null;
+  return (moved ? `<div class="card" style="margin-bottom:12px;background:${moved.ok ? '#e7f6ec;color:#166534' : '#fdecea;color:#b91c1c'}">Studio order <b>#${errId}</b>: ${moved.text}</div>` : '')
+    + (done ? `<div class="card" style="margin-bottom:12px;background:#e7f6ec;color:#166534">Studio order <b>#${done}</b> marked delivered.</div>` : '')
     + (removed ? `<div class="card" style="margin-bottom:12px;background:#e7f6ec;color:#166534">${what} <b>#${removed}</b> is off this board. Nothing changed in the studio.</div>` : '')
     + (err && errId ? `<div class="card" style="margin-bottom:12px;background:#fdecea;color:#b91c1c">${what} <b>#${errId}</b> ${err}</div>` : '');
 }
@@ -26395,7 +26654,7 @@ function studioBoardNote(query) {
 /** A paid studio order as a Production card. Its moves go through the
  *  studio (studioShip): shipping happens on the Shipping page, where the label
  *  and the customer's email are, and Delivered is the board's own button. */
-function studioCard(o, disputes, gootenOf = null) {
+function studioCard(o, disputes, gootenOf = null, sent = new Map()) {
   const lane = studioLane(o);
   const id = Number(o.id);
   /* Items made by Gooten (plan step 3): the page that sends them, and where
@@ -26407,18 +26666,31 @@ function studioCard(o, disputes, gootenOf = null) {
   const rush = RUSHFLAG.rushOfStudio(o);
   const owed = round2(Math.max(0, Number(o.total || 0) - Number(o.paid || 0)));
   const refunded = round2(Number(o.refunded || 0));
+  const code = STUDIOJOBS.keyOf(id);
+  const isOut = lane === JOB_STAGES.findIndex((x) => x.key === 'out');
+  const ship = `<a class="kbtn kbtn-next" style="display:block;text-align:center;text-decoration:none${lane === 0 ? ';margin-top:6px' : ''}" href="/admin/shipping#studio-${id}">📦 Ship or ready for pickup &rarr;</a>`;
+  const actor = currentActor() || OWNER_ACTOR;
+  const mayStage = STAFF.mayUseRoute(actor, 'POST', '/admin/studio/:id/stage');
+  /* Only whoever may open the order is offered its page. */
+  const page = STAFF.mayUseRoute(actor, 'GET', '/admin/studio/:id') ? `/admin/studio/${id}` : '';
+  const block = lane === 0 ? STUDIOJOBS.startBlock(o) : '';
   const next = lane === 0
-    ? `<a class="kbtn kbtn-next" style="display:block;text-align:center;text-decoration:none" href="/admin/shipping#studio-${id}">📦 Ship or ready for pickup &rarr;</a>`
+    ? `${block || !mayStage ? '' : `<form method="POST" action="/admin/studio/${id}/stage" class="knext"${
+        askAttrs({ code }, milestoneAsk({ ...STUDIOJOBS.jobRow(id, o, null), production_at: null }, 1, sent.get(code) || new Set()))} onsubmit="var b=this.querySelector('button');if(b.disabled)return false;b.disabled=true;return true;">
+        <input type="hidden" name="stage" value="production"><input type="hidden" name="notify" value="">
+        <button type="submit" class="kbtn kbtn-next" title="Work on it has begun">▶ Start production</button></form>`}${ship}`
+    : !isOut ? ship
     : `<form method="POST" action="/admin/studio/${id}/delivered" class="knext"
         onsubmit="var b=this.querySelector('button');if(b.disabled)return false;b.disabled=true;b.textContent='Marking…';return true;">
         <button type="submit" class="kbtn kbtn-next" title="In their hands">✓ Delivered</button></form>`;
   return `<article class="kcard${rush ? ' kcard-rush' : ''}" id="studio-card-${id}">
     <div class="kcard-top">
-      <a href="${STUDIO_BASE}/admin.php?lumise-page=order&order_id=${encodeURIComponent(id)}" target="_blank" rel="noopener"
-         class="kcard-name">${escEmail(o.name || `Order #${id}`)}</a>
+      <a href="${page || `${STUDIO_BASE}/admin.php?lumise-page=order&order_id=${encodeURIComponent(id)}`}"${page ? '' : ' target="_blank" rel="noopener"'}
+         class="kcard-name">${escEmail(o.name || 'Studio customer')}</a>
       <span class="chip" style="background:#eef1f8;color:#46505f;font-size:11px">Studio</span>
     </div>
-    <div class="kcard-sub">#${id} · ${money(o.total)}${owed > 0 ? ` · <span style="color:#b45309">${money(owed)} due</span>` : ''}</div>
+    <label><input type="checkbox" data-print-job value="Studio ${id}"> Include in print run</label>
+    <div class="kcard-sub">${money(o.total)}${owed > 0 ? ` · <span style="color:#b45309">${money(owed)} due</span>` : ''}</div>
     <div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">
       ${RUSHFLAG.rushChip(rush)}
       ${refunded > 0 ? `<span class="chip" style="background:#fff8ed;color:#8a5a00">${money(refunded)} refunded</span>` : ''}
@@ -26426,8 +26698,13 @@ function studioCard(o, disputes, gootenOf = null) {
       ${studioExemptChip(o)}
     </div>
     ${next}${gooten}
-    <div class="kmove">${o.email && STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'GET', '/admin/customer') ? `<a class="kbtn kbtn-link" href="/admin/customer?q=${encodeURIComponent(String(o.email))}"
-         title="Their customer profile: every quote and studio order">Customer</a>` : '<span></span>'}
+    <div class="kmove">${lane !== 0 && !isOut && mayStage ? `<form method="POST" action="/admin/studio/${id}/stage">
+        <input type="hidden" name="stage" value="start">
+        <button type="submit" class="kbtn kbtn-sm" title="Back to ${JOB_STAGES[0].label}">←</button></form>` : '<span></span>'}
+      ${page ? `<a class="kbtn kbtn-link" href="${page}">Open order</a>
+      <a class="kbtn kbtn-link" href="${page}#messages">Message them</a>` : ''}
+      ${o.email && STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'GET', '/admin/customer') ? `<a class="kbtn kbtn-link" href="/admin/customer?q=${encodeURIComponent(String(o.email))}"
+         title="Their customer profile: every quote and studio order">Customer</a>` : ''}
       <a class="kbtn kbtn-link" href="${STUDIO_BASE}/admin.php?lumise-page=order&order_id=${encodeURIComponent(id)}"
          target="_blank" rel="noopener" title="Design previews, print files and the packing slip">Open in studio</a></div>
   </article>`;
@@ -26460,6 +26737,10 @@ function studioOrdersSection(feed, { heading = true, disputes = null, unpaidOnly
      for someone the route lets in (ROUTES: leads.dismiss), so nobody is shown
      a button that answers "not allowed". */
   const canRemove = STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'POST', '/admin/studio/hide');
+  const canOpen = STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'GET', '/admin/studio/:id');
+  const openLinks = (id) => !canOpen || !STUDIOJOBS.keyOf(id) ? ''
+    : `<a style="font-size:12.5px" href="/admin/studio/${Number(id)}">Open order</a>
+        <a style="font-size:12.5px" href="/admin/studio/${Number(id)}#messages">Message them</a>`;
   const canProfile = STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'GET', '/admin/customer');
   const removeBtn = (kind, id) => !canRemove ? '' : `<form method="POST" action="/admin/studio/hide" style="display:inline;margin-left:8px"
       onsubmit="var b=this.querySelector('button');if(b.disabled)return false;b.disabled=true;return true;">
@@ -26481,8 +26762,8 @@ function studioOrdersSection(feed, { heading = true, disputes = null, unpaidOnly
       <div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap">
         <span class="chip" style="background:#eef1f8;color:#46505f">Studio</span>
         ${RUSHFLAG.rushChip(rush)}
-        <b>Order #${escEmail(String(o.id))}</b>
-        <span class="muted">${escEmail(o.name || 'no name')}${!o.email ? '' : canProfile ? ` &middot; <a href="/admin/customer?q=${
+        <b>${escEmail(o.name || 'Studio customer')}</b>
+        <span class="muted">${!o.email ? '' : canProfile ? ` &middot; <a href="/admin/customer?q=${
           encodeURIComponent(String(o.email))}" title="Their customer profile">${escEmail(o.email)}</a>` : ' &middot; ' + escEmail(o.email)}${
           unpaidOnly && (o.phone || (o.ship_to && o.ship_to.phone)) ? ' &middot; ' + escEmail(o.phone || o.ship_to.phone) : ''}</span>
         <span style="margin-left:auto;white-space:nowrap">${money(o.total)}${
@@ -26501,6 +26782,7 @@ function studioOrdersSection(feed, { heading = true, disputes = null, unpaidOnly
           o.first_touch && typeof o.first_touch === 'object'
             ? `<span class="muted" style="font-size:12.5px">came from ${escEmail(firstTouchLabel(parseFirstTouch(
                 'jt_ft=' + encodeURIComponent(JSON.stringify(o.first_touch)))))}</span>` : ''}
+        ${openLinks(o.id)}
         <a class="muted" style="font-size:12.5px;margin-left:auto"
            href="${STUDIO_BASE}/admin.php?lumise-page=order&order_id=${encodeURIComponent(o.id)}"
            target="_blank" rel="noopener">Open in studio &rarr;</a>
@@ -26528,7 +26810,7 @@ function studioOrdersSection(feed, { heading = true, disputes = null, unpaidOnly
           tel ? ` &middot; <a href="tel:${escEmail(tel)}">${escEmail(a.phone)}</a>` : ''}</span>
         <span style="margin-left:auto;white-space:nowrap">${money(a.total)}${removeBtn('checkout', a.id)}</span>
       </div>
-      <div class="muted" style="margin-top:4px;font-size:12.5px">${a.created ? `${escEmail(dayShort(a.created))} &middot; ` : ''}${items || 'no items listed'}</div>
+      <div class="muted" style="margin-top:4px;font-size:12.5px">${a.created ? `${escEmail(dayShort(a.created))} &middot; ` : ''}${items || 'no items listed'} ${openLinks(a.id)}</div>
     </div>`;
   }).join('') : '';
 
@@ -26537,7 +26819,7 @@ function studioOrdersSection(feed, { heading = true, disputes = null, unpaidOnly
 
   return `${heading ? `<h2 id="studio-unpaid" style="margin:22px 0 6px;font-size:19px">${unpaidOnly ? 'Studio: not paid yet, refunded, or left checkout' : 'Studio orders'}</h2>
     <div class="sub" style="margin-bottom:10px">Placed online at design.jtees.net${unpaidOnly
-      ? ' &middot; paid studio orders are cards in the lanes above' : ' &middot; read-only here'}</div>` : ''}
+      ? ' &middot; paid studio orders are cards in the lanes above' : ''}</div>` : ''}
     ${warn}${rows}${left}${empty}`;
 }
 
@@ -26549,7 +26831,7 @@ function cancelOrderForm(q, back = '') {
   return `
         <form id="cx-${q.code}" method="POST" action="/admin/quote/${q.code}/cancel"
               style="display:none;margin-top:10px;background:#fef4f4;border:1px solid #f3c8c8;border-radius:10px;padding:12px"
-              onsubmit="return confirm('Cancel ${q.code}? It leaves the board and all reminders stop. You can restore it later.')">
+              onsubmit="return confirm('Cancel this job? It leaves the board and all reminders stop. You can restore it later.')">
           ${back ? `<input type="hidden" name="back" value="${escEmail(back)}">` : ''}
           <div style="font-weight:700;color:#b91c1c;margin-bottom:4px">Cancel this order</div>
           <p class="muted" style="margin:0 0 8px;font-size:12.5px">It comes off the board and every reminder stops.
@@ -26597,6 +26879,22 @@ async function renderBoard(VIEW, req, res) {
     /* Fetched alongside the quotes so both halves of the shop appear on one
        page. Never awaited in a way that can fail the board — fetchStudioOrders
        resolves to a stale list plus an error rather than throwing. */
+    const runCatalog = VIEW === 'work' ? await getCatalog().catch(() => null) : null;
+    // A completed team collection can fill gaps. Never send participant names into the frame.
+    const teamSizes = new Map();
+    if (VIEW === 'work') {
+      const codes = allRows.filter(q => q.accepted_at && !q.delivered_at && !q.cancelled_at).map(q => q.code);
+      const result = await pool.query(
+        `SELECT c.quote_code, e.line_index, e.size, SUM(e.qty) AS qty
+           FROM size_collections c JOIN size_entries e ON e.collection_id = c.id
+          WHERE c.closed_at IS NOT NULL AND c.quote_code = ANY($1::text[])
+          GROUP BY c.quote_code, e.line_index, e.size`, [codes]).catch(() => ({rows: []}));
+      for (const row of result.rows) {
+        if (!teamSizes.has(row.quote_code)) teamSizes.set(row.quote_code, Object.create(null));
+        const lines = teamSizes.get(row.quote_code);
+        (lines[row.line_index] ||= Object.create(null))[row.size] = Number(row.qty);
+      }
+    }
     const studio = await fetchStudioOrders();
     const disputes = await boardDisputes();
     /* Where each studio order with Gooten items stands with Gooten. */
@@ -26823,7 +27121,7 @@ async function renderBoard(VIEW, req, res) {
             <a href="/admin/production/${q.code}"
                style="color:#0B1F4B;text-decoration:none"><b>${escEmail(q.name || q.phone || q.email || '—')}</b></a>
             <div class="muted">${escEmail(quoteSummary(q.items))} &middot; ${fmtDate(q.created_at)} &middot;
-              <a href="/admin/production/${q.code}" style="color:#1848B8">${q.code}</a>${q.email || q.phone ? ` &middot;
+              <a href="/admin/production/${q.code}" style="color:#1848B8">Open job</a>${q.email || q.phone ? ` &middot;
               <a href="/admin/customer?q=${encodeURIComponent(q.email || q.phone || '')}" style="color:#1848B8">customer</a>` : ''}</div>
             <div style="margin-top:4px">${saleTypePill(q.sale_type || 'shop')}</div>
             ${contactLine(q)}
@@ -26882,7 +27180,7 @@ async function renderBoard(VIEW, req, res) {
           ${snoozeForm(q)}
           ${q.cancelled_at ? `
           <form method="POST" action="/admin/quote/${q.code}/uncancel" style="display:inline"
-                onsubmit="return confirm('Put ${q.code} back on the board?')">
+                onsubmit="return confirm('Put this job back on the board?')">
             <button type="submit" class="btn btn-ghost" style="padding:8px 16px;font-size:13px">Restore</button>
           </form>` : `
           <button type="button" class="btn btn-ghost" style="padding:8px 16px;font-size:13px;color:#b91c1c"
@@ -26892,7 +27190,7 @@ async function renderBoard(VIEW, req, res) {
         ${outstanding > 0 ? `
         <form id="st-${q.code}" method="POST" action="/admin/quote/${q.code}/settle"
               style="display:none;margin-top:10px;background:#fffbf2;border:1px solid #f0d9a8;border-radius:10px;padding:12px"
-              onsubmit="return confirm('Write off ${money(outstanding)} on ${q.code}? The job stays paid at ${money(q.paid_amount || 0)}.')">
+              onsubmit="return confirm('Write off ${money(outstanding)} on this job? The job stays paid at ${money(q.paid_amount || 0)}.')">
           <div style="font-weight:700;color:#b45309;margin-bottom:4px">Write off ${money(outstanding)}</div>
           <p class="muted" style="margin:0 0 8px;font-size:12.5px">For when the price was revised after payment, or the
             difference is being let go. Revenue stays at what was actually collected &mdash; this only stops the balance
@@ -26916,7 +27214,7 @@ async function renderBoard(VIEW, req, res) {
               u.customer_name ? ` &middot; ${escEmail(String(u.customer_name))}` : ''}${
               u.customer_email ? ` <span class="muted">${escEmail(String(u.customer_email))}</span>` : ''}
               <span class="muted">&middot; ${dayShort(u.created_at)}</span></span>
-            <button type="submit" class="btn" style="padding:6px 14px;font-size:13px">Apply to ${q.code}</button>
+            <button type="submit" class="btn" style="padding:6px 14px;font-size:13px">Apply to ${escEmail(q.name || 'Customer')}</button>
           </form>`).join('')}
         </div>` : ''}
         ${outstanding > 0 ? `
@@ -27049,7 +27347,7 @@ async function renderBoard(VIEW, req, res) {
             </div></details>`;
         })()}
         </div>
-        <div class="muted" style="margin-top:8px;font-size:12px">/q/${q.code}
+        <div class="muted" style="margin-top:8px;font-size:12px"><a href="/q/${q.code}">View quote</a>
         ${q.phone ? ` &middot; <a class="muted" href="tel:${escEmail(q.phone)}">${escEmail(q.phone)}</a>` : ''}
         ${q.email ? ` &middot; <a class="muted" href="#" onclick="if(confirm('Email a receipt to ${escEmail(q.email)}?')){var f=document.createElement('form');f.method='POST';f.action='/admin/quote/${q.code}/receipt';document.body.appendChild(f);f.submit();}return false;">email receipt</a>` : ''}</div>
       </div>`;
@@ -27333,7 +27631,8 @@ async function renderBoard(VIEW, req, res) {
       ? await textedMilestones(rows.filter(q => !q.delivered_at && q.accepted_at && !q.cancelled_at && q.phone).map(q => q.code))
       : new Map();
     const boardSent = VIEW === 'work'
-      ? await sentMilestones(rows.filter(q => !q.delivered_at && q.accepted_at && !q.cancelled_at).map(q => q.code))
+      ? await sentMilestones([...rows.filter(q => !q.delivered_at && q.accepted_at && !q.cancelled_at).map(q => q.code),
+                              ...studio.orders.filter((o) => studioLane(o) === 0).map((o) => STUDIOJOBS.keyOf(o.id))])
       : new Map();
     const needCount = (body.match(/Needs a text/g) || []).length;
     const changeCount = (body.match(/Change requested/g) || []).length;
@@ -27507,18 +27806,50 @@ async function renderBoard(VIEW, req, res) {
           studio: studio.orders.filter((o) => studioLane(o) === i),
         }));
         const studioLive = cols.reduce((n, c) => n + c.studio.length, 0);
-        // Reuse only job IDs from the lanes already visible to this operator.
-        // The inner document and its order options need separate HTML escaping.
-        const runIds = cols.flatMap(c => [
-          ...c.jobs.map(q => 'Quote ' + q.code),
-          ...c.studio.map(o => 'Studio ' + o.id),
+        const desk = require('./print-run');
+        const orders = cols.flatMap(c => [
+          ...c.jobs.map(q => ({
+            customer: q.name, id: 'Quote ' + q.code,
+            lines: desk.plan(q.items, runCatalog, itemPrints, teamSizes.get(q.code)),
+            files: QPHOTOS.photosOf(q, QPHOTOS.cloudName()).map(QPHOTOS.downloadName),
+          })),
+          ...c.studio.map(o => ({
+            customer: o.name, id: 'Studio ' + o.id, lines: desk.plan(o.items, null, () => []), files: [],
+          })),
         ]);
-        const printDesk = runIds.length ? `<details class="card">
+        const runIds = orders.map(o => o.id);
+        const printDesk = runIds.length ? `<details class="card" id="printDesk">
           <summary style="cursor:pointer">Build a mixed print run · DTF / screen print</summary>
           <iframe title="Mixed print run" sandbox="allow-scripts allow-forms allow-downloads"
-            style="width:100%;height:78vh;border:0" loading="lazy"
-            srcdoc="${escEmail(require('./print-run')(runIds, escEmail))}"></iframe>
-        </details>` : '';
+            style="width:100%;height:78vh;border:0"
+            srcdoc="${escEmail(desk(runIds, escEmail, orders))}"></iframe>
+        </details>
+        <script>
+        (() => {
+          const desk = document.getElementById('printDesk');
+          const frame = desk.querySelector('iframe');
+          const checked = () => [...document.querySelectorAll('[data-print-job]:checked')].map(el => el.value);
+          const sync = () => frame.contentWindow.postMessage({selected:checked()}, '*');
+          frame.addEventListener('load', sync);
+          document.addEventListener('change', e => {
+            if (!e.target.matches('[data-print-job]')) return;
+            desk.open = true;
+            sync();
+          });
+          window.addEventListener('message', async e => {
+            if (e.source !== frame.contentWindow || !e.ports[0]) return;
+            const {id, index} = e.data || {};
+            const reply = file => e.ports[0].postMessage(file);
+            if (!checked().includes(id) || !/^Quote [a-zA-Z0-9_-]+$/.test(id) ||
+                !Number.isInteger(index) || index < 0 || index > 999) return reply(null);
+            try {
+              const res = await fetch('/admin/production/' + id.slice(6) + '/artwork/' + index, {redirect:'error'});
+              if (!res.ok || Number(res.headers.get('content-length')) > 50000000) return reply(null);
+              reply(await res.blob());
+            } catch { reply(null); }
+          });
+        })();
+        </script>` : '';
         return `${printDesk}<div class="kanban">${cols.map(c => `
           <section class="kcol">
             <header class="kcol-head">
@@ -27546,10 +27877,11 @@ async function renderBoard(VIEW, req, res) {
               const rush = RUSHFLAG.rushOfQuote(q);
               return `<article class="kcard${risk ? ' kcard-risk' : ''}${rush ? ' kcard-rush' : ''}">
                 <div class="kcard-top">
-                  <a href="/admin/production/${q.code}" class="kcard-name">${escEmail(q.name || q.code)}</a>
+                  <a href="/admin/production/${q.code}" class="kcard-name">${escEmail(q.name || 'Customer')}</a>
                   ${due ? `<span class="kcard-due">${due}</span>` : ''}
                 </div>
-                <div class="kcard-sub">${escEmail(q.code)} · ${money(q.total)}${
+                <label><input type="checkbox" data-print-job value="Quote ${escEmail(q.code)}"> Include in print run</label>
+    <div class="kcard-sub">${money(q.total)}${
                   Number(q.paid_amount||0) < Number(q.total||0) ? ` · <span style="color:#b45309">${money(round2(q.total - (q.paid_amount||0)))} due</span>` : ''}</div>
                 ${rush ? `<div style="margin-top:4px">${RUSHFLAG.rushChip(rush)}</div>` : ''}
                 ${risk ? `<div class="kcard-risk-note">⚠ ${escEmail(q._sched.risks[0].label)} was due ${dayShort(q._sched.risks[0].by)}</div>` : ''}
@@ -27584,7 +27916,7 @@ async function renderBoard(VIEW, req, res) {
                   <a class="kbtn kbtn-link" href="/admin/production/${q.code}">Open job</a>
                 </div>
               </article>`;
-            }).join('')}${c.studio.map((o) => studioCard(o, disputes, gootenOf)).join('')}${
+            }).join('')}${c.studio.map((o) => studioCard(o, disputes, gootenOf, boardSent)).join('')}${
               c.jobs.length + c.studio.length ? '' : '<div class="kempty">—</div>'}
           </section>`).join('')}</div>
           ${live.length + studioLive === 0 ? '<div class="card"><p class="muted">Nothing in production. Delivered jobs drop off this board.</p></div>' : ''}`;
@@ -27832,9 +28164,9 @@ app.get('/admin/production/:code', requireAdmin, async (req, res) => {
       console.error('order card failed:', e.message);
       try { orderCard = jobOrderCard(q, null, { money: showMoney }); } catch (e2) { console.error('order card failed again:', e2.message); }
     }
-    res.send(adminPage(`${q.code} — production`, `
-      <h1>${escEmail(q.name || q.code)}</h1>
-      <div class="sub">${escEmail(q.code)}${showMoney ? ` · ${money(q.total)}` : ''} ·
+    res.send(adminPage(`${q.name || 'Customer'} — production`, `
+      <h1>${escEmail(q.name || 'Customer')}</h1>
+      <div class="sub">${escEmail(fmtDate(q.created_at))}${showMoney ? ` · ${money(q.total)}` : ''} ·
         ${boards ? `<a href="/admin/production" style="color:#1848B8">back to the board</a> ·
         <a href="/admin/customer?q=${encodeURIComponent(q.email || q.phone || '')}" style="color:#1848B8">customer</a>${!q.cancelled_at && (q.accepted_at || Number(q.paid_amount || 0) > 0) ? ` · <a href="/admin/quote/new?reorder=${escEmail(q.code)}" style="color:#1848B8">reorder</a>` : ''}`
           : '<a href="/admin/team-chat" style="color:#1848B8">back to Team chat</a>'}${
@@ -28345,6 +28677,8 @@ const MESSAGE_KINDS = {
   'deposit-reminder': 'Deposit reminder', 'balance-reminder': 'Balance reminder', reorder: 'Reorder nudge',
   'pickup-reminder': 'Pickup reminder', 'quote-followup': 'Follow-up', 'missed-call': 'Missed-call text', call: 'Phone call',
   tracking: 'Tracking number', 'milestone:production': 'In production', 'milestone:ready': 'Ready / shipped',
+  'studio-placed': 'Order confirmation', 'studio-balance': 'Balance due', 'studio-order-placed': 'Order confirmation',
+  'studio-ready': 'Ready', 'studio-shipped': 'Shipped',
   manual: 'From you', quote: 'Quote', 'review-ask': 'Review ask', 'review-followup': 'Review reminder',
   /* texts, by template */
   'payment-received': 'Payment receipt', 'in-production': 'In production', ready: 'Ready',
@@ -28355,8 +28689,8 @@ const MESSAGE_KINDS = {
 const MESSAGE_ERRORS = {
   empty: 'Write something first.',
   'too-long': 'That is too long to send. A text is at most 300 characters.',
-  'no-email': 'There is no email address on this quote.',
-  'no-phone': 'There is no phone number on this quote.',
+  'no-email': 'There is no email address on this order.',
+  'no-phone': 'There is no phone number on this order.',
   'texting-off': 'Texting is not switched on yet, so nothing was sent. Send it by email instead.',
   'no-consent': 'That number texted STOP, so nothing was sent. Only they can turn texts back on, by texting START to the shop number. Send it by email instead.',
   failed: 'It did not send, and the error has been reported. Try again, or reach them another way.',
@@ -28906,12 +29240,14 @@ app.post('/admin/api/message-file-signature', requireAdmin, (req, res) => {
    production one needs the boards, the design one only that job (designJobFor). */
 const messageFileAllowed = async (kind, code) => kind === 'design'
   ? !!(await designJobFor(code, currentActor()))
+  : kind === 'studio' ? actorLevel('orders.view') === 'on'
   : actorLevel('quotes.view') === 'on';
 const replyFile = (kind) => async (req, res) => {
-  const code = String(req.params.code || '').toUpperCase();
-  const id = /^\d{1,12}$/.test(String(req.params.id)) ? req.params.id : null;
+  const code = messageCode(req);
+  const mid = req.studioCode ? req.params.mid : req.params.id;
+  const id = /^\d{1,12}$/.test(String(mid)) ? mid : null;
   const n = /^\d{1,2}$/.test(String(req.params.n)) ? Number(req.params.n) : -1;
-  if (!QUOTE_CODE_RE.test(code) || !id) return res.status(404).send('Not found.');
+  if (!code || !id) return res.status(404).send('Not found.');
   if (!(await messageFileAllowed(kind, code).catch(() => false))) return res.status(403).send('Not available.');
   try {
     const { rows: [e] } = await pool.query(
@@ -28937,14 +29273,16 @@ const replyFile = (kind) => async (req, res) => {
 };
 app.get('/admin/production/:code/reply-file/:id/:n', requireAdmin, replyFile('production'));
 app.get('/admin/design/:code/reply-file/:id/:n', requireAdmin, replyFile('design'));
+app.get('/admin/studio/:id/reply-file/:mid/:n', requireAdmin, studioParam, replyFile('studio'));
 
 /* A file an email carried, from the job page's message list. */
 const sentFile = (kind) => async (req, res) => {
-  const code = String(req.params.code || '').toUpperCase();
-  const id = /^\d{1,12}$/.test(String(req.params.id)) ? req.params.id : null;
+  const code = messageCode(req);
+  const mid = req.studioCode ? req.params.mid : req.params.id;
+  const id = /^\d{1,12}$/.test(String(mid)) ? mid : null;
   const n = /^\d{1,2}$/.test(String(req.params.n)) ? Number(req.params.n) : -1;
-  if (!QUOTE_CODE_RE.test(code) || !id) return res.status(404).send('Not found.');
-  if (kind === 'design' && !(await messageFileAllowed(kind, code).catch(() => false))) return res.status(403).send('Not available.');
+  if (!code || !id) return res.status(404).send('Not found.');
+  if (kind !== 'production' && !(await messageFileAllowed(kind, code).catch(() => false))) return res.status(403).send('Not available.');
   try {
     const { rows: [e] } = await pool.query('SELECT attachments, kind, status FROM client_emails WHERE id = $1 AND quote_code = $2', [id, code]);
     if (e && kind === 'design' && !designVisibleMessage(e)) return res.status(404).send('That file is not on this message.');
@@ -28970,6 +29308,7 @@ const sentFile = (kind) => async (req, res) => {
 };
 app.get('/admin/production/:code/sent-file/:id/:n', requireAdmin, sentFile('production'));
 app.get('/admin/design/:code/sent-file/:id/:n', requireAdmin, sentFile('design'));
+app.get('/admin/studio/:id/sent-file/:mid/:n', requireAdmin, studioParam, sentFile('studio'));
 
 app.post('/admin/api/art-signature', requireAdmin, (req, res) => {
   const apiSecret = process.env.CLOUDINARY_API_SECRET || process.env.CLUDINARY_API_SECRET;
@@ -29011,7 +29350,7 @@ async function artQueues(actor) {
 function artQueueRows(list) {
   return list.map((a) => {
     const last = (a.events || [])[a.events.length - 1] || {};
-    return `<div class="row-i"><span class="row-main"><a href="${escEmail(jobPath(a.quote_code))}#art"><b>${escEmail(a.quote_code)}</b></a> ${escEmail(a.name || '')}
+    return `<div class="row-i"><span class="row-main"><a href="${escEmail(jobPath(a.quote_code))}#art"><b>${escEmail(a.name || 'Customer')}</b></a>
       <div class="row-sub" style="white-space:normal">${escEmail(a.proof_out && a.status !== 'needs_info' ? 'Proof sent, waiting for their approval' : ART.STATES[a.status].label)}${a.needed_by ? ` &middot; needed by ${escEmail(fmtDate(a.needed_by))}` : ''}${
         last.note ? ` &middot; "${escEmail(String(last.note).slice(0, 140))}"` : ''}</div></span>
       <span class="row-end muted">${escEmail(whenShort(a.updated_at))}</span></div>`;
@@ -29321,7 +29660,7 @@ function artPinCard(list, backTo) {
       const last = [...(a.events || [])].reverse().find((e) => JOBNOTES.ART_TO_DESIGNER.includes(e.action)) || {};
       return `<div class="row-i"><span class="row-main" style="white-space:normal">
         <b>${escEmail(JOBNOTES.ART_NEWS[last.action] || 'Design work')}</b> &middot;
-        <a href="/admin/design/${escEmail(a.quote_code)}#art"><b>${escEmail(a.quote_code)}</b></a> ${escEmail(firstNameOf(a.name))}
+        <a href="/admin/design/${escEmail(a.quote_code)}#art"><b>${escEmail(firstNameOf(a.name))}</b></a>
         <div class="row-sub">${a.needed_by ? `needed by ${escEmail(fmtDate(a.needed_by))} &middot; ` : ''}${escEmail(whenShort(a.updated_at))}</div>
         ${last.note ? `<div class="pin-body">${escEmail(last.note)}</div>` : ''}</span>
         <span class="pin-acts"><a class="btn btn-ghost" href="/admin/design/${escEmail(a.quote_code)}#art">Open job</a>
@@ -29382,7 +29721,7 @@ async function jobNotesPinCard(actor, backTo, knownRoster) {
     <div class="muted" style="font-size:12.5px">Each stays here until you mark it addressed. A reply goes to the sender in its discussion.</div>
     ${list.map((n) => `<div class="row-i" data-clear-key="note:${Number(n.id)}:${Number(new Date(n.edited_at || n.created_at))}"><span class="row-main" style="white-space:normal">
         From <b>${escEmail(readerName(roster, n.author))}</b> about
-        <a href="${escEmail(jobLinkFor(actor, n.quote_code))}#team-notes"><b>${escEmail(n.quote_code)}</b></a> ${escEmail(firstNameOf(n.name))}
+        <a href="${escEmail(jobLinkFor(actor, n.quote_code))}#team-notes"><b>${escEmail(firstNameOf(n.name))}</b></a>
         <span class="muted">&middot; ${escEmail(whenShort(n.created_at))}</span>
         <div class="pin-body">${escEmail(JOBNOTES.splitFiles(n.body).words)}</div>${jobNoteFilesHtml(n)}${jobNoteEditedHtml(n, actor)}${jobNoteThreadLink(n, live, JOBNOTES.readerOf(actor))}</span>
         <span class="pin-acts">${addressForm(n, backTo)}</span></div>`).join('')}</div>`;
@@ -29528,7 +29867,7 @@ async function teamJobNotesCard(q, backTo) {
       <input type="hidden" name="code" value="${escEmail(q.code)}"><input type="hidden" name="back" value="${escEmail(backTo)}">
       <label style="margin:0">To <select name="to" required><option value="">Who?</option>${to.map((p) =>
         `<option value="${escEmail(p.key)}">${escEmail(p.name)}</option>`).join('')}</select></label>
-      <textarea name="body" rows="4" maxlength="${JOBNOTES.BODY_MAX}" placeholder="What they need to know or do about ${escEmail(q.code)}" style="flex:1 1 100%"></textarea>
+      <textarea name="body" rows="4" maxlength="${JOBNOTES.BODY_MAX}" placeholder="What they need to know or do for ${escEmail(firstNameOf(q.name))}" style="flex:1 1 100%"></textarea>
       <div style="flex:1 1 100%;padding:8px 10px;border:1px dashed #c7d7fb;border-radius:8px;background:#fafcff">
         <div style="font-size:13px;font-weight:600">Send pictures or files</div>
         ${jobFiles.length ? `<div class="muted" style="font-size:12.5px">Tick any already on this job:</div>
@@ -29543,7 +29882,7 @@ async function teamJobNotesCard(q, backTo) {
           <input type="file" multiple data-noteup style="display:none"></label>
         <span class="muted" data-notestat role="status" style="font-size:12px;margin-left:6px">Any type of file, up to ${JOBNOTES.FILES_MAX} at a time, 10 MB each.</span>
         <input type="hidden" name="files" value="[]"></div>
-      <button type="submit" class="btn">Send about ${escEmail(q.code)}</button>
+      <button type="submit" class="btn">Send about ${escEmail(firstNameOf(q.name))}</button>
     </form>${JOB_NOTE_FORM_SCRIPT}` : '<p class="muted">Nobody else can open this job yet.</p>'}</div>`;
 }
 
@@ -29597,7 +29936,7 @@ async function startNoteThread(client, { code, from, recipient, clean, files }) 
   const gist = MB.clip((clean.split('\n').find((l) => l.trim()) || (files[0] && files[0].name) || '').trim(), 80);
   const { rows: [t] } = await client.query(
     'INSERT INTO mail_threads (subject, quote_code, created_by) VALUES ($1, $2, $3) RETURNING id',
-    [MB.cleanSubject(`Order ${code}: ${gist}`), code, from]);
+    [MB.cleanSubject(`Customer order: ${gist}`), code, from]);
   for (const r of new Set(['owner', from, recipient])) {
     await client.query('INSERT INTO mail_participants (thread_id, reader) VALUES ($1, $2) ON CONFLICT DO NOTHING', [t.id, r]);
   }
@@ -29913,8 +30252,7 @@ try {
         AND ($1::int IS NULL OR NOT ${ART_HELD_SQL('a')})
         AND (a.status <> ALL($2::text[]) OR a.updated_at > NOW() - interval '14 days')
       ORDER BY (a.status = ANY($2::text[])), q.needed_by NULLS LAST, a.updated_at LIMIT 200`, [me, ART.DONE_STATES]);
-  const row = (a) => `<div class="row-i"><span class="row-main"><a href="/admin/design/${escEmail(a.quote_code)}"><b>${escEmail(a.quote_code)}</b></a>
-      ${escEmail(firstNameOf(a.name))}
+  const row = (a) => `<div class="row-i"><span class="row-main"><a href="/admin/design/${escEmail(a.quote_code)}"><b>${escEmail(firstNameOf(a.name))}</b></a>
       <div class="row-sub">${escEmail(ART.STATES[a.status] ? ART.STATES[a.status].label : a.status)}${
         a.needed_by ? ` &middot; needed by ${escEmail(fmtDate(a.needed_by))}` : ''}</div></span>
     <span class="row-end muted">${escEmail(whenShort(a.updated_at))}</span></div>`;
@@ -29968,7 +30306,7 @@ app.get('/admin/schedule', requireAdmin, async (req, res) => {
       return `<article class="kcard${risk ? ' kcard-risk' : ''}">
         <div class="kcard-top"><a href="/admin/design/${escEmail(q.code)}" class="kcard-name">${escEmail(firstNameOf(q.name))}</a>
           ${due ? `<span class="kcard-due">${due}</span>` : ''}</div>
-        <div class="kcard-sub">${escEmail(q.code)}${sched ? ` &middot; ${sched.isPickup ? 'ready' : 'ships'} ${escEmail(dayShort(sched.ship_by))}` : ''}</div>
+        <div class="kcard-sub">Design${sched ? ` &middot; ${sched.isPickup ? 'ready' : 'ships'} ${escEmail(dayShort(sched.ship_by))}` : ''}</div>
         ${risk ? `<div class="kcard-risk-note">&#9888; ${escEmail(sched.risks[0].label)} was due ${escEmail(dayShort(sched.risks[0].by))}</div>` : ''}
         ${art ? `<div style="margin-top:5px">${pill(`Art: ${art.label}`, art.tone)}</div>` : ''}
         <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline;margin-top:7px;font-size:12px">
@@ -30038,8 +30376,8 @@ app.get('/admin/design/:code', requireAdmin, async (req, res) => {
       ? `<a href="/admin/production/${escEmail(code)}" style="color:#1848B8">the full job page</a>`
       : actorLevel('jobs.schedule') === 'on' ? '<a href="/admin/schedule" style="color:#1848B8">the schedule</a>' : '';
     const sched = quoteSchedule(q);
-    res.send(adminPage(`${code} — design`, `
-      <h1>${escEmail(code)} &middot; ${escEmail(firstNameOf(q.name))}</h1>
+    res.send(adminPage(`${firstNameOf(q.name)} — design`, `
+      <h1>${escEmail(firstNameOf(q.name))}</h1>
       <div class="sub">${q.needed_by ? `Needed by ${escEmail(fmtDate(q.needed_by))} &middot; ` : ''}${
         sched ? `${sched.isPickup ? 'Ready by' : 'Ships by'} ${escEmail(dayShort(sched.ship_by))} &middot; ` : ''}${
         [back, toSchedule].filter(Boolean).join(' &middot; ')}</div>
@@ -30303,6 +30641,14 @@ const WAITING_SHOWN = 10;
 
 async function jobMessagesCard(q, query, { design = false, readOnly = false } = {}) {
   const code = q.code;
+  /* A studio order (STUDIO-<id>): the same card, at its own addresses, with the
+     number its customer knows it by. It has no quote page, automatic reminders
+     or proofs, so the parts about those are left out. */
+  const studioId = STUDIOJOBS.idOf(code);
+  const label = STUDIOJOBS.labelOf(code);
+  const act = studioId ? `/admin/studio/${studioId}` : `/admin/quote/${code}`;
+  const api = studioId ? `/admin/api/studio/${studioId}` : `/admin/api/quote/${code}`;
+  const filesAt = studioId ? act : `/admin/${design ? 'design' : 'production'}/${code}`;
   /* A helper's message held for the owner. Until 2026-11-07 the page said
      "Saved for the owner to approve" once and then showed nothing, so a held
      message read as sent. It shows here until it is sent or sent back. The
@@ -30351,7 +30697,7 @@ async function jobMessagesCard(q, query, { design = false, readOnly = false } = 
      emails, which is how it read before helpers existed. */
   const roster = history.some((m) => m.sent_by != null) || waiting.length ? await staffRoster().catch(() => []) : [];
   const phone = normalizeUsPhone(q.phone);
-  let textWhyNot = !phone ? 'no phone number on this quote'
+  let textWhyNot = !phone ? studioId ? 'no phone number on this order' : 'no phone number on this quote'
     : !smsConfigured() ? 'texting is not switched on yet' : '';
   /* Texts typed here go from the shop number to anyone who has not texted
      STOP (staffSent in sendCustomerSms; owner, 2026-11-06). Only they can
@@ -30362,7 +30708,7 @@ async function jobMessagesCard(q, query, { design = false, readOnly = false } = 
      staffSent), so "coming up" promises a text only when one will go. */
   const remindersByText = !textWhyNot
     && (await smsConsentFor(phone).catch(() => ({ transactional: false }))).transactional;
-  const emailWhyNot = q.email ? '' : 'no email address on this quote';
+  const emailWhyNot = q.email ? '' : studioId ? 'no email address on this order' : 'no email address on this quote';
   const jobFiles = await jobFilesFor(q).catch(() => []);
   /* This job's proof links, for the page's text counter: they go as pictures,
      so the counter leaves them out exactly as the server does. */
@@ -30370,13 +30716,19 @@ async function jobMessagesCard(q, query, { design = false, readOnly = false } = 
     .catch(() => ({ rows: [] }))).rows.map((r) => r.url).filter((u) => typeof u === 'string' && u);
   const first = String(q.name || '').trim().split(/\s+/)[0];
   const hi = `Hi${first ? ' ' + first : ''}`;
-  const due = balanceOf(q, quoteTotals(q).total);
+  const due = studioId ? STUDIOJOBS.dueOn(q) : balanceOf(q, quoteTotals(q).total);
   /* Warm, and short enough for a text (the box allows 300 characters). */
-  const quick = [
-    ['Proof ready', `${hi}! Your proof for order ${code} is ready. Take a look and reply "approved" to go ahead, or tell us what you'd like changed.`],
-    ['Running late', `${hi}, just a quick heads-up: order ${code} is running a day or two behind. We're on it and will keep you posted. Thank you so much for your patience!`],
-    ['Ready for pickup', `${hi}! Order ${code} is ready for pickup at ${PICKUP_ADDRESS} (${PICKUP_HOURS}). Call or text ${SHOP_PHONE} an hour before, ring the intercom for June's Tees, and come up to the 4th floor lobby.`],
-    ...(due > 0 && !design ? [['Balance due', `${hi}, order ${code} has a balance of ${money(due)}. Whenever you're ready, you can pay it online here: ${quoteLink(code)} Thank you!`]] : []),
+  const quick = studioId ? [
+    ['Design question', `${hi}! A quick question about your order before we print it: `],
+    ['Running late', `${hi}, just a quick heads-up: your order is running a day or two behind. We're on it and will keep you posted. Thank you so much for your patience!`],
+    ['Ready for pickup', `${hi}! Your order is ready for pickup at ${PICKUP_ADDRESS} (${PICKUP_HOURS}). Call or text ${SHOP_PHONE} an hour before, ring the intercom for June's Tees, and come up to the 4th floor lobby.`],
+    ...(due > 0 ? [['Balance due', `${hi}, your order has a balance of ${money(due)}. Reply here or call ${SHOP_PHONE} and we'll help you pay it. Thank you!`]] : []),
+    ...(q.left ? [['Left checkout', `${hi}! We saw you started an order and it was not finished. Can we help with anything? Just reply here or call ${SHOP_PHONE}.`]] : []),
+  ] : [
+    ['Proof ready', `${hi}! Your proof is ready. Take a look and reply "approved" to go ahead, or tell us what you'd like changed.`],
+    ['Running late', `${hi}, just a quick heads-up: your order is running a day or two behind. We're on it and will keep you posted. Thank you so much for your patience!`],
+    ['Ready for pickup', `${hi}! Your order is ready for pickup at ${PICKUP_ADDRESS} (${PICKUP_HOURS}). Call or text ${SHOP_PHONE} an hour before, ring the intercom for June's Tees, and come up to the 4th floor lobby.`],
+    ...(due > 0 && !design ? [['Balance due', `${hi}, your order has a balance of ${money(due)}. Whenever you're ready, you can pay it online here: ${quoteLink(code)} Thank you!`]] : []),
   ];
   /* "Send this proof" on the Proofs card lands here with ?proof=<id>: the
      message is written for them, with the proof's link, ready to check and send. */
@@ -30436,7 +30788,7 @@ async function jobMessagesCard(q, query, { design = false, readOnly = false } = 
               : `<a href="${escEmail(a.url)}" target="_blank" rel="noopener">&#128206; ${escEmail(a.name)}</a>`;
           }).join('')}</div>`
         : Array.isArray(m.attachments) && m.attachments.length ? `<div class="row-sub" style="white-space:normal">&#128206; ${
-          m.attachments.map((a, n) => `<a href="/admin/${design ? 'design' : 'production'}/${escEmail(code)}/${inbound ? 'reply' : 'sent'}-file/${Number(m.id)}/${n}">${escEmail(a.name)}</a>`).join(' &middot; ')}</div>` : ''}${
+          m.attachments.map((a, n) => `<a href="${escEmail(filesAt)}/${inbound ? 'reply' : 'sent'}-file/${Number(m.id)}/${n}">${escEmail(a.name)}</a>`).join(' &middot; ')}</div>` : ''}${
         bad && m.error ? `<div class="row-sub" style="white-space:normal;color:#b91c1c">${escEmail(m.error)}</div>` : ''}</span>
       <span class="row-end msg-end">${pill(inbound ? 'reply' : m.status, tone(m.status))}
         <span class="muted msg-when">${m.channel === 'email' ? 'email' : 'text'} &middot; ${
@@ -30453,7 +30805,7 @@ async function jobMessagesCard(q, query, { design = false, readOnly = false } = 
   /* The automatic reminders still to come (tools/lib/followups.js), with a
      Skip each. Not on the design page: they are about money. */
   let comingUp = '';
-  if (!design) {
+  if (!design && !studioId) {
     /* Their own figures: the sweeps read balanceOf(q) on the stored total,
        the opt-out list for the follow-up and balance emails, and only text
        where textWhyNot is blank. */
@@ -30528,7 +30880,7 @@ async function jobMessagesCard(q, query, { design = false, readOnly = false } = 
         ? `<p class="muted" style="font-size:12.5px;margin:0 0 10px">${escEmail(first || 'They')} texted STOP to the shop number, so texts stay off until they text START to ${escEmail(SHOP_PHONE)}.</p>`
         /* A text typed here needs no agreement on file, but the automatic
            reminders still do: the owner's word turns those on too. */
-        : !textWhyNot && !remindersByText && isOwner() ? `<details style="margin:0 0 12px"><summary style="font-size:13px">They agreed to texts: send the automatic reminders by text too</summary>
+        : !studioId && !textWhyNot && !remindersByText && isOwner() ? `<details style="margin:0 0 12px"><summary style="font-size:13px">They agreed to texts: send the automatic reminders by text too</summary>
         <form method="POST" action="/admin/quote/${code}/text-consent" style="margin-top:8px;padding:10px 12px;border:1px solid #e3e8f2;border-radius:10px;background:#fafcff">
           <p class="muted" style="font-size:12.5px;margin:0 0 8px">Texts you type here already go from the shop number. The automatic reminders (follow-up, deposit, balance, pickup)
             go by text only to someone who agreed. If they agreed somewhere this system cannot see, like your old phone number, save it here.
@@ -30543,7 +30895,7 @@ async function jobMessagesCard(q, query, { design = false, readOnly = false } = 
         </form></details>` : ''}
       ${waitingReply ? `<div class="warn" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
         <span>${escEmail(first || 'They')} wrote ${escEmail(when(waitingReply.created_at))} and has not had an answer yet.</span>
-        <form method="POST" action="/admin/quote/${code}/replies-handled" style="margin:0">
+        <form method="POST" action="${act}/replies-handled" style="margin:0">
           <button type="submit" class="btn btn-ghost" style="padding:5px 12px;font-size:13px">No reply needed</button></form></div>` : ''}
       <div data-claude style="margin:0 0 12px;padding:10px 12px;border:1px solid #d9ccf5;border-radius:10px;background:#faf8ff">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
@@ -30562,12 +30914,12 @@ async function jobMessagesCard(q, query, { design = false, readOnly = false } = 
         </div>
         <div data-cout style="display:none;margin-top:10px;font-size:14px;line-height:1.45"></div>
       </div>
-      <form method="POST" action="/admin/quote/${code}/message" data-msgform data-proofurls="${escEmail(JSON.stringify(proofUrls))}" style="margin:0 0 12px">
+      <form method="POST" action="${act}/message" data-msgform data-proofurls="${escEmail(JSON.stringify(proofUrls))}" style="margin:0 0 12px">
         <div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:8px">
           ${radio('email', 'Email', emailWhyNot, true)}
           ${radio('text', 'Text', textWhyNot, !!emailWhyNot || textFirst)}
         </div>
-        <input name="subject" maxlength="150" value="${prefill && !textFirst ? `Your proof${String(query.proof) === 'all' ? 's' : ''} for order ${escEmail(code)}` : `About your order ${escEmail(code)}`}" data-subject
+        <input name="subject" maxlength="150" value="${prefill && !textFirst ? `Your proof${String(query.proof) === 'all' ? 's' : ''} for order ${escEmail(code)}` : `About your order ${escEmail(label)}`}" data-subject
                style="margin-bottom:8px;padding:10px;font-size:14px">
         <textarea name="body" rows="6" maxlength="${MESSAGE_MAX}" placeholder="Write to ${escEmail(first || 'them')}…"
                   style="font-size:14px;padding:10px">${escEmail(prefill)}</textarea>
@@ -30595,9 +30947,10 @@ async function jobMessagesCard(q, query, { design = false, readOnly = false } = 
       </form>
       <details style="margin:0 0 12px"><summary style="font-size:13px">Add a to-do for this job</summary>
         <form method="POST" action="/admin/tasks" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
-          <input name="title" required maxlength="200" placeholder="e.g. Call ${escEmail(first || 'them')} about sizes" style="flex:1 1 220px">
+          <input name="title" required maxlength="200" placeholder="e.g. Call ${escEmail(first || 'them')} about sizes"${studioId ? ` value="Studio order ${escEmail(label)}: "` : ''} style="flex:1 1 220px">
           <input type="date" name="due_on" style="width:auto">
-          <input type="hidden" name="quote_code" value="${escEmail(code)}">
+          ${/* A task attaches to quotes only, so a studio order's names it in its title. */
+            studioId ? '' : `<input type="hidden" name="quote_code" value="${escEmail(code)}">`}
           <input type="hidden" name="back" value="${escEmail(jobPath(code))}#messages">
           <button type="submit" class="btn btn-ghost">Add</button>
         </form></details>
@@ -30698,7 +31051,7 @@ async function jobMessagesCard(q, query, { design = false, readOnly = false } = 
             busy = true;
             var c = f.querySelector('input[name="channel"]:checked');
             btn.disabled = true; st.textContent = draft ? 'Claude is rewriting it…' : 'Claude is reading the job…';
-            return fetch('/admin/api/quote/${code}/suggest-reply', { method: 'POST', credentials: 'same-origin',
+            return fetch('${api}/suggest-reply', { method: 'POST', credentials: 'same-origin',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ channel: c ? c.value : 'email', attached: attachedNames(), note: note,
                                      pasted: cl.querySelector('[data-cpaste]').value, draft: draft }) })
@@ -30796,7 +31149,7 @@ async function jobMessagesCard(q, query, { design = false, readOnly = false } = 
           checking = true; sb.disabled = true;
           rv.style.display = ''; rv.style.background = '#faf8ff'; rv.style.border = '1px solid #d9ccf5';
           rv.textContent = 'Claude is checking your message for accuracy, tone and spelling…';
-          fetch('/admin/api/quote/${code}/review-message', { method: 'POST', credentials: 'same-origin',
+          fetch('${api}/review-message', { method: 'POST', credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ channel: isText ? 'text' : 'email', subject: subj.value, draft: body.value, attached: isText ? [] : attachedNames() }) })
             .then(function(r){ return r.json().catch(function(){ return {}; }).then(function(d){ if (!r.ok) throw new Error(d.error || 'Claude could not check it.'); return d; }); })
@@ -30876,6 +31229,63 @@ async function markProofsSent(code, text) {
     .catch((e) => console.error(`marking proofs sent on ${code} failed:`, e.message));
 }
 
+/** The job a message is about: the quote, or a studio order shaped like one
+ *  (STUDIOJOBS.jobRow). Undefined when there is no such job. */
+async function messageJob(code) {
+  const studioId = STUDIOJOBS.idOf(code);
+  if (studioId) return (await studioJob(studioId)) || undefined;
+  const { rows } = await pool.query('SELECT * FROM quotes WHERE code = $1', [code]);
+  return rows[0];
+}
+
+/** One studio order for its page and messages, or null. From the feed; one not
+ *  in it yet is asked for once more, and one that has dropped off it (or a
+ *  studio that is down) still has who it belongs to. */
+async function studioJob(id) {
+  const find = (feed) => (feed.orders || []).find((o) => Number(o.id) === id)
+    || (() => { const a = (feed.abandoned || []).find((x) => Number(x.id) === id); return a ? { ...a, status: 'cancel', paid: 0, left: true } : null; })();
+  let feed = await fetchStudioOrders();
+  let o = find(feed);
+  const { rows: [kept] } = await pool.query('SELECT * FROM studio_jobs WHERE order_id = $1', [id]);
+  if (!o && !kept && !feed.error && Date.now() - _studioCache.at > 5000) {
+    _studioCache.at = 0;
+    feed = await fetchStudioOrders();
+    o = find(feed);
+  }
+  const job = STUDIOJOBS.jobRow(id, o, kept);
+  if (job) job.feedError = feed.error || null;
+  return job;
+}
+
+/** The shop wrote to them about this order, so their answer belongs on it. */
+async function studioContacted(id) {
+  await pool.query(`INSERT INTO studio_jobs (order_id, contacted_at) VALUES ($1, NOW())
+                    ON CONFLICT (order_id) DO UPDATE SET contacted_at = NOW()`, [id])
+    .catch((e) => { console.error(`studio order ${id} contact not kept:`, e.message); reportError('studio-jobs', e, `order ${id}`).catch(() => {}); });
+}
+
+/** The job a message route is about: a quote code from its address, or the
+ *  studio order its route set (studioParam). '' when it is neither. */
+function messageCode(req) {
+  if (req.studioCode) return req.studioCode;
+  const code = String(req.params.code || '').toUpperCase();
+  return QUOTE_CODE_RE.test(code) ? code : '';
+}
+
+/** A studio order's routes: /admin/studio/:id. */
+function studioParam(req, res, next) {
+  const code = STUDIOJOBS.keyOf(req.params.id);
+  if (!code) return /^\/admin\/api\//.test(req.path) ? res.status(404).json({ error: 'No such order.' }) : res.redirect('/admin/production');
+  req.studioCode = code;
+  return next();
+}
+
+/** Whether whoever is signed in may work with this job's messages. */
+async function mayMessageJob(code) {
+  if (STUDIOJOBS.idOf(code)) return actorLevel('orders.view') === 'on';
+  return actorLevel('quotes.view') === 'on' || !!(await designJobFor(code, currentActor()));
+}
+
 async function sendJobMessage({ code, channel, subject, text, attachments = '[]' }) {
   const key = crypto.createHash('sha256').update([code, channel, text, String(attachments)].join('|')).digest('hex');
   const now = Date.now();
@@ -30883,8 +31293,8 @@ async function sendJobMessage({ code, channel, subject, text, attachments = '[]'
   if (recentJobMessages.has(key)) return 'duplicate';
 
   try {
-    const { rows } = await pool.query('SELECT * FROM quotes WHERE code = $1', [code]);
-    const q = rows[0];
+    const q = await messageJob(code);
+    const studioId = STUDIOJOBS.idOf(code);
     /* Every message links to the customer's quote page, which answers "not
        found" while the quote waits for approval. */
     if (q && q.status === 'held') return 'held';
@@ -30910,7 +31320,8 @@ async function sendJobMessage({ code, channel, subject, text, attachments = '[]'
         attachments: files,
         html: customerEmailHtml('A note about your order',
           `<p>${escEmail(text).replace(/\n/g, '<br>')}</p>${pics.map((u) =>
-            `<p style="margin:12px 0"><img src="${escEmail(u)}" alt="" style="max-width:100%;height:auto;border-radius:8px;border:1px solid #e3e8f2"></p>`).join('')}${listed}`, code) });
+            `<p style="margin:12px 0"><img src="${escEmail(u)}" alt="" style="max-width:100%;height:auto;border-radius:8px;border:1px solid #e3e8f2"></p>`).join('')}${listed}`, studioId ? null : code) });
+      if (studioId) await studioContacted(studioId);
       console.log(`message to ${code} by email`);
       return 'sent';
     }
@@ -30935,8 +31346,9 @@ async function sendJobMessage({ code, channel, subject, text, attachments = '[]'
          link to the word before it. 300, the limit the page and route check:
          260 cut a 290-character text short after it had been accepted. */
       msg: { template: 'manual', body: `June's Tees: ${smsPlain(words.replace(/\s+/g, ' ').replace(/^\s*june['\u2019]?s\s+tees\s*(&\s*things\s*)?[:,-]\s*/i, ''), 300)}${
-        /https?:\/\/|jtees\.net/i.test(words) ? '' : ' ' + smsShort(quoteLink(code))} Reply STOP to opt out.` } });
-    if (status === 'sent') { console.log(`message to ${code} by text`); return 'sent'; }
+        /https?:\/\/|jtees\.net/i.test(words) ? '' : ' ' + (studioId ? 'jtees.net' : smsShort(quoteLink(code)))} Reply STOP to opt out.` } });
+    if (status === 'sent') {
+      if (studioId) await studioContacted(studioId); console.log(`message to ${code} by text`); return 'sent'; }
     recentJobMessages.delete(key);
     return { duplicate: 'duplicate', 'no-consent': 'no-consent', unconfigured: 'texting-off',
              'no-phone': 'no-phone' }[status] || 'failed';
@@ -30981,18 +31393,18 @@ app.post('/admin/quote/:code/text-consent', requireAdmin, async (req, res) => {
   }
 });
 
-app.post('/admin/quote/:code/message', requireAdmin, async (req, res) => {
-  const code = String(req.params.code || '').toUpperCase();
-  if (!QUOTE_CODE_RE.test(code)) return res.redirect('/admin/production');
+const messageRoute = async (req, res) => {
+  const code = messageCode(req);
+  if (!code) return res.redirect('/admin/production');
   const b = req.body || {};
   const channel = b.channel === 'text' ? 'text' : 'email';
   const text = String(b.body || '').replace(/\r\n?/g, '\n').trim();
-  const subject = String(b.subject || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 150) || `About your order ${code}`;
+  const subject = String(b.subject || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 150) || `About your order ${STUDIOJOBS.labelOf(code)}`;
   /* The files picked or uploaded, as JSON [{url, name}]; checked when sent. */
   const attachments = String(b.attachments || '[]').slice(0, 8000);
   const answer = (key, value) => res.redirect(`${jobPath(code)}?${key}=${encodeURIComponent(value)}#messages`);
   // A designer writes only to the customers of jobs that are with them.
-  if (actorLevel('quotes.view') !== 'on' && !(await designJobFor(code, currentActor()))) return res.redirect(designHome());
+  if (!(await mayMessageJob(code))) return res.redirect(designHome());
   if (!text) return answer('msg_err', 'empty');
   let len = text.length;
   if (channel === 'text') {
@@ -31042,7 +31454,9 @@ app.post('/admin/quote/:code/message', requireAdmin, async (req, res) => {
   if (out === 'no-quote') return res.redirect('/admin/production');
   if (out === 'sent') await markProofsSent(code, text);
   return out === 'sent' ? answer('sent', channel) : answer('msg_err', out);
-});
+};
+app.post('/admin/quote/:code/message', requireAdmin, messageRoute);
+app.post('/admin/studio/:id/message', requireAdmin, studioParam, messageRoute);
 
 /* "Ask Claude" on the job page (2026-10-06): a checklist and a suggested reply
    for the message box. Nothing is sent from here; the suggestion goes into the
@@ -31073,10 +31487,12 @@ const UNANSWERED_REPLIES_SQL = `
            MAX(created_at) FILTER (WHERE what = 'manual' AND status NOT IN ('failed', 'skipped', 'undelivered')) AS last_out
       FROM m GROUP BY quote_code),
   w AS (
-    SELECT q.code, q.name,
-           CASE WHEN t.last_msg > COALESCE(t.last_out, 'epoch') AND t.last_msg > COALESCE(q.replies_handled_at, 'epoch') THEN t.last_msg END AS msg_at,
-           CASE WHEN t.last_note > COALESCE(q.replies_handled_at, 'epoch') THEN t.last_note END AS note_at
-      FROM t JOIN quotes q ON q.code = t.quote_code WHERE q.cancelled_at IS NULL)
+    SELECT t.quote_code AS code, COALESCE(q.name, NULLIF(s.name, ''), 'Studio customer') AS name,
+           CASE WHEN t.last_msg > COALESCE(t.last_out, 'epoch') AND t.last_msg > COALESCE(q.replies_handled_at, s.replies_handled_at, 'epoch') THEN t.last_msg END AS msg_at,
+           CASE WHEN t.last_note > COALESCE(q.replies_handled_at, s.replies_handled_at, 'epoch') THEN t.last_note END AS note_at
+      FROM t LEFT JOIN quotes q ON q.code = t.quote_code
+             LEFT JOIN studio_jobs s ON 'STUDIO-' || s.order_id = t.quote_code
+     WHERE s.order_id IS NOT NULL OR (q.code IS NOT NULL AND q.cancelled_at IS NULL))
   SELECT w.code, w.name, GREATEST(w.msg_at, w.note_at) AS last_in,
          (w.note_at IS NOT NULL AND w.note_at >= COALESCE(w.msg_at, 'epoch')) AS is_note,
          (SELECT body FROM m WHERE m.quote_code = w.code AND m.status = 'received'
@@ -31124,14 +31540,19 @@ app.post('/admin/quote/:code/skip-reminder', requireAdmin, async (req, res) => {
 });
 
 /* "No reply needed" from the job page: the reply stops showing as waiting. */
-app.post('/admin/quote/:code/replies-handled', requireAdmin, async (req, res) => {
-  const code = String(req.params.code || '').toUpperCase();
-  if (!QUOTE_CODE_RE.test(code)) return res.redirect('/admin/production');
-  if (actorLevel('quotes.view') !== 'on' && !(await designJobFor(code, currentActor()))) return res.redirect(designHome());
-  await pool.query('UPDATE quotes SET replies_handled_at = NOW() WHERE code = $1', [code])
+const repliesHandled = async (req, res) => {
+  const code = messageCode(req);
+  if (!code) return res.redirect('/admin/production');
+  if (!(await mayMessageJob(code))) return res.redirect(designHome());
+  const studioId = STUDIOJOBS.idOf(code);
+  await (studioId ? pool.query(`INSERT INTO studio_jobs (order_id, replies_handled_at) VALUES ($1, NOW())
+                                ON CONFLICT (order_id) DO UPDATE SET replies_handled_at = NOW()`, [studioId])
+    : pool.query('UPDATE quotes SET replies_handled_at = NOW() WHERE code = $1', [code]))
     .catch((e) => console.error(`replies handled on ${code} failed:`, e.message));
   return res.redirect(`${jobPath(code)}#messages`);
-});
+};
+app.post('/admin/quote/:code/replies-handled', requireAdmin, repliesHandled);
+app.post('/admin/studio/:id/replies-handled', requireAdmin, studioParam, repliesHandled);
 
 const replyAsks = new Map();
 /* "Check before sending" (2026-10-06): the same job and conversation, and the
@@ -31141,11 +31562,11 @@ const replyAsks = new Map();
 function claudeRoute(kind) {
   return async (req, res) => {
     res.set('Cache-Control', 'no-store');
-    const code = String(req.params.code || '').toUpperCase();
-    if (!QUOTE_CODE_RE.test(code)) return res.status(404).json({ error: 'No such job.' });
+    const code = messageCode(req);
+    if (!code) return res.status(404).json({ error: 'No such job.' });
     if (actorLevel('customers.message') === 'off') return res.status(403).json({ error: 'You cannot message customers.' });
-    const fullView = actorLevel('quotes.view') === 'on';
-    if (!fullView && !(await designJobFor(code, currentActor()))) return res.status(403).json({ error: 'That job is not with you.' });
+    const fullView = STUDIOJOBS.idOf(code) ? actorLevel('orders.view') === 'on' : actorLevel('quotes.view') === 'on';
+    if (!(await mayMessageJob(code))) return res.status(403).json({ error: 'That job is not with you.' });
     const actor = currentActor() || OWNER_ACTOR;
     const who = actor.kind === 'staff' ? 's' + actor.id : 'owner';
     const now = Date.now();
@@ -31170,7 +31591,8 @@ function claudeRoute(kind) {
 /** What Claude is shown about a job: the job, its messages, the shop's
  *  checked playbook answers. Money only for someone who may see the quote. */
 async function claudeJobContext(code, ask, fullView) {
-  const { rows: [q] } = await pool.query('SELECT * FROM quotes WHERE code = $1', [code]);
+  const studioId = STUDIOJOBS.idOf(code);
+  const q = await messageJob(code);
   if (!q) return null;
   const { rows: msgs } = await pool.query(
     `SELECT * FROM (
@@ -31190,12 +31612,17 @@ async function claudeJobContext(code, ask, fullView) {
     `SELECT title, body FROM kb_articles WHERE kind = 'faq' AND published AND NOT needs_review AND ${kbMatch(1).where}
       ORDER BY ${kbMatch(1).rank} DESC LIMIT 4`, [topic, topic.toLowerCase().slice(0, 60)])
     .then((r) => r.rows).catch(() => [])) : [];
-  const t = quoteTotals(q);
-  const due = balanceOf(q, t.total);
-  const stage = q.cancelled_at ? 'cancelled' : q.accepted_at || q.paid_at ? JOB_STAGES[jobStageIndex(q)].label
+  const t = studioId ? { total: q.total } : quoteTotals(q);
+  const due = studioId ? STUDIOJOBS.dueOn(q) : balanceOf(q, t.total);
+  const stage = studioId ? (!q.studio ? 'not known right now (the studio’s list does not have it): check it before saying where it stands'
+      : q.refunded_full ? 'refunded in full, not being made'
+      : q.delivered_at ? 'delivered' : q.shipped_at ? 'ready or shipped' : q.left ? 'checkout not finished, nothing paid'
+      : !(Number(q.paid_amount) > 0) ? 'placed, not paid yet'
+      : q.production_at ? 'in production' : 'paid, not started yet')
+    : q.cancelled_at ? 'cancelled' : q.accepted_at || q.paid_at ? JOB_STAGES[jobStageIndex(q)].label
     : 'quote, not accepted yet';
   const job = {
-    code, name: q.name, status: q.status, stage, today: new Date().toLocaleDateString('en-CA', { timeZone: SHOP_TZ }),
+    code: studioId ? `online order ${STUDIOJOBS.labelOf(code)}` : code, name: q.name, status: !studioId ? q.status : q.refunded > 0 ? `${money(q.refunded)} refunded` : '', stage, today: new Date().toLocaleDateString('en-CA', { timeZone: SHOP_TZ }),
     needed_by: q.needed_by || q.target_date, deadline_flexible: q.deadline_flexible,
     proof: q.proof_ok_at ? 'approved' : q.proof_sent_at ? 'sent, waiting for their approval' : '',
     delivery: q.ship_method || '', tracking: q.shipped_at ? q.tracking || '' : '',
@@ -31217,12 +31644,14 @@ async function claudeJobContext(code, ask, fullView) {
                   return MSGFILES.previewUrl(f.url, ext).replace('w_600', 'w_1000'); })
     .filter(Boolean).slice(0, 8);
   job.pictures = pictures.length;
-  return { job, history, playbook, ask, money: fullView, pictures,
-           shop: { phone: SHOP_PHONE, pickup: `free at ${PICKUP_ADDRESS} (${PICKUP_HOURS})`, link: quoteLink(code),
+  /* No figures for an order the studio's list does not have: they would all be zero. */
+  return { job, history, playbook, ask, money: fullView && (!studioId || !!q.studio), pictures,
+           shop: { phone: SHOP_PHONE, pickup: `free at ${PICKUP_ADDRESS} (${PICKUP_HOURS})`, link: studioId ? '' : quoteLink(code),
                    delivery: 'free pickup; local delivery in nearby Chicago ZIPs on a day and time they book from their order page, for a fee; shipping by carrier, quoted per order' } };
 }
 
 app.post('/admin/api/quote/:code/suggest-reply', requireAdmin, claudeRoute('suggest'));
+app.post('/admin/api/studio/:id/suggest-reply', requireAdmin, studioParam, claudeRoute('suggest'));
 
 /* Claude's reply to a lead: for a new one, an answer to what they actually
    asked (owner, 2026-10-22: the stock "a few more details" email answered
@@ -31383,6 +31812,7 @@ app.post('/admin/api/lead/:id/call-script', requireAdmin, async (req, res) => {
 });
 
 app.post('/admin/api/quote/:code/review-message', requireAdmin, claudeRoute('review'));
+app.post('/admin/api/studio/:id/review-message', requireAdmin, studioParam, claudeRoute('review'));
 
 app.get('/admin/quotes',     requireAdmin, (req, res) => renderBoard('money', req, res));
 app.get('/admin/production', requireAdmin, (req, res) => renderBoard('work',  req, res));
@@ -31839,7 +32269,7 @@ function leadCardHtml(l, { back = '/admin/quotes', roster = null } = {}) {
           <a href="/admin/approvals">Approvals</a></div>` : ''}
         ${status === 'quoted' ? `
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px"><a class="btn btn-ghost" style="padding:8px 16px;font-size:13px"
-           href="/admin/quote/${escEmail(l.quote_code)}/edit">Open quote ${escEmail(l.quote_code)} &rarr;</a>
+           href="/admin/quote/${escEmail(l.quote_code)}/edit">Open quote &rarr;</a>
           ${/* A second quote from the same enquiry (a different option, or a
                 redo), with the contact details carried over again. Without it
                 the only way was retyping the customer into a blank quote. */ ''}
@@ -32559,7 +32989,7 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
              WHERE NULLIF(btrim(change_request), '') IS NOT NULL AND ${QUOTE_IN_PLAY_SQL}
                AND COALESCE(paid_amount,0) = 0
              ORDER BY created_at DESC LIMIT 5`, 'change requests'),
-      many(`SELECT id, quote_code, order_ref, amount, evidence_due FROM stripe_disputes
+      many(`SELECT id, quote_code, order_ref, amount, evidence_due, (SELECT name FROM quotes WHERE code = stripe_disputes.quote_code) AS customer FROM stripe_disputes
              WHERE status IN ('warning_needs_response','warning_under_review','needs_response','under_review')
              ORDER BY evidence_due NULLS LAST`, 'disputes'),
       safe(unappliedStripePayments(), [], 'stripe payments'),
@@ -32630,10 +33060,10 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
      top: a paid rush order sat on the board looking like any other (owner,
      2026-12-01). A studio order counts once it is paid. */
   const rushNow = [
-    ...jobs.map((q) => ({ r: RUSHFLAG.rushOfQuote(q), name: q.name || q.code, ref: q.code,
+    ...jobs.map((q) => ({ r: RUSHFLAG.rushOfQuote(q), name: q.name || 'Customer', ref: 'Production',
       href: `/admin/production/${encodeURIComponent(q.code)}` })),
     ...(studioFeed.orders || []).filter((o) => Number(o.paid) > 0 && !hidden.has(`order:${Number(o.id)}`))
-      .map((o) => ({ r: RUSHFLAG.rushOfStudio(o), name: o.name || `Order #${Number(o.id)}`, ref: `studio order #${Number(o.id)}`,
+      .map((o) => ({ r: RUSHFLAG.rushOfStudio(o), name: o.name || 'Studio customer', ref: 'Studio',
         href: `/admin/production#studio-card-${Number(o.id)}` })),
   ].filter((x) => x.r).sort((a, b) => RUSHFLAG.byRushDate(a.r, b.r));
 
@@ -32647,15 +33077,15 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
     ...replies.map((r) => ({ tone: Date.now() - new Date(r.last_in) > 24 * 3600 * 1000 ? 'red' : 'amber', icon: 'mail',
       title: `${escEmail(r.name || r.code)} ${r.is_note ? 'left a note on their quote' : 'is waiting for a reply'}`,
       sub: `${r.body ? `&ldquo;${escEmail(String(r.body).replace(/\s+/g, ' ').slice(0, 90))}&rdquo;` : 'sent a picture'} &middot; ${escEmail(ageInWords(r.last_in))}`,
-      href: `/admin/production/${escEmail(r.code)}#${r.is_note ? 'customer-notes' : 'messages'}` })),
+      href: `${escEmail(STUDIOJOBS.adminPath(r.code))}#${r.is_note ? 'customer-notes' : 'messages'}` })),
     ...disputes.map((d) => ({ tone: 'red', icon: 'alert',
-      title: `Chargeback: ${money(d.amount)} ${d.quote_code ? 'on quote ' + escEmail(d.quote_code)
-        : d.order_ref ? 'on studio order #' + escEmail(d.order_ref) : ''}`,
+      title: `Chargeback: ${money(d.amount)} ${d.quote_code ? escEmail(d.customer || 'Customer')
+        : d.order_ref ? escEmail((studioFeed.orders || []).find(o => String(o.id) === String(d.order_ref))?.name || 'Studio customer') : ''}`,
       sub: d.evidence_due ? `respond in Stripe by ${escEmail(dayShort(d.evidence_due))}` : 'respond in Stripe',
       href: d.quote_code ? `/admin/production/${escEmail(d.quote_code)}` : '/admin/orders' })),
     ...late.map(({ q, s }) => ({ tone: 'red', icon: 'clock',
-      title: `${escEmail(q.name || q.code)} is behind`,
-      sub: `${escEmail(s.risks[0].label)} was due ${escEmail(dayShort(s.risks[0].by))} &middot; ${escEmail(q.code)}`,
+      title: `${escEmail(q.name || 'Customer')} is behind`,
+      sub: `${escEmail(s.risks[0].label)} was due ${escEmail(dayShort(s.risks[0].by))}`,
       href: `/admin/production/${escEmail(q.code)}` })),
     /* Paid and not gone: the customer is waiting on this one already. */
     ...(ship && ship.count ? [{ tone: ship.oldest >= 7 ? 'red' : 'amber', icon: 'truck',
@@ -32673,14 +33103,14 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       title: `${waiting.length} enquir${waiting.length === 1 ? 'y' : 'ies'} waiting for a reply`,
       sub: `oldest ${escEmail(ageInWords(LEADBOARD.waitedFrom(waiting[0])))}`, href: '/admin/leads' }] : []),
     ...changes.map((c) => ({ tone: 'blue', icon: 'edit',
-      title: `${escEmail(c.name || c.code)} asked for a change`,
+      title: `${escEmail(c.name || 'Customer')} asked for a change`,
       sub: `&ldquo;${escEmail(String(c.change_request).length > 90 ? '…' + String(c.change_request).slice(-89) : String(c.change_request))}&rdquo;`, href: `/admin/production/${escEmail(c.code)}` })),
     /* Delivered, and the books still say they owe. Either money to collect or
        a payment taken at pickup that was never recorded — both are fixed on
        the job's card: Record a payment, or Settle. */
     ...deliveredOwing.map((q) => ({ tone: 'amber', icon: 'dollar',
-      title: `${escEmail(q.name || q.code)} still shows ${money(balanceOf(q))} owed`,
-      sub: `delivered ${escEmail(dayShort(q.delivered_at))} &middot; ${escEmail(q.code)} &middot; record what they paid, or settle it`,
+      title: `${escEmail(q.name || 'Customer')} still shows ${money(balanceOf(q))} owed`,
+      sub: `delivered ${escEmail(dayShort(q.delivered_at))} &middot; record what they paid, or settle it`,
       href: `/admin/production/${escEmail(q.code)}` })),
     ...unapplied.map((u) => ({ tone: 'amber', icon: 'card',
       title: `${money(u.amount)} paid in Stripe, not on a quote`,
@@ -32973,8 +33403,8 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
       <div class="card">
         <h2 class="card-title">Recent payments <a href="${FINANCES_PATH}">finances &rarr;</a></h2>
         ${recent.length ? `<div class="rows">${recent.map((p) => {
-          const what = p.quote_code ? `quote ${escEmail(p.quote_code)}`
-            : p.order_ref ? `studio order #${escEmail(p.order_ref)}`
+          const what = p.quote_code ? 'Quote'
+            : p.order_ref ? 'Studio order'
             : escEmail(({ stripe: 'paid in Stripe, not on a quote', clover: 'Clover till',
                           studio: 'design studio' })[p.how] || 'payment');
           const href = p.quote_code ? `/admin/production/${escEmail(p.quote_code)}` : '';
@@ -33044,7 +33474,7 @@ app.get('/admin/orders', requireAdmin, async (req, res) => {
       <tr style="border-top:1px solid #eef1f8">
         <td style="padding:9px 6px">${/* The name opens the job page: everything about the order in one place (2026-10-06). */ ''}
           <a href="/admin/production/${o.code}"><b>${escEmail(o.name || 'no name')}</b></a>
-          <div class="muted" style="font-size:12.5px"><a href="/admin/production/${o.code}">${escEmail(o.code)}</a>
+          <div class="muted" style="font-size:12.5px"><a href="/admin/production/${o.code}">Open job</a>
             &middot; <a href="/admin/quote/${o.code}/edit">edit</a></div></td>
         <td style="padding:9px 6px;font-size:13px">${escEmail(quoteSummary(o.items) || '—')}</td>
         <td class="num" style="padding:9px 6px;white-space:nowrap">${money(quoteTotals(o).total)}</td>
@@ -33681,8 +34111,8 @@ app.get('/admin/reviews', requireAdmin, async (req, res) => {
       const imgs = (Array.isArray(r.images) ? r.images : [])
         .filter((u) => typeof u === 'string' && /^https:\/\/res\.cloudinary\.com\//.test(u));
       const job = r.quote_code && QUOTE_CODE_RE.test(r.quote_code)
-        ? ` &middot; <a href="/admin/production/${r.quote_code}">${r.quote_code}</a>`
-        : r.order_ref ? ` &middot; studio order ${escEmail(r.order_ref)}` : '';
+        ? ` &middot; <a href="/admin/production/${r.quote_code}">Open job</a>`
+        : r.order_ref ? ` &middot; Studio order` : '';
       const remove = `Remove this review from ${r.name || 'this customer'}?\n\nIt stops showing on the site and here. `
         + 'The record that they were asked is kept, so they will not be asked again.';
       return `
@@ -33749,7 +34179,7 @@ app.get('/admin/reviews', requireAdmin, async (req, res) => {
       return `
         <label class="row-i ask-row${q.email ? '' : ' is-off'}">
           <input type="checkbox" name="code" value="${escEmail(q.code)}"${q.email ? '' : ' disabled'}>
-          <span class="row-main"><b>${escEmail(q.name || 'no name')}</b> <span class="muted">${escEmail(q.code)}</span>
+          <span class="row-main"><b>${escEmail(q.name || 'no name')}</b>
             <div class="row-sub">${q.email ? escEmail(q.email)
               : tel ? 'no email &middot; ' + escEmail(q.phone) : 'no email or phone on file'}</div></span>
           <span class="ask-pills">${q.paid_full ? pill('paid in full', 'green') : pill('deposit ' + money(q.paid_amount), 'amber')}${
@@ -33813,8 +34243,8 @@ app.get('/admin/reviews', requireAdmin, async (req, res) => {
             const noReminder = (OUTCOME[a.ask_outcome] && a.ask_outcome !== 'failed') || !a.followup_sent_at;
             return `<tr>
             <td><b>${escEmail(a.name || 'no name')}</b><div class="muted">${escEmail(a.email || a.phone || '')}</div></td>
-            <td>${a.quote_code && QUOTE_CODE_RE.test(a.quote_code) ? `<a href="/admin/production/${a.quote_code}">${a.quote_code}</a>`
-              : `<span class="muted">${escEmail(a.order_ref ? 'order ' + a.order_ref : '—')}</span>`}</td>
+            <td>${a.quote_code && QUOTE_CODE_RE.test(a.quote_code) ? `<a href="/admin/production/${a.quote_code}">Open job</a>`
+              : `<span class="muted">${escEmail(a.order_ref ? 'Studio order' : '—')}</span>`}</td>
             <td style="white-space:nowrap">${outcomeCell(a.ask_outcome, a.sent_at)}</td>
             <td style="white-space:nowrap" class="muted">${noReminder ? '—' : outcomeCell(a.followup_outcome, a.followup_sent_at)}</td>
             <td style="white-space:nowrap">${a.submitted_at
@@ -34327,7 +34757,8 @@ app.post('/api/order-confirmation', requireInternalKey, capPerRecipient('order-c
         delivery.link = await deliveryChangeLink(booked).catch(() => '');
       }
     }
-    await sendEmail({
+    await sendClientEmail({
+      quote: STUDIOJOBS.keyOf(b.order_id), kind: 'studio-placed',
       to: email,
       subject: `Thanks${name ? ', ' + name.split(' ')[0] : ''}! Order #${b.order_id} is in 🎉`,
       html: orderShell({
@@ -34346,7 +34777,7 @@ app.post('/api/order-confirmation', requireInternalKey, capPerRecipient('order-c
     });
     if (b.phone) {
       await sendCustomerSms({ phone: b.phone, kind: 'transactional', ref: 'studio:' + smsPlain(b.order_id, 20),
-        msg: SMS.studioOrderPlaced({ orderId: b.order_id }) });
+        quote: STUDIOJOBS.keyOf(b.order_id) || null, msg: SMS.studioOrderPlaced({ first: name }) });
     }
     res.json({ ok: true });
   } catch (err) {
@@ -34396,6 +34827,7 @@ app.post('/api/order-notification', requireInternalKey, capPerRecipient('order-n
                refusing puts the tax back on it, to collect with Collect balance.`
             : 'Tax-exempt, on a certificate you have already approved.'}</p>` : '') +
           `<p style="margin:18px 0;"><a href="https://design.jtees.net/admin.php?lumise-page=order&order_id=${encodeURIComponent(b.order_id)}" style="background:#1848B8;color:#fff;font-weight:700;text-decoration:none;padding:12px 26px;border-radius:100px;display:inline-block;">Open in admin →</a>${
+            STUDIOJOBS.keyOf(b.order_id) ? ` <a href="${PUBLIC_BASE_URL}/admin/studio/${STUDIOJOBS.idOf(STUDIOJOBS.keyOf(b.order_id))}" style="margin-left:8px;color:#1848B8;font-weight:700;text-decoration:none;">Order page and messages →</a>` : ''}${
             delivery ? ` <a href="${PUBLIC_BASE_URL}/admin/shipping#studio-${encodeURIComponent(b.order_id)}" style="margin-left:8px;color:#1848B8;font-weight:700;text-decoration:none;">Shipping →</a>` : ''}</p>`,
       }),
     });
@@ -34456,7 +34888,8 @@ app.post('/api/balance-link-email', requireInternalKey, capPerRecipient('balance
   if (v.error) return res.status(400).json({ error: v.error });
   const button = `<p><a href="${escEmail(v.link)}" style="display:inline-block;background:#1a2e5a;color:#fff;padding:12px 28px;border-radius:6px;text-decoration:none;font-weight:bold;">Pay balance securely</a></p>`;
   try {
-    await sendEmail({
+    await sendClientEmail({
+      quote: STUDIOJOBS.keyOf(v.orderId), kind: 'studio-balance',
       to: v.email,
       replyTo: NOTIFY_EMAIL,
       subject: v.taxRefused
@@ -34515,7 +34948,8 @@ app.post('/api/order-shipped', requireInternalKey, capPerRecipient('order-shippe
        order "just left our shop" because it was marked complete is a message
        they will read as a mistake, and rightly. */
     if (status === 'shipped' && local) { /* told by the delivery board */ }
-    else if (status === 'shipped' && pickup) await sendEmail({
+    else if (status === 'shipped' && pickup) await sendClientEmail({
+      quote: STUDIOJOBS.keyOf(b.order_id), kind: 'milestone:ready',
       to: email,
       subject: `Your order #${b.order_id} is ready for pickup 🎉`,
       html: orderShell({
@@ -34525,7 +34959,8 @@ app.post('/api/order-shipped', requireInternalKey, capPerRecipient('order-shippe
         shipping: b.shipping, tax: b.tax, footer: `<div style="color:#374151;line-height:1.6;margin-top:14px">${pickupHowHtml()}</div>`,
       }),
     });
-    else if (status === 'shipped') await sendEmail({
+    else if (status === 'shipped') await sendClientEmail({
+      quote: STUDIOJOBS.keyOf(b.order_id), kind: 'milestone:ready',
       to: email,
       subject: `Your order #${b.order_id} is on the way 📦`,
       html: orderShell({
@@ -34544,8 +34979,9 @@ app.post('/api/order-shipped', requireInternalKey, capPerRecipient('order-shippe
     });
     if (status === 'shipped' && b.phone && !local) {
       await sendCustomerSms({ phone: b.phone, kind: 'transactional', ref: 'studio:' + smsPlain(b.order_id, 20),
-        msg: pickup ? SMS.studioOrderReady({ orderId: b.order_id })
-          : SMS.studioOrderShipped({ orderId: b.order_id, tracking }) });
+        quote: STUDIOJOBS.keyOf(b.order_id) || null,
+        msg: pickup ? SMS.studioOrderReady({ first: name })
+          : SMS.studioOrderShipped({ first: name, tracking }) });
     }
     /* Record the ask as DUE rather than holding a timer — a setTimeout would be
        lost on the next deploy, and this service redeploys often. The hourly
@@ -35545,8 +35981,8 @@ function shipCardHtml(x, rates) {
   const studio = x.kind === 'studio';
   const ref = studio ? `studio-${Number(o.id)}` : `quote-${o.code}`;
   const title = studio
-    ? `<a href="${STUDIO_ADMIN}?lumise-page=order&amp;order_id=${Number(o.id)}" target="_blank" rel="noopener">Studio order #${Number(o.id)}</a>`
-    : `<a href="/admin/production/${escEmail(o.code)}">Quote ${escEmail(o.code)}</a>`;
+    ? `<a href="${STUDIO_ADMIN}?lumise-page=order&amp;order_id=${Number(o.id)}" target="_blank" rel="noopener">${escEmail(o.name || 'Studio customer')}</a>`
+    : `<a href="/admin/production/${escEmail(o.code)}">${escEmail(o.name || 'Customer')}</a>`;
   const country = studio ? String((o.ship_to && o.ship_to.country) || 'US').toUpperCase() : 'US';
   const abroad = studio && country !== '' && country !== 'US';
   const to = SHIP.cleanShipTo(o.ship_to, o.name);
@@ -35740,7 +36176,7 @@ app.get('/admin/shipping', requireAdmin, async (req, res) => {
     const link = shipUrlOk(lbl.tracking_url) ? lbl.tracking_url
       : tracking ? `https://www.google.com/search?q=${encodeURIComponent(tracking)}` : '';
     return `<tr>
-      <td>${kind === 'studio' ? `Studio #${Number(o.id)}` : `Quote ${escEmail(o.code)}`}</td>
+      <td>${kind === 'studio' ? 'Studio' : 'Quote'}</td>
       <td>${escEmail(o.name || '')}</td>
       <td>${o.delivery && o.delivery.method === 'pickup' ? 'Pickup' : escEmail(lbl.name || 'Shipped')}</td>
       <td>${tracking ? (link ? `<a href="${escEmail(link)}" target="_blank" rel="noopener">${escEmail(tracking)}</a>`
@@ -35752,7 +36188,7 @@ app.get('/admin/shipping', requireAdmin, async (req, res) => {
   res.send(adminPage('Shipping', `${SHIP_CSS}
     ${pageHeader('Shipping', 'Paid orders waiting to go out. Get the label prices, buy the label, print it, and mark it shipped once it has gone &mdash; that is what emails the customer their tracking.')}
     ${flash ? `<div class="${flash.tone === 'ok' ? 'ok' : 'warn'}">${flash.ref
-      ? `<a href="#${escEmail(flash.ref)}" style="color:inherit"><b>${escEmail(flash.ref.replace('studio-', 'Studio order #').replace('quote-', 'Quote '))}</b></a>: ` : ''}${escEmail(flash.text)}</div>` : ''}
+      ? `<a href="#${escEmail(flash.ref)}" style="color:inherit"><b>View job</b></a>: ` : ''}${escEmail(flash.text)}</div>` : ''}
     ${feed.error ? `<div class="warn">Studio orders could not be loaded just now (${escEmail(feed.error)}). ${
       feed.orders.length ? 'This is the last list that loaded.' : 'None are shown, which does not mean there are none.'}</div>` : ''}
     ${statTiles([
@@ -35940,6 +36376,170 @@ app.post('/admin/studio/hide', requireAdmin, async (req, res) => {
   }
   return res.redirect(`/admin/production?studio_removed=${id}&studio_kind=${kind}#studio-unpaid`);
 });
+
+/** Tell the customer their studio order is in production: an email once, and a
+ *  text once, recorded on the order like every other message. The same words
+ *  quote jobs get (notifyQuoteMilestone). Returns what happened, in a word. */
+async function notifyStudioStarted(job) {
+  const id = STUDIOJOBS.idOf(job.code);
+  const first = String(job.name || '').trim().split(/\s+/)[0];
+  const what = escEmail(job.items.map((i) => `${i.qty || 1} x ${i.description}`).join(', ').slice(0, 300)) || 'your design';
+  let texted = '';
+  if (job.phone) {
+    texted = await sendCustomerSms({ phone: job.phone, kind: 'transactional', ref: 'studio:' + id, quote: job.code, orderUpdate: true,
+      msg: SMS.inProduction({ code: STUDIOJOBS.labelOf(job.code), first }) });
+  }
+  if (!job.email) return texted === 'sent' || texted === 'duplicate' ? 'sent' : 'failed';
+  const { rows } = await pool.query(
+    `SELECT 1 FROM client_emails WHERE quote_code = $1 AND kind = 'milestone:production' AND status = 'sent' LIMIT 1`, [job.code]);
+  if (rows.length) return 'sent';
+  const inner = `<p>Hi${first ? ' ' + escEmail(first) : ''},</p><p>Good news: your order ${STUDIOJOBS.labelOf(job.code)} (${what}) is in production now.
+    We'll let you know the moment it's ready.</p>`;
+  try {
+    await sendClientEmail({ quote: job.code, kind: 'milestone:production', to: job.email,
+      subject: `Your order ${STUDIOJOBS.labelOf(job.code)} is in production`,
+      html: customerEmailHtml("We've started on your order", inner, null), preview: htmlToText(inner) });
+  } catch (e) {
+    // The text already went: said as that, so nobody writes to them again about it.
+    if (texted !== 'sent' && texted !== 'duplicate') throw e;
+    console.error(`studio order ${id} start email failed:`, e.message);
+    reportError('studio-start', e, `order ${id}`).catch(() => {});
+    return 'text-only';
+  }
+  return 'sent';
+}
+
+/* Start a studio order, or put it back to To start (2026-11-23). The studio has
+   no such step, so it is kept here; shipping and delivery stay the studio's.
+   The customer hears only when the shop said yes (STAGE_ASK_SCRIPT). */
+app.post('/admin/studio/:id/stage', requireAdmin, studioParam, async (req, res) => {
+  const id = STUDIOJOBS.idOf(req.studioCode);
+  const b = req.body || {};
+  const start = b.stage === 'production';
+  const page = b.back === 'job' && actorLevel('orders.view') === 'on';
+  const to = (q) => res.redirect(page ? `/admin/studio/${id}?${q}` : `/admin/production?${q}&studio_id=${id}#studio-card-${id}`);
+  if (!start && b.stage !== 'start') return res.redirect(page ? `/admin/studio/${id}` : '/admin/production');
+  try {
+    /* Read fresh, never the board's copy: an order refunded or cancelled a
+       moment ago must not be started, nor its customer told it was. */
+    _studioCache.at = 0;
+    const feed = await fetchStudioOrders();
+    if (feed.error) return to('studio_err=stage-unreachable');
+    const o = feed.orders.find((x) => Number(x.id) === id);
+    const block = STUDIOJOBS.startBlock(o);
+    /* Moving back is refused only once it has gone out. */
+    if (start ? block : ['gone', 'out'].includes(block)) return to(`studio_err=stage-${block}`);
+    /* Only the request that started it tells the customer: a second press
+       finds it started and sends nothing. */
+    const { rowCount: changed } = start
+      ? await pool.query(`INSERT INTO studio_jobs (order_id, production_at) VALUES ($1, NOW())
+          ON CONFLICT (order_id) DO UPDATE SET production_at = NOW() WHERE studio_jobs.production_at IS NULL`, [id])
+      : await pool.query('UPDATE studio_jobs SET production_at = NULL WHERE order_id = $1', [id]);
+    o.production_at = start ? (o.production_at || new Date().toISOString()) : null;
+    let told = '';
+    if (start && changed && String(b.notify) === '1') {
+      told = await notifyStudioStarted(STUDIOJOBS.jobRow(id, o, null)).catch((e) => {
+        console.error(`studio order ${id} start notice failed:`, e.message);
+        reportError('studio-start', e, `order ${id}`).catch(() => {});
+        return 'failed';
+      });
+    }
+    return to(`studio_moved=${start ? 'production' : 'start'}${told ? `&studio_told=${told}` : ''}`);
+  } catch (e) {
+    console.error(`studio order ${id} move failed:`, e.message);
+    reportError('studio-stage', e, `order ${id}`).catch(() => {});
+    return to('studio_err=stage-failed');
+  }
+});
+
+/** A studio order's own page: what it is, where it stands, its next step, and
+ *  the same Messages card a quote job has (owner, 2026-11-23: the studio side
+ *  had no way to write to its customers). Designs and print files are still
+ *  opened in the studio, which keeps them. */
+app.get('/admin/studio/:id', requireAdmin, studioParam, async (req, res) => {
+  const code = req.studioCode;
+  const id = STUDIOJOBS.idOf(code);
+  try {
+    const job = await studioJob(id);
+    if (!job) {
+      return res.status(404).send(adminPage('Studio order', `<h1>Studio order #${id}</h1><div class="card"><p>${
+        _studioCache.error ? 'The studio could not be reached just now, so this order could not be loaded. Try again in a minute.'
+          : 'There is no such order in the studio’s list.'} <a href="/admin/production">Back to the board</a></p></div>`, 'production'));
+    }
+    const o = job.studio;
+    const actor = currentActor() || OWNER_ACTOR;
+    const may = (route) => STAFF.mayUseRoute(actor, 'POST', route);
+    const disputes = await boardDisputes().catch(() => null);
+    const sent = (await sentMilestones([code])).get(code) || new Set();
+    const lane = o ? studioLane(o) : null;
+    const out = JOB_STAGES.findIndex((x) => x.key === 'out');
+    const mayStage = may('/admin/studio/:id/stage') && !!o;
+    const block = STUDIOJOBS.startBlock(o);
+    const started = !!job.production_at;
+    const stage = !o ? { label: 'Not in the studio’s list now', color: '#6b7280', bg: '#f3f4f6' }
+      : job.refunded_full ? { label: 'Refunded', color: '#b91c1c', bg: '#fef2f2' }
+      : o.left ? { label: 'Left checkout', color: '#8a5a00', bg: '#fff8ed' }
+      : lane === 0 ? { label: 'To start', color: '#1848B8', bg: '#eef2fd' } : studioStage(o.status, o.paid);
+    const refunded = round2(job.refunded);
+    const due = STUDIOJOBS.dueOn(job);
+    const ship = (o && o.ship_to) || {};
+    const how = { pickup: 'Pickup', local: 'Local delivery', ship: 'Ship' }[job.ship_method] || '';
+    const address = job.ship_method === 'pickup' ? '' : [ship.street1, ship.city, [ship.state, ship.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+    /* Remove is not here: it is the board's, for unpaid orders only. */
+    const steps = !o || o.left ? '' : `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+      ${mayStage && !block && !started ? `<form method="POST" action="/admin/studio/${id}/stage" style="margin:0"${
+        askAttrs(job, milestoneAsk({ ...job, production_at: null }, 1, sent))}
+        onsubmit="var b=this.querySelector('button');if(b.disabled)return false;b.disabled=true;return true;">
+        <input type="hidden" name="stage" value="production"><input type="hidden" name="back" value="job"><input type="hidden" name="notify" value="">
+        <button type="submit" class="btn">▶ Start production</button></form>` : ''}
+      ${mayStage && started && !['out', 'gone'].includes(block) ? `<form method="POST" action="/admin/studio/${id}/stage" style="margin:0">
+        <input type="hidden" name="stage" value="start"><input type="hidden" name="back" value="job">
+        <button type="submit" class="btn btn-ghost">&larr; Back to To start</button></form>` : ''}
+      ${lane !== null && lane !== out && STAFF.mayUseRoute(actor, 'GET', '/admin/shipping') ? `<a class="btn btn-ghost" href="/admin/shipping#studio-${id}">📦 Ship or ready for pickup</a>` : ''}
+      ${lane === out && may('/admin/studio/:id/delivered') ? `<form method="POST" action="/admin/studio/${id}/delivered" style="margin:0"
+        onsubmit="var b=this.querySelector('button');if(b.disabled)return false;b.disabled=true;return true;">
+        <button type="submit" class="btn">✓ Delivered</button></form>` : ''}
+      ${isOwner() ? '<a class="btn btn-ghost" href="/admin/cut-sheets">Make a cut sheet</a>' : ''}
+    </div>${block === 'certificate' ? `<p class="muted" style="margin:10px 0 0">It ${escEmail(STUDIO_BOARD_ERRORS['stage-certificate'])}</p>` : ''}`;
+    const err = Object.hasOwn(STUDIO_BOARD_ERRORS, String(req.query.studio_err || '')) ? STUDIO_BOARD_ERRORS[String(req.query.studio_err)] : '';
+    const moved = studioMovedText(req.query);
+    const messages = await jobMessagesCard(job, req.query, { readOnly: actorLevel('customers.message') === 'off' });
+    return res.set('Cache-Control', 'no-store').send(adminPage(`Studio order #${id}`, `
+      <h1>${escEmail(job.name || `Order #${id}`)}</h1>
+      <div class="sub">Studio order #${id}${job.total ? ` · ${money(job.total)}` : ''} ·
+        <a href="/admin/production">back to the board</a>${
+        STAFF.mayUseRoute(actor, 'GET', '/admin/customer') && (job.email || job.phone) ? ` · <a href="/admin/customer?q=${encodeURIComponent(job.email || job.phone)}">customer</a>` : ''}</div>
+      ${err ? `<div class="warn">Studio order #${id} ${escEmail(err)}</div>` : ''}
+      ${moved ? `<div class="${moved.ok ? 'ok' : 'warn'}">${escEmail(moved.text)}</div>` : ''}
+      ${job.feedError && job.feedError !== 'JT_INTERNAL_KEY not set' ? `<div class="warn">The studio could not be reached just now, so the order below is the last known copy. Messages still work.</div>` : ''}
+      <div class="card">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          <span class="chip" style="background:#eef1f8;color:#46505f">Studio</span>
+          <span class="chip" style="background:${stage.bg};color:${stage.color}">${escEmail(stage.label)}</span>
+          ${job.refunded_full ? `<span class="chip" style="background:#fef2f2;color:#b91c1c">Refunded ${money(refunded)} &mdash; don&rsquo;t produce</span>`
+            : refunded > 0 ? `<span class="chip" style="background:#fff8ed;color:#8a5a00">${money(refunded)} refunded</span>` : ''}
+          ${disputes ? disputeChip(disputes.byOrder.get(String(id))) : ''}
+          ${o ? studioExemptChip(o) : ''}
+        </div>
+        <p style="margin:10px 0 0">${!o ? `Payment details are in the studio${job.paid ? ' (it was paid)' : ''}` : job.paid_amount > 0 ? `${money(job.paid_amount)} paid` : 'Nothing paid'}${
+          due > 0 ? ` · <b style="color:#b45309">${money(due)} due</b>` : ''}${how ? ` · ${escEmail(how)}` : ''}${
+          address ? ` · ${escEmail(address)}` : ''}${job.tracking ? ` · tracking ${escEmail(job.tracking)}` : ''}${
+          job.created_at ? ` · placed ${escEmail(dayShort(job.created_at))}` : ''}</p>
+        <p class="muted" style="margin:4px 0 0">${[job.email, job.phone].filter(Boolean).map(escEmail).join(' · ') || 'No email or phone on this order.'}</p>
+        ${job.items.length ? `<ul style="margin:10px 0 0;padding-left:20px">${job.items.map((i) => `<li>${i.qty || 1} &times; ${escEmail(i.description)}</li>`).join('')}</ul>` : ''}
+        ${steps}
+        <p style="margin:12px 0 0"><a href="${STUDIO_BASE}/admin.php?lumise-page=order&amp;order_id=${id}" target="_blank" rel="noopener">Designs and print files in the studio &rarr;</a></p>
+      </div>
+      ${messages}
+      ${STAGE_ASK_SCRIPT}`, 'production'));
+  } catch (e) {
+    console.error(`studio order page ${id} failed:`, e.message);
+    reportError('studio-page', e, `order ${id}`).catch(() => {});
+    return res.status(500).send(adminPage('Studio order', '<div class="card"><p>Could not load that order. Try again.</p></div>', 'production'));
+  }
+});
+
+require('./tools/lib/cut-sheets').registerCutSheets(app, { requireAdmin, isOwner, adminPage, pageHeader, studioFetch, studioBase: STUDIO_BASE, reportError });
 
 /* A studio order in their hands: the Production board's last move for it, so
    the shop never has to open the studio admin to finish one. The studio only
@@ -38103,8 +38703,8 @@ function approvalBody(a, q) {
       ${q ? ` for ${escEmail(q.name || q.email || q.phone || '')} &middot; ${money(q.total)}` : ' (no longer exists)'}</div>`;
   }
   if (a.kind === 'message') {
-    return `<div>${p.channel === 'text' ? 'Text' : 'Email'} about <a href="/admin/production/${escEmail(a.subject_id)}#messages">${
-      escEmail(a.subject_id)}</a>${p.channel === 'email' ? ` &middot; <b>${escEmail(p.subject || '')}</b>` : ''}</div>
+    return `<div>${p.channel === 'text' ? 'Text' : 'Email'} about <a href="${escEmail(STUDIOJOBS.adminPath(a.subject_id))}#messages">${
+      escEmail(STUDIOJOBS.idOf(a.subject_id) ? `studio order ${STUDIOJOBS.labelOf(a.subject_id)}` : a.subject_id)}</a>${p.channel === 'email' ? ` &middot; <b>${escEmail(p.subject || '')}</b>` : ''}</div>
       <div class="msg" style="white-space:pre-wrap;margin-top:6px">${escEmail(p.text || '')}</div>${proofPreview(p.text)}`;
   }
   if (a.kind === 'lead_email') {
@@ -38218,7 +38818,7 @@ async function watchList(days = WATCH_DAYS) {
 function watchRows(list) {
   const tone = { red: '#b91c1c', amber: '#b45309', neutral: '#46505f' };
   return list.map((w) => `<div class="row-i"><span class="row-main" style="white-space:normal;color:${tone[w.tone] || tone.neutral}">${
-      w.code ? `<a href="/admin/production/${escEmail(w.code)}#history"><b>${escEmail(w.code)}</b></a> ` : ''}${escEmail(w.text)}</span>
+      w.code ? `<a href="/admin/production/${escEmail(w.code)}#history"><b>Open job</b></a> ` : ''}${escEmail(w.text)}</span>
     <span class="row-end muted">${escEmail(whenShort(w.at))}</span></div>`).join('');
 }
 
@@ -38292,13 +38892,13 @@ async function teamWaitingCard(roster) {
   ]);
   const rows = [
     ...(held || []).map((q) => `<div class="row-i"><span class="row-main" style="white-space:normal">
-        <b>${q.created_by ? `${escEmail(nameOf(roster, q.created_by))}: quote ${escEmail(q.code)} is held`
-          : q.reorder_of ? `Partner reorder ${escEmail(q.code)} waits for today's prices` : `Quote ${escEmail(q.code)} is held`}</b>
+        <b>${q.created_by ? `${escEmail(nameOf(roster, q.created_by))}: quote is held`
+          : q.reorder_of ? `Partner reorder waits for today's prices` : `Quote is held`}</b>
         <div class="row-sub">${escEmail(q.name || '')}${q.total != null ? ` &middot; ${money(q.total)}` : ''}${q.held_at ? ` &middot; since ${escEmail(whenShort(q.held_at))}` : ''}
           &middot; the customer cannot see it. Saving it yourself sends it out of held.</div></span>
         <span class="row-end"><a class="btn btn-ghost" style="padding:6px 14px;font-size:13px" href="/admin/quote/${escEmail(q.code)}/edit">Open it</a></span></div>`),
     ...(questions || []).map((a) => `<div class="row-i"><span class="row-main" style="white-space:normal">
-        <b>The designer has a question on ${escEmail(a.quote_code)}</b>
+        <b>The designer has a question</b>
         <div class="row-sub">${escEmail(a.name || '')} &middot; ${escEmail(whenShort(a.updated_at))}</div></span>
         <span class="row-end"><a class="btn btn-ghost" style="padding:6px 14px;font-size:13px" href="/admin/production/${encodeURIComponent(a.quote_code)}#art">Answer it</a></span></div>`),
     ...(library || []).map((r) => `<div class="row-i"><span class="row-main" style="white-space:normal">
@@ -38665,7 +39265,7 @@ app.post('/admin/approvals/:id', requireAdmin, async (req, res) => {
       /* Sent as the owner's decision, credited to the helper who wrote it. */
       const out = await actorStore.run({ ...OWNER_ACTOR, sentBy: a.requested_by }, () =>
         sendJobMessage({ code: a.subject_id, channel: p.channel === 'text' ? 'text' : 'email',
-                         subject: text(p.subject, 150) || `About your order ${a.subject_id}`, text: text(p.text, MESSAGE_MAX),
+                         subject: text(p.subject, 150) || `About your order ${STUDIOJOBS.labelOf(a.subject_id)}`, text: text(p.text, MESSAGE_MAX),
                          attachments: typeof p.attachments === 'string' ? p.attachments : '[]' }));
       if (out !== 'sent') { await unclaim(); return back(res, backTo, 'err', `Not sent: ${MESSAGE_ERRORS[out] || out}`); }
       await markProofsSent(a.subject_id, p.text);
@@ -38750,7 +39350,7 @@ app.get('/admin/activity', requireAdmin, async (req, res) => {
         <tr><td class="muted" style="white-space:nowrap">${escEmail(whenShort(r.created_at))}</td>
           <td>${escEmail(nameOf(roster, r.staff_id))}</td>
           <td>${escEmail(r.action)}${r.subject_id ? ` <b>${r.subject_type === 'quote'
-            ? `<a href="/admin/production/${escEmail(r.subject_id)}">${escEmail(r.subject_id)}</a>` : escEmail(r.subject_id)}</b>` : ''}</td>
+            ? `<a href="${escEmail(STUDIOJOBS.adminPath(r.subject_id))}">${escEmail(r.subject_id)}</a>` : escEmail(r.subject_id)}</b>` : ''}</td>
           <td class="muted">${escEmail(describe(r))}</td></tr>`).join('')}</tbody></table>`
         : emptyState('Nothing in this period.')}</div>`, 'activity'));
   } catch (err) {
@@ -39678,7 +40278,7 @@ app.get('/admin/commission', requireAdmin, async (req, res) => {
         </form></details></div>
       <div class="card">${lines.length ? `<table class="dt" style="width:100%"><thead><tr>
         <th>Quote</th><th>Customer</th><th>Lead</th><th>Paid</th><th>Price before tax</th><th>Commission</th><th></th></tr></thead><tbody>
-        ${lines.map((l) => `<tr><td><a href="/admin/production/${escEmail(l.code)}#credit">${escEmail(l.code)}</a></td>
+        ${lines.map((l) => `<tr><td><a href="/admin/production/${escEmail(l.code)}#credit">Open quote</a></td>
           <td>${escEmail(l.name || '')}</td><td>${saleTypePill(l.sale_type)} <span class="muted">${l.pct}%</span></td><td>${money(l.collected)}</td>
           <td>${money(l.base)}</td>
           <td>${money(l.state === 'paid' ? l.paid_amount_c : l.amount)}</td><td>${pill(l.state, tone[l.state])}</td></tr>`).join('')}
@@ -40110,7 +40710,7 @@ app.get('/admin/my-earnings', requireAdmin, async (req, res) => {
         <div class="row-sub">${escEmail(whenShort(b.created_at))}</div></span><span class="row-end"><b>${money(b.amount)}</b> ${
         pill(b.paid_at ? 'paid' : 'owed', b.paid_at ? 'neutral' : 'green')}</span></div>`).join('')}</div>` : ''}
       <div class="card"><b>Commission by sale</b>${e.lines.length ? `<div class="rows">${e.lines.map((l) => `<div class="row-i">
-        <span class="row-main"><a href="/admin/production/${escEmail(l.code)}"><b>${escEmail(l.code)}</b></a> ${escEmail(l.name || '')}
+        <span class="row-main"><a href="/admin/production/${escEmail(l.code)}"><b>${escEmail(l.name || 'Customer')}</b></a>
           <div class="row-sub">${saleTypePill(l.sale_type)} ${l.pct}% &middot; paid ${money(l.collected)} &middot; commission on ${money(l.base)} before tax</div></span>
         <span class="row-end"><b>${money(l.state === 'paid' ? l.paid_amount_c : l.amount)}</b> ${pill(l.state, tone[l.state])}</span></div>`).join('')}</div>`
         : `<p class="muted">Nothing yet. When a customer pays on a quote credited to you after training, it shows here.</p>`}</div>`, 'earnings'));
@@ -41687,7 +42287,8 @@ function closedByShop(t) { return !!t && t.done_by == null && SHOP_CLOSE_NOTES.h
 const TASK_STEP_NOW = `(staff_tasks.project_id IS NULL OR NOT EXISTS (SELECT 1 FROM staff_tasks e
   WHERE e.project_id = staff_tasks.project_id AND e.done_at IS NULL
     AND (e.step_no < staff_tasks.step_no OR (e.step_no = staff_tasks.step_no AND e.id < staff_tasks.id))))`;
-const TASK_PROJECT_COLS = `(SELECT tp.title FROM task_projects tp WHERE tp.id = staff_tasks.project_id) AS project_title,
+const TASK_PROJECT_COLS = `(SELECT name FROM quotes WHERE code = staff_tasks.quote_code) AS customer_name,
+  (SELECT tp.title FROM task_projects tp WHERE tp.id = staff_tasks.project_id) AS project_title,
   (SELECT COUNT(*)::int FROM staff_tasks e WHERE staff_tasks.project_id IS NOT NULL AND e.project_id = staff_tasks.project_id) AS project_steps`;
 const TASK_GROUPS = [[null, 'Handed to you'], [FLOW.DAILY, 'Every day'],
   ...FLOW.LANE_KEYS.map((k) => [k, `${FLOW.LANES[k].label} <span class="muted" style="font-weight:400">· ${FLOW.LANES[k].hint}</span>`])];
@@ -41915,13 +42516,21 @@ const TASK_UPLOAD_JS = `<script>
 })();
 </script>`;
 
-/** The order picker: a code, with the recent orders offered to anyone who sees quotes. */
+function customerJobSelect(list, value = '') {
+  const extra = value && !list.some(q => q.code === value);
+  if (!list.length && !value) return '<input name="quote_code" maxlength="20" placeholder="Internal reference (optional)">';
+  return `<select name="quote_code" onchange="this.nextElementSibling.disabled=this.value!=='other';this.nextElementSibling.hidden=this.value!=='other';this.name=this.value==='other'?'':'quote_code'">
+    <option value="">No order</option>
+    ${extra ? `<option selected value="${escEmail(value)}">Linked order</option>` : ''}
+    ${list.map(q => `<option value="${escEmail(q.code)}"${q.code === value ? ' selected' : ''}>${escEmail(q.name || 'Customer name missing')} · ${escEmail(whenShort(q.created_at))}</option>`).join('')}
+    <option value="other">Use internal reference</option></select>
+    <input hidden disabled name="quote_code" maxlength="20" placeholder="Internal reference">`;
+}
+
 async function taskOrderField(value = '') {
   const list = actorLevel('quotes.view') === 'on' || isOwner()
-    ? (await pool.query(`SELECT code, name FROM quotes WHERE cancelled_at IS NULL ORDER BY created_at DESC LIMIT 150`).catch(() => ({ rows: [] }))).rows : [];
-  return `<label style="margin:0;flex:1 1 200px">Customer order (optional)
-    <input name="quote_code" list="task-orders" maxlength="20" value="${escEmail(value)}" placeholder="Order code, e.g. 7KQ2M9XW4D" style="text-transform:uppercase"></label>
-    ${list.length ? `<datalist id="task-orders">${list.map((q) => `<option value="${escEmail(q.code)}">${escEmail(q.name || '')}</option>`).join('')}</datalist>` : ''}`;
+    ? (await pool.query(`SELECT code, name, created_at FROM quotes WHERE cancelled_at IS NULL ORDER BY created_at DESC LIMIT 150`).catch(() => ({ rows: [] }))).rows : [];
+  return `<label style="margin:0;flex:1 1 200px">Customer order (optional) ${customerJobSelect(list, value)}</label>`;
 }
 
 /** The full Add a task form: title, the task, how to do it, due date, who,
@@ -41983,7 +42592,7 @@ function taskDetailsHtml(t, actor, roster, { folded = false } = {}) {
       <a href="/admin/projects/${Number(t.project_id)}#step-${Number(t.id)}">${escEmail(t.project_title || 'The project')}: timeline and every step →</a></div>` : ''}
     ${t.description ? `<div style="white-space:pre-wrap;margin-top:4px">${escEmail(t.description)}</div>` : ''}
     ${taskBriefHtml(t, actor, { folded })}
-    ${t.quote_code ? `<div class="row-sub">Order: <a href="${escEmail(jobLinkFor(actor, t.quote_code))}"><b>${escEmail(t.quote_code)}</b></a></div>` : ''}
+    ${t.quote_code ? `<div class="row-sub">Order: <a href="${escEmail(jobLinkFor(actor, t.quote_code))}"><b>${escEmail(actor.kind === 'owner' && t.customer_name || 'Open job')}</b></a></div>` : ''}
     <div class="row-sub"><a href="/admin/mailbox/new?task=${Number(t.id)}">Message about this task →</a>${!t.done_at ? ` &nbsp; <a href="/admin/playbook?q=${encodeURIComponent(String(t.title || '').slice(0, 100))}">Stuck? Search the Playbook →</a>` : ''}</div>
     ${files.length ? `<div class="row-sub">${files.map((f) => `<a href="/admin/tasks/${Number(t.id)}/file/${f.n}">&#128206; ${escEmail(f.name || 'File')}</a>${
       f.by != null && f.by === t.assigned_to && t.done_at ? ' <span class="muted">(with the work)</span>' : ''}`).join(' &nbsp; ')}</div>` : ''}
@@ -42488,11 +43097,21 @@ async function syncGradFunnel() {
   /* Each pass in order, each once per project: the funnel pass, then no
      schools (owner, 2026-12-26). A project made after a pass reads as not
      stale for it and is only claimed. */
-  for (const rev of PROJECTS.GRAD_2027_REVISIONS || [PROJECTS.GRAD_2027_REVISION]) {
+  for (const rev of [...(PROJECTS.GRAD_2027_REVISIONS || [PROJECTS.GRAD_2027_REVISION]), PROJECTS.BLOG_PROJECT.revision, PROJECTS.CAMPAIGN_PROJECT.revision]) {
     const lanes = [
       { ref: 'mcal:graduation:2027', preset: PROJECTS.GRAD_2027_DESIGN, change: rev.design },
       { ref: 'mcal:graduation:2027:sales', preset: PROJECTS.GRAD_2027_SALES, change: rev.sales },
-    ];
+    ].filter((l) => l.change);
+    /* The blog project's pass: one project per helper who runs the blog. */
+    if (rev.blog) {
+      const { rows } = await pool.query(`SELECT auto_ref FROM task_projects WHERE auto_ref LIKE 'blog:2027:%' AND archived_at IS NULL ORDER BY id`);
+      for (const b of rows) lanes.push({ ref: b.auto_ref, preset: PROJECTS.BLOG_PROJECT, change: rev.blog });
+    }
+    /* The campaign graphics project's pass, the same way. */
+    if (rev.campaigns) {
+      const { rows } = await pool.query(`SELECT auto_ref FROM task_projects WHERE auto_ref LIKE 'campaigns:2027:%' AND archived_at IS NULL ORDER BY id`);
+      for (const c of rows) lanes.push({ ref: c.auto_ref, preset: PROJECTS.CAMPAIGN_PROJECT, change: rev.campaigns });
+    }
     for (const lane of lanes) {
       const client = await pool.connect();
       try {
@@ -42522,7 +43141,7 @@ async function syncGradFunnel() {
            only if the new ones fit; the guide only while it is the old one. */
         const steps = plan.stale && size <= PROJECTS.STEP_MAX;
         if (plan.stale && !steps) {
-          reportError('grad-funnel-sync', new Error(`Grad Era project ${p.id} would have ${size} steps after ${rev.name} (${PROJECTS.STEP_MAX} at most): its steps are left as they are`))
+          reportError('grad-funnel-sync', new Error(`Project ${p.id} would have ${size} steps after ${rev.name} (${PROJECTS.STEP_MAX} at most): its steps are left as they are`))
             .catch(() => {});
         }
         let reworded = 0, goneIds = new Set();
@@ -42531,10 +43150,11 @@ async function syncGradFunnel() {
           for (const u of plan.update) {
             const { rowCount } = await client.query(
               `UPDATE staff_tasks t SET description = $3, how_to = $4, brief = $5::jsonb,
-                      starts_on = COALESCE($6::date, t.starts_on), due_on = COALESCE($7::date, t.due_on)
+                      starts_on = COALESCE($6::date, t.starts_on), due_on = COALESCE($7::date, t.due_on),
+                      title = COALESCE($8::text, t.title)
                 WHERE t.id = $1 AND t.project_id = $2 AND ${UNTOUCHED}`,
               [u.id, p.id, u.description || null, u.how_to || null, u.brief ? JSON.stringify(FLOW.shapeBrief(u.brief)) : null,
-                u.starts_on || null, u.due_on || null]);
+                u.starts_on || null, u.due_on || null, u.title || null]);
             reworded += rowCount;
           }
           const { rows: gone } = plan.remove.length ? await client.query(
@@ -42572,7 +43192,7 @@ async function syncGradFunnel() {
         await client.query('COMMIT');
         if (!steps && !newGuide) continue;
         changed++;
-        console.log(`grad project ${p.id}: ${rev.name}, ${reworded} steps reworded, ${goneIds.size} taken out, ${added.length} added`
+        console.log(`project ${p.id}: ${rev.name}, ${reworded} steps reworded, ${goneIds.size} taken out, ${added.length} added`
           + `${plan.kept.length ? `, ${plan.kept.length} started step${plan.kept.length === 1 ? '' : 's'} kept` : ''}${newGuide ? ', guide updated' : ''}`);
       } catch (err) {
         await client.query('ROLLBACK').catch(() => {});
@@ -42710,7 +43330,7 @@ app.get('/admin/projects', requireAdmin, async (req, res) => {
         <label style="flex:1 1 260px">Title <input name="title" maxlength="${PROJECTS.TITLE_MAX}" placeholder="Leave empty to use the season's"></label>
         <label>For <select name="assigned_to" required><option value="">Pick a helper</option>${roster.filter((r) => r.active && !r.archived_at).map((r) =>
           `<option value="${Number(r.id)}">${escEmail(r.name)}</option>`).join('')}</select></label>
-        <label>Steps from <select name="season"><option value="">Nothing: I add the steps myself</option><option value="ai">Plan it with AI from what I describe below</option><option value="blog">Run the blog: 2 posts a month, Dec to Jun</option>${projectSeasonOptions().map((e) =>
+        <label>Steps from <select name="season"><option value="">Nothing: I add the steps myself</option><option value="ai">Plan it with AI from what I describe below</option><option value="blog">Run the blog: 2 posts a month, Dec to Jun</option><option value="campaigns">Campaign graphics: a set for each 2027 campaign</option>${projectSeasonOptions().map((e) =>
           `<option value="${escEmail(`${e.id}:${e.year}`)}">${escEmail(`${e.name} ${e.year} (order by ${MKT_CAL.shortDate(e.orderBy)})`)}</option>`).join('')}</select></label>
         <label>Key date <input type="date" name="key_date"></label>
         <label>It is the <input name="key_label" maxlength="60" placeholder="Last day to order"></label>
@@ -42800,6 +43420,10 @@ app.post('/admin/projects', requireAdmin, async (req, res) => {
       /* The blog (PROJECTS.blogProject): one per helper. Writing posts needs
          the "Write blog posts" permission, switched on on the Staff page. */
       p = PROJECTS.blogProject({ today: shopToday(), assignedTo: assignTo });
+    } else if (season === 'campaigns') {
+      /* The year's campaign graphics (PROJECTS.campaignProject): one per helper. */
+      p = PROJECTS.campaignProject({ today: shopToday(), assignedTo: assignTo });
+      if (!p) return back(res, backTo, 'err', 'The 2027 campaigns are over. Ask for next year\'s set.');
     } else if (season) {
       const e = projectSeasonOptions().find((x) => `${x.id}:${x.year}` === season);
       if (!e) return back(res, backTo, 'err', 'That season is not open any more. Pick another.');
@@ -42818,7 +43442,7 @@ app.post('/admin/projects', requireAdmin, async (req, res) => {
       key_date: PROJECTS.validDate(b.key_date) || p.key_date || null,
       key_label: text(b.key_label, 60) || p.key_label || (PROJECTS.validDate(b.key_date) ? 'Key date' : null),
     }, { assignedTo: assignTo });
-    if (!id) return back(res, backTo, 'err', season === 'blog' ? `${helper.name} already has the blog project. Open it from the list.` : 'There is already a project for that season. Open it from the list.');
+    if (!id) return back(res, backTo, 'err', season === 'blog' ? `${helper.name} already has the blog project. Open it from the list.` : season === 'campaigns' ? `${helper.name} already has the campaign graphics project. Open it from the list.` : 'There is already a project for that season. Open it from the list.');
     notifyNow();
     /* The blog needs its permission: say so when the helper does not have it yet. */
     const blogPerm = season === 'blog' && !STAFF.mayUseRoute({ kind: 'staff', id: helper.id, perms: helper.perms }, 'GET', '/admin/blog')
@@ -44475,7 +45099,12 @@ async function openableTags(lines) {
       return jobLinkFor(actor, c);
     } catch { return ''; }
   }));
-  return new Map(codes.map((c, i) => [c, hrefs[i]]).filter(([, h]) => h));
+  const open = new Map(codes.map((c, i) => [c, hrefs[i]]).filter(([, h]) => h));
+  if (open.size) {
+    const {rows} = await pool.query('SELECT code, name FROM quotes WHERE code = ANY($1)', [[...open.keys()]]);
+    open.names = new Map(rows.map(q => [q.code, boards ? q.name : firstNameOf(q.name)]));
+  }
+  return open;
 }
 
 /** What an edit and an order tag add to a line. The first wording of an
@@ -44487,7 +45116,7 @@ function chatExtrasJson(m, mine, open) {
     edited: m.edited_at ? whenShort(m.edited_at) : '',
     original: m.edited_at && m.original_body != null && !mine && actor.kind !== 'staff' ? m.original_body : '',
     tag: m.quote_code && QUOTE_CODE_RE.test(m.quote_code)
-      ? { code: m.quote_code, href: (open && open.get(m.quote_code)) || '' } : null,
+      ? { name: open?.names?.get(m.quote_code) || 'Customer order', code: m.quote_code, href: (open && open.get(m.quote_code)) || '' } : null,
   };
 }
 
@@ -44512,8 +45141,8 @@ function chatLineHtml(j, seen) {
   const file = !f ? '' : f.image
     ? `<a class="tc-file" href="${escEmail(f.url)}" target="_blank" rel="noopener"><img src="${escEmail(f.url)}" alt="${escEmail(f.name)}" loading="lazy"></a>`
     : `<a class="tc-file tc-doc" href="${escEmail(f.href)}">&#128206; ${escEmail(f.name)}</a>`;
-  const tag = !j.tag ? '' : j.tag.href ? `<a class="tc-tag" href="${escEmail(j.tag.href)}">&#127991; Order ${escEmail(j.tag.code)}</a>`
-    : `<span class="tc-tag">&#127991; Order ${escEmail(j.tag.code)}</span>`;
+  const tag = !j.tag ? '' : j.tag.href ? `<a class="tc-tag" href="${escEmail(j.tag.href)}">&#127991; ${escEmail(j.tag.name)}</a>`
+    : `<span class="tc-tag">&#127991; ${escEmail(j.tag.name)}</span>`;
   const edited = !j.edited ? '' : j.original
     ? `<details class="tc-orig"><summary>edited ${escEmail(j.edited)}: see the first wording</summary>${escEmail(j.original) || '<i>(no words)</i>'}</details>`
     : `<span class="tc-edited">edited ${escEmail(j.edited)}</span>`;
@@ -44654,7 +45283,7 @@ app.get('/admin/team-chat', requireAdmin, async (req, res) => {
     const alertsOn = await chatAlertsOn(actor);
     /* Orders to tag: offered by name to whoever sees quotes; anyone may type a code. */
     const orderList = owner || actorLevel('quotes.view') === 'on'
-      ? (await pool.query(`SELECT code, name FROM quotes WHERE cancelled_at IS NULL ORDER BY created_at DESC LIMIT 150`).catch(() => ({ rows: [] }))).rows : [];
+      ? (await pool.query(`SELECT code, name, created_at FROM quotes WHERE cancelled_at IS NULL ORDER BY created_at DESC LIMIT 150`).catch(() => ({ rows: [] }))).rows : [];
     const tabCounts = await chatTabCounts(actor, roster, allChannels).catch(() => null);
     res.set('Cache-Control', 'no-store');
     res.send(adminPage('Team chat', `${TEAM_CHAT_CSS}
@@ -44672,8 +45301,7 @@ app.get('/admin/team-chat', requireAdmin, async (req, res) => {
           : '<p class="muted" data-tcempty>No messages yet. Say hello.</p>'}</div>
         ${canWrite ? `<form method="post" action="/admin/team-chat" class="tc-form" data-tcform>
           ${hidden}<input type="hidden" name="file_url"><input type="hidden" name="file_name">
-          <label class="tc-tagin">&#127991; Tag an order <input name="quote_code" maxlength="12" list="chat-orders" placeholder="Order code (optional)" autocomplete="off"></label>
-          ${orderList.length ? `<datalist id="chat-orders">${orderList.map((o) => `<option value="${escEmail(o.code)}">${escEmail(o.name || '')}</option>`).join('')}</datalist>` : ''}
+          <label class="tc-tagin">&#127991; Tag an order ${customerJobSelect(orderList)}</label>
           <label class="btn btn-ghost tc-attach" title="Send a file">&#128206; File
             <input type="file" data-tcfile hidden></label>
           <textarea name="body" rows="3" maxlength="${TEAM_CHAT_MAX}" placeholder="${escEmail(placeholder)}"></textarea>
@@ -44790,7 +45418,7 @@ app.get('/admin/team-chat', requireAdmin, async (req, res) => {
                   el.setAttribute('data-line', m.kind + ':' + Number(m.id));
                   if (m.who) { var b = document.createElement('b'); b.className = 'tc-who'; b.textContent = m.who; el.appendChild(b); }
                   var bd = document.createElement('span'); bd.className = 'tc-body'; bd.textContent = m.body || ''; el.appendChild(bd);
-                  if (m.tag) { var tg = document.createElement(m.tag.href ? 'a' : 'span'); tg.className = 'tc-tag'; if (m.tag.href) tg.href = m.tag.href; tg.textContent = '\u{1F3F7} Order ' + m.tag.code; el.appendChild(tg); }
+                  if (m.tag) { var tg = document.createElement(m.tag.href ? 'a' : 'span'); tg.className = 'tc-tag'; if (m.tag.href) tg.href = m.tag.href; tg.textContent = '\u{1F3F7} ' + m.tag.name; el.appendChild(tg); }
                   if (m.file) {
                     var fa = document.createElement('a'); fa.className = 'tc-file' + (m.file.image ? '' : ' tc-doc');
                     fa.href = m.file.href;
@@ -45366,7 +45994,7 @@ async function mailProjectsOf(threads) {
 /** What a conversation is about, as plain words: the list's rows. */
 function mailAboutText(t, tasksById, projectsById = new Map()) {
   let base = '';
-  if (t.quote_code) base = `order ${t.quote_code}`;
+  if (t.quote_code) base = t.customer_name || 'Customer order';
   else if (t.task_id) { const task = tasksById.get(t.task_id); base = `task ${task ? task.title : `#${t.task_id}`}`; }
   const proj = projectsById.get(mailProjectIdOf(t));
   return [base, proj ? `project ${proj.title}` : ''].filter(Boolean).join(' · ');
@@ -45388,9 +46016,9 @@ async function mailAboutHtml(t, actor, tasksById, projectsById = new Map()) {
 
 async function mailAboutBaseHtml(t, actor, tasksById) {
   if (t.quote_code) {
-    if (!await canOpenJob(t.quote_code, actor).catch(() => false)) return `order ${escEmail(t.quote_code)}`;
+    if (!await canOpenJob(t.quote_code, actor).catch(() => false)) return 'Restricted order';
     const tagged = actor.kind === 'staff' ? await ownerTaggedFor(t.quote_code, actor).catch(() => false) : false;
-    return `order <a href="${jobLinkFor(actor, t.quote_code, tagged)}">${escEmail(t.quote_code)}</a>`;
+    return `order <a href="${jobLinkFor(actor, t.quote_code, tagged)}">${escEmail(firstNameOf((await pool.query('SELECT name FROM quotes WHERE code = $1', [t.quote_code])).rows[0]?.name) || 'Open job')}</a>`;
   }
   if (t.task_id) {
     const task = tasksById.get(t.task_id);
@@ -45649,7 +46277,7 @@ async function mailDashboard(actor, limit = 8, knownRoster) {
   const [{ parts, msgs, seen }, roster] = await Promise.all([mailDetails(ids), knownRoster || staffRoster()]);
   const rowOf = (t) => `<a class="row-i" href="/admin/mailbox/${t.id}"><span class="row-main"><b>${escEmail(t.subject)}</b>
       <div class="row-sub">with ${escEmail(MB.others(reader, parts.get(t.id)).map((k) => mailNameOf(roster, k)).join(', ') || 'nobody else')}${
-        t.quote_code ? ` &middot; order ${escEmail(t.quote_code)}` : ''} &middot; ${escEmail(whenShort(t.last_message_at))}</div></span>
+        t.quote_code ? ` &middot; ${escEmail(t.customer_name || "Customer order")}` : ''} &middot; ${escEmail(whenShort(t.last_message_at))}</div></span>
       <span class="row-end">${t.folder === 'archive' ? pill('Archived', 'neutral') : t.folder === 'done' ? pill('Done', 'neutral') : ''}${t.unread ? pill(`${t.unread} new`, 'red') : mailStatePills(roster, reader, parts.get(t.id), msgs.get(t.id), seen)}</span></a>`;
   const rows = shown.map(rowOf).join('');
   /* The ones with nothing new, for a page that lists the new ones itself. */
@@ -45692,13 +46320,13 @@ app.get('/admin/mailbox', requireAdmin, async (req, res) => {
        2026-11-29). */
     const [{ rows: threads }, { rows: counts }, roster] = await Promise.all([
       pool.query(
-        `SELECT t.* FROM mail_threads t WHERE ${MAIL_FOLDER_CASE_SQL} = $6 AND ${MAIL_LISTED_SQL}
+        `SELECT t.*, (SELECT name FROM quotes WHERE code = t.quote_code AND $10) AS customer_name FROM mail_threads t WHERE ${MAIL_FOLDER_CASE_SQL} = $6 AND ${MAIL_LISTED_SQL}
             AND ($6 = 'deleted' OR t.status = (CASE WHEN $6 = 'open' THEN 'open' ELSE 'done' END))
-            AND ($2 = '' OR t.subject ILIKE $7 OR t.quote_code = $8
+            AND ($2 = '' OR t.subject ILIKE $7 OR t.quote_code = $8 OR ($10 AND EXISTS (SELECT 1 FROM quotes WHERE code = t.quote_code AND name ILIKE $7))
                  OR ($9 AND t.id IN (${MAIL_MENTION_IDS_SQL})))
           ORDER BY ${folder === 'deleted' ? 't.deleted_at DESC' : 't.last_message_at DESC'} LIMIT ${MB.BULK_MAX}`,
         [reader, q, isOrder ? MB.orderMentionSql(qCode) : '$^.', isOrder ? MB.mentionLike(qCode) : '', MAIL_NOTE_SUBJECT_RE,
-          folder, like, qCode, isOrder]),
+          folder, like, qCode, isOrder, owner || actorLevel('quotes.view') === 'on']),
       pool.query(
         `SELECT ${MAIL_FOLDER_CASE_SQL} AS folder, COUNT(*)::int AS n FROM mail_threads t WHERE ${MAIL_LISTED_SQL} GROUP BY 1`, [reader]),
       staffRoster(),
@@ -45756,7 +46384,7 @@ app.get('/admin/mailbox', requireAdmin, async (req, res) => {
       ])}
       <form class="search" method="get" action="/admin/mailbox" role="search">
         ${folder !== 'open' ? `<input type="hidden" name="folder" value="${escEmail(folder)}">` : ''}
-        <input type="search" name="q" value="${escEmail(q)}" maxlength="80" placeholder="Search subjects or an order code" aria-label="Search the mailbox">
+        <input type="search" name="q" value="${escEmail(q)}" maxlength="80" placeholder="Search subjects or customers" aria-label="Search the mailbox">
         <button type="submit" class="btn btn-ghost">Search</button></form>
       ${folder === 'archive' ? `<p class="muted" style="margin:0 0 10px">Conversations marked Done more than ${MB.ARCHIVE_AFTER_DAYS} days ago. They are kept, with their messages and files, and still show on their order's or task's page. A reply or Reopen brings one back.</p>` : ''}
       ${folder === 'deleted' ? `<p class="muted" style="margin:0 0 10px">Conversations you deleted. Only you see them: they are off every list, page, dashboard and alert. Each is erased for good, with its messages and files, ${MB.PURGE_AFTER_DAYS} days after it was deleted. Restore brings one back where it was.</p>` : ''}
@@ -45919,7 +46547,7 @@ async function mailNewPage(res, actor, v, status = 200) {
      project" picked (an empty value), wins (code review, 2026-11-29). */
   const wantProject = v.project != null ? intIn(v.project) || null : (task && task.project_id) || null;
   const project = projects.find((p) => Number(p.id) === Number(wantProject)) || null;
-  const subject = v.subject != null ? v.subject : code ? `Order ${code}${q && q.name ? ` — ${q.name}` : ''}` : task ? `Task: ${task.title}`
+  const subject = v.subject != null ? v.subject : code ? `Order for ${q && q.name || 'customer'}` : task ? `Task: ${task.title}`
     : project ? `Project: ${project.title}` : '';
   /* Who it is for, ticked already: the task's helper, else the project's. */
   const picked = new Set(v.to && v.to.length ? v.to : task && task.assigned_to ? [task.assigned_to]
@@ -45946,8 +46574,7 @@ async function mailNewPage(res, actor, v, status = 200) {
       ${staff ? '' : '<div class="warn" data-tostat hidden>Tick who it is for.</div>'}
       <label for="mb-subject">Subject</label>
       <input id="mb-subject" name="subject" required maxlength="${MB.SUBJECT_MAX}" value="${escEmail(subject)}">
-      <label for="mb-code">Order code <span class="muted">(optional)</span></label>
-      <input id="mb-code" name="quote_code" maxlength="20" value="${escEmail(code || (v.err ? codeRaw : ''))}" placeholder="e.g. AB12CD" style="max-width:220px">
+      ${await taskOrderField(code)}
       ${projects.length ? `<label for="mb-project">Project <span class="muted">(optional: it shows on the project's page)</span></label>
       ${mailProjectSelect(projects, project ? project.id : null)}` : ''}
       ${task ? `<input type="hidden" name="task_id" value="${task.id}"><p class="muted" style="margin:8px 0 0">About the task <b>${escEmail(task.title)}</b></p>` : ''}
@@ -46542,7 +47169,8 @@ function approvalOutcome(a, helper, live = false) {
   const may = (route) => STAFF.mayUseRoute(helper, 'GET', route);
   const code = String(a.subject_id || '');
   const job = `/admin/production/${encodeURIComponent(code)}`;
-  const jobOr = (hash = '') => (may('/admin/production/:code') ? `${job}${hash}` : '/admin/my-day');
+  const studio = STUDIOJOBS.idOf(code);
+  const jobOr = (hash = '') => studio ? (may('/admin/studio/:id') ? `${STUDIOJOBS.adminPath(code)}${hash}` : '/admin/my-day') : (may('/admin/production/:code') ? `${job}${hash}` : '/admin/my-day');
   if (a.kind === 'lead_email') {
     /* status=all: a lead that has since moved on to quoted, won or lost is
        still on the page to land on. */
@@ -46761,7 +47389,7 @@ async function readOwnerAlerts() {
     .then((r) => OWNER_ALERTS.taskAlerts(r.rows, roster, { today: TIMECLOCK.dayOf(new Date()) }));
 
   const notesP = Promise.all([
-    pool.query(`SELECT n.id, n.quote_code, n.author, n.body FROM job_notes n JOIN quotes q ON q.code = n.quote_code
+    pool.query(`SELECT n.id, n.quote_code, n.author, n.body, q.name FROM job_notes n JOIN quotes q ON q.code = n.quote_code
                  WHERE n.recipient = 'owner' AND n.addressed_at IS NULL AND q.cancelled_at IS NULL ORDER BY n.id DESC LIMIT 50`),
     pool.query(`SELECT id, title, quote_code FROM owner_followups WHERE done_at IS NULL ORDER BY created_at DESC LIMIT 50`),
   ]).then(([n, f]) => OWNER_ALERTS.noteAlerts(n.rows, f.rows, roster));
@@ -46850,7 +47478,7 @@ async function ownerNotices(roster, leads) {
       `SELECT id, name, rating, submitted_at FROM reviews
         WHERE submitted_at IS NOT NULL AND deleted_at IS NULL AND moderated_at IS NULL AND approved IS NOT TRUE`)),
     notifyPart('payments', pool.query(
-      `SELECT id, quote_code, amount, method FROM quote_payments
+      `SELECT id, quote_code, amount, method, (SELECT name FROM quotes WHERE code = quote_payments.quote_code) AS customer FROM quote_payments
         WHERE kind = 'payment' AND amount > 0 AND source <> 'backfill' AND created_at > NOW() - make_interval(days => $1)
         ORDER BY id DESC LIMIT 200`, [NOTIFY_LOOKBACK_DAYS])),
   ]);
@@ -46922,7 +47550,7 @@ async function ownerNotices(roster, leads) {
   if (pays) {
     for (const p of pays.rows) {
       out.push({ recipient: 'owner', kind: 'payment', ref: String(p.id), link: `/admin/production/${encodeURIComponent(p.quote_code)}`,
-        title: `Payment received: ${money(Number(p.amount))} on ${p.quote_code}${p.method ? ` (${p.method})` : ''}` });
+        title: `Payment received: ${money(Number(p.amount))} from ${p.customer || 'customer'}${p.method ? ` (${p.method})` : ''}` });
     }
   }
   /* Studio orders (design.jtees.net) in the bell (2026-11-05): a new paid
@@ -46937,8 +47565,8 @@ async function ownerNotices(roster, leads) {
     const studioSince = since - 86400000;
     const fresh = feed.orders.filter((o) => studioLane(o) === 0 && new Date(o.created).getTime() >= studioSince);
     for (const o of fresh) {
-      out.push({ recipient: 'owner', kind: 'studio_order', ref: String(Number(o.id)), link: `/admin/production#studio-card-${Number(o.id)}`,
-        title: `New studio order #${Number(o.id)} paid ${money(Number(o.paid))}${o.name ? ` (${o.name})` : ''}` });
+      out.push({ recipient: 'owner', kind: 'studio_order', ref: String(Number(o.id)), link: `/admin/studio/${Number(o.id)}`,
+        title: `${o.name || 'Studio customer'} paid ${money(Number(o.paid))}` });
     }
     await notifyClearResolved('owner', 'studio_order', feed.orders.filter((o) => studioLane(o) === 0).map((o) => String(Number(o.id))));
     const hid = await hiddenStudio();
@@ -47111,6 +47739,7 @@ async function notifySweep() {
       notifyPart('backlog', backlogNotices(roster)),
     ]);
     const added = await notifyAdd(parts.flat().filter(Boolean));
+    await notifyPart('sent back', SENDBACKS.sweep(pool, notifyAdd));
     await notifyPart('messages', messageNotices(roster));
     const emailed = await notifyPart('emails', notifyEmails(roster));
     return added ? `${added} new${emailed ? `, ${emailed} emailed` : ''}` : '';
@@ -47487,7 +48116,7 @@ app.get('/admin/my-day', requireAdmin, async (req, res) => {
             show: art.todo.length > 0 || (STAFF.levelOf(actor, 'art.work') === 'on' && me != null), inner: () => artQueueRows(art.todo) },
           { title: MY_DAY_TO_SEND, short: 'To send', n: released.rows.length, show: me != null,
             inner: () => released.rows.map((q) => `
-        <div class="row-i" style="flex-wrap:wrap"><span class="row-main"><b><a href="/admin/production/${escEmail(q.code)}">${escEmail(q.code)}</a></b> ${escEmail(q.name || '')} &middot; ${money(q.total)}
+        <div class="row-i" style="flex-wrap:wrap"><span class="row-main"><b><a href="/admin/production/${escEmail(q.code)}">${escEmail(q.name || 'Customer')}</a></b> &middot; ${money(q.total)}
           <div class="msg" id="rel-${escEmail(q.code)}" style="white-space:pre-wrap">${escEmail(quoteMessages(q).initial)}</div>
           ${/* The quote email, sent from here (owner, 2026-11-20: approved, and then "nothing happens"). */ ''}
           ${!String(q.email || '').trim() ? '<div class="row-sub">No email on this quote. Copy the message and text it to them from the job page.</div>'
@@ -47507,7 +48136,7 @@ app.get('/admin/my-day', requireAdmin, async (req, res) => {
             inner: () => `${PROJECT_CSS}<p class="muted" style="margin:0 0 8px">Big work split into steps of about two hours. Do the pink step; the next one opens when it is completed.</p>${projects.html}` },
           { title: `Tasks (${tasks.rows.length})`, short: 'Tasks', n: tasks.rows.length, show: true, inner: () => taskGroups(tasks.rows, taskRow) },
           { title: 'Jobs with a next step', short: 'Jobs', n: nextSteps.length, show: can('quotes.view'), inner: () => nextSteps.map(({ q, cl }) => `
-        <div class="row-i"><span class="row-main"><a href="/admin/production/${escEmail(q.code)}"><b>${escEmail(q.code)}</b></a> ${escEmail(q.name || '')}
+        <div class="row-i"><span class="row-main"><a href="/admin/production/${escEmail(q.code)}"><b>${escEmail(q.name || 'Customer')}</b></a>
           <div class="row-sub">${escEmail(cl.next.label)}${cl.next.hint ? ` — ${escEmail(cl.next.hint)}` : ''}</div></span>
           <span class="row-end muted">${cl.done}/${cl.of}</span></div>`).join('') },
           { title: `Waiting on the customer (${art.customer.length})`, n: art.customer.length, show: true, inner: () => artQueueRows(art.customer) },
@@ -51914,7 +52543,7 @@ async function notifyDelivery(b, kind, { note = '' } = {}) {
       }), moved ? 'delivery-moved' : 'delivery-booked');
     if (moved && b.phone) {
       await sendCustomerSms({ phone: b.phone, kind: 'transactional', ref: smsRef, quote: quoteCode,
-        msg: SMS.deliveryMoved({ ref: quoteCode || String(b.ref).slice(7), when, link }) });
+        msg: SMS.deliveryMoved({ first, when, link }) });
     }
   } else if (kind === 'out') {
     await sendDeliveryMail(b, `${what} is out for delivery`, deliveryEmailHtml({
@@ -51924,7 +52553,7 @@ async function notifyDelivery(b, kind, { note = '' } = {}) {
     }), 'delivery-out');
     if (b.phone) {
       await sendCustomerSms({ phone: b.phone, kind: 'transactional', ref: smsRef, quote: quoteCode,
-        msg: SMS.deliveryOut({ ref: quoteCode || String(b.ref).slice(7), window: b.window_label }) });
+        msg: SMS.deliveryOut({ first, window: b.window_label }) });
     }
   } else if (kind === 'delivered') {
     /* The notice the board promised: marked delivered said nothing to the
@@ -52207,7 +52836,7 @@ function deliveryCard(b, { partner, actions = true } = {}) {
   const act = (status, text, cls = 'btn btn-ghost') => `<form method="POST" action="/admin/delivery/job/${b.id}/status">
       <input type="hidden" name="status" value="${status}"><button type="submit" class="${cls}">${text}</button></form>`;
   return `<div class="dcard" id="d-${b.id}">
-    <h3><a href="/admin/delivery/job/${b.id}">${escEmail(deliveryOrderName(b.ref))}</a> ${pill(label, tone)}${
+    <h3><a href="/admin/delivery/job/${b.id}">${escEmail(b.name || 'Customer')}</a> ${pill(label, tone)}${
       b.overdue ? ' ' + pill('Past its day', 'red') : ''}${b.courier ? ' ' + pill('Courier: ' + b.courier.partner, 'neutral') : ''}</h3>
     <div class="dmeta"><b>${escEmail(b.phrase || DELIV.bookingPhrase(b))}</b> &middot; ${escEmail(b.zone_name || '')} &middot; fee ${money(b.fee)}<br>
       ${escEmail(b.name || '')}${b.phone ? ` &middot; <a href="tel:${escEmail(b.phone)}">${escEmail(b.phone)}</a>` : ''}<br>
@@ -52321,7 +52950,7 @@ app.get('/admin/delivery/job/:id', requireAdmin, async (req, res) => {
       <td>${escEmail(h.action)}${h.from ? ` from ${escEmail(h.from)}` : ''}${h.to ? ` to ${escEmail(h.to)}` : ''}${h.note ? `<br><span class="muted">${escEmail(h.note)}</span>` : ''}</td>
       <td>${escEmail(h.by)}</td></tr>`).join('');
     const body = `<style>${DELIVERY_CSS}</style>
-      ${pageHeader(`Delivery for ${deliveryOrderName(b.ref)}`, '', `<a class="btn btn-ghost" href="/admin/delivery">Back to the board</a>`)}
+      ${pageHeader(`Delivery for ${b.name || 'customer'}`, '', `<a class="btn btn-ghost" href="/admin/delivery">Back to the board</a>`)}
       ${deliveryFlash(req)}
       <div class="card">${deliveryCard(Object.assign({}, b, { phrase: DELIV.bookingPhrase(b) }), { partner: cfg.partner })}</div>
       ${live ? `<div class="card"><h2 style="margin-top:0">Move it</h2>
@@ -52505,7 +53134,7 @@ app.get('/admin/delivery/new', requireAdmin, async (req, res) => {
     const existing = await DELIVERY.byRef('quote:' + code);
     if (existing) return res.redirect(`/admin/delivery/job/${existing.id}`);
     if (!q.accepted_at || ['held', 'draft'].includes(q.status)) {
-      return res.send(adminPage('Book a delivery', `${pageHeader(`Book a delivery for ${code}`, escEmail(q.name || ''),
+      return res.send(adminPage('Book a delivery', `${pageHeader('Book a delivery', escEmail(q.name || ''),
         '<a class="btn btn-ghost" href="/admin/delivery">Back</a>')}
         <div class="card"><div class="warn">Delivery is booked for accepted jobs. This quote has not been accepted yet:
           the customer picks delivery when they accept it, or accept it for them first.</div></div>`, 'delivery'));
@@ -52515,7 +53144,7 @@ app.get('/admin/delivery/new', requireAdmin, async (req, res) => {
     const o = zip ? await DELIVERY.options({ zip, readyYmd: quoteReadyYmd(q) }) : null;
     const v = (k) => escEmail(String(req.query[k] != null ? req.query[k] : (a[k] || '')));
     const body = `<style>${DELIVERY_CSS}</style>
-      ${pageHeader(`Book a delivery for ${code}`, escEmail(q.name || ''), `<a class="btn btn-ghost" href="/admin/delivery">Back</a>`)}
+      ${pageHeader(`Book a delivery`, escEmail(q.name || ''), `<a class="btn btn-ghost" href="/admin/delivery">Back</a>`)}
       ${deliveryFlash(req)}
       <div class="card"><form method="GET" action="/admin/delivery/new">
         <input type="hidden" name="code" value="${code}">
@@ -52857,6 +53486,7 @@ initDB()
     /* After listening, so it never holds up a deploy. */
     anchorUndatedPaidJobs().catch((e) => console.error('working dates from deposits:', e.message));
     archiveSettledHelpers().catch((e) => console.error('archiving settled helpers:', e.message));
+    checkAllContactsList().catch((e) => console.error('checking the all-contacts list:', e.message));
     ensureMailMentionIndex()
       .then((did) => { if (did !== 'there') console.log(`mailbox mention index ${did}`); })
       .catch((e) => {

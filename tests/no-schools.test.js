@@ -88,3 +88,10 @@ test('the sales hiring test does not score an applicant on finding schools', () 
   assert.doesNotMatch(sales, /customers are schools|schools, sports teams|leagues, schools/);
   assert.match(sales, /never schools, which need vendor paperwork the shop does not have/);
 });
+
+test('the emails to leads and past customers do not name schools', () => {
+  for (const f of ['lead-email.js', 'reintro.js']) {
+    const text = fs.readFileSync(path.join(__dirname, '..', 'tools', 'lib', f), 'utf8');
+    assert.doesNotMatch(text, /\bschools?\b|\bPT[AO]s?\b|\bteachers?\b/i, f);
+  }
+});

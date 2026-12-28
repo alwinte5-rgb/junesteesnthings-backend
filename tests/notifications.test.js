@@ -32,8 +32,8 @@ function fn(name) {
 test('kinds: known ones only; the owner and a helper each get their own set', () => {
   assert.strictEqual(NOTIFY.kindOf('lead'), 'lead');
   assert.strictEqual(NOTIFY.kindOf('not-a-kind'), null);
-  assert.deepStrictEqual(NOTIFY.kindsFor('owner').sort(), ['approval', 'art', 'backlog', 'books', 'chat', 'customer', 'held', 'hours', 'late', 'lead', 'library', 'mail', 'payment', 'review', 'studio_checkout', 'studio_order', 'task', 'team', 'training']);
-  assert.deepStrictEqual(NOTIFY.kindsFor('staff:4').sort(), ['chat', 'decided', 'design', 'lead', 'mail', 'task']);
+  assert.deepStrictEqual(NOTIFY.kindsFor('owner').sort(), ['approval', 'art', 'backlog', 'books', 'chat', 'customer', 'held', 'hours', 'late', 'lead', 'library', 'mail', 'payment', 'review', 'sendback', 'studio_checkout', 'studio_order', 'task', 'team', 'training']);
+  assert.deepStrictEqual(NOTIFY.kindsFor('staff:4').sort(), ['chat', 'decided', 'design', 'lead', 'mail', 'sendback', 'task']);
 });
 
 test('a title is one line, capped', () => {

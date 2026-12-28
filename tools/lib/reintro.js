@@ -165,7 +165,7 @@ function helloEmail({ first, email }) {
       <tr>${photo('email/work-family-christmas.jpg', 'Family Christmas shirts we printed')}${photo('email/work-santa-came-twice.jpg', 'Santa Came Twice Christmas shirt')}</tr>
       <tr>${photo('email/work-embroidered-polo.jpg', 'Embroidered logo polo')}${photo('email/work-family-reunion-order.jpg', 'Family reunion shirts, a full box ready for pickup')}</tr>
     </table>
-    <p style="line-height:1.6;margin:10px 4px">Screen printing, embroidery and full-color prints for teams, schools, businesses,
+    <p style="line-height:1.6;margin:10px 4px">Screen printing, embroidery and full-color prints for teams, businesses,
       churches, birthdays and family reunions. Pick up at the shop in Lakeview, by appointment.</p>
   </td></tr>
   <tr><td style="padding:10px 24px">

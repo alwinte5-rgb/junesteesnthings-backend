@@ -149,5 +149,5 @@ test('one Approvals page: held quotes with no request, designer questions and li
   const OA = require('../tools/lib/owner-alerts');
   const [row] = OA.heldAlerts([{ code: 'ABCDEF1234', name: 'Ann', created_by: 6 }], [{ id: 6, name: 'Myra' }]);
   assert.deepStrictEqual([row.group, row.kind, row.ref, row.href], ['approvals', 'held', 'held:ABCDEF1234:0', '/admin/quote/ABCDEF1234/edit']);
-  assert.match(row.title, /^Myra's quote ABCDEF1234 is held$/);
+  assert.match(row.title, /^Myra's quote for Ann is held$/);
 });

@@ -86,6 +86,10 @@ const QUESTIONS = {
     q('number', 'Jersey number', 'text', 4), q('colors', 'School colors'), q('event_date', 'Senior night date', 'date'), NEED_BY],
   wedding: [q('name', "Couple's names", 'text', 100), q('event_date', 'Wedding date', 'date'), COLORS, NEED_BY],
   birthday: [q('name', 'Birthday name'), q('age', 'Turning', 'text', 3), q('event_date', 'Party date', 'date'), COLORS, NEED_BY],
+  /* Its own occasion, so a child's kit is never offered the drink sets a
+     birthday has (owner, 2026-12-28). */
+  'kids-birthday': [q('name', "Birthday child's name"), q('age', 'Turning', 'text', 3), q('theme', 'Party theme'),
+    q('event_date', 'Party date', 'date'), COLORS, NEED_BY],
   'family-reunion': [q('name', 'Family name'), q('year', 'Reunion year', 'text', 4), q('place', 'City or place'),
     q('event_date', 'Reunion date', 'date'), COLORS, NEED_BY],
   memorial: [q('name', "Loved one's name", 'text', 100), q('dates', 'Born and passed (e.g. 1950 - 2026)', 'text', 40),
@@ -96,7 +100,7 @@ const GENERAL = [q('name', 'Event or name', 'text', 100), q('event_date', 'Event
 /* Card names for the occasions above that may have no designs yet (the
    feed names the rest). */
 const NAMES = { graduation: 'Graduation', prom: 'Prom', 'senior-night': 'Senior night', wedding: 'Wedding',
-  birthday: 'Birthday', 'family-reunion': 'Family reunion', memorial: 'Memorial' };
+  birthday: 'Birthday', 'kids-birthday': 'Kids birthday', 'family-reunion': 'Family reunion', memorial: 'Memorial' };
 
 function questionsFor(occasion) { return has(QUESTIONS, occasion) ? QUESTIONS[occasion] : GENERAL; }
 
@@ -209,10 +213,16 @@ const FOR_OCCASION = {
   'senior-night': ['tee', 'hoodie', ...SIGNS, ...PARTY, 'buttons', 'tumbler'],
   wedding: [...WEDDING_SIGNS, ...CANVAS, 'floor_decal', 'tee', 'tumbler'],
   birthday: ['tee', 'hoodie', ...SIGNS, ...PARTY, 'buttons', 'tumbler', ...CANVAS],
+  'kids-birthday': ['tee', 'hoodie', ...SIGNS, ...PARTY, 'buttons', 'tumbler', ...CANVAS],
   'family-reunion': ['tee', 'hoodie', ...SIGNS, ...PARTY, 'buttons', 'tumbler', ...CANVAS],
   memorial: ['tee', 'hoodie', 'buttons', 'paddle_fans', 'banner_4x2', 'banner_6x3', 'tumbler', ...CANVAS],
 };
-const FAVORS_FOR_ADULTS = new Set(['wedding', 'birthday', 'family-reunion']);
+/* The drink sets (mini liquor, shot glasses, the Open Bar package) only at the
+   occasions named here. An occasion the designer adds has none until it is
+   added to this list: Church and Teams were offered them (2026-12-28), and a
+   list of words to keep out would miss the next one (a first birthday). */
+const FAVORS_FOR_ADULTS = new Set(['wedding', 'birthday', 'family-reunion',
+  'anniversary', 'bachelorette', 'christmas', 'engagement', 'new-years', 'retirement']);
 /* The grad page's school packages (its "Family" and "Prom and senior night"
    groups: That's My GRAD!!, Prom Send-Off, Senior Night) are offered at the
    school occasions only. Their products alone do not keep them there: an
@@ -220,14 +230,13 @@ const FAVORS_FOR_ADULTS = new Set(['wedding', 'birthday', 'family-reunion']);
    birthday has Senior Night's banner, big heads and buttons. */
 const SCHOOL = new Set(['graduation', 'prom', 'senior-night']);
 const SCHOOL_PACKAGE_GROUPS = new Set(['Family', 'Prom and senior night']);
-const SCHOOL_OR_MEMORIAL = new Set(['graduation', 'prom', 'senior-night', 'memorial']);
 for (const [occ, keys] of Object.entries(FOR_OCCASION)) {
   for (const k of keys) if (!has(PRODUCT, k) || PRODUCT[k].favor) throw new Error(`kit: ${occ} offers ${k}, not a toolkit product`);
 }
 /** Every product key an occasion offers, in the order of PRODUCTS. */
 function productsFor(occ) {
   const own = has(FOR_OCCASION, occ) ? new Set(FOR_OCCASION[occ]) : null;
-  const adults = FAVORS_FOR_ADULTS.has(occ) || (!own && !SCHOOL_OR_MEMORIAL.has(occ));
+  const adults = FAVORS_FOR_ADULTS.has(occ);
   return PRODUCTS.filter((p) => (p.favor ? (adults || !p.adult) : own ? own.has(p.key) : !WEDDING_SIGNS.includes(p.key))).map((p) => p.key);
 }
 
@@ -296,6 +305,7 @@ function imageOk(v) {
   return u.protocol === 'https:' && IMAGE_HOSTS.includes(u.hostname) && !u.username && !u.password && !u.port;
 }
 
+const INVITES = /(^|-)invitations?$/;
 /** The designer's feed, checked field by field: anything malformed is left
  *  out, never passed on. null when it is not a usable feed at all. */
 function cleanFeed(d) {
@@ -310,6 +320,9 @@ function cleanFeed(d) {
        line keeps it as one word (kitBrief). */
     const image = new URL(raw).href;
     if (!OCC_RE.test(String(x.occasion || '')) || String(x.occasion).length > 40) continue;
+    /* Invitations are their own paper product, not a kit: their folder
+       (graduation-invitations) would read as an occasion of its own. */
+    if (INVITES.test(x.occasion)) continue;
     designs.push({
       id: x.id, name: oneLine(x.name, 120), image, occasion: x.occasion,
       kind: KINDS.includes(x.kind) ? x.kind : 'apparel',
@@ -386,7 +399,12 @@ function cleanPicks(raw, catalog) {
        for fewer without a word. */
     const min = PRODUCT[key].min || 1;
     if (qty < min) return { error: `${PRODUCT[key].label}: ${min} or more.` };
-    out.push({ key, qty, sizes });
+    /* The garment's color, by the catalogue's own name for it. Never needed
+       for a price; the order asks for it (missingColor). */
+    const colors = p.color ? colorList(key, catalog) : [];
+    const color = colors.find((c) => c.name === p.color);
+    if (colors.length && !color) return { error: `${PRODUCT[key].label} do not come in that color. Please pick it again.` };
+    out.push({ key, qty, sizes, ...(color ? { color: color.name } : {}) });
   }
   return { picks: out };
 }
@@ -536,6 +554,7 @@ function payload(feed, env, spots) {
     products: PRODUCTS.map((p) => ({ key: p.key, label: p.label, kind: p.kind, sizes: !!p.sizes, favor: !!p.favor,
       ...(p.favor ? { base: p.base, filled: p.filled, blurb: p.blurb } : {}), min: p.min || 1, unit: p.unit || '',
       from: from[p.key], sizeList: p.sizes ? sizeList(p.key, env.catalog) : [],
+      colorList: colorList(p.key, env.catalog),
       photo_in: p.photo || null, print_in: p.print || null, dpi: p.dpi || DPI_TARGET, design_spot: !p.ownSpot,
       mockup: mockupFor(p.key, spots) })),
     /* The kit's rules, so the page words them from the numbers that price it. */
@@ -544,6 +563,15 @@ function payload(feed, env, spots) {
       custom: env.commission && Number(env.commission.rate) > 0 ? round2(Number(env.commission.rate)) : null },
   };
 }
+/** The colors a shirt or hoodie comes in, as the quote form lists them:
+ *  [{ name }], [] for anything else (its color is the design's). */
+function colorList(key, catalog) {
+  const r = PRODUCT[key].sizes ? GRADPKG.resolve(key, catalog) : {};
+  return (r.prod && Array.isArray(r.prod.colours) ? r.prod.colours : []).filter((c) => c && c.name)
+    .map((c) => ({ name: String(c.name) }));
+}
+/** The first pick that comes in colors and has none picked, or null. */
+const missingColor = (picks, catalog) => picks.find((p) => !p.color && colorList(p.key, catalog).length) || null;
 function sizeList(key, catalog) {
   const r = GRADPKG.resolve(key, catalog);
   return r.prod && Array.isArray(r.prod.sizes) ? r.prod.sizes.map((s) => ({ size: String(s.size), upcharge: Number(s.upcharge) || 0 })) : [];
@@ -571,6 +599,9 @@ function sizeList(key, catalog) {
  * typed, as on the quote form). */
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+/* Today where the day ends last (Hawaii): the page's date box offers the
+   customer's own today, which is never refused here. */
+const usToday = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Pacific/Honolulu' });
 const sha = (s) => require('node:crypto').createHash('sha256').update(s).digest('hex');
 const DEDUPE_MS = 10 * 60 * 1000;
 
@@ -605,6 +636,8 @@ function cleanAnswers(raw, occ, cloud) {
     } else if (q.type === 'date') {
       const t = new Date(v + 'T12:00:00Z');
       if (!DATE_RE.test(v) || isNaN(t.getTime()) || t.toISOString().slice(0, 10) !== v) return { error: `${q.label}: please pick a date.` };
+      /* Needed before today cannot be met: a mistyped year (2026-12-28). */
+      if (q.key === 'need_by' && v < usToday()) return { error: `${q.label}: that date has passed. Please pick a later one.` };
       answers[q.key] = v;
     /* One line: the page's boxes are single-line, and the lead's words are
        read back line by line (leadPhotos). */
@@ -620,10 +653,31 @@ function cleanAnswers(raw, occ, cloud) {
 
 /** The design picked: 'custom' ("Design it for me") or one of this
  *  occasion's designs from the feed. { design } or { error }. */
+/** One color of a design (its card lists them): the card, by that color's own
+ *  number and name. null when none is it. The page's twin: kit.js designBy. */
+function inColor(designs, id) {
+  for (const d of designs) {
+    const c = (d.colors || []).find((x) => x.id === id);
+    if (c) return { ...d, id: c.id, name: c.name ? `${d.name}, ${c.name}` : d.name };
+  }
+  return null;
+}
+/** The "Build a kit with this design" link of each design in the feed, colors
+ *  too: Map of design number -> /kit?o=<occasion>&d=<number>. Empty until the
+ *  kit is on, so no design links to a page that is not there. */
+function kitLinks(feed, on = KIT_ON) {
+  const links = new Map();
+  if (!on) return links;
+  for (const d of (feed && feed.designs) || []) {
+    for (const id of [d.id, ...(d.colors || []).map((c) => c.id)]) if (!links.has(id)) links.set(id, `/kit?o=${d.occasion}&d=${id}`);
+  }
+  return links;
+}
 function cleanDesign(raw, feed, occKey) {
   if (raw === 'custom') return { design: 'custom' };
   const id = Number.isInteger(raw) ? raw : (typeof raw === 'string' && /^\d{1,9}$/.test(raw) ? Number(raw) : NaN);
-  const d = Number.isInteger(id) ? ((feed && feed.designs) || []).find((x) => x.id === id && x.occasion === occKey) : null;
+  const own = ((feed && feed.designs) || []).filter((x) => x.occasion === occKey);
+  const d = own.find((x) => x.id === id) || inColor(own, id);
   return d ? { design: d } : { error: 'Pick a design, or choose Design it for me.' };
 }
 
@@ -686,6 +740,7 @@ function formFields(picks, priced, catalog, deps, extra) {
         f['pr_on_front' + i] = '1'; f['pr_m_front' + i] = String(r.method.id); f['pr_c_front' + i] = '';
       }
       if (p.sizes) f['sizemix' + i] = JSON.stringify(p.sizes);
+      if (p.color) f['colour' + i] = p.color;
     }
     if (tier && designAt === -1 && !PRODUCT[p.key].favor) { designAt = i; f['designtier' + i] = tier; }
   }
@@ -703,7 +758,7 @@ function leadText(o) {
   const out = [`Occasion kit: ${o.occ.name}`,
     o.design === 'custom' ? CUSTOM_LINE : `Design: ${o.design.name} (#${o.design.id}) ${o.design.image}`];
   for (const q of o.occ.questions) if (has(o.answers, q.key)) out.push(`${q.label}: ${o.answers[q.key]}`);
-  out.push('Kit: ' + o.picks.map((p) => `${p.qty} x ${PRODUCT[p.key].label}${p.sizes ? ` (${sizesText(p.sizes)})` : ''}`).join('; '));
+  out.push('Kit: ' + o.picks.map((p) => `${p.qty} x ${PRODUCT[p.key].label}${p.color ? `, ${oneLine(p.color, 60)}` : ''}${p.sizes ? ` (${sizesText(p.sizes)})` : ''}`).join('; '));
   out.push(o.priced.complete
     ? `Kit price shown: $${o.priced.total.toFixed(2)} before tax${o.priced.saving > 0 ? ` (${o.priced.note})` : ''}`
     : `Not priced online: ${o.priced.lines.filter((l) => !l.ok).map((l) => l.label).join(', ')}`);
@@ -903,22 +958,26 @@ async function addPhotos(pool, code, photos) {
  *  signProduct(kind, catalog), isCut(method), leadLabel(), cloudName() }. */
 async function placeOrder(req, res, ctx, feed, O, opts = {}) {
   const b = req.body || {};
+  /* Sent back for the customer to fix: not one of their kits an hour. */
+  const fix = (body) => { if (req.rateRefund) req.rateRefund(); return res.status(400).json(body); };
   const occ = occasions(feed).find((o) => o.key === b.occasion);
-  if (!occ) return res.status(400).json({ error: 'Pick what you are celebrating.' });
+  if (!occ) return fix({ error: 'Pick what you are celebrating.' });
   const des = cleanDesign(b.design, feed, occ.key);
-  if (des.error) return res.status(400).json({ error: des.error });
+  if (des.error) return fix({ error: des.error });
   const who = cleanContact(b, O.isValidEmail);
-  if (who.error) return res.status(400).json({ error: who.error });
+  if (who.error) return fix({ error: who.error });
   const ans = cleanAnswers(b.answers, occ, O.cloudName());
-  if (ans.error) return res.status(400).json({ error: ans.error });
+  if (ans.error) return fix({ error: ans.error });
   const picks = cleanPicks(b.picks, ctx.catalog);
-  if (picks.error) return res.status(400).json({ error: picks.error });
+  if (picks.error) return fix({ error: picks.error });
   /* Only what the occasion offers (the page lists nothing else). */
   const offered = new Set(occ.products);
   const stray = picks.picks.find((p) => !offered.has(p.key));
-  if (stray) return res.status(400).json({ error: `${PRODUCT[stray.key].label} is not in the ${occ.name} kit.` });
+  if (stray) return fix({ error: `${PRODUCT[stray.key].label} is not in the ${occ.name} kit.` });
+  const bare = missingColor(picks.picks, ctx.catalog);
+  if (bare) return fix({ error: `Pick a color for your ${PRODUCT[bare.key].label.toLowerCase()}.` });
   const pics = cleanPhotos(b.photos, O.cloudName());
-  if (pics.error) return res.status(400).json({ error: pics.error });
+  if (pics.error) return fix({ error: pics.error });
 
   const custom = des.design === 'custom';
   const priced = priceKit(picks.picks, ctx.env, { custom });
@@ -1157,4 +1216,4 @@ function register(app, deps) {
 
 module.exports = { KIT_ON, KIT_PCT, KIT_MIN_PRODUCTS, MAX_PICKS, QUESTIONS, GENERAL, PRODUCTS, FEED_URL, RECEIVED,
   FOR_OCCASION, productsFor, kitPackages, questionsFor, cleanFeed, feedCache, occasions, cleanPicks, priceKit, fromPrices, payload, mockupFor, register,
-  cleanContact, cleanAnswers, cleanDesign, cleanPhotos, formFields, leadText, leadPhotos, leadFiles, kitBrief, briefHtml, spotFor, photoNeed, leadNeed, quoteNote, rushLines, placeOrder, addPhotos, MAX_PHOTOS };
+  cleanContact, cleanAnswers, cleanDesign, kitLinks, cleanPhotos, formFields, leadText, leadPhotos, leadFiles, kitBrief, briefHtml, spotFor, photoNeed, leadNeed, quoteNote, rushLines, placeOrder, addPhotos, MAX_PHOTOS };

@@ -2,10 +2,10 @@ You run the **June's Tees blog** at jtees.net/blog. Each post answers a question
 
 ## The plan
 
-- **2 posts a month**, from December to June: 14 posts. Each one is a step below, dated the day you send it to June.
+- **2 posts a month** (one in June), from December to June: 13 posts. Each one is a step below, dated the day you send it to June.
 - Start a post two days before its date: research and outline one day, write and check the next. June reads it and publishes it, or sends it back, within the week.
 - Topics are planned around the seasons: a post needs 4 to 8 weeks before Google shows it, so each one goes up well before its season.
-- The plan step (step 2) is where you and June agree the 14 topics. June may swap any of them.
+- The plan step (step 2) is where you and June agree the 13 topics. June may swap any of them.
 
 ## How a post goes live
 

@@ -38,11 +38,11 @@ test('both places a note is left send that email, only when a new note was saved
 test('a note waits on the dashboard like any other customer message', () => {
   const sql = src.slice(src.indexOf('const UNANSWERED_REPLIES_SQL'), src.indexOf('ORDER BY last_in LIMIT 20`'));
   assert.match(sql, /'received', 'customer_note', body FROM lead_notes/);
-  assert.match(sql, /CASE WHEN t\.last_note > COALESCE\(q\.replies_handled_at, 'epoch'\) THEN/, 'a message about something else hides an unread note');
+  assert.match(sql, /CASE WHEN t\.last_note > COALESCE\(q\.replies_handled_at, s\.replies_handled_at, 'epoch'\) THEN/, 'a message about something else hides an unread note');
 });
 
 test('customer notes sit above the job, not under it', () => {
-  const page = src.slice(src.indexOf('res.send(adminPage(`${q.code} — production`'));
+  const page = src.slice(src.indexOf('res.send(adminPage(`${q.name || \'Customer\'} — production`'));
   assert.ok(page.indexOf('${custNotesCard}') > 0);
   assert.ok(page.indexOf('${custNotesCard}') < page.indexOf('${orderCard}'));
 });

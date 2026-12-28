@@ -139,6 +139,7 @@ function registerGooten(app, d) {
   const { pool, requireAdmin, adminPage, pageHeader, back, esc, money, quoteCodeRe, SHIP, ART, PHOTOS, shop,
           mayUse, staffId, quoteTotals, balanceOf, moveToShipped, inTextingHours, reportError, env = process.env, fetcher, designer,
           studioOrder, studioBase: studioBaseOf = 'https://design.jtees.net',   // a string, or a function giving one
+          finishedPages = null,   // async () => the designer's answer (jt-gooten-pages-ready.php)
           pricePauseMs = 200, allWaitMs = 30000, chosen = CHOSEN } = d;   // chosen: the owner's list (tests: a short one)   // the pause between batches of Gooten price calls (tests: 0)
   const api = () => G.client({ env, ...(fetcher ? { fetcher } : {}) });
   const studioBase = () => String(typeof studioBaseOf === 'function' ? studioBaseOf() : studioBaseOf);
@@ -601,13 +602,14 @@ function registerGooten(app, d) {
     const code = studioKeyOf(req);
     if (!code) return res.redirect('/admin/production');
     const id = studioIdOf(code);
-    const head = pageHeader(`Gooten: studio order #${id}`, 'Send what this customer bought from Gooten. Nothing is ordered until you press Send.');
+    let head = pageHeader('Gooten studio order', 'Send what this customer bought from Gooten. Nothing is ordered until you press Send.');
     const studioLink = `<a href="${esc(new URL(studioBase()).origin)}/admin.php?lumise-page=order&amp;order_id=${id}" target="_blank" rel="noopener">Open the order in the studio</a>`;
     const nav = `<p><a href="/admin/production">Production board</a> &middot; ${studioLink} &middot; <a href="/admin/gooten">Gooten products</a></p>`;
     try {
       const job = await studioJob(code);
       const { rows } = await pool.query('SELECT * FROM gooten_orders WHERE quote_code = $1 ORDER BY id DESC', [code]);
       const o = job.order;
+      if (o && o.name) head = pageHeader('Gooten for ' + o.name, 'Check products and pricing before sending.');
       if (!o && !rows.length) return res.send(adminPage('Gooten', `${head}${nav}${saidHtml(req.query)}<div class="warn">${esc(job.why)}</div>`, 'gooten'));
       let summary = '', after = '', ask = '';
       if (o) {
@@ -791,7 +793,7 @@ function registerGooten(app, d) {
       /* A studio order (STUDIO-<id>) has no quote row: its own page. */
       const sid = studioIdOf(r.quote_code);
       return { group: 'customers', kind: 'customer', ref: `gooten:${Number(r.id)}:${r.status}`, tone, icon: 'alert',
-        title: `${title}: ${r.name || (sid ? `studio order #${sid}` : r.quote_code)}`, sub: `${r.quote_code}: ${sub}`,
+        title: `${title}: ${r.name || (sid ? 'Studio customer' : 'Customer')}`, sub,
         href: sid ? pathOf(r.quote_code) : `/admin/production/${encodeURIComponent(r.quote_code)}#gooten` };
     });
   }
@@ -854,11 +856,11 @@ function registerGooten(app, d) {
            in their boxes, the print area dashed. Gooten's plain blank alone is
            white for every colour (owner, 2026-12-07: "the mug colors do not match"). */
         const shown = (side) => `<div style="position:relative;width:100%;max-width:440px;aspect-ratio:${side.W} / ${side.H};background:#fff;border:1px solid #ddd">
-          <img src="${esc(side.bg)}" alt="Blank" loading="lazy" style="position:absolute;inset:0;width:100%;height:100%">${
+          ${side.bg.startsWith('plain:') ? '' : `<img src="${esc(side.bg)}" alt="Blank" loading="lazy" style="position:absolute;inset:0;width:100%;height:100%">`}${
           side.overlays.map((ov) => `<img src="${esc(ov.url)}" alt="" loading="lazy" style="position:absolute;left:${pct(ov.box.x1, side.W)};top:${pct(ov.box.y1, side.H)};width:${pct(ov.box.x2 - ov.box.x1, side.W)};height:${pct(ov.box.y2 - ov.box.y1, side.H)}">`).join('')}
           <div title="Print area" style="position:absolute;left:${pct(side.print.x1, side.W)};top:${pct(side.print.y1, side.H)};width:${pct(side.print.x2 - side.print.x1, side.W)};height:${pct(side.print.y2 - side.print.y1, side.H)};border:2px dashed #2563eb;box-sizing:border-box"></div></div>`;
         const body = opts.length ? opts.map((o) => {
-          const sideOf = (sp) => GD.sidesOf([{ ...o, isDefault: true, spaces: [sp] }])[0] || null;
+          const sideOf = (sp) => GD.sidesOf([{ ...o, isDefault: true, spaces: [sp] }], sku)[0] || null;
           /* Gooten's sample photo, only when it is of this product: it sends
              another product's (an accent mug on the acrylic ornaments, a
              framed canvas on others), which the shop never uses. */
@@ -1623,7 +1625,7 @@ function registerGooten(app, d) {
       if (Date.now() - t0 > GD.READ_BUDGET_MS) { late += jobs.length - i; break; }
       read.push(...await Promise.all(jobs.slice(i, i + 4).map(async (j) => {
         try {
-          const sides = GD.sidesOf(G.templateOptions(await api().templates(j.c.sku)) || []);
+          const sides = GD.sidesOf(G.templateOptions(await api().templates(j.c.sku)) || [], j.c.sku);
           return sides.length ? { ...j, sides } : { ...j, error: 'no blank picture or print area' };
         } catch (e) { return { ...j, error: e instanceof G.GootenError ? e.message : 'could not be read' }; }
       })));
@@ -1750,7 +1752,7 @@ function registerGooten(app, d) {
         rec.added[c.id] = r.ok
           ? { ok: true, designer: r.id, sizes: r.cols.sizes, colours: r.cols.colours, left: r.skipped.length + r.capped,
             note: r.late ? 'Some colors were left out for time: press again to read them.' : '' }
-          : { ok: false, why: r.why, left: r.skipped.length };
+          : { ok: false, why: r.why, left: r.skipped.length, ...(r.skipped[0] ? { first: String(r.skipped[0]).slice(0, 300) } : {}) };
       } catch (e) {
         if (!(e instanceof G.GootenError)) console.error(`gooten add all ${c.id}:`, e.message);
         rec.added[c.id] = { ok: false, why: `${e instanceof G.GootenError ? e.message : 'It could not be added.'}${e && e.maybeWritten ? ' It may be half written: press again to finish it.' : ''}` };
@@ -1850,7 +1852,14 @@ function registerGooten(app, d) {
       /* Only what passed the product check (gooten-checks.js): unreadable,
          nothing is switched on, so nothing untried goes on sale. */
       const checked = CHECKS.statusOf(await CHECKS.readChecks(pool));
-      const r = await SHELVES.putOnSale(designer.query, chosen, sellable, wasOn, checked);
+      /* Only a product whose page is written (owner, 2026-12-27): unreadable,
+         nothing is switched on. */
+      let pages;
+      try { pages = SHELVES.pagesOf(await finishedPages()); } catch (e) {
+        console.error('gooten on sale: finished pages not read:', e.message);
+        return say(false, 'The designer did not say which product pages are finished, so nothing was switched on. Press again in a minute.');
+      }
+      const r = await SHELVES.putOnSale(designer.query, chosen, sellable, wasOn, checked, pages);
       const on = [...new Set([...wasOn, ...r.nowOn])];
       await pool.query(`INSERT INTO shop_settings (key, value) VALUES ($1, $2::jsonb)
         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, [ON_KEY, JSON.stringify({ on })])
@@ -1896,7 +1905,7 @@ function registerGooten(app, d) {
       const a = rec && rec.added && rec.added[c.id], pr = rec && rec.priced && rec.priced[c.id];
       const what = !a ? '<span class="muted">not reached yet</span>'
         : a.ok ? `designer #${Number(a.designer)}: ${plural(Number(a.sizes) || 0, 'size')}, ${plural(Number(a.colours) || 0, 'choice')}${a.left ? `, ${Number(a.left)} left out` : ''}${a.note ? ` <span class="muted">${esc(a.note)}</span>` : ''}`
-          : `<span style="color:#b42318">not added: ${esc(a.why || '')}</span>`;
+          : `<span style="color:#b42318">not added: ${esc(a.why || '')}</span>${a.first ? ` <span class="muted">${esc(a.first)}</span>` : ''}`;
       const money_ = !pr ? '' : `${Number(pr.priced) || 0} of ${Number(pr.total) || 0} sizes priced${pr.more ? ' (more to check: press again)' : ''}${pr.failed ? ` <span class="muted">${esc(pr.first)}</span>` : ''}`;
       return `<tr><td style="padding:6px"><a href="/admin/gooten?product=${c.id}">${esc(c.name)}</a></td><td style="padding:6px">${what}</td><td style="padding:6px">${money_}</td></tr>`;
     };
@@ -1910,7 +1919,7 @@ function registerGooten(app, d) {
       ${now}${status}${button}
       ${mayUse('GET', '/admin/gooten/prices/all') ? '<p><a href="/admin/gooten/prices/all">Approve every worked-out price at once</a></p>' : ''}
       ${mayUse('POST', '/admin/gooten/on-sale') ? `<form method="post" action="/admin/gooten/on-sale" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Switching on…'">
-        <p class="muted">Then put them in the shop: every chosen product with at least one approved size that has also passed the <a href="/admin/gooten/check">product check</a> is switched on and put on its shelf (Wall Art, Gifts &amp; Accessories, Stickers and Pets are made the first time a product goes on them). Products still waiting for a price or the check stay off. Press again after approving more.</p>
+        <p class="muted">Then put them in the shop: every chosen product with at least one approved size that has passed the <a href="/admin/gooten/check">product check</a> and has a finished product page is switched on and put on its shelf (Wall Art, Gifts &amp; Accessories, Stickers and Pets are made the first time a product goes on them). Products still waiting for a price, the check or their page stay off. Press again after approving more.</p>
         <button type="submit">Put every product with an approved price on sale</button></form>` : ''}
       ${rec ? `<details${allRun ? ' open' : ''}><summary>Each product</summary><div style="overflow-x:auto"><table style="width:100%"><thead><tr><th align="left">Product</th><th align="left">Designer</th><th align="left">Prices</th></tr></thead><tbody>${chosen.map(row).join('')}</tbody></table></div></details>` : ''}</div>`;
   }
