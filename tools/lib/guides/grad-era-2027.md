@@ -6,8 +6,8 @@ The campaign is **Grad Era 2027: Their Moment. Your Pride.** It sells graduation
 | --- | --- | --- |
 | December | Research and practice: products, ceremony dates, past customers, scripts | Myra |
 | Jan 4 | Kickoff together | Ely and Myra |
-| January | Designs, signs, flyer, photos, page check | Ely (Myra writes the flyer words) |
-| Jan 26 | Launch kit for June: ads, Instagram bio, the Instagram GRAD answer | Ely |
+| Jan 4 to 19 | Designs, signs, flyer, photos, page check | Ely (Myra writes the flyer words) |
+| Jan 15 | Launch kit for June: ads, Instagram bio, the Instagram GRAD answer | Ely |
 | Jan 28 | Test every way in: the page, a GRAD text, the quote form, an Instagram DM | Myra |
 | Mon, Feb 1 | Launch: posts start, parent groups get emailed | Both |
 | February | Booster clubs, teams, churches, parent groups, past customers | Myra leads, Ely posts |
