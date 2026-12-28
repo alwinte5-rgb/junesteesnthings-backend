@@ -223,7 +223,7 @@ Just reply to this email and I'll get your quote over to you.` },
     body: () => `Sorry we missed your call! How can we help? Reply with what you'd like made, or a good time to call you back, and I'll get right back to you.` },
   { key: 'intro', label: "Introduce the shop (a lead we found)",
     subject: (o) => `Custom shirts and more from ${o.shop}`,
-    body: (o) => `I'm reaching out from ${o.shop}, a custom apparel and printing shop in Chicago. We print and embroider shirts, hoodies, hats, banners and signs for schools, teams, churches, businesses and events, with pickup in Lakeview, local delivery or shipping.
+    body: (o) => `I'm reaching out from ${o.shop}, a custom apparel and printing shop in Chicago. We print and embroider shirts, hoodies, hats, banners and signs for teams, churches, businesses and events, with pickup in Lakeview, local delivery or shipping.
 
 If you have anything coming up that needs shirts or merch, I'd be glad to put a free quote together. Just reply with what you have in mind.` },
   { key: 'next_week', label: 'Booked this week, next week OK',
