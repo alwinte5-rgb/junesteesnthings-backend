@@ -1440,6 +1440,7 @@ async function initDB() {
     console.error('grad sales steps sync failed:', e.message);
     reportError('grad-sales-sync', e).catch(() => {});
   });
+  await closeMyraDesignWork().catch((e) => console.error('sales helper projects not tidied:', e.message));
   /* After the Challenges, so a project made before both gets both. */
   await syncGradFunnel().catch((e) => {
     console.error('grad funnel sync failed:', e.message);
@@ -27053,6 +27054,7 @@ async function renderBoard(VIEW, req, res) {
     /* The board's own follow-up: the same text and email as the automatic
        one, sent now. Named by stage, so the owner sees which try this is. */
     const followUpForm = (q) => {
+      if (!STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'POST', '/admin/quote/:code/follow-up')) return '';
       if (q.accepted_at || q.cancelled_at || !['sent', 'viewed'].includes(q.status)) return '';
       if (!q.email && !q.phone) return '';
       /* The same tests as the route, so the button never promises a refusal. */
@@ -43423,15 +43425,24 @@ app.post('/admin/projects', requireAdmin, async (req, res) => {
          the "Write blog posts" permission, switched on on the Staff page. */
       p = PROJECTS.blogProject({ today: shopToday(), assignedTo: assignTo });
     } else if (season === 'campaigns') {
-      /* The year's campaign graphics (PROJECTS.campaignProject): one per helper. */
+      /* The year's campaign graphics (PROJECTS.campaignProject): one per helper, a designer's. */
+      if (!require('./tools/lib/tracks').audiencesFor(helper.training_track).includes('design')) {
+        return back(res, backTo, 'err', 'Campaign graphics are design work. Pick a designer.');
+      }
       p = PROJECTS.campaignProject({ today: shopToday(), assignedTo: assignTo });
       if (!p) return back(res, backTo, 'err', 'The 2027 campaigns are over. Ask for next year\'s set.');
     } else if (season) {
       const e = projectSeasonOptions().find((x) => `${x.id}:${x.year}` === season);
       if (!e) return back(res, backTo, 'err', 'That season is not open any more. Pick another.');
       /* A helper off the design track gets the season's sales project where
-         one is written (Grad Era 2027); otherwise the same steps as before. */
-      const lane = require('./tools/lib/tracks').audiencesFor(helper.training_track).includes('design') ? 'design' : 'sales';
+         one is written (Grad Era 2027). */
+      const paths = require('./tools/lib/tracks').audiencesFor(helper.training_track);
+      const lane = paths.includes('design') ? 'design' : 'sales';
+      /* A sales helper was handed a season's design steps when it had no sales
+         ones: hero images and mockups to make (owner, 2026-12-28). */
+      if (lane === 'sales' && paths.includes('sales') && !Object.hasOwn(PROJECTS.SALES_PRESETS, season)) {
+        return back(res, backTo, 'err', `${e.name} only has design steps, so it is for a designer. Pick a designer, or choose "Plan it with AI" to write sales steps for ${helper.name}.`);
+      }
       p = PROJECTS.seasonProject(e, { today: shopToday(), longDate: MKT_CAL.longDate, lane });
       if (!p) return back(res, backTo, 'err', 'That season\'s last day to order has passed.');
     }
@@ -43455,6 +43466,22 @@ app.post('/admin/projects', requireAdmin, async (req, res) => {
     return back(res, backTo, 'err', 'Could not start the project.');
   }
 });
+
+/** Once: two projects on the sales helper that are not sales work any more
+ *  (owner, 2026-12-28). The winter senior night campaign is all design steps,
+ *  and the November shift plan is half COS outreach she no longer does. Closed
+ *  as the Archive button closes them: finished steps and their files stay. */
+async function closeMyraDesignWork() {
+  const { rows } = await pool.query(
+    `WITH claim AS (INSERT INTO once_fixes (name) VALUES ('sales-helper-projects-2026-12-28') ON CONFLICT DO NOTHING RETURNING 1),
+          gone AS (UPDATE task_projects p SET archived_at = NOW() FROM staff s
+                    WHERE EXISTS (SELECT 1 FROM claim) AND s.id = p.assigned_to AND p.archived_at IS NULL AND s.name ILIKE 'myra%'
+                      AND (p.auto_ref = 'mcal:senior-night-winter:2027' OR p.title LIKE 'Myra%Shift Work Plan%')
+                  RETURNING p.id, p.title)
+     UPDATE staff_tasks t SET done_at = NOW(), done_note = 'Closed: the project was archived.'
+       FROM gone WHERE t.project_id = gone.id AND t.done_at IS NULL RETURNING gone.title`);
+  if (rows.length) console.log(`sales helper projects archived: ${[...new Set(rows.map((r) => r.title))].join('; ')} (${rows.length} open steps closed)`);
+}
 
 /** The project for this request, or a 404 answer already sent. */
 async function projectFor(req, res) {
@@ -47673,7 +47700,7 @@ async function taskNotices(roster) {
     const since = Math.max(Date.now() - NOTIFY_LOOKBACK_DAYS * 86400000, TASK_NOTICES_SINCE.getTime());
     const theirs = new Map([...active.keys()].map((id) => [id, []]));
     for (const t of waiting.rows) {
-      const to = t.assigned_to == null ? [...active.keys()] : (active.has(Number(t.assigned_to)) ? [Number(t.assigned_to)] : []);
+      const to = t.assigned_to == null ? [...active.values()].filter((r) => SHIFT_GUIDE.role(r.name || '') !== 'sales').map((r) => r.id) : (active.has(Number(t.assigned_to)) ? [Number(t.assigned_to)] : []);
       for (const id of to) {
         /* A helper's own task (they added it) is no news to them. */
         if (t.created_by != null && Number(t.created_by) === id) continue;
@@ -47993,15 +48020,19 @@ app.get('/admin/my-day', requireAdmin, async (req, res) => {
   try {
     const actor = currentActor() || OWNER_ACTOR;
     const me = actor.kind === 'staff' ? actor.id : null;
+    const salesOnly = me != null && SHIFT_GUIDE.role(actor.name || '') === 'sales';
     const can = (k) => actorLevel(k) !== 'off';
     const roster = await staffRoster();
     /* A helper's next work is handed out before the page is read. */
     if (me) await taskFlowFor(me).catch((e) => console.error('task flow on My Day failed:', e.message));
     const [leads, tasks, mine, released, liveList, decided] = await Promise.all([
       can('leads.view') ? unansweredLeads() : Promise.resolve([]),
-      pool.query(`SELECT *, ${TASK_PROJECT_COLS} FROM staff_tasks WHERE done_at IS NULL AND ($1::int IS NULL OR assigned_to = $1 OR assigned_to IS NULL)
+      /* A sales helper's list is only what has their name on it: a task for
+         "anyone" is usually June's own or the designer's (owner, 2026-12-28). */
+      pool.query(`SELECT *, ${TASK_PROJECT_COLS} FROM staff_tasks WHERE done_at IS NULL
+                   AND ($1::int IS NULL OR assigned_to = $1 OR (assigned_to IS NULL AND NOT $2::boolean))
                    AND ${TASK_STEP_NOW}
-                   ORDER BY ${TASK_LANE_ORDER}, due_on NULLS LAST, created_at LIMIT 100`, [me]),
+                   ORDER BY ${TASK_LANE_ORDER}, due_on NULLS LAST, created_at LIMIT 100`, [me, salesOnly]),
       me ? pool.query(`SELECT * FROM staff_approvals WHERE requested_by = $1
                         AND (status = 'pending' OR (status = 'rejected' AND decided_at > NOW() - interval '7 days'))
                         ORDER BY created_at DESC`, [me]) : Promise.resolve({ rows: [] }),
@@ -48047,7 +48078,7 @@ app.get('/admin/my-day', requireAdmin, async (req, res) => {
     const addTaskForm = await taskAddForm({ back: '/admin/my-day', roster, owner: actor.kind !== 'staff' });
     const shiftPlanRows = me ? await shiftRows(me).catch(() => null) : [];
     const shiftsCard = me ? (actor.timeZone ? '' : askTimeZoneCard()) + (shiftPlanRows ? await myShiftsCard(me, actor.timeZone || SHIFTS.DEFAULT_STAFF_ZONE, shiftPlanRows).catch(() => '') : '<div class="warn">Schedule unavailable. Check Work Schedule.</div>') : '';
-    const dayGuide = me ? await SHIFT_GUIDE.daily(pool,actor,shiftPlanRows,tasks.rows).catch(() => '<div class="warn">Daily guide unavailable. Check your tasks below.</div>') : '';
+    const dayGuide = me ? await SHIFT_GUIDE.daily(pool,actor,shiftPlanRows,tasks.rows,new Date(),{leads:can('leads.view')?waiting.length:undefined,followUps:can('leads.view')?followUps.length:undefined}).catch(() => '<div class="warn">Daily guide unavailable. Check your tasks below.</div>') : '';
     const pins = PIN_CSS + artPinCard(await artUnacked(actor).catch(() => []), '/admin/my-day')
       + await jobNotesPinCard(actor, '/admin/my-day').catch((e) => { console.error('my day job notes failed:', e.message); return ''; });
     const training = me ? await Promise.all([trainingFor(me), coachingNotes(me, 1)])
@@ -48137,7 +48168,7 @@ app.get('/admin/my-day', requireAdmin, async (req, res) => {
           { title: `Projects (${projects.open})`, short: 'Projects', n: projects.open, show: projects.open > 0,
             inner: () => `${PROJECT_CSS}<p class="muted" style="margin:0 0 8px">Big work split into steps of about two hours. Do the pink step; the next one opens when it is completed.</p>${projects.html}` },
           { title: `Tasks (${tasks.rows.length})`, short: 'Tasks', n: tasks.rows.length, show: true, inner: () => taskGroups(tasks.rows, taskRow) },
-          { title: 'Jobs with a next step', short: 'Jobs', n: nextSteps.length, show: can('quotes.view'), inner: () => nextSteps.map(({ q, cl }) => `
+          { title: 'Jobs with a next step', short: 'Jobs', n: nextSteps.length, show: can('quotes.view') && !salesOnly, inner: () => nextSteps.map(({ q, cl }) => `
         <div class="row-i"><span class="row-main"><a href="/admin/production/${escEmail(q.code)}"><b>${escEmail(q.name || 'Customer')}</b></a>
           <div class="row-sub">${escEmail(cl.next.label)}${cl.next.hint ? ` — ${escEmail(cl.next.hint)}` : ''}</div></span>
           <span class="row-end muted">${cl.done}/${cl.of}</span></div>`).join('') },

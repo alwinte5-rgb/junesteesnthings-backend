@@ -80,8 +80,9 @@ test('the shelf: staff picks in their order, topped up if one went off the shop;
 });
 
 test('every helper whose path includes shop work takes a turn, the combined paths too', () => {
-  for (const k of ['sales', 'design', 'content', 'ads', 'design-marketing', 'sales-software']) assert.ok(HP.TRACKS.includes(k), k);
-  for (const k of ['bookkeeper', 'developer', 'software']) assert.ok(!HP.TRACKS.includes(k), k);
+  for (const k of ['design', 'content', 'ads', 'design-marketing']) assert.ok(HP.TRACKS.includes(k), k);
+  /* Picking designs is not a sales helper's task (owner, 2026-12-28). */
+  for (const k of ['sales', 'sales-software', 'bookkeeper', 'developer', 'software']) assert.ok(!HP.TRACKS.includes(k), k);
 });
 
 test('turns go round the roster by id, after last week\'s helper', () => {

@@ -25,13 +25,12 @@ const MAX = 8;
 const FRESH_DAYS = 8;
 const ZONE = 'America/Chicago';
 const REF = 'home-picks:';
-/* Who takes a turn: every helper whose path includes shop work (sales,
-   design, content or ads), the combined paths too (Design + Marketing, June's
-   Tees + COS Sales). Bookkeeping, development and COS-only sales work on other
-   things. The combined paths' notes keep their assignments manual; this one
-   weekly turn is the owner's own ask (2026-12-13, "helpers take turns"). */
-const SHOP_WORK = ['sales', 'design', 'content', 'ads'];
-const TRACKS = Object.keys(ROLES.TRACKS).filter((k) => ROLES.audiencesFor(k).some((a) => SHOP_WORK.includes(a)));
+/* Who takes a turn: helpers who work on how the shop looks (design, content,
+   ads), the combined Design + Marketing path too. A sales helper does not
+   (owner, 2026-12-28: "she is also getting tasks that are for a designer"),
+   nor do bookkeeping, development and COS sales. */
+const SHOP_LOOK = ['design', 'content', 'ads'];
+const TRACKS = Object.keys(ROLES.TRACKS).filter((k) => ROLES.audiencesFor(k).some((a) => SHOP_LOOK.includes(a)));
 const KEY_RE = /^(?:template|readymade)-[1-9]\d{0,8}$/;
 
 const keyOf = (r) => r.kind + '-' + r.id;

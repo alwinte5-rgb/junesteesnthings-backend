@@ -2,11 +2,12 @@
 // Mailbox threads are the single source for owner support tasks.
 const progressUI=require('./team-progress');
 const shifts=require('./work-shifts');
+const salesDay=require('./sales-day');
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const day = date => new Intl.DateTimeFormat('sv-SE', {timeZone:'America/Chicago'}).format(date);
 const role = name => /^myra\b/i.test(name.trim()) ? 'sales' : /^(ely|eli|ellie|eleazr)\b/i.test(name.trim()) ? 'creative' : '';
 const fields = {
-  sales: ['Meaningful interactions','Inquiries helped','Qualified organic leads','Quote drafts','Posts scheduled','Posts published','Customer comments answered','Inquiries from comments','Orders from comments','Stories published','Social inquiries','Blog drafts','Orders confirmed','Decisions reviewed with June','Correct first decisions'],
+  sales: salesDay.FIELDS,
   creative: ['Graphics uploaded','Videos delivered','Profiles improved','Experiments run','Website clicks','Organic inquiries attributed','Profile visits','Blog visuals','Daily reach (sum)']
 };
 const cases = [
@@ -18,27 +19,13 @@ const cases = [
 ];
 function plan(sales, d,priority=null) {
  const w = (new Date(d+'T12:00Z').getUTCDay()+6)%7;
- const focus = ['Plan this week with Ely. Agree on a topic and request assets.', 'Write or revise one blog section and check product links.', 'Find a local event or vendor application. Record the next legitimate step.', 'Review repeat order opportunities and draft a personal check-in.', 'Check next week’s 21 slots including both weekend days. Report gaps, inbound leads and conversions to Ely.'][w] || 'Review the active campaign with June.';
- if (!sales) return [
+ if (sales) return salesDay.blocks(d,{priority}).map(b=>[b.key,[b.title,...b.steps].join(' ')]);
+ return [
  ['8 AM','Email June your plan. Check paid artwork and deadline risks.'],
  ['8:10–11',w===4?'Before 11, compare each network in COS. Bring growth, comments, inquiries, orders and one test for the team to discuss.':'Protected creative time. Check June’s Drive folder before creating. Use ElevenLabs exclusively for new creative from approved visuals. If assets are missing, request them and continue paid artwork.'],
  ['11–11:30','Team meeting. Brief Myra. On Friday lead the performance review and agree on one change.'],
- ['11:30–12:40',priority?priorityWork(false,w,priority):'Flexible block. Manage profiles, review analytics, upload assets to COS and test improvements.'],
+ ['11:30–12:40',priority?priorityWork(w,priority):'Flexible block. Manage profiles, review analytics, upload assets to COS and test improvements.'],
  ['12:40–1','Upload approved ElevenLabs assets for Myra. Send June links, results and blockers.']
- ];
- return [
- ['10–10:10','Review JTees and email June your priorities and blockers.'],
- ['10:10–10:45','Triage inquiries. Use the playbook and draft responses for review.'],
- ['10:45–11','Check Meta and TikTok. Bring one question and results to the meeting.'],
- ['11–11:30','Team meeting. Confirm today’s priorities with June and Ely.'],
- ['11:30–12','Engage with local accounts. Reply to ordinary public comments only.'],
- ['12–12:20','Check June’s Drive uploads and Ely’s assets first. Upload pictures and the approved content plan to COS. Let AI write captions. Check accuracy and permissions. Flag missing assets.'],
- ['12:20–12:40','Publish or schedule approved posts in COS. Fill three slots per day Monday–Sunday (21 total, cross-posts count once). Queue the full week in advance. Verify links and photo previews. Exclude Google Business from all videos.'],
- ['12:40–1','Follow up with Ely on uploads, content gaps and next steps.'],
- ['1–1:45',priority?priorityWork(true,w,priority):focus],
- ['1:45–2:20','Reply to public comments. Log network, post link and customer intent. Track comment → inquiry → quote → paid order. Draft private replies and prices for June.'],
- ['2:20–2:45','Practice one decision below, update COS and flag anything waiting on June.'],
- ['2:45–3','Send June the end-of-shift email and record results.']
  ];
 }
 const css = '<style>.shiftbox{overflow-wrap:anywhere}.shiftbox details,.shiftbox label{display:block;margin:10px 0}.shiftbox summary{cursor:pointer;font-weight:650}.shiftbox textarea,.shiftbox input:not([type=checkbox]){width:100%;box-sizing:border-box;padding:8px}.shiftbox .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:0 14px}.shiftbox small{display:block;margin:6px 0}.shiftbox pre{white-space:pre-wrap;font:inherit}</style>';
@@ -80,9 +67,18 @@ function client(){
    form.onsubmit=()=>{form.elements.namedItem('body').value=compose();form.querySelector('button').disabled=true;};
  }
 }
-function staff(actor,now=new Date(),context={}){
- const r=role(actor.name||''), sales=r==='sales', d=day(now);
+function salesExtra(d,goals=''){
  const [question,answer]=cases[(new Date(d+'T12:00Z').getUTCDay()+6)%7%5];
+ return `<details><summary><b>Before you make a quote</b></summary>
+ <p>Make a quote only after the customer asks for a price and you know the product, how many, sizes, print places, artwork, the date they need it, and pickup or shipping. June checks every quote and price before the customer sees it.</p>
+ <p><b>Practice:</b> ${question}</p><details><summary>See the answer</summary>${answer}</details>
+ <p><a href="/admin/playbook">Open the Playbook</a> · <a href="/admin/training">Review sales lessons</a></p></details>
+ ${goals?`<details><summary><b>My goals</b></summary>${goals}</details>`:''}`;
+}
+function staff(actor,now=new Date(),context={}){
+ const r=role(actor.name||''), d=day(now);
+ if(r==='sales')return salesDay.page(actor,now,{sent:context.sent,work:context.work,
+  live:{...context.live,priority:context.priority},extra:salesExtra(d,context.goals)});
  const report=end=>context.sent?.has(end?'Shift results':'Shift plan')?'<p>✓ '+(end?'Results':'Plan')+' saved today</p>':`<details><summary>${end?'End of shift • results':'Start of shift • plan'} for June</summary>
  <form method="post" action="/admin/shift-reports" data-report><input type="hidden" name="day" value="${d}">
  <input type="hidden" name="subject" value="Shift ${end?'results':'plan'}"><input type="hidden" name="body">
@@ -93,27 +89,22 @@ function staff(actor,now=new Date(),context={}){
  <button class="btn" disabled>Submit to June</button></form></details>`;
  return css+`<section id="shift-guide" class="card shiftbox" data-person="${Number(actor.id)}" data-day="${d}" data-version="3" data-revision="${Number(context.priority?.revision||0)}">
  <a href="/admin/shift-reports">My shift reports</a> ${requestForm()}
- ${context.off?`<p>${esc(context.off)}</p>`:r?`<h2 class="card-title">${sales?'Community engagement & customer support':'Marketing lead & graphic design'} · ${d}</h2>
+ ${context.off?`<p>${esc(context.off)}</p>`:r?`<h2 class="card-title">Marketing lead & graphic design · ${d}</h2>
  <small>Chicago time · On scheduled shifts only. Checks sync across devices and are visible to June. Urgent customer needs come first.</small>
  ${context.priority?`<p><b>Weekly priority</b> ${esc(context.priority.goal)}</p>`:''}
  <a href="https://coscreatorstudio.com/analytics" target="_blank" rel="noopener">Open COS analytics</a>
  ${context.notice||""}
  ${report(false)}
  <p role="status" data-sync-message>Loading checklist…</p>
- ${plan(sales,d,context.priority).map(([time,task])=>`<label ${time==='1–1:45'||time==='11:30–12:40'?'data-focus':''}><input type="checkbox" data-check> <span><b>${time}</b> ${esc(task)}</span></label><select aria-label="Status for ${time}" style="margin-bottom:6px"><option>Unmarked</option><option>Blocked</option><option>Not needed</option><option>Deferred</option></select>`).join('')}
- ${sales?`<details><summary>Before a quote • practice today’s decision</summary>
- <p>Does the customer need information, clarification, a quote or June? <a href="/admin/playbook">Look up the relevant article</a>. Include its title and your reasoning with the draft. If guidance is missing, ask June.</p>
- <p>${question}</p><details><summary>Check your answer</summary>${answer}</details>
- <p>Only draft a quote after the customer asks for pricing and you have the relevant product, quantity, sizes, decoration, artwork, deadline and fulfillment details. June approves every price, message, DM and commitment. No cold outreach or software prospecting.</p>
- <a href="/admin/training">Review sales lessons</a></details>
- <details><summary>30-day goals</summary>150–200 meaningful interactions, 8–12 qualified organic opportunities, 21 scheduled posts per week including weekends, 20 Stories, two blog drafts for June and four weekly reports. Review decisions with June at 11 AM. Aim for 90% correct and zero unauthorized commitments.</details>`:
- `<details><summary>Marketing ownership and deadlines</summary>Lead Meta, TikTok and COS profile planning. Monday set direction. Wednesday review profile improvements. Friday compare reach, clicks and inquiries, then give Myra the next experiment. Use ElevenLabs exclusively for new creative from approved visuals. Deliver one finished video every 14 days with source, cover and captions. Aim for 12–16 graphics and two blog visuals per month. Use spare time for business improvements.</details>`}
+ ${plan(false,d,context.priority).map(([time,task])=>`<label ${time==='11:30–12:40'?'data-focus':''}><input type="checkbox" data-check> <span><b>${time}</b> ${esc(task)}</span></label><select aria-label="Status for ${time}" style="margin-bottom:6px"><option>Unmarked</option><option>Blocked</option><option>Not needed</option><option>Deferred</option></select>`).join('')}
+ <details><summary>Marketing ownership and deadlines</summary>Lead Meta, TikTok and COS profile planning. Monday set direction. Wednesday review profile improvements. Friday compare reach, clicks and inquiries, then give Myra the next experiment. Use ElevenLabs exclusively for new creative from approved visuals. Deliver one finished video every 14 days with source, cover and captions. Aim for 12–16 graphics and two blog visuals per month. Use spare time for business improvements.</details>
  ${report(true)}`:''}</section><script>(${client.toString()})();(${progressUI.watch.toString()})()</script>`;
 }
 
 function totals(reports,labels){
  return labels.map(label=>{
-   const nums=reports.map(x=>x.body.split('\nNotes:')[0].split('\n').find(l=>l.startsWith(label+': ')))
+   // A browser posts a form's line breaks as \r\n: without this every number typed read as none.
+   const nums=reports.map(x=>x.body.replace(/\r\n/g,'\n').split('\nNotes:')[0].split('\n').find(l=>l.startsWith(label+': ')))
     .filter(l=>l&&/^\d{1,6}$/.test(l.slice(label.length+2))).map(l=>Number(l.slice(label.length+2)));
    return nums.length?nums.reduce((a,b)=>a+b,0):'—';
  });
@@ -142,14 +133,10 @@ async function owner(pool,roster,now=new Date(),split=false){
    const dated=tasks.filter(x=>x.dated);
    const reports=recent.filter(within);
    const values=totals(reports,labels);
-   if(role(p.name)==='sales'){
-     const [all,right]=values.slice(-2);
-     values.push(all>0&&right!=='—'&&right<=all?Math.round(100*right/all)+'%':'—');
-   }
    return [work.value?tasks.length:'—',dated.length?Math.round(100*dated.filter(x=>x.timely).length/dated.length)+'%':'—',
    logs.value?reports.length:'—',...values];
  });
- const metrics=['Tasks closed personally','On time among dated completions','Days with results',...labels,...(role(p.name)==='sales'?['Decision accuracy']:[])];
+ const metrics=['Tasks closed personally','On time among dated completions','Days with results',...labels];
  return `<details open><summary>${esc(p.name)} · progress</summary>
  <p data-live-person="${Number(p.id)}">Loading today’s checklist…</p>
  ${progressUI.bars(role(p.name),recent,now,totals)}
@@ -260,29 +247,28 @@ async function deliver(send,to,name,subject,body){
  if(!to||!['Shift plan','Shift results'].includes(subject))throw Error('Report unavailable');
  return send({to,subject:'JTees | '+subject+' | '+String(name).replace(/[\r\n]/g,' '),html:'<p>'+esc(name)+'</p><div style="white-space:pre-wrap">'+esc(body)+'</div>',promo:false,urgent:true});
 }
-async function daily(pool,actor,rows,tasks,now=new Date()){
- const r=role(actor.name||''),d=day(now),zone='America/Chicago';
+async function daily(pool,actor,rows,tasks,now=new Date(),live={}){
+ const r=role(actor.name||''),d=day(now);
  if(!r)return staff(actor,now);
- if(!rows)return staff(actor,now,{off:'Schedule unavailable. Check with June.'});
- const scheduled=rows.length?shifts.weekOccurrences(rows,shifts.mondayOf(now,zone),zone).some(o=>day(o.start)===d):shifts.weekdayOfDate(d)<=5;
- if(!scheduled)return staff(actor,now,{off:'No shift on the Chicago schedule today. No routine or report is due.'});
+ /* A week with no hours entered hid the whole day (owner, 2026-12-28), and so
+    did a schedule that could not be read: neither is a day off. */
+ const clocked=await pool.query(`SELECT started_at FROM staff_shifts WHERE staff_id=$1
+  AND started_at >= ($2::date::timestamp AT TIME ZONE 'America/Chicago') ORDER BY started_at LIMIT 1`,[actor.id,d]).catch(()=>({rows:[]}));
+ const work=salesDay.workday(rows,clocked.rows[0]?.started_at,now);
+ if(!work.on)return staff(actor,now,{work,off:'No shift on the Chicago schedule today. If you are working, clock in and open My Day again.'});
  const history=await readReports(pool,d,[actor.id]);
  const sent=new Set(history.rows.filter(x=>x.age===0).map(x=>x.subject));
  const active=tasks.filter(x=>Number(x.assigned_to)===Number(actor.id)&&x.due_on).sort((a,b)=>new Date(a.due_on)-new Date(b.due_on)).slice(0,3);
  const results=history.rows.filter(x=>x.subject==='Shift results').sort((a,b)=>a.age-b.age);
- let reminder='';
- if(r==='creative'){
-   const last=results.find(x=>Number(totals([x],['Videos delivered'])[0])>0);
-   reminder=last?(last.age>=14?'Video due. Confirm footage or flag a blocker.':'Next video due '+shifts.addDays(d,14-last.age)):'Confirm the next video date with June. Report delivery to start the 14-day cycle.';
- }else{
-   const count=totals(results.filter(x=>shifts.addDays(d,-x.age).slice(0,7)===d.slice(0,7)),['Blog drafts'])[0];
-   reminder='Blog drafts reported this month: '+count+' · Goal 2. Follow the active blog project dates.';
- }
- const notice='<p>'+reminder+'</p>'+(active.length?'<b>Next assigned deadlines</b>'+active.map(t=>'<div>'+esc(new Date(t.due_on).toISOString().slice(0,10))+' · '+esc(t.title)+'</div>').join(''):'')+
- (shifts.weekdayOfDate(d)===5?'<p>Friday check-in • Include one result and one improvement for next week.</p>':'');
  const priority=await getPriority(pool,now).catch(()=>null);
  const stats=await progressUI.personal(pool,actor.id,d).catch(()=>'<p>Task counts unavailable.</p>');
- return staff(actor,now,{sent,notice:stats+progressUI.bars(r,results,now,totals)+notice,priority});
+ const goals=stats+progressUI.bars(r,results,now,totals);
+ if(r==='sales')return staff(actor,now,{sent,work,priority,goals,live:{...live,task:salesDay.nextTask(tasks,actor.id,d)}});
+ const last=results.find(x=>Number(totals([x],['Videos delivered'])[0])>0);
+ const reminder=last?(last.age>=14?'Video due. Confirm footage or flag a blocker.':'Next video due '+shifts.addDays(d,14-last.age)):'Confirm the next video date with June. Report delivery to start the 14-day cycle.';
+ const notice=(work.why==='no-hours'?'<p>June has not entered your hours for this week yet. The routine below is still yours to follow.</p>':'')+'<p>'+reminder+'</p>'+(active.length?'<b>Next assigned deadlines</b>'+active.map(t=>'<div>'+esc(new Date(t.due_on).toISOString().slice(0,10))+' · '+esc(t.title)+'</div>').join(''):'')+
+ (shifts.weekdayOfDate(d)===5?'<p>Friday check-in • Include one result and one improvement for next week.</p>':'');
+ return staff(actor,now,{sent,notice:goals+notice,priority});
 }
 function readReports(pool,d,ids){
  return pool.query(`SELECT DISTINCT ON (staff_id,action,subject_id)
@@ -292,9 +278,27 @@ function readReports(pool,d,ids){
  AND staff_id=ANY($2::int[]) AND created_at >= (($1::date-59)::timestamp AT TIME ZONE 'America/Chicago')
  ORDER BY staff_id,action,subject_id,created_at DESC,id DESC`,[d,ids]);
 }
+/* The day block by block, as it was marked: kept even when the end-of-day
+   report was never sent. */
+async function dayRecords(pool,d,ids){
+ const {rows}=await pool.query(`SELECT DISTINCT ON (staff_id,subject_id) staff_id,left(subject_id,10) AS day,action AS status,
+ detail->>'block' AS block,detail->>'note' AS note FROM staff_activity
+ WHERE subject_type='day_check' AND detail->>'block' IS NOT NULL AND staff_id=ANY($2::int[])
+ AND created_at >= (($1::date-59)::timestamp AT TIME ZONE 'America/Chicago') ORDER BY staff_id,subject_id,id DESC`,[d,ids]);
+ return rows.filter(x=>Object.hasOwn(salesDay.NAMES,x.block||''));
+}
+function dayRecordHtml(list,open){
+ if(!list.length)return '';
+ const words={Done:'done','Not needed':'nothing to do',Blocked:'asked June a question',Deferred:'later',Unmarked:'not marked'};
+ const by=new Map(list.map(x=>[x.block,x]));
+ return '<details '+(open?'open':'')+'><summary>The day, block by block</summary><ul style="padding-left:20px">'+salesDay.KEYS.filter(k=>by.has(k)).map(k=>{
+   const x=by.get(k);
+   return '<li><b>'+esc(salesDay.NAMES[k])+'</b> · '+esc(words[x.status]||x.status)+(x.note?'<div>'+esc(x.note)+'</div>':'')+'</li>';
+ }).join('')+'</ul></details>';
+}
 async function saveReport(pool,actor,input,now=new Date()){
  if(actor?.kind!=='staff'||!role(actor.name||'')||!Number.isInteger(actor.id))throw Error('staff');
- const d=day(now),subject=input.subject,body=String(input.body||'').trim();
+ const d=day(now),subject=input.subject,body=String(input.body||'').replace(/\r\n?/g,'\n').trim();
  if(d!==input.day||!['Shift plan','Shift results'].includes(subject)||!body||body.length>6000)throw Error('invalid');
  const db=await pool.connect();
  try{
@@ -313,21 +317,26 @@ async function history(pool,actor,people,now=new Date()){
  const allowed=own?people.filter(p=>role(p.name)):[actor];
  const data=await readReports(pool,day(now),allowed.map(p=>p.id));
  const rows=data.rows.filter(x=>allowed.some(p=>p.id===x.staff_id));
- const dates=[...new Set(rows.map(x=>x.day))].sort().reverse();
+ const blocks=await dayRecords(pool,day(now),allowed.map(p=>p.id));
+ const dates=[...new Set([...rows,...blocks].map(x=>x.day))].sort().reverse();
  return css+'<section class="shiftbox"><p><a href="'+(own?'/admin/dashboard':'/admin/my-day')+'">'+(own?'Dashboard':'Back to My Day to submit')+'</a> · Last 60 Chicago days</p>'+
  (dates.map((date,i)=>'<section class="card"><h2>'+esc(date)+'</h2><div class="tiles">'+allowed.map(person=>{
    const entries=rows.filter(x=>x.staff_id===person.id&&x.day===date);
+   const done=blocks.filter(x=>x.staff_id===person.id&&x.day===date);
    return '<div><b>'+esc(person.name)+'</b>'+['Shift plan','Shift results'].map(subject=>{
      const t=entries.find(x=>x.subject===subject);
-     if(!t)return '<p>'+subject+' · No entry</p>';
-     return '<details id="report-'+Number(t.id)+'" '+(i===0?'open':'')+'><summary>'+subject+'</summary><pre>'+esc(t.body)+'</pre></details>';
-   }).join('')+'</div>';
+     // The sales helper has no morning plan form any more: say nothing, not "No entry".
+     if(!t)return subject==='Shift plan'&&role(person.name)==='sales'?'':'<p>'+subject+' · '+(done.length?'Not sent yet':'No entry')+'</p>';
+     // The blocks are listed live below; the copy inside the sent report would only repeat them.
+     const body=done.length?t.body.split(/\r?\nMy day, block by block\r?\n/)[0]:t.body;
+     return '<details id="report-'+Number(t.id)+'" '+(i===0?'open':'')+'><summary>'+subject+'</summary><pre>'+esc(body)+'</pre></details>';
+   }).join('')+dayRecordHtml(done,i===0)+'</div>';
  }).join('')+'</div></section>').join('')||'<p>No shift reports yet.</p>')+
  '</section><script>const reportTarget=document.getElementById(location.hash.slice(1));if(reportTarget?.matches("details[id^=report-]"))reportTarget.open=true;</script>';
 }
-function priorityWork(sales,w,p){
- const steps=sales?['Plan approved posts and request assets from Ely','Upload the content plan to COS and review AI-generated posts','Engage with relevant local accounts and log useful conversations','Review comments and prepare warm follow-ups','Summarize posts, inquiries and the next opportunity']:['Set the creative direction and brief Myra','Produce graphics for the approved posts','Review account trends in COS and adjust creative','Finish assets or video and hand off to Myra','Compare results with last week and recommend one test'];
- return (steps[w]||'Review progress with June')+' — '+p.goal+(p[sales?'myra':'ely']?' · '+p[sales?'myra':'ely']:'');
+function priorityWork(w,p){
+ const steps=['Set the creative direction and brief Myra','Produce graphics for the approved posts','Review account trends in COS and adjust creative','Finish assets or video and hand off to Myra','Compare results with last week and recommend one test'];
+ return (steps[w]||'Review progress with June')+' — '+p.goal+(p.ely?' · '+p.ely:'');
 }
 const weekKey=(now,next=false)=>shifts.addDays(shifts.mondayOf(now,'America/Chicago'),next?7:0);
 async function getPriority(pool,now,next=false){

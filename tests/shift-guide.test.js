@@ -6,25 +6,24 @@ const people = [{name:'Myra',id:1,active:true},{name:'Ely',id:2,active:true}];
 test('shift plans, 11 AM meeting and handoff in Chicago',()=>{
   const now = new Date('2026-12-15T01:00:00Z');
   const [a,b] = people.map(p=>guide.staff(p,now));
-  for(const html of [a,b]){
-    assert.match(html,/11–11:30/);
-    assert.match(html,/Request from June/);
-    assert.match(html,/2026-12-14/);
-    assert.match(html,/12:40–1/);
-  }
-  assert.match(a,/Before a quote/);
+  for(const html of [a,b])assert.match(html,/2026-12-14/);
+  assert.match(b,/11–11:30/);
+  assert.match(b,/Request from June/);
+  assert.match(b,/12:40–1/);
+  assert.match(a,/11:00–11:30 AM/);
+  assert.match(a,/Before you make a quote/);
   assert.match(b,/Protected creative time/);
-  assert.doesNotMatch(b,/Before a quote/);
+  assert.doesNotMatch(b,/Before you make a quote/);
 });
 test('owner separates task records, report counts and escaped requests',async()=>{
  const pool={query:async sql=>({rows:sql.includes('Team help')?
    [{id:8,latest:77,created_by:'staff:2',body:'Clip <script>\nNeeded by: Friday'}]:
-   sql.includes('DISTINCT')?[{id:9,subject:'Shift results',created_by:'staff:1',age:0,body:'Decisions reviewed with June: 4\nCorrect first decisions: 3\nNotes: x'}]:
+   sql.includes('DISTINCT')?[{id:9,subject:'Shift results',created_by:'staff:1',age:0,body:'Local comments: 75\nNotes: x'}]:
    [{done_by:2,age:10,dated:true,timely:true}]})};
  const html=await guide.owner(pool,people);
  assert.ok(html.includes('action="/admin/mailbox/8/status"'));
  assert.ok(html.includes('name="last" value="77"'));
- assert.match(html,/75%/);
+ assert.match(html,/Local comments<\/td><td>75</);
  assert.match(html,/100%/);
  assert.match(html,/Clip &lt;script&gt;/);
  assert.doesNotMatch(html,/Clip <script>/);
@@ -50,9 +49,9 @@ const myra={kind:'staff',id:1,name:'Myra'};
 test('saved shifts take precedence, unscheduled days have no routine',async()=>{
  const db={query:async()=>({rows:[]})};
  const schedule=[{weekday:1,start_min:600,end_min:900,zone:'America/Chicago'}];
- assert.match(await guide.daily(db,myra,schedule,[],monday),/data-check/);
- assert.doesNotMatch(await guide.daily(db,myra,schedule,[],new Date('2026-12-15T17:00:00Z')),/<input type="checkbox"/);
- assert.match(await guide.daily(db,myra,[],[],monday),/Blog drafts reported/);
+ assert.match(await guide.daily(db,myra,schedule,[],monday),/data-block/);
+ assert.doesNotMatch(await guide.daily(db,myra,schedule,[],new Date('2026-12-15T17:00:00Z')),/data-block/);
+ assert.match(await guide.daily(db,myra,[],[],monday),/data-block/);
  assert.equal(guide.role('Eleazr Daniel'),'creative');
 });
 test('history scopes by authenticated id, owner gets both, report text escaped',async()=>{
@@ -96,9 +95,7 @@ test('weekly priorities are scoped to Chicago weeks and roles, can be cleared an
  assert.match(tasks[0][0],/started_at IS NULL/);
  const p=await guide.getPriority(pool,monday);
  assert.match(guide.staff(myra,monday,{priority:p}),/Graduation &lt;week&gt;/);
- assert.match(guide.plan(true,input.week,p).flat().join(' '),/Post three photos/);
  assert.match(guide.plan(false,input.week,p).flat().join(' '),/Upload a Reel/);
- assert.match(guide.plan(true,input.week).flat().join(' '),/Publish or schedule approved/);
  assert.equal(await guide.getPriority(pool,new Date('2026-12-21T15:00:00Z')),null);
  await assert.rejects(guide.setPriority(pool,{...input,week:'2025-01-01'},monday));
  await guide.setPriority(pool,{...input,clear:'1'},monday);
@@ -107,8 +104,8 @@ test('weekly priorities are scoped to Chicago weeks and roles, can be cleared an
 });
 
 test('weekly publishing, content dependency and Friday review',()=>{
- const sales=guide.plan(true,'2026-12-18').flat().join(' ');
- assert.match(sales,/21 total/);assert.match(sales,/AI write captions/);assert.match(sales,/paid order/);
+ // Posting and artwork are not the sales helper's work (owner, 2026-12-28).
+ assert.doesNotMatch(guide.plan(true,'2026-12-18').flat().join(' '),/COS|schedule approved|captions|upload/i);
  assert.match(guide.plan(false,'2026-12-18').flat().join(' '),/Before 11/);
  assert.match(guide.plan(false,'2026-12-14').flat().join(' '),/ElevenLabs exclusively/);
 });
