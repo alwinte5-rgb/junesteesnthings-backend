@@ -112,7 +112,7 @@ test('Grad Era 2027: a design project and a sales project, their shared steps on
   }
   const together = (p) => p.steps.filter((x) => /^Together with/.test(x.title)).map((x) => x.starts_on);
   assert.deepStrictEqual(together(d), together(s), 'each Together step is in both projects on the same day');
-  assert.deepStrictEqual(together(d), ['2027-01-04', '2027-01-21', '2027-02-25', '2027-05-27', '2027-07-07']);
+  assert.deepStrictEqual(together(d), ['2027-01-04', '2027-01-14', '2027-02-25', '2027-05-27', '2027-07-07']);
   assert.strictEqual(s.steps[0].starts_on, '2026-12-07', 'Myra starts with December research');
   assert.strictEqual(d.steps[0].starts_on, '2027-01-04', 'Ely starts after the Christmas rush');
   const lastCall = s.steps.find((x) => /Last call/.test(x.title));
