@@ -136,10 +136,40 @@ function coloursOf(g, max = MAX_COLOURS) {
   return { colours: out.slice(0, max), more: Math.max(0, out.length - max) };
 }
 
+/* FLAT PRINTS (owner, 2026-12-28: "fix the 8 gooten products that failed they
+ * dont have a designer image"). Gooten sends no picture at all for a poster, a
+ * metal print or an acrylic print: the print covers the whole sheet, so its
+ * blank IS a plain white sheet of the canvas's shape, and one is drawn here.
+ * Told by the SKU, and only for these: a curtain with no picture is not a
+ * white rectangle, and stays left out. */
+const FLAT_SKU = /^(posters?|metalprints?|acrylicprints?)[-_]/i;
+const isFlatPrint = (sku) => FLAT_SKU.test(String(sku || ''));
+const PLAIN_RE = /^plain:(\d{1,5})x(\d{1,5})$/;
+/** A drawn sheet's stand-in for a blank's address: "plain:3075x2475". */
+const plainSheet = (canvas, print, layers) => {
+  const same = ['x1', 'y1', 'x2', 'y2'].every((k) => canvas.box[k] === print.box[k]);
+  const mark = `plain:${canvas.box.x2 - canvas.box.x1}x${canvas.box.y2 - canvas.box.y1}`;
+  return same && !layers.some((l) => l.bg || l.overlay) && PLAIN_RE.test(mark) ? mark : '';
+};
+const PLAIN_LONG = 1600, PLAIN_EDGE = 3;
+/** The sheet itself, as a PNG: white with a thin grey edge, so it can be seen
+ *  on the shop's white pages. */
+async function plainPng(mark) {
+  const [, w, h] = PLAIN_RE.exec(mark).map(Number);
+  const k = Math.min(1, PLAIN_LONG / Math.max(w, h));
+  const width = Math.max(1, Math.round(w * k)), height = Math.max(1, Math.round(h * k));
+  const rgba = Buffer.alloc(width * height * 4, 255);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    if (Math.min(x, y, width - 1 - x, height - 1 - y) < PLAIN_EDGE) rgba.fill(208, (y * width + x) * 4, (y * width + x) * 4 + 3);
+  }
+  return PNG.encode({ width, height, rgba });
+}
+
 /** The template's sides that can be designed: [{ name, W, H, bg, overlays: [{ url, box }], print }],
  *  from gooten.js templateOptions(). A side with no blank picture or no print
- *  box is left out, never guessed. */
-function sidesOf(options) {
+ *  box is left out, never guessed; a flat print's (`sku`, isFlatPrint) blank
+ *  is the plain sheet it is (`bg` "plain:WxH", drawn by the store). */
+function sidesOf(options, sku = '') {
   const o = (options || []).find((x) => x.isDefault) || (options || [])[0];
   if (!o) return [];
   /* Every side or none (step 3, 2026-12-08): a Gooten order gives each
@@ -152,7 +182,9 @@ function sidesOf(options) {
     const design = byZ.filter((l) => /design/i.test(l.type) && l.box);
     const canvas = design.find((l) => l.bg) || design[0];
     const print = byZ.find((l) => /image/i.test(l.type) && l.print && l.box);
-    if (!canvas || !canvas.bg || !print) return null;
+    if (!canvas || !print) return null;
+    const bg = canvas.bg || (isFlatPrint(sku) ? plainSheet(canvas, print, byZ) : '');
+    if (!bg) return null;
     const W = canvas.box.x2 - canvas.box.x1, H = canvas.box.y2 - canvas.box.y1;
     const rel = (b) => ({ x1: b.x1 - canvas.box.x1, y1: b.y1 - canvas.box.y1, x2: b.x2 - canvas.box.x1, y2: b.y2 - canvas.box.y1 });
     /* Each overlay keeps its own box: it is placed there, scaled, never centred
@@ -161,7 +193,7 @@ function sidesOf(options) {
     const overlays = byZ.filter((l) => l !== canvas && l.overlay && l.box && !isMask(l.overlay) && (l.z ?? 0) > (print.z ?? 0))
       .map((l) => ({ url: l.overlay, box: rel(l.box) }));
     const p = rel(print.box);
-    return { name: sp.name || sp.id || 'Front', W, H, bg: canvas.bg, overlays, print: p };
+    return { name: sp.name || sp.id || 'Front', W, H, bg, overlays, print: p };
   });
   return sides.every(Boolean) ? sides : [];
 }
@@ -367,11 +399,15 @@ function pictureId(gootenId, bg, overlays = []) {
 }
 
 /* Cloudinary is asked to fetch only Gooten's own picture hosts (seen live:
-   az412349.cdn.gooten.com), never an address an answer could point anywhere. */
+   az412349.cdn.gooten.com), never an address an answer could point anywhere.
+   The two storage accounts are named whole: both hold pictures of Gooten's own
+   public catalog (gooten.js CATALOG_URL; the porcelain ornaments' blanks are
+   on printmeeappassets, seen 2026-12-28). */
+const GOOTEN_STORES = new Set(['gtnadminassets.blob.core.windows.net', 'printmeeappassets.blob.core.windows.net']);
 function gootenPicture(u) {
   try {
     const x = new URL(u);
-    return x.protocol === 'https:' && (/(^|\.)gooten\.com$/i.test(x.hostname) || /^gtnadminassets\.blob\.core\.windows\.net$/i.test(x.hostname));
+    return x.protocol === 'https:' && (/(^|\.)gooten\.com$/i.test(x.hostname) || GOOTEN_STORES.has(x.hostname));
   } catch { return false; }
 }
 
@@ -380,6 +416,23 @@ function gootenPicture(u) {
    Megapixels. Requested 34.5 Megapixels"). */
 const TOO_BIG = /Maximum image size is|File size too large/i;
 const MAX_DOWNLOAD = 100 * 1024 * 1024;
+/* Cloudinary keeps a bigger picture whose file is small (a 189 megapixel
+   wrapping paper blank is 0.6 MB) but refuses to lay anything on it, from
+   Gooten's file or from its own copy: that is why tablecloths, leggings,
+   curtains and wrapping paper were never added (2026-12-26). It does hand
+   out a smaller copy of one, PNG or JPEG, and that is what is laid on. */
+const MAX_LAYER_PX = 25000000;
+const SMALL_SIDE = 2400;
+/** An upload answer as a picture small enough to lay on or be laid: itself,
+ *  or its address cut to SMALL_SIDE with the size that gives. */
+function layable(r) {
+  const w = Number(r && r.width), h = Number(r && r.height);
+  const src = String((r && r.secure_url) || '');
+  if (!(w * h > MAX_LAYER_PX) || !CLOUD_RE.test(src)) return { src, width: w, cut: false };
+  const k = Math.min(1, SMALL_SIDE / Math.max(w, h));
+  return { src: src.replace('/image/upload/', `/image/upload/c_limit,h_${SMALL_SIDE},w_${SMALL_SIDE}/`), width: Math.round(w * k), cut: true };
+}
+const CLOUD_RE = /^https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\//;
 
 /** A Gooten picture too big for Cloudinary that cannot be shrunk here: its
  *  colour is left out of the Add and named, never the whole product. */
@@ -457,7 +510,8 @@ function designerStore({ cloudinary, mysql, url, cloudReady, client = true, fetc
    *  size; each overlay is then scaled into its box at that size. */
   async function picture(publicId, side, memo = new Map(), deadline = Infinity) {
     const { bg, overlays = [], W } = side;
-    for (const u of [bg, ...overlays.map((o) => o.url)]) if (!gootenPicture(u)) throw new Error('a template picture is not on a Gooten host');
+    const plain = PLAIN_RE.test(bg);
+    for (const u of [...(plain ? [] : [bg]), ...overlays.map((o) => o.url)]) if (!gootenPicture(u)) throw new Error('a template picture is not on a Gooten host');
     /* The plain blank is shared by every colour of a size: copied once, named
        for the blank alone, and asked for once per Add (`memo`). */
     const bgId = `${publicId.replace(/-[0-9a-f]{20}$/, '')}-bg-${crypto.createHash('sha256').update(String(bg)).digest('hex').slice(0, 20)}`;
@@ -465,16 +519,23 @@ function designerStore({ cloudinary, mysql, url, cloudReady, client = true, fetc
        one too big to shrink (PictureTooBig) is kept, so the size's other
        colours are not each fetched and refused again. */
     if (!memo.has(bgId)) {
-      memo.set(bgId, copy(bg, { public_id: bgId, overwrite: false, resource_type: 'image' }, deadline)
+      const from = plain ? plainPng(bg).then((b) => `data:image/png;base64,${b.toString('base64')}`) : Promise.resolve(bg);
+      memo.set(bgId, from.then((src) => copy(src, { public_id: bgId, overwrite: false, resource_type: 'image' }, deadline))
         .catch((e) => { if (!(e instanceof PictureTooBig)) memo.delete(bgId); throw e; }));
     }
     let r = await memo.get(bgId);
     if (overlays.length) {
       /* k is the copy's own size over the canvas, so a shrunk blank places
          its overlays just as a full-size one does. */
-      const k = Number(r && r.width) / W;
+      const blank = layable(r);
+      const k = blank.width / W;
       if (!(k > 0)) throw new Error('Cloudinary gave no picture size');
-      const ups = await Promise.all(overlays.map((ov, i) => copy(ov.url, { public_id: `${publicId}-o${i + 1}`, overwrite: false, resource_type: 'image' }, deadline)));
+      const ups = await Promise.all(overlays.map(async (ov, i) => {
+        const up = await copy(ov.url, { public_id: `${publicId}-o${i + 1}`, overwrite: false, resource_type: 'image' }, deadline);
+        const lay = layable(up);
+        /* Too many pixels to be laid on as it is: its smaller copy is, under a name of its own. */
+        return lay.cut ? cloudinary.uploader.upload(lay.src, { public_id: `${publicId}-o${i + 1}-small`, overwrite: false, resource_type: 'image' }) : up;
+      }));
       const layers = [];
       for (let i = 0; i < overlays.length; i++) {
         const o = ups[i];
@@ -488,20 +549,20 @@ function designerStore({ cloudinary, mysql, url, cloudReady, client = true, fetc
          big" from Gooten's file is tried again from the copy too. Refused
          from the copy as well, the colour is left out (PictureTooBig). */
       const flat = (src) => cloudinary.uploader.upload(src, { public_id: publicId, overwrite: false, resource_type: 'image', transformation: layers });
-      const kept = String(r.secure_url || '');
-      const keptOk = /^https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\//.test(kept);
+      const kept = blank.src;
+      const keptOk = CLOUD_RE.test(kept);
       if (r.shrunk && !keptOk) throw new Error('Cloudinary gave no picture address');
       const tooBig = (e) => {
         if (TOO_BIG.test(refusal(e))) throw new PictureTooBig(`its picture with the color laid on is too big for our picture storage (${refusal(e)})`);
         throw e;
       };
-      r = await (r.shrunk ? flat(kept).catch(tooBig) : flat(bg).catch((e) => {
+      r = await (r.shrunk || blank.cut ? flat(kept).catch(tooBig) : flat(bg).catch((e) => {
         if (!keptOk || !TOO_BIG.test(refusal(e))) throw e;
         return flat(kept).catch(tooBig);
       }));
     }
     const out = String(r && r.secure_url || '');
-    if (!/^https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\//.test(out)) throw new Error('Cloudinary gave no picture address');
+    if (!CLOUD_RE.test(out)) throw new Error('Cloudinary gave no picture address');
     return out.replace('/image/upload/', '/image/upload/c_limit,w_1600/');
   }
   /** Writes the product, then reads it back: the write is proven by the
@@ -565,4 +626,4 @@ function designerStore({ cloudinary, mysql, url, cloudReady, client = true, fetc
 }
 
 module.exports = { gootenPicture, designerStore, PictureTooBig, SUPPLIER, PHOTO_FOLDER, MAX_TEMPLATES, FALLBACKS, MAX_COLOURS, MAX_READS, READ_BUDGET_MS, ADD_BUDGET_MS, shareReads, isMask, PRODUCT_WIDTH, optionPairs, pickSkus,
-  colourName, coloursOf, choiceValue, sidesOf, sideKey, colourWords, pictureColours, wrongColour, pictureMismatches, stageOf, stagesOf, productColumns, upsertSql, pictureId, printSize, PRINT_MAX_PX };
+  colourName, coloursOf, choiceValue, sidesOf, isFlatPrint, plainPng, layable, MAX_LAYER_PX, sideKey, colourWords, pictureColours, wrongColour, pictureMismatches, stageOf, stagesOf, productColumns, upsertSql, pictureId, printSize, PRINT_MAX_PX };
