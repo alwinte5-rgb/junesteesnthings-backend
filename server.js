@@ -18494,6 +18494,20 @@ function orderedSizeKeys(item, catalog) {
   });
 }
 
+/** The number each size box starts from: the sizes the line was saved with. A
+ *  line can carry a quantity and no sizes (a "One Size" stole from the kit; a
+ *  team order whose sizes come later). With one size to pick, every piece is
+ *  that size. With several the boxes stay empty and the line keeps its own
+ *  quantity until a size is typed. The page, its estimate and the changes
+ *  route all start here, so an untouched box is never a change (2026-12-28: a
+ *  note alone asked for "1 -> 0" and put Accept and Pay on hold). */
+function startSizes(item, keys) {
+  const mix = (item && item.size_mix) || {}, out = {};
+  for (const sz of keys) out[sz] = parseInt(mix[sz], 10) || 0;
+  if (keys.length === 1 && !out[keys[0]]) out[keys[0]] = parseInt(item && item.qty, 10) || 0;
+  return out;
+}
+
 /* What the customer's browser needs to re-price their own lines, and NOTHING
  * else. This is a public page: the catalogue the admin form receives carries a
  * `cost` field on every product — the shop's supplier cost — and shipping that
@@ -19253,10 +19267,15 @@ app.get('/q/:code', async (req, res) => {
       return row ? Number(row.upcharge) || 0 : 0;
     };
 
-    const sizeInputs = (i, ix) => orderedSizeKeys(i, catalog)
-      .map((sz) => {
-        const asked = pendingSize(pendingLine(q, ix), sz);
-        const n = asked !== null ? asked : (parseInt((i.size_mix || {})[sz], 10) || 0);
+    /* A line with a quantity and no sizes yet: its boxes are empty, not 0, and
+       a line above them says so. */
+    const boxStart = (i, ix) => {
+      const keys = orderedSizeKeys(i, catalog), start = startSizes(i, keys), line = pendingLine(q, ix);
+      return keys.map((sz) => { const asked = pendingSize(line, sz); return [sz, asked !== null ? asked : start[sz]]; });
+    };
+    const unsized = (i, ix) => Number(i.qty) > 0 && boxStart(i, ix).every(([, n]) => !n) && !Object.keys(i.size_mix || {}).length;
+    const sizeInputs = (i, ix) => boxStart(i, ix)
+      .map(([sz, n]) => {
         const up = upchargeFor(i, sz);
         /* The extended-size surcharge is shown ON the box the customer types
            into. Printed once at the bottom of the quote it reads as a mystery
@@ -19267,7 +19286,7 @@ app.get('/q/:code', async (req, res) => {
           <span style="font-size:10px;color:${up > 0 ? '#b45309' : 'transparent'}">${up > 0 ? '+' + money(up) : '&nbsp;'}</span>
           <input form="changeform" type="number" min="0" max="10000" step="1"
                  class="cq" data-line="${ix}"
-                 name="sz_${ix}_${escEmail(sz)}" value="${n}"
+                 name="sz_${ix}_${escEmail(sz)}" value="${unsized(i, ix) ? '' : n}" placeholder="0"
                  style="width:56px;padding:4px;font-size:13px;text-align:center"></label>`;
       }).join(' ');
 
@@ -19317,7 +19336,7 @@ app.get('/q/:code', async (req, res) => {
       const head = !inGroup || members[0] === ix;
 
       return `
-      <tr${opt ? ` data-optline="${ix}"` : ''}>
+      <tr class="qline"${opt ? ` data-optline="${ix}"` : ''}>
         <td${inGroup ? ' style="border-left:3px solid #9db8f3;padding-left:10px"' : ''}>
           ${opt && head ? `<label style="display:flex;align-items:center;gap:8px;margin:0 0 6px;cursor:pointer;
                     text-transform:none;letter-spacing:0;font-size:14px;font-weight:700;color:#1848B8">
@@ -19350,8 +19369,10 @@ app.get('/q/:code', async (req, res) => {
         </td>
         <td class="num">${!canEditQty ? i.qty
           : orderedSizeKeys(i, catalog).length
-            ? `<div style="display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end">${sizeInputs(i, ix)}</div>
-               <div class="muted" style="font-size:11px;margin-top:4px">now ${i.qty}</div>`
+            ? `<div class="qsizes">${sizeInputs(i, ix)}</div>
+               <div class="muted" style="font-size:11px;margin-top:4px;white-space:normal">${unsized(i, ix)
+                 ? `<b>${i.qty} ${Number(i.qty) === 1 ? 'piece' : 'pieces'}</b>, sizes not picked yet. Type how many of each.`
+                 : `now ${i.qty}`}</div>`
             : `<input form="changeform" type="number" min="0" max="${QSIGNS.MAX_QTY}" step="1"
                       class="cq" data-line="${ix}"
                       name="qty_${ix}" value="${pendingLine(q, ix) ? (parseInt(pendingLine(q, ix).qty, 10) || 0) : (parseInt(i.qty, 10) || 0)}"
@@ -19421,7 +19442,26 @@ app.get('/q/:code', async (req, res) => {
             you choose how to pay after.</p>
         </div>` : ''}
 
-        <table class="items"><thead><tr>
+        <style>
+        .qsizes{display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end}
+        /* On a phone every item is a block: its words, then its boxes, then
+           each and amount on one line. As a table the Amount column ran off
+           the side of the screen (2026-12-28). */
+        @media (max-width:560px){
+          .qtable,.qtable tbody{display:block}
+          .qtable thead{display:none}
+          .qtable tr{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;border-bottom:1px solid #f0f3f9}
+          .qtable td{border-bottom:0;min-width:0}
+          .qtable td:first-child{text-align:left;white-space:normal}
+          .qtable tr.qline td:first-child,.qtable tr.qline td:nth-child(2){grid-column:1 / -1}
+          .qtable tr.qline td:nth-child(2),.qtable tr.qline td:nth-child(3){text-align:left}
+          .qtable tr.qline td:nth-child(2)::before{content:'Quantity';display:block;font-size:12px;color:#6b7280}
+          .qtable tr.qline td:nth-child(3)::before{content:'Each ';font-size:12px;color:#6b7280}
+          .qtable tr[data-addon-row] td:nth-child(2),.qtable tr[data-addon-row] td:nth-child(3){display:none}
+          .qsizes{justify-content:flex-start}
+        }
+        </style>
+        <table class="items qtable"><thead><tr>
           <th>Item</th><th class="num">Qty</th><th class="num">Each</th><th class="num">Amount</th>
         </tr></thead><tbody>
           ${lines}
@@ -19702,7 +19742,7 @@ ${quotePricingSource()}
       var LINES = ${JSON.stringify(customerLinePricing(q.items || [], catalog))};
       var QITEMS = ${JSON.stringify((q.items || []).map((i) => ({
         qty: Number(i.qty) || 0, line_total: Number(i.line_total) || 0,
-        size_mix: i.size_mix || {},
+        size_mix: startSizes(i, orderedSizeKeys(i, catalog)),
         /* The each the page SHOWS, which carries any supplier charge shown
            inside the item's price (customerLineFigures). */
         unit_price: customerLineFigures(i).each,
@@ -19788,14 +19828,18 @@ ${quotePricingSource()}
             qty += v;
           } else { qty = v; }
         });
+        /* No size moved: the line keeps the quantity it was priced at, which
+           its boxes do not add up to when the sizes are not picked yet. */
+        if (mix && sameSizes(ix, mix)) qty = (QITEMS[ix] || {}).qty || 0;
         return { qty: qty, mix: mix };
       }
+      function sameSizes(ix, mix){
+        var old = (QITEMS[ix] || {}).size_mix || {};
+        return Object.keys(old).concat(Object.keys(mix)).every(function(sz){ return (Number(old[sz]) || 0) === (Number(mix[sz]) || 0); });
+      }
       function lineChanged(ix, lq){
-        var before = QITEMS[ix] || {};
-        if (lq.qty !== (before.qty || 0)) return true;
-        if (!lq.mix) return false;
-        var old = before.size_mix || {}, keys = Object.keys(old).concat(Object.keys(lq.mix));
-        return keys.some(function(sz){ return (Number(old[sz]) || 0) !== (Number(lq.mix[sz]) || 0); });
+        if (lq.qty !== ((QITEMS[ix] || {}).qty || 0)) return true;
+        return !!lq.mix && !sameSizes(ix, lq.mix);
       }
       function estimate(){
         var moved = false, sub = 0, sharedSeen = {};
@@ -22297,11 +22341,11 @@ function describeRequestedEdits(items, requested) {
        whose key order JSONB has already scrambled. So the ARRAY drives both the
        comparison and the order it is reported in, and a size the original order
        did not contain reads as 0 -> n rather than being skipped. */
-    const sizes = [];
-    for (const entry of (Array.isArray(r.sizes) ? r.sizes : [])) {
-      const sz = entry && entry.size;
-      if (!sz) continue;
-      const was = parseInt((it.size_mix || {})[sz], 10) || 0;
+    const sizes = [], asked = (Array.isArray(r.sizes) ? r.sizes : []).filter((e) => e && e.size);
+    const start = startSizes(it, asked.map((e) => e.size));
+    for (const entry of asked) {
+      const sz = entry.size;
+      const was = start[sz];
       const now = parseInt(entry.n, 10) || 0;
       if (was !== now) sizes.push({ size: sz, was, now });
     }
@@ -22429,16 +22473,19 @@ app.post('/q/:code/changes', orderRateLimit, async (req, res) => {
            quote's own number: the page fills the boxes the same way. */
         const asked = pendingLine(q, ix);
         if (keys.length) {
+          const start = startSizes(it, keys);
           const sizes = []; let total = 0;
           for (const sz of keys) {
             const raw = one(b['sz_' + ix + '_' + sz]);
             const prev = pendingSize(asked, sz);
             const n = raw === undefined || String(raw).trim() === ''
-              ? (prev !== null ? prev : (parseInt((it.size_mix || {})[sz], 10) || 0))
+              ? (prev !== null ? prev : start[sz])
               : Math.max(0, Math.min(10000, parseInt(raw, 10) || 0));
             sizes.push({ size: sz, n }); total += n;
           }
-          return { qty: total, sizes };
+          /* No size moved: the quantity stands, though the boxes of a line
+             whose sizes are not picked yet add up to 0. */
+          return { qty: sizes.some((s) => s.n !== start[s.size]) ? total : (parseInt(it.qty, 10) || 0), sizes };
         }
         const raw = one(b['qty' + '_' + ix]);
         /* A single-quantity line (signs, SinaLite runs) goes to the sized-item

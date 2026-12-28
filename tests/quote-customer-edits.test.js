@@ -44,7 +44,8 @@ function lift(name) {
    that realm's Array.prototype, and deepStrictEqual compares prototypes — the
    assertion then fails while printing two identical-looking arrays. */
 const describeRequestedEdits = vm.runInThisContext(
-  lift('describeRequestedEdits') + '\ndescribeRequestedEdits');
+  lift('startSizes') + '\n' + lift('describeRequestedEdits') + '\ndescribeRequestedEdits');
+const startSizes = vm.runInThisContext(lift('startSizes') + '\nstartSizes');
 
 /* SIZE_ORDER is a const the function closes over, so it has to be evaluated in
    the same snippet rather than lifted separately. */
@@ -134,6 +135,58 @@ test('a stale request reads as no change once the shop has applied it', () => {
 
 const handler = src.slice(src.indexOf("app.post('/q/:code/changes'"));
 
+/* 2026-12-28: a line saved with a quantity and no sizes (the kit's "One Size"
+   stole, a team order whose sizes come later) opened with its boxes at 0, so a
+   note alone asked for "1 -> 0" and put Accept and Pay on hold. */
+const draftOf = (it, keys, body, asked = null) => {
+  const from = handler.indexOf('const keys = orderedSizeKeys(it, catalog);');
+  const code = handler.slice(from, handler.indexOf("const raw = one(b['qty'", from));
+  return vm.runInThisContext(`(function (it, ix, b, q, catalog, orderedSizeKeys, startSizes, pendingLine, pendingSize, one) { ${code} })`)(
+    it, 0, body, {}, {}, () => keys, startSizes, () => asked,
+    (l, sz) => { const e = l && l.sizes.find((x) => x.size === sz); return e ? e.n : null; }, (v) => v);
+};
+const SIZES3 = ['S', 'M', 'L'];
+
+test('one size to pick: the box starts at the whole quantity, and a note alone changes nothing', () => {
+  const stole = line({ description: 'Stole', qty: 30, size_mix: {} });
+  assert.deepStrictEqual(startSizes(stole, ['One Size']), { 'One Size': 30 });
+  for (const body of [{}, { 'sz_0_One Size': '30' }]) {
+    const d = draftOf(stole, ['One Size'], body);
+    assert.strictEqual(d.qty, 30);
+    assert.deepStrictEqual(describeRequestedEdits([stole], [d]), []);
+  }
+  const more = describeRequestedEdits([stole], [draftOf(stole, ['One Size'], { 'sz_0_One Size': '35' })]);
+  assert.deepStrictEqual(more[0].sizes, [{ size: 'One Size', was: 30, now: 35 }]);
+  assert.deepStrictEqual([more[0].wasQty, more[0].nowQty], [30, 35]);
+  const none = describeRequestedEdits([stole], [draftOf(stole, ['One Size'], { 'sz_0_One Size': '0' })]);
+  assert.strictEqual(none[0].nowQty, 0, 'typing 0 still asks for none');
+});
+
+test('sizes not picked yet: empty boxes keep the quantity; typed sizes are the request', () => {
+  for (const mix of [{}, null, undefined]) {
+    const team = line({ qty: 24, size_mix: mix });
+    for (const body of [{}, { sz_0_S: '', sz_0_M: '', sz_0_L: '' }, { sz_0_S: '0', sz_0_M: '0', sz_0_L: '0' }]) {
+      const d = draftOf(team, SIZES3, body);
+      assert.strictEqual(d.qty, 24);
+      assert.deepStrictEqual(describeRequestedEdits([team], [d]), []);
+    }
+    const typed = describeRequestedEdits([team], [draftOf(team, SIZES3, { sz_0_S: '4', sz_0_M: '20', sz_0_L: '' })]);
+    assert.deepStrictEqual(typed[0].sizes, [{ size: 'S', was: 0, now: 4 }, { size: 'M', was: 0, now: 20 }]);
+    assert.strictEqual(typed[0].nowQty, 24);
+  }
+  /* Sizes already asked for are kept by a later note. */
+  const team = line({ qty: 24, size_mix: {} });
+  const asked = { qty: 24, sizes: [{ size: 'S', n: 4 }, { size: 'M', n: 20 }, { size: 'L', n: 0 }] };
+  assert.strictEqual(describeRequestedEdits([team], [draftOf(team, SIZES3, {}, asked)])[0].sizes.length, 2);
+});
+
+test('a line with its sizes saved works as before: a box set to 0 is a change', () => {
+  const l = line({ qty: 10, size_mix: { S: 4, M: 6 } });
+  assert.strictEqual(draftOf(l, SIZES3, {}).qty, 10);
+  const d = describeRequestedEdits([l], [draftOf(l, SIZES3, { sz_0_S: '0', sz_0_M: '0', sz_0_L: '0' })]);
+  assert.strictEqual(d[0].nowQty, 0);
+});
+
 test('size keys come from the line, never from what was posted', () => {
   /* The endpoint is public. Iterating the posted body instead would let a
      request name any key it liked and write it onto a priced quote. */
@@ -175,7 +228,7 @@ test('the size boxes start from the sizes already asked for', () => {
   /* They started from the quote's own sizes, so a second size edit on another
      line silently put the first one back. */
   const page = src.slice(src.indexOf("app.get('/q/:code'"));
-  assert.match(page, /const asked = pendingSize\(pendingLine\(q, ix\), sz\)/, 'the page fills each box from the pending request');
+  assert.match(page, /line = pendingLine\(q, ix\);\s*return keys\.map\(\(sz\) => \{ const asked = pendingSize\(line, sz\)/, 'the page fills each box from the pending request');
   assert.match(handler, /const prev = pendingSize\(asked, sz\)/, 'and the handler falls back to it the same way');
   assert.match(handler, /else if \(q\.requested_items\) withdrawn = true/, 'setting the boxes back takes the request back');
   assert.match(handler, /if \(!msg && !requested && !withdrawn\) return res\.redirect/);
