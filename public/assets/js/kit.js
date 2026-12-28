@@ -223,14 +223,18 @@
      them) is the card under that color's number and name, from then on: the
      server's twin is tools/lib/kit.js inColor. */
   function designBy(id) {
-    var list = occDesigns(), d = list.filter(function (x) { return x.id === id; })[0];
-    if (d) return d;
-    list.some(function (x) {
-      var c = (Array.isArray(x.colors) ? x.colors : []).filter(function (y) { return y && y.id === id; })[0];
-      if (c) { d = x; d.id = c.id; if (c.name) d.name += ', ' + c.name; }
-      return !!c;
+    var found = null;
+    occDesigns().some(function (x) {
+      var own = x.card || { id: x.id, name: x.name }, as = own.id === id ? own : null;
+      if (!as) (Array.isArray(x.colors) ? x.colors : []).some(function (c) {
+        if (c && c.id === id) as = { id: c.id, name: c.name ? own.name + ', ' + c.name : own.name };
+        return !!as;
+      });
+      /* Always from the card's own name, so a second color never adds to the first. */
+      if (as) { x.card = own; x.id = as.id; x.name = as.name; found = x; }
+      return !!as;
     });
-    return d || null;
+    return found;
   }
   /* Opened from a design's own button: that design picked, first in the list.
      The number leaves the address, so a refresh keeps a later change of mind. */
@@ -1096,7 +1100,7 @@
     var built = picksForServer();
     if (!built.picks.length) { say('Add at least one product to your kit in ' + stepName(4) + '.', true); return; }
     if (built.waiting.length) { say(waitingText(built.waiting), true); return; }
-    var bare = S.order.filter(function (k) { var p = prodOf(k); return p && colorsOf(p).length && !S.picks[k].color; }).map(prodOf)[0];
+    var bare = built.picks.map(function (x) { return prodOf(x.key); }).filter(function (p) { return p && colorsOf(p).length && !S.picks[p.key].color; })[0];
     if (bare) { say('Pick a color for your ' + bare.label.toLowerCase() + ' in ' + stepName(4) + '.', true); $('kit-products').scrollIntoView(); return; }
     if (S.photos.some(function (x) { return x.state === 'up'; })) { say('Your photos are still uploading. Send your kit once they finish.', true); return; }
     /* A photo that did not upload is never dropped without a word. */
