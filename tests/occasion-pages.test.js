@@ -133,9 +133,11 @@ test('a page button that cannot work fails the build', () => {
   assert.throws(() => O.render({ ...printPage, text: 'GRAD' }, '<style></style>', '', new Date()), /for event pages/);
   const other = pages.find((x) => x.kind === 'event' && x.calendar !== 'graduation');
   const html = O.render(other, '<style></style>', '', new Date());
-  assert.ok(html.includes('<a href="https://design.jtees.net/products.php" class="btn btn-gold">'), 'other pages keep the whole catalog');
+  /* Gold while the kit is off; once it is on, the page's kit is the gold button and its phone bar. */
+  const kitOn = require('../tools/lib/kit').KIT_ON && !!other.kit;
+  assert.ok(html.includes(`<a href="https://design.jtees.net/products.php" class="btn ${kitOn ? 'btn-outline-white' : 'btn-gold'}">`), 'other pages keep the whole catalog');
   assert.doesNotMatch(html, /body=GRAD/, 'other pages get no GRAD button');
-  assert.ok(read(other.path).includes('<a href="https://design.jtees.net/products.php" class="pb-sticky-go"'), 'other pages keep the catalog on the sticky bar');
+  if (!kitOn) assert.ok(read(other.path).includes('<a href="https://design.jtees.net/products.php" class="pb-sticky-go"'), 'other pages keep the catalog on the sticky bar');
 });
 
 /* The occasion toolkit (owner, 2026-12-12; plan: "each occasion page links to
@@ -159,6 +161,7 @@ test('the kit is built into the event pages only while it is on, and its buttons
     else assert.ok(html.includes('<section class="kt-embed" id="build-kit"') && html.includes('data-api="/api/kit"'), `${page.path}: carries its kit`);
   }
   if (KIT.KIT_ON) assert.ok(read('sitemap.xml').includes('<loc>https://www.jtees.net/kit</loc>'), 'the kit page is in the sitemap once it is on');
+  else assert.ok(!read('sitemap.xml').includes('<loc>https://www.jtees.net/kit</loc>'), 'and out of it while off: /kit is a 404 then');
 
   /* What it looks like on: --preview turns it on. */
   const html = O.preview(p.path);
@@ -179,8 +182,8 @@ test('the kit is built into the event pages only while it is on, and its buttons
   const at = (s) => html.indexOf(s);
   assert.ok(at('<section class="hero"') < at('<section class="kt-embed" id="build-kit"') && at('<section class="kt-embed"') < at('<section class="pb-work"') &&
     at('<section class="pb-work"') < at('<section class="pb-products'), 'hero, then the kit, then the shop photos and products');
-  assert.ok(html.includes('<div id="kit" data-api="/admin/api/kit" data-occasion="graduation" data-occasions="graduation,prom,senior-night" data-from="occ_graduation_prom_chicago_kit_embed">'),
-    'its occasions, its own first; a preview while off reads the owner-only routes');
+  assert.ok(html.includes(`<div id="kit" data-api="${KIT.KIT_ON ? '/api/kit' : '/admin/api/kit'}" data-occasion="graduation" data-occasions="graduation,prom,senior-night" data-from="occ_graduation_prom_chicago_kit_embed">`),
+    'its occasions, its own first; a preview while off reads the owner-only routes, on it reads the public ones');
   assert.strictEqual((html.match(/id="kit"/g) || []).length, 1, 'one kit');
   assert.strictEqual((html.match(/\/assets\/js\/kit\.js\?v=[0-9a-f]+/g) || []).length, 1, 'one kit script, stamped');
   for (const id of ['kit-occ', 'kit-des', 'kit-info', 'kit-build', 'kit-send-step', 'kit-bar', 'kit-send-form']) assert.ok(html.includes(`id="${id}"`), `the kit's ${id}`);
