@@ -291,7 +291,10 @@
       b.setAttribute('aria-pressed', S.design === d ? 'true' : 'false');
       var wrap = el('span', 'kt-im');
       var img = document.createElement('img');
-      img.src = d.image; img.alt = d.name || 'Design'; img.loading = 'lazy'; img.decoding = 'async';
+      /* The small copy; the full picture if that one is gone. */
+      var small = typeof d.thumb === 'string' && IMG.test(d.thumb) ? d.thumb : '';
+      if (small) img.onerror = function () { img.onerror = null; img.src = d.image; };
+      img.alt = d.name || 'Design'; img.loading = 'lazy'; img.decoding = 'async'; img.src = small || d.image;
       wrap.appendChild(img);
       b.appendChild(wrap);
       var n = el('span', 'kt-dn', d.name || 'Design');
