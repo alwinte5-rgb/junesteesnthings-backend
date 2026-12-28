@@ -1119,6 +1119,14 @@ async function placeOrder(req, res, ctx, feed, O, opts = {}) {
   return answer({ ok: true, received: true, message: RECEIVED[why] || RECEIVED.other });
 }
 
+/** Each design with its small copy (Map of design number -> picture address,
+ *  from the design library) for the page's cards: 24 full previews are over
+ *  20 MB on a phone, their copies 3 MB (2026-12-28). One with no copy yet, or
+ *  a library that is down, keeps the full picture alone. */
+function withThumbs(designs, thumbs) {
+  if (!(thumbs instanceof Map)) return designs;
+  return designs.map((d) => (imageOk(thumbs.get(d.id)) && thumbs.get(d.id) !== d.image ? { ...d, thumb: thumbs.get(d.id) } : d));
+}
 /** Routes. Public ones answer 404 until KIT_ON; the owner's preview is
  *  /admin/api/kit and /admin/api/kit/price. deps: { requireAdmin, rateLimit,
  *  getCatalog, getFeed, env(catalog) }. */
@@ -1141,8 +1149,11 @@ function register(app, deps) {
       if (!ctx) return;
       /* The spots wait at most 1.5 s (spots.js within): the cards still come,
          without pictures, when the designer is slow. */
-      const spots = deps.getSpots ? await SPOTS.within(deps.getSpots(), 1500) : null;
-      res.json({ ok: true, ...payload(await deps.getFeed(), ctx.env, spots) });
+      const [spots, thumbs] = await Promise.all([
+        deps.getSpots ? SPOTS.within(deps.getSpots(), 1500) : null,
+        deps.getThumbs ? SPOTS.within(deps.getThumbs(), 1500) : null]);
+      const all = payload(await deps.getFeed(), ctx.env, spots);
+      res.json({ ok: true, ...all, designs: withThumbs(all.designs, thumbs) });
     } catch (err) {
       console.error('kit:', err.message);
       if (!res.headersSent) res.status(500).json({ error: 'The toolkit is not available right now.' });
@@ -1213,4 +1224,4 @@ function register(app, deps) {
 
 module.exports = { KIT_ON, KIT_PCT, KIT_MIN_PRODUCTS, MAX_PICKS, QUESTIONS, GENERAL, PRODUCTS, FEED_URL, RECEIVED,
   FOR_OCCASION, productsFor, kitPackages, questionsFor, cleanFeed, feedCache, occasions, cleanPicks, priceKit, fromPrices, payload, mockupFor, register,
-  cleanContact, cleanAnswers, cleanDesign, kitLinks, cleanPhotos, formFields, leadText, leadPhotos, leadFiles, kitBrief, briefHtml, spotFor, photoNeed, leadNeed, quoteNote, rushLines, placeOrder, addPhotos, MAX_PHOTOS };
+  cleanContact, cleanAnswers, cleanDesign, kitLinks, withThumbs, cleanPhotos, formFields, leadText, leadPhotos, leadFiles, kitBrief, briefHtml, spotFor, photoNeed, leadNeed, quoteNote, rushLines, placeOrder, addPhotos, MAX_PHOTOS };

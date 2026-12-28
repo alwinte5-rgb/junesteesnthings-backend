@@ -24900,6 +24900,8 @@ const getSpots = SPOTS.spotsCache({
    activity log, the owner's limits (nothing typed is priced). */
 const KIT_ACTOR = Object.freeze({ ...OWNER_ACTOR, name: 'Occasion kit (online)' });
 KIT.register(app, { requireAdmin, rateLimit: kitRateLimit, getCatalog, getFeed: getOccasionFeed, getSpots,
+  /* The design cards' small pictures, as the gallery's (never clipart, whose numbers are its own). */
+  getThumbs: async () => new Map((await LIBRARY.publicRead()).filter((r) => r.kind !== 'clipart').map((r) => [r.id, r.thumb])),
   env: (catalog) => ({ catalog, priceLine, addonsFor, blankTiers: BLANK_TIERS,
     design: ADDONS.find((a) => a.code === 'design_setup'), commission: ADDONS.find((a) => a.code === 'design_commission'),
     deals: packageDeals(catalog), isCut: (m) => SUPPLIER_PRODUCT_RE.test(String(m.title || '')) }),

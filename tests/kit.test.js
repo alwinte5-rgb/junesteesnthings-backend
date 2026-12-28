@@ -1237,3 +1237,13 @@ test('Kids birthday is its own occasion: the birthday products and party sets, n
   assert.ok(!kids.packages.includes('adult-cheers') && kids.packages.length > 0);
   assert.deepStrictEqual(kids.questions.map((x) => x.key), ['name', 'age', 'theme', 'event_date', 'colors', 'need_by']);
 });
+
+test('the kit cards get each design\'s small picture, and keep the full one without it', () => {
+  const full = (n) => `https://design.jtees.net/data/library-previews/${n}.png`, small = 'https://design.jtees.net/data/thumbs/a-1.webp';
+  const designs = [1, 2, 3, 4].map((id) => ({ id, image: full(id) }));
+  const out = KIT.withThumbs(designs, new Map([[1, small], [2, full(2)], [3, 'https://evil.example/x.webp']]));
+  assert.deepStrictEqual(out.map((d) => d.thumb), [small, undefined, undefined, undefined], 'only a real copy, only on our own hosts');
+  assert.deepStrictEqual(out.map((d) => d.image), designs.map((d) => d.image));
+  assert.strictEqual(KIT.withThumbs(designs, null), designs, 'library down or slow');
+  assert.match(SERVER, /getThumbs: async \(\) => new Map\(\(await LIBRARY\.publicRead\(\)\)\.filter\(\(r\) => r\.kind !== 'clipart'\)/);
+});
