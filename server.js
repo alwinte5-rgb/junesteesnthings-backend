@@ -25546,6 +25546,12 @@ const GOOTEN = require('./tools/lib/gooten-orders').registerGooten(app, {
      3). Both defined further down the file. */
   studioOrder: (id) => fetchStudioOrder(id),
   studioBase: () => STUDIO_BASE,
+  /* Which Gooten products have a finished product page (owner, 2026-12-27). */
+  finishedPages: async () => {
+    const r = await studioFetch(`${STUDIO_BASE}/jt-gooten-pages-ready.php`, { timeoutMs: 15000 });
+    if (!r.ok) throw new Error(`designer jt-gooten-pages-ready.php answered ${r.status}`);
+    return r.json();
+  },
 });
 
 /* The Gooten product check (owner, 2026-12-26: "I want Ely to check all the
