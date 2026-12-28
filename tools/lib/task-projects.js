@@ -14,6 +14,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { escHtml } = require('./html-escape');
+const CAL = require('./marketing-calendar');
 
 const DAY = 86400000;
 /* 20 until Myra's Grad Era project gained nine Challenge steps (owner,
@@ -244,10 +245,17 @@ const BLOG_PROJECT = require('./blog-project')({ step, res, R, workDaysBetween }
    "Steps from: Campaign graphics" (campaignProject). */
 const CAMPAIGN_PROJECT = require('./campaign-project')({ step, res, R, workDaysBetween });
 
-/** The campaign graphics project for helper `assignedTo`: one per helper. */
+/** The campaign graphics project for helper `assignedTo`: one per helper. A
+ *  campaign whose orders have closed by the first day is left out; null once
+ *  none is left. */
 function campaignProject({ today: todayIso, now = new Date(), assignedTo }) {
   const soonest = workdayOnOrAfter(validDate(todayIso) || ymd(now));
-  const { title, summary, guide, key_date, key_label, first, steps } = CAMPAIGN_PROJECT;
+  const { title, summary, guide, key_date, key_label, first } = CAMPAIGN_PROJECT;
+  const steps = CAMPAIGN_PROJECT.steps.filter((s) => {
+    const e = CAL.datesFor(CAL.OCCASIONS.find((o) => o.id === s.campaign), 2027);
+    return ymd(e.noCutoff ? e.end : e.orderBy) >= soonest;
+  });
+  if (!steps.length) return null;
   return { title, summary, guide, key_date, key_label, auto_ref: `campaigns:2027:${Number(assignedTo)}`, steps: dateSteps(steps, first > soonest ? first : soonest) };
 }
 

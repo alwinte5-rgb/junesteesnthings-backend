@@ -43365,6 +43365,7 @@ app.post('/admin/projects', requireAdmin, async (req, res) => {
     } else if (season === 'campaigns') {
       /* The year's campaign graphics (PROJECTS.campaignProject): one per helper. */
       p = PROJECTS.campaignProject({ today: shopToday(), assignedTo: assignTo });
+      if (!p) return back(res, backTo, 'err', 'The 2027 campaigns are over. Ask for next year\'s set.');
     } else if (season) {
       const e = projectSeasonOptions().find((x) => `${x.id}:${x.year}` === season);
       if (!e) return back(res, backTo, 'err', 'That season is not open any more. Pick another.');

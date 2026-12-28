@@ -53,12 +53,26 @@ test('the last days to order are the calendar\'s, on the steps and in the guide'
     const row = p.guide.split('\n').find((l) => l.startsWith(`| ${label} |`));
     assert.ok(row.includes(`| ${short(dates(id).orderBy)} |`), row);
   }
+  /* First posts: the calendar's ads date, or the Feb 1 launch when that is later. */
+  for (const [label, id] of [['Senior night, spring', 'senior-night-spring'], ['Easter', 'easter'], ["Mother's Day", 'mothers-day'], ['Weddings', 'weddings'], ['Family reunions', 'family-reunions'],
+    ['Juneteenth', 'juneteenth'], ["Father's Day", 'fathers-day'], ['Fourth of July', 'july-4'], ['Uniforms', 'uniforms'], ['Senior night, fall', 'senior-night-fall'],
+    ['Chicago Marathon', 'chicago-marathon'], ['Halloween', 'halloween'], ['Christmas', 'christmas']]) {
+    const ads = CAL.ymd(dates(id).ads) < '2027-02-01' ? new Date(Date.UTC(2027, 1, 1)) : dates(id).ads;
+    assert.ok(p.guide.includes(`| ${label} | ${short(ads)} |`), `${label}: ${short(ads)}`);
+  }
 });
 
 test('one per helper; started late, no step is in the past; nothing is cut off', () => {
   assert.strictEqual(make().auto_ref, 'campaigns:2027:3');
   assert.strictEqual(make('2026-12-28', 8).auto_ref, 'campaigns:2027:8');
-  assert.ok(make('2027-03-15').steps.every((s) => s.starts_on >= '2027-03-15'));
+  const late = make('2027-03-15');
+  assert.ok(late.steps.every((s) => s.starts_on >= '2027-03-15'));
+  /* Easter closed the day before (Mar 14): it and everything over before it are left out. */
+  assert.deepStrictEqual(late.steps.map(nameOf).slice(0, 3), ['Senior night (spring sports)', "Mother's Day", 'Weddings']);
+  assert.ok(make('2027-02-15').steps.every((s) => !["Valentine's Day", 'Black History Month'].includes(nameOf(s))));
+  assert.strictEqual(make('2028-01-10'), null, 'nothing left: no project');
+  assert.match(src, /if \(!p\) return back\(res, backTo, 'err', 'The 2027 campaigns are over\./);
+  for (const s of P.CAMPAIGN_PROJECT.steps) assert.strictEqual(s.campaign, FOR[nameOf(s)], s.title);
   const p = make();
   assert.ok(p.guide.length < P.GUIDE_MAX);
   for (const s of p.steps) {
