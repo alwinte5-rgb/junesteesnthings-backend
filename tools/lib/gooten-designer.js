@@ -137,12 +137,13 @@ function coloursOf(g, max = MAX_COLOURS) {
 }
 
 /* FLAT PRINTS (owner, 2026-12-28: "fix the 8 gooten products that failed they
- * dont have a designer image"). Gooten sends no picture at all for a poster, a
- * metal print or an acrylic print: the print covers the whole sheet, so its
- * blank IS a plain white sheet of the canvas's shape, and one is drawn here.
+ * dont have a designer image"). Gooten sends no picture at all for a metal
+ * print: the print covers the whole sheet, so its blank IS a plain white sheet
+ * of the canvas's shape, and one is drawn here. (Posters and acrylic prints
+ * are the same, but come from Signs365: owner, 2026-12-28.)
  * Told by the SKU, and only for these: a curtain with no picture is not a
  * white rectangle, and stays left out. */
-const FLAT_SKU = /^(posters?|metalprints?|acrylicprints?)[-_]/i;
+const FLAT_SKU = /^metalprints?[-_]/i;
 const isFlatPrint = (sku) => FLAT_SKU.test(String(sku || ''));
 const PLAIN_RE = /^plain:(\d{1,5})x(\d{1,5})$/;
 /** A drawn sheet's stand-in for a blank's address: "plain:3075x2475". */

@@ -563,25 +563,26 @@ const L = (type, print, w, h, z, bg = '', overlay = '') => ({ type, print, box: 
 const T1 = (...layers) => [{ name: 'Single', isDefault: true, spaces: [{ id: 'a', name: 'Default', layers }] }];
 const FLAT = (w, h) => T1(L('Design', false, w, h, 0), L('Image', true, w, h, 1), L('Design', false, w, h, 2), L('Design', false, w, h, 3));
 
-test('flat prints: a poster, metal or acrylic print with no Gooten picture gets a plain sheet of its own shape; nothing else does', async () => {
-  for (const sku of ['Posters-8x10-Semi-Gloss', 'MetalPrint_12X18', 'AcrylicPrint_1/4in_8x10']) {
+test('flat prints: a metal print with no Gooten picture gets a plain sheet of its own shape; nothing else does', async () => {
+  for (const sku of ['MetalPrint_8X10', 'MetalPrint_12X18']) {
     const [s] = GD.sidesOf(FLAT(3075, 2475), sku);
     assert.strictEqual(s.bg, 'plain:3075x2475', sku);
     assert.deepStrictEqual([s.W, s.H, s.overlays, s.print], [3075, 2475, [], { x1: 0, y1: 0, x2: 3075, y2: 2475 }]);
   }
   assert.deepStrictEqual(GD.sidesOf(FLAT(5088, 9504), 'CurtainSheer-50x96-SinglePanel'), [], 'a curtain is not a white rectangle');
+  for (const sku of ['Posters-8x10-Semi-Gloss', 'AcrylicPrint_1/4in_8x10']) assert.deepStrictEqual(GD.sidesOf(FLAT(3075, 2475), sku), [], 'made by Signs365');
   assert.deepStrictEqual(GD.sidesOf(FLAT(3075, 2475)), [], 'no SKU: left out, as before');
   const inset = T1(L('Design', false, 3075, 2475, 0), { ...L('Image', true, 0, 0, 1), box: { x1: 50, y1: 50, x2: 3025, y2: 2425 } });
-  assert.deepStrictEqual(GD.sidesOf(inset, 'Posters-8x10'), [], 'a print smaller than the sheet is not a plain sheet');
-  assert.deepStrictEqual(GD.sidesOf(T1(L('Design', false, 9, 9, 0), L('Image', true, 9, 9, 1), L('Design', false, 9, 9, 2, '', CDN + 'frame.png')), 'Posters-1'), [], 'a frame laid over nothing is not one either');
-  assert.strictEqual(GD.pictureColours(GD.sidesOf(FLAT(3075, 2475), 'Posters-8x10')).size, 0, 'the drawn sheet names no colour');
+  assert.deepStrictEqual(GD.sidesOf(inset, 'MetalPrint_8X10'), [], 'a print smaller than the sheet is not a plain sheet');
+  assert.deepStrictEqual(GD.sidesOf(T1(L('Design', false, 9, 9, 0), L('Image', true, 9, 9, 1), L('Design', false, 9, 9, 2, '', CDN + 'frame.png')), 'MetalPrint_1'), [], 'a frame laid over nothing is not one either');
+  assert.strictEqual(GD.pictureColours(GD.sidesOf(FLAT(3075, 2475), 'MetalPrint_8X10')).size, 0, 'the drawn sheet names no colour');
   const png = await GD.plainPng('plain:3075x2475');
   assert.deepStrictEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1600, 1288]);
   const calls = [];
   const store = GD.designerStore({ cloudinary: { uploader: { upload: async (src, o) => { calls.push([src, o]);
     return { public_id: o.public_id, width: 1600, height: 1288, secure_url: `https://res.cloudinary.com/c/image/upload/v1/${o.public_id}.png` }; } } },
   mysql: async () => null, url: 'mysql://x', cloudReady: true, fetchImpl: async () => { throw new Error('nothing to fetch'); } });
-  const [side] = GD.sidesOf(FLAT(3075, 2475), 'Posters-8x10');
+  const [side] = GD.sidesOf(FLAT(3075, 2475), 'MetalPrint_8X10');
   assert.match(await store.picture(GD.pictureId(39, side.bg, side.overlays), side), /^https:\/\/res\.cloudinary\.com\/c\/image\/upload\/c_limit,w_1600\/v1\/gooten-blanks\/39-bg-/);
   assert.strictEqual(calls.length, 1);
   assert.match(calls[0][0], /^data:image\/png;base64,/);

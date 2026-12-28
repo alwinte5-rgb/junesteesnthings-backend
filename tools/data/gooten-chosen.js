@@ -1,6 +1,6 @@
 /* The Gooten products the owner chose to sell (2026-12-15: 174 picks cut to
- * these 76; "keep bedding, tablecloths and curtains; re-add the denim
- * jacket"). Owner, 2026-12-26: "make sure that all products are available in
+ * 76; "keep bedding, tablecloths and curtains; re-add the denim jacket";
+ * 2026-12-28: posters and acrylic prints off, Signs365 makes them faster). Owner, 2026-12-26: "make sure that all products are available in
  * the designer not just the blankets" -- the Gooten page adds every one of
  * them (tools/lib/gooten-orders.js). [Gooten product id, name, shelf]. */
 /* Where each one sits in the shop: its group's slug, then any leaf under it
@@ -81,8 +81,6 @@ module.exports = Object.freeze([
   [43, "Canvas Wraps", ART],
   [289, "Framed Prints", ART],
   [42, "Metal Prints", ART],
-  [105, "Acrylic Prints", ART],
-  [39, "Posters", ART],
   [208, "Kiss Cut Stickers", STICKERS],
   [174, "Magnets", GIFTS],
   [432, "Car Magnets", GIFTS],

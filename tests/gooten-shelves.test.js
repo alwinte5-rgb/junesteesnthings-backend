@@ -22,7 +22,7 @@ test('every chosen product has a shelf: groups of the tree, each leaf under a gr
     assert.ok(Object.isFrozen(c.shelf));
   }
   const on = (slug) => CHOSEN.filter((c) => c.shelf.includes(slug)).map((c) => c.name);
-  assert.deepStrictEqual(on('custom-wall-art'), ['Canvas Wraps', 'Framed Prints', 'Metal Prints', 'Acrylic Prints', 'Posters']);
+  assert.deepStrictEqual(on('custom-wall-art'), ['Canvas Wraps', 'Framed Prints', 'Metal Prints']);
   assert.deepStrictEqual(on('custom-pets'), ['Pet Bandanas', 'Pet Bowls', 'Dog Beds']);
   assert.deepStrictEqual(on('custom-stickers'), ['Kiss Cut Stickers']);
   assert.strictEqual(on('custom-gifts-accessories').length, 13);
