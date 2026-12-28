@@ -128,6 +128,11 @@ test('numbers sent by a real browser form are counted (its line breaks are \\r\\
   const pool = { connect: async () => ({ query: async (sql, a) => { if (/^INSERT/.test(sql)) saved.push(a); return { rowCount: 1, rows: [{}] }; }, release() {} }) };
   await guide.saveReport(pool, myra, { day: '2026-12-28', subject: 'Shift results', body }, MON);
   assert.doesNotMatch(JSON.parse(saved[0][3]).body, /\r/);
+  /* Sending the day is its last block: June's list never says "not yet" after it. */
+  assert.deepEqual([saved.length, saved[1][1], JSON.parse(saved[1][2]).block], [2, `2026-12-28:sales:${SD.KEYS.indexOf('record')}:0`, 'record']);
+  saved.length = 0;
+  await guide.saveReport(pool, { ...myra, id: 3, name: 'Ely' }, { day: '2026-12-28', subject: 'Shift results', body }, MON);
+  assert.equal(saved.length, 1, 'the designer has no such block');
 });
 
 test('Shift Reports shows a sent day once, and never a missing plan for her', async () => {

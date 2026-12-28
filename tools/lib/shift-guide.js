@@ -308,6 +308,12 @@ async function saveReport(pool,actor,input,now=new Date()){
    SELECT $1::int,$2::text,'shift_report',$3::text,$4::jsonb
    WHERE NOT EXISTS (SELECT 1 FROM staff_activity WHERE staff_id=$1 AND subject_type='shift_report' AND action=$2 AND subject_id=$3)
    RETURNING id`,[actor.id,subject,d,JSON.stringify({body})]);
+   // Sending the day is its last block: marked here, so June's list cannot say otherwise.
+   if(saved.rowCount&&subject==='Shift results'&&role(actor.name)==='sales'){
+     const last=salesDay.KEYS.indexOf('record');
+     await db.query(`INSERT INTO staff_activity(staff_id,subject_type,subject_id,action,detail) VALUES ($1,'day_check',$2,'Done',$3::jsonb)`,
+      [actor.id,[d,'sales',last,0].join(':'),JSON.stringify({block:'record',note:''})]);
+   }
    await db.query('COMMIT');
    return saved.rowCount?{subject,body}:null;
  }catch(err){await db.query('ROLLBACK').catch(()=>{});throw err;}finally{db.release();}

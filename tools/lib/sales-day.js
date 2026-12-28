@@ -288,7 +288,7 @@ const CSS = `<style>
 .sd-live{font-weight:700;color:#0D0D12}.sd-links{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
 .sd-box{border-radius:10px;padding:9px 12px;margin:8px 0;line-height:1.5}.sd-done{background:#f0fdf4}.sd-else{background:#fff7ed}.sd-know{background:#f1f5f9}
 .sd textarea{width:100%;box-sizing:border-box;min-height:64px}.sd label{display:block;font-weight:600;margin:10px 0 4px}
-.sd-act{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.sd-act button{margin:0}.sd-act button[aria-pressed="true"]{outline:3px solid #15803d55}
+.sd-act{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.sd-act button{margin:0}.sd-act button[hidden]{display:none}.sd-act button[aria-pressed="true"]{outline:3px solid #15803d55}
 .sd-ask{margin-top:10px;padding:12px;border:1px solid #f5d0a9;border-radius:10px;background:#fffaf3}.sd-ask[hidden]{display:none}
 .sd-nums{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:0 14px}.sd-nums input{width:100%;box-sizing:border-box}
 .sd-msg{min-height:20px;font-weight:600}
@@ -318,10 +318,11 @@ function blockHtml(b, d, sent) {
       <div class="sd-box sd-else"><b>If you can't:</b> ${esc(b.instead)}</div>
       ${b.key === 'record' ? recordForm(d, sent) : ''}
       ${asks ? `<label>What I did<textarea data-note maxlength="${NOTE_MAX}" rows="2" placeholder="One or two short sentences"></textarea></label>` : ''}
-      <div class="sd-act"><button type="button" class="btn" data-set="Done" disabled>Done</button>
-        ${asks ? `<button type="button" class="btn btn-ghost" data-set="Not needed" disabled>Nothing to do</button>
-        <button type="button" class="btn btn-ghost" data-open-ask disabled>This doesn't make sense</button>` : ''}</div>
-      ${asks ? `<div class="sd-ask" hidden><label>What does not make sense? June gets your question.<textarea data-question maxlength="600" rows="3"></textarea></label>
+      ${asks ? `<div class="sd-act"><button type="button" class="btn" data-set="Done" disabled>Done</button>
+        <button type="button" class="btn btn-ghost" data-set="Not needed" disabled>Nothing to do</button>
+        <button type="button" class="btn btn-ghost" data-open-ask disabled>This doesn't make sense</button>
+        <button type="button" class="btn btn-ghost" data-set="Unmarked" disabled hidden>Undo</button></div>
+      <div class="sd-ask" hidden><label>What does not make sense? June gets your question.<textarea data-question maxlength="600" rows="3"></textarea></label>
         <button type="button" class="btn" data-ask disabled>Send to June and open the next block</button></div>` : ''}
     </div></details>`;
 }
@@ -340,7 +341,7 @@ function page(actor, now, ctx = {}) {
   const dayName = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'long', month: 'long', day: 'numeric' }).format(new Date(`${d}T12:00:00Z`));
   return `${CSS}<section id="sales-day" class="card sd" data-person="${Number(actor.id)}" data-day="${d}">
     <div class="sd-top"><h2 class="card-title">My day · ${esc(dayName)}</h2><a href="/admin/shift-reports">Days I sent</a></div>
-    <p>Start at the top. Do one block, press a button, then do the next one. All times are Chicago time.</p>
+    <p>Do one block, press a button, then do the next one. The pink block is the one for right now. All times are Chicago time.</p>
     ${work.why === 'no-hours' ? '<p class="sd-box sd-know">June has not entered your hours for this week yet. You can still do your day. The times change to match when you clock in.</p>' : ''}
     ${p ? `<p class="sd-box sd-know"><b>This week's priority:</b> ${esc(p.goal)}${p.myra ? ` <b>Your part:</b> ${esc(p.myra)}` : ''}</p>` : ''}
     <p class="sd-msg" role="status" data-day-msg>Loading your day…</p>
@@ -358,7 +359,10 @@ function client() {
   const form = root.querySelector('[data-day-report]');
   const words = { Done: '✓ Done', 'Not needed': '✓ Nothing to do', Blocked: 'Question sent to June', Deferred: 'Later', Unmarked: 'Not marked yet' };
   const versions = {}, state = {};
-  let busy = false, stale = false, ready = false;
+  let stale = false, ready = false, chain = Promise.resolve();
+  /* One request at a time, in the order they were asked for: a save waits for
+     the one before it, so it always carries the newest version. */
+  const queue = (job) => (chain = chain.then(job, job));
   const say = (t) => { msg.textContent = t; };
   const note = (c) => c.querySelector('[data-note]');
   const ix = (c) => Number(c.dataset.block);
@@ -383,7 +387,10 @@ function client() {
       versions[i] = it.version; state[i] = it.status;
       c.dataset.status = it.status;
       c.querySelector('[data-state]').textContent = words[it.status] || it.status;
-      c.querySelectorAll('[data-set]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.set === it.status)));
+      c.querySelectorAll('[data-set]').forEach((b) => {
+        if (b.dataset.set === 'Unmarked') b.hidden = it.status === 'Unmarked';
+        else b.setAttribute('aria-pressed', String(b.dataset.set === it.status));
+      });
       const n = note(c);
       if (n && document.activeElement !== n && !n.dataset.dirty) n.value = it.note || '';
     });
@@ -392,7 +399,7 @@ function client() {
   }
   async function send(change) {
     const r = await fetch('/admin/my-day/checklist.json', change
-      ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Shift-Check': '1' }, body: JSON.stringify(change) } : { cache: 'no-store' });
+      ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Shift-Check': '1' }, body: JSON.stringify(change), keepalive: true } : { cache: 'no-store' });
     if (r.status === 409) { stale = true; lock(true); say('Your day changed in another window. Refresh this page.'); return false; }
     if (!r.ok) throw Error();
     const data = await r.json();
@@ -400,22 +407,29 @@ function client() {
     show(data.people.find((p) => p.id === Number(root.dataset.person)).items);
     return true;
   }
+  /* No status: her words alone, saved as she leaves the box. The buttons stay
+     on for that one: leaving the box is often the press on "Done" itself. */
   async function save(c, status) {
-    if (busy || stale) return false;
-    busy = true; lock(true); say('Saving…');
-    const i = ix(c), n = note(c), sent = n ? n.value.trim() : '';
-    try {
-      if (n) delete n.dataset.dirty;
-      const ok = await send({ day: root.dataset.day, index: i, version: versions[i], status, note: sent });
-      return ok;
-    } catch {
-      if (n) n.dataset.dirty = '1';
-      say('That did not save. Check your internet and press the button again.');
-      return false;
-    } finally { busy = false; if (!stale) lock(false); }
+    if (stale) return false;
+    if (status) lock(true);
+    say('Saving…');
+    const ok = await queue(async () => {
+      if (stale) return false;
+      const i = ix(c), n = note(c);
+      try {
+        if (n) delete n.dataset.dirty;
+        return await send({ day: root.dataset.day, index: i, version: versions[i], status: status || state[i] || 'Unmarked', note: n ? n.value.trim() : '' });
+      } catch {
+        if (n) n.dataset.dirty = '1';
+        say('That did not save. Check your internet and press the button again.');
+        return false;
+      }
+    });
+    if (status && !stale) lock(false);
+    return ok;
   }
   function next(c) {
-    const after = cards[cards.indexOf(c) + 1];
+    const after = cards.slice(cards.indexOf(c) + 1).find((x) => (state[ix(x)] || 'Unmarked') === 'Unmarked');
     c.open = false;
     if (after) { after.open = true; after.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
   }
@@ -423,11 +437,10 @@ function client() {
     const n = note(c), ask = c.querySelector('.sd-ask');
     if (n) {
       n.oninput = () => { n.dataset.dirty = '1'; };
-      n.onchange = () => { if (ready) save(c, state[ix(c)] || 'Unmarked'); };
+      n.onchange = () => { if (ready) save(c); };
     }
     c.querySelectorAll('[data-set]').forEach((b) => { b.onclick = async () => {
-      const again = state[ix(c)] === b.dataset.set;
-      if (await save(c, again ? 'Unmarked' : b.dataset.set) && !again) next(c);
+      if (await save(c, b.dataset.set) && b.dataset.set !== 'Unmarked') next(c);
     }; });
     const open = c.querySelector('[data-open-ask]');
     if (open) open.onclick = () => { ask.hidden = !ask.hidden; if (!ask.hidden) ask.querySelector('textarea').focus(); };
@@ -435,16 +448,18 @@ function client() {
     if (go) go.onclick = async () => {
       const q = ask.querySelector('textarea'), text = q.value.trim();
       if (!text) { q.focus(); return say('Write your question first.'); }
-      if (busy || stale) return;
-      busy = true; lock(true); say('Sending…');
+      if (stale) return;
+      lock(true); say('Sending…');
       let sent = false;
       try {
         const title = c.querySelector('.sd-title').textContent.trim();
         const r = await fetch('/admin/mailbox', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({ subject: 'Team help request', body: text.split('\n')[0].slice(0, 160) + '\nNeeded by: today, during my shift\nBlocked: ' + title + '\n' + text }) });
-        sent = r.ok;
+        /* A refused question shows its form again with a 200: only its own new
+           conversation means June has it. */
+        sent = r.ok && /^\/admin\/mailbox\/\d+$/.test(new URL(r.url).pathname);
       } catch { sent = false; }
-      busy = false; lock(false);
+      lock(false);
       if (!sent) return say('Your question was not sent. Press the button again.');
       q.value = ''; ask.hidden = true;
       if (note(c) && !note(c).value.trim()) note(c).value = ('Asked June: ' + text).slice(0, 400);
@@ -464,7 +479,7 @@ function client() {
     form.querySelector('button').disabled = true;
   };
   markNow(!location.hash);
-  const load = () => (busy || stale ? null : send().then((ok) => { if (ok && !ready) { ready = true; lock(false); } }).catch(() => say('Could not load your day. Trying again shortly.')));
+  const load = () => (stale ? null : queue(() => send()).then((ok) => { if (ok && !ready) { ready = true; lock(false); } }).catch(() => say('Could not load your day. Trying again shortly.')));
   load();
   setInterval(() => { markNow(false); if (!document.hidden) load(); }, 20000);
 }
