@@ -67,6 +67,10 @@ function colors(v) {
   return { colors: out.slice(0, SHOWN_COLORS), color_count: out.length };
 }
 
+/* The price carries the printing: "From $X each, printing included". A shirt's
+   is the item plus one front print, a mug's its whole price. */
+const allIn = (x) => (x && x.all_in === true ? { all_in: true } : {});
+
 /** The designer's answer, reduced to cards that are safe to show.
  *  Returns null when the answer is not a feed at all. */
 function cleanShopFeed(d) {
@@ -77,6 +81,7 @@ function cleanShopFeed(d) {
     image: imageUrl(c && c.image),
     link: designerLink(c && c.link),
     from_price: price(c && c.from_price),
+    ...allIn(c),
   })).filter((c) => c.name && c.image && c.link);
   const categories = cleanCats.slice(0, MAX_CATEGORIES);
 
@@ -95,6 +100,7 @@ function cleanShopFeed(d) {
     link: designerLink(p && p.link),
     blurb: text(p && p.blurb, 120),
     from_price: price(p && p.from_price),
+    ...allIn(p),
     ...colors(p && p.colors),
   })).filter((p) => p.name && p.image && p.link).slice(0, MAX_BEST);
 
@@ -105,8 +111,7 @@ function cleanShopFeed(d) {
     link: designerLink(p && p.link),
     image: imageUrl(p && p.image),
     from_price: price(p && p.from_price),
-    /* The price carries the printing (mugs, pillows): "From $X each". */
-    ...(p && p.all_in === true ? { all_in: true } : {}),
+    ...allIn(p),
     ...colors(p && p.colors),
   })).filter((p) => /^https:\/\/design\.jtees\.net\/product\.php\?product_id=\d+$/.test(p.link));
 
