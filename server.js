@@ -43044,7 +43044,7 @@ async function syncGradFunnel() {
   /* Each pass in order, each once per project: the funnel pass, then no
      schools (owner, 2026-12-26). A project made after a pass reads as not
      stale for it and is only claimed. */
-  for (const rev of [...(PROJECTS.GRAD_2027_REVISIONS || [PROJECTS.GRAD_2027_REVISION]), PROJECTS.BLOG_PROJECT.revision]) {
+  for (const rev of [...(PROJECTS.GRAD_2027_REVISIONS || [PROJECTS.GRAD_2027_REVISION]), PROJECTS.BLOG_PROJECT.revision, PROJECTS.CAMPAIGN_PROJECT.revision]) {
     const lanes = [
       { ref: 'mcal:graduation:2027', preset: PROJECTS.GRAD_2027_DESIGN, change: rev.design },
       { ref: 'mcal:graduation:2027:sales', preset: PROJECTS.GRAD_2027_SALES, change: rev.sales },
@@ -43053,6 +43053,11 @@ async function syncGradFunnel() {
     if (rev.blog) {
       const { rows } = await pool.query(`SELECT auto_ref FROM task_projects WHERE auto_ref LIKE 'blog:2027:%' AND archived_at IS NULL ORDER BY id`);
       for (const b of rows) lanes.push({ ref: b.auto_ref, preset: PROJECTS.BLOG_PROJECT, change: rev.blog });
+    }
+    /* The campaign graphics project's pass, the same way. */
+    if (rev.campaigns) {
+      const { rows } = await pool.query(`SELECT auto_ref FROM task_projects WHERE auto_ref LIKE 'campaigns:2027:%' AND archived_at IS NULL ORDER BY id`);
+      for (const c of rows) lanes.push({ ref: c.auto_ref, preset: PROJECTS.CAMPAIGN_PROJECT, change: rev.campaigns });
     }
     for (const lane of lanes) {
       const client = await pool.connect();
