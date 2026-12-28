@@ -24967,6 +24967,8 @@ function dealLineOf(it) {
 let HOMEPICKS = null;
 const LIBRARY = require('./tools/lib/design-library').registerDesignLibrary(app, {
   homeShelf: (items) => (HOMEPICKS ? HOMEPICKS.homeShelf(items) : null),
+  /* "Build a kit with this design", once the kit is on (tools/lib/kit.js). */
+  kitLinks: async () => (KIT.KIT_ON ? KIT.kitLinks(await SPOTS.within(getOccasionFeed(), 1500)) : null),
   requireAdmin, isOwner, mayManageDesigns, designsManagerHashes, adminPage, pageHeader, esc: escEmail, studioFetch, getCatalog,
   requireInternalKey, notifyAdd, sendEmail, NOTIFY_EMAIL, pool, rawBody: express.raw,
   designChanges: { pool, designersOnRoster, isValidEmail, pinEmail, esc: escEmail, notifyNow },

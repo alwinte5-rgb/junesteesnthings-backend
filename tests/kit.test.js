@@ -1006,7 +1006,8 @@ test('each occasion offers its own products: weddings the elegant ones, schools 
   for (const o of ['graduation', 'prom', 'senior-night', 'memorial']) {
     assert.ok(!KIT.productsFor(o).some((k) => /^(shot_glasses|mini_liquor|liquor_bottle|party_bucket)(_filled)?$/.test(k)), o);
   }
-  for (const o of ['wedding', 'birthday', 'family-reunion', 'quinceanera']) assert.ok(KIT.productsFor(o).includes('mini_liquor'), o);
+  for (const o of ['wedding', 'birthday', 'family-reunion']) assert.ok(KIT.productsFor(o).includes('mini_liquor'), o);
+  assert.ok(!KIT.productsFor('quinceanera').includes('mini_liquor'), 'a 15th birthday');
   assert.deepStrictEqual(KIT.occasions(null).find((o) => o.key === 'wedding').products, KIT.productsFor('wedding'));
   assert.ok(!KIT.productsFor('toString').some((k) => /^welcome_/.test(k)), 'an inherited name is just another occasion');
 });
@@ -1199,9 +1200,9 @@ test('the hourly limit: a refund gives one try back, never more', () => {
   assert.deepStrictEqual([go(), go(), go(), go()], [true, true, false, false]);
 });
 
-test('no drink sets for a church, a team or children; a new grown-up occasion still has them', () => {
+test('drink sets only at the grown-up occasions named; an occasion the designer adds has none', () => {
   const drinks = (o) => KIT.productsFor(o).some((k) => /^(shot_glasses|mini_liquor|liquor_bottle|party_bucket)/.test(k));
-  for (const o of ['church', 'team', 'graduation', 'graduation-invitations', 'kids-birthday', 'baby-shower', 'memorial']) assert.strictEqual(drinks(o), false, o);
+  for (const o of ['church', 'team', 'graduation', 'kids-birthday', 'first-birthday', 'sweet-16', 'youth', 'baby-shower', 'memorial', 'made-up-next-year']) assert.strictEqual(drinks(o), false, o);
   for (const o of ['christmas', 'anniversary', 'wedding', 'birthday', 'family-reunion', 'retirement']) assert.strictEqual(drinks(o), true, o);
 });
 
@@ -1209,4 +1210,18 @@ test('invitations never become an occasion of their own', () => {
   const d = (occasion, id) => ({ id, name: 'x', image: 'https://design.jtees.net/data/a.png', occasion, kind: 'apparel' });
   const feed = KIT.cleanFeed({ ok: true, complete: true, occasions: [], designs: [d('graduation', 1), d('graduation-invitations', 2)] });
   assert.deepStrictEqual(feed.designs.map((x) => x.occasion), ['graduation']);
+});
+
+test('a design links to the kit with it picked, each of its colors too, and nothing links while the kit is off', () => {
+  const feed = KIT.cleanFeed({ ok: true, complete: true, occasions: [], designs: [
+    { id: 7, name: 'Grad Crest', image: 'https://design.jtees.net/data/a.png', occasion: 'graduation', kind: 'apparel', colors: [{ id: 7, name: 'Navy' }, { id: 8, name: 'Pink' }] },
+    { id: 9, name: 'Angel', image: 'https://design.jtees.net/data/b.png', occasion: 'memorial', kind: 'apparel' }] });
+  assert.deepStrictEqual([...KIT.kitLinks(feed, true)], [[7, '/kit?o=graduation&d=7'], [8, '/kit?o=graduation&d=8'], [9, '/kit?o=memorial&d=9']]);
+  assert.strictEqual(KIT.kitLinks(feed, false).size, 0);
+  assert.strictEqual(KIT.kitLinks(null, true).size, 0);
+  const pink = KIT.cleanDesign(8, feed, 'graduation').design;
+  assert.deepStrictEqual([pink.id, pink.name], [8, 'Grad Crest, Pink'], 'the order names the color they came for');
+  assert.strictEqual(KIT.cleanDesign(7, feed, 'graduation').design.name, 'Grad Crest');
+  assert.ok(KIT.cleanDesign(8, feed, 'memorial').error && KIT.cleanDesign(99, feed, 'graduation').error);
+  assert.match(SERVER, /kitLinks: async \(\) => \(KIT\.KIT_ON \? /);
 });

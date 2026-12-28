@@ -8,7 +8,8 @@
  *      never adds up money itself, so what it shows is what the quote charges.
  *
  * Everything the feed or the server sends goes in as text (textContent),
- * never as HTML. ?o=<occasion> opens that occasion's card.
+ * never as HTML. ?o=<occasion> opens that occasion's card, and &d=<design>
+ * (a design's "Build a kit with this design" button) picks that design.
  *
  * The same kit is built into an event page under its hero (kit-page.js
  * embedHtml; owner, 2026-12-13: "so they can use it directly without
@@ -81,12 +82,13 @@
         if (S.rules && S.rules.maxQty > 0) MAX_QTY = S.rules.maxQty;
         drawRules();
         drawOccasions();
-        var want = EMBED ? ONLY[0] : new URLSearchParams(location.search).get('o');
+        var q = new URLSearchParams(EMBED ? '' : location.search), want = EMBED ? ONLY[0] : q.get('o');
         var found = want ? S.data.occasions.filter(function (o) { return o.key === want; })[0] : null;
-        var kept = readKept(), back = kept ? S.data.occasions.filter(function (o) { return o.key === kept.occ; })[0] : null;
-        /* A link to an occasion opens that one, whatever was kept. */
-        if (back && (EMBED || !want || want === back.key)) restore(kept, back);
+        /* A link to an occasion opens that one, with what was kept of it. */
+        var kept = readKept(found ? found.key : ''), back = kept ? S.data.occasions.filter(function (o) { return o.key === kept.occ; })[0] : null;
+        if (back) restore(kept, back);
         else if (found) pickOccasion(found, false);
+        if (found && /^\d{1,9}$/.test(q.get('d') || '')) openDesign(Number(q.get('d')));
       })
       .catch(function () {
         var box = $('kit-occasions');
@@ -107,19 +109,22 @@
      here, and by the server on every price and order. */
   var KEEP = 'jt-kit:' + API + ':' + ONLY.join(',');
   var finished = false;
+  /* One kit kept for each occasion, so opening another never loses the first;
+     KEEP itself names the last one. */
   function keep() {
     if (!S.occ || finished) return;
     var files = {};
     Object.keys(S.files).forEach(function (k) { var f = S.files[k]; if (f && f.state === 'ok') files[k] = { name: f.name, url: f.url }; });
     try {
-      sessionStorage.setItem(KEEP, JSON.stringify({ occ: S.occ.key, design: S.design === 'custom' ? 'custom' : S.design ? S.design.id : null,
+      sessionStorage.setItem(KEEP, S.occ.key);
+      sessionStorage.setItem(KEEP + ':' + S.occ.key, JSON.stringify({ occ: S.occ.key, design: S.design === 'custom' ? 'custom' : S.design ? S.design.id : null,
         answers: S.answers, files: files, picks: S.picks, order: S.order, pack: S.pack,
         photos: photosReady().map(function (x) { return { name: x.name, url: x.url, w: x.w, h: x.h }; }) }));
     } catch (e) { /* storage off or full: the page works without it */ }
   }
-  function readKept() {
+  function readKept(occ) {
     try {
-      var k = JSON.parse(sessionStorage.getItem(KEEP) || 'null');
+      var k = JSON.parse(sessionStorage.getItem(KEEP + ':' + (occ || sessionStorage.getItem(KEEP))) || 'null');
       return k && typeof k === 'object' && typeof k.occ === 'string' ? k : null;
     } catch (e) { return null; }
   }
@@ -152,7 +157,7 @@
     });
     pickOccasion(occ, false);
     S.pack = str(k.pack, 40);
-    S.design = k.design === 'custom' ? 'custom' : occDesigns().filter(function (d) { return d.id === k.design; })[0] || null;
+    S.design = k.design === 'custom' ? 'custom' : designBy(k.design);
     drawDesigns(); drawProducts(); drawPhotos(); price();
   }
   window.addEventListener('pagehide', keep);
@@ -213,6 +218,33 @@
     return S.data.designs.filter(function (d) {
       return d && d.occasion === S.occ.key && typeof d.image === 'string' && IMG.test(d.image);
     });
+  }
+  /* A design by its number, or null. One color of a design (its card lists
+     them) is the card under that color's number and name, from then on: the
+     server's twin is tools/lib/kit.js inColor. */
+  function designBy(id) {
+    var list = occDesigns(), d = list.filter(function (x) { return x.id === id; })[0];
+    if (d) return d;
+    list.some(function (x) {
+      var c = (Array.isArray(x.colors) ? x.colors : []).filter(function (y) { return y && y.id === id; })[0];
+      if (c) { d = x; d.id = c.id; if (c.name) d.name += ', ' + c.name; }
+      return !!c;
+    });
+    return d || null;
+  }
+  /* Opened from a design's own button: that design picked, first in the list.
+     The number leaves the address, so a refresh keeps a later change of mind. */
+  function openDesign(id) {
+    var d = designBy(id), all = S.data.designs;
+    if (d) {
+      all.splice(all.indexOf(d), 1); all.unshift(d);
+      S.kind = 'all'; drawKinds(); pickDesign(d);
+    }
+    try {
+      var u = new URL(location.href);
+      u.searchParams.delete('d');
+      history.replaceState(null, '', u.pathname + u.search + u.hash);
+    } catch (e) { /* only the address */ }
   }
   function drawKinds() {
     var box = $('kit-kinds');
@@ -1114,7 +1146,7 @@
       if (x.status === 200 && d.ok && d.received) {
         countLead(d);
         finished = true;
-        try { sessionStorage.removeItem(KEEP); } catch (e) { /* nothing kept */ }
+        try { sessionStorage.removeItem(KEEP); sessionStorage.removeItem(KEEP + ':' + S.occ.key); } catch (e) { /* nothing kept */ }
         var done = el('div', 'kt-done', typeof d.message === 'string' ? d.message : 'Thanks! We have your kit and will send your quote shortly.');
         form.parentNode.replaceChild(done, form);
         $('kit-bar').hidden = true;

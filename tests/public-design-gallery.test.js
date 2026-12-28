@@ -8,3 +8,17 @@ test('artwork text cannot break HTML or the structured-data script',()=>{const n
 test('clipart and seasonal landing pages filter content and provide unique SEO metadata',()=>{const clip={...item(2,'Christmas Tree'),kind:'clipart'},all=[item(1,'Family Christmas'),clip],a=renderGallery(shell,all,'/clipart',{},now);assert.match(a,/<title>Clipart/);assert.match(a,/canonical" href="https:\/\/www.jtees.net\/clipart/);assert.equal((a.match(/id="dg-grid"[^]*?<\/div><nav/)||[''])[0].includes('Family Christmas'),false);const b=renderGallery(shell,all,'/seasonal-designs',{},now);assert.match(b,/<title>Seasonal/);});
 test('public pagination is crawlable and does not silently omit later records',()=>{const items=Array.from({length:55},(_,i)=>item(i+1,'Design '+(i+1))),s=renderGallery(shell,items,'/shop-designs',{},now);assert.match(s,/rel="next" href="\/shop-designs\?page=2"/);const next=renderGallery(shell,items,'/shop-designs',{page:'2'},now);assert.match(next,/rel="prev"/);assert.match(next,/canonical" href="https:\/\/www.jtees.net\/shop-designs\?page=2/);});
 test('a failed public feed responds as unavailable rather than an empty successful catalog',async()=>{const routes=new Map();registerPublicGallery({get(p,f){routes.set(p,f);}},{read:async()=>{throw Error('offline');}});let status=200,body='';const res={status(n){status=n;return this;},set(){return this;},send(s){body=s;}};await routes.get('/shop-designs')({query:{}},res);assert.equal(status,503);assert.match(body,/temporarily unavailable/);});
+
+test('a design in a kit has its button, the server card and the script card alike; others and a down kit have none',async()=>{
+  const {registerDesignLibrary}=require('../tools/lib/design-library');
+  const go=async kitLinks=>{const routes=new Map(),app={get(p,...f){routes.set(p,f.at(-1));},post(){},use(){}};
+    const rows=[item(1,'Grad Crest'),item(2,'Plain'),{...item(3,'Clip'),kind:'clipart',link:'https://design.jtees.net/editor.php?product_base=12&library=clipart-3'}];
+    registerDesignLibrary(app,{requireAdmin(){},requireInternalKey(){},isOwner:()=>true,rawBody:()=>()=>{},studioFetch:async()=>({ok:true,json:async()=>({ok:true,items:rows})}),kitLinks});
+    let out;const res={set(){return res;},status(){return res;},json(b){out=b;}};await routes.get('/api/design-library')({},res);return out.items;};
+  const items=await go(async()=>new Map([[1,'/kit?o=graduation&d=1'],[3,'/kit?o=graduation&d=3']]));
+  assert.deepEqual(items.map(r=>r.kit),['/kit?o=graduation&d=1',undefined,undefined],'never on clipart, whose numbers are its own');
+  assert.deepEqual((await go(async()=>{throw Error('down');})).map(r=>r.kit),[undefined,undefined,undefined]);
+  const s=renderGallery(shell,items,'/shop-designs',{},now);
+  assert.match(s,/<a class="dg-kit" data-from="design_kit" href="\/kit\?o=graduation&amp;d=1">Build a kit with this design<\/a>/);
+  assert.doesNotMatch(s,/d=3"/);
+});

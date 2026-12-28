@@ -209,7 +209,12 @@ const FOR_OCCASION = {
   'family-reunion': ['tee', 'hoodie', ...SIGNS, ...PARTY, 'buttons', 'tumbler', ...CANVAS],
   memorial: ['tee', 'hoodie', 'buttons', 'paddle_fans', 'banner_4x2', 'banner_6x3', 'tumbler', ...CANVAS],
 };
-const FAVORS_FOR_ADULTS = new Set(['wedding', 'birthday', 'family-reunion']);
+/* The drink sets (mini liquor, shot glasses, the Open Bar package) only at the
+   occasions named here. An occasion the designer adds has none until it is
+   added to this list: Church and Teams were offered them (2026-12-28), and a
+   list of words to keep out would miss the next one (a first birthday). */
+const FAVORS_FOR_ADULTS = new Set(['wedding', 'birthday', 'family-reunion',
+  'anniversary', 'bachelorette', 'christmas', 'engagement', 'new-years', 'retirement']);
 /* The grad page's school packages (its "Family" and "Prom and senior night"
    groups: That's My GRAD!!, Prom Send-Off, Senior Night) are offered at the
    school occasions only. Their products alone do not keep them there: an
@@ -217,18 +222,13 @@ const FAVORS_FOR_ADULTS = new Set(['wedding', 'birthday', 'family-reunion']);
    birthday has Senior Night's banner, big heads and buttons. */
 const SCHOOL = new Set(['graduation', 'prom', 'senior-night']);
 const SCHOOL_PACKAGE_GROUPS = new Set(['Family', 'Prom and senior night']);
-const SCHOOL_OR_MEMORIAL = new Set(['graduation', 'prom', 'senior-night', 'memorial']);
-/* The occasions the designer adds are offered the drink sets too (Christmas,
-   an anniversary), but never one for a church, a team or children (Church and
-   Teams offered mini liquor and the Open Bar package, 2026-12-28). */
-const NO_DRINKS = /(^|-)(church|baptism|christening|communion|confirmation|teams?|sports?|school|grad|graduation|prom|kids?|baby|memorial|funeral)(-|$)/;
 for (const [occ, keys] of Object.entries(FOR_OCCASION)) {
   for (const k of keys) if (!has(PRODUCT, k) || PRODUCT[k].favor) throw new Error(`kit: ${occ} offers ${k}, not a toolkit product`);
 }
 /** Every product key an occasion offers, in the order of PRODUCTS. */
 function productsFor(occ) {
   const own = has(FOR_OCCASION, occ) ? new Set(FOR_OCCASION[occ]) : null;
-  const adults = FAVORS_FOR_ADULTS.has(occ) || (!own && !SCHOOL_OR_MEMORIAL.has(occ) && !NO_DRINKS.test(occ));
+  const adults = FAVORS_FOR_ADULTS.has(occ);
   return PRODUCTS.filter((p) => (p.favor ? (adults || !p.adult) : own ? own.has(p.key) : !WEDDING_SIGNS.includes(p.key))).map((p) => p.key);
 }
 
@@ -591,7 +591,9 @@ function sizeList(key, catalog) {
  * typed, as on the quote form). */
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const shopToday = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' });
+/* Today where the day ends last (Hawaii): the page's date box offers the
+   customer's own today, which is never refused here. */
+const usToday = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Pacific/Honolulu' });
 const sha = (s) => require('node:crypto').createHash('sha256').update(s).digest('hex');
 const DEDUPE_MS = 10 * 60 * 1000;
 
@@ -627,7 +629,7 @@ function cleanAnswers(raw, occ, cloud) {
       const t = new Date(v + 'T12:00:00Z');
       if (!DATE_RE.test(v) || isNaN(t.getTime()) || t.toISOString().slice(0, 10) !== v) return { error: `${q.label}: please pick a date.` };
       /* Needed before today cannot be met: a mistyped year (2026-12-28). */
-      if (q.key === 'need_by' && v < shopToday()) return { error: `${q.label}: that date has passed. Please pick a later one.` };
+      if (q.key === 'need_by' && v < usToday()) return { error: `${q.label}: that date has passed. Please pick a later one.` };
       answers[q.key] = v;
     /* One line: the page's boxes are single-line, and the lead's words are
        read back line by line (leadPhotos). */
@@ -643,10 +645,31 @@ function cleanAnswers(raw, occ, cloud) {
 
 /** The design picked: 'custom' ("Design it for me") or one of this
  *  occasion's designs from the feed. { design } or { error }. */
+/** One color of a design (its card lists them): the card, by that color's own
+ *  number and name. null when none is it. The page's twin: kit.js designBy. */
+function inColor(designs, id) {
+  for (const d of designs) {
+    const c = (d.colors || []).find((x) => x.id === id);
+    if (c) return { ...d, id: c.id, name: c.name ? `${d.name}, ${c.name}` : d.name };
+  }
+  return null;
+}
+/** The "Build a kit with this design" link of each design in the feed, colors
+ *  too: Map of design number -> /kit?o=<occasion>&d=<number>. Empty until the
+ *  kit is on, so no design links to a page that is not there. */
+function kitLinks(feed, on = KIT_ON) {
+  const links = new Map();
+  if (!on) return links;
+  for (const d of (feed && feed.designs) || []) {
+    for (const id of [d.id, ...(d.colors || []).map((c) => c.id)]) if (!links.has(id)) links.set(id, `/kit?o=${d.occasion}&d=${id}`);
+  }
+  return links;
+}
 function cleanDesign(raw, feed, occKey) {
   if (raw === 'custom') return { design: 'custom' };
   const id = Number.isInteger(raw) ? raw : (typeof raw === 'string' && /^\d{1,9}$/.test(raw) ? Number(raw) : NaN);
-  const d = Number.isInteger(id) ? ((feed && feed.designs) || []).find((x) => x.id === id && x.occasion === occKey) : null;
+  const own = ((feed && feed.designs) || []).filter((x) => x.occasion === occKey);
+  const d = own.find((x) => x.id === id) || inColor(own, id);
   return d ? { design: d } : { error: 'Pick a design, or choose Design it for me.' };
 }
 
@@ -1185,4 +1208,4 @@ function register(app, deps) {
 
 module.exports = { KIT_ON, KIT_PCT, KIT_MIN_PRODUCTS, MAX_PICKS, QUESTIONS, GENERAL, PRODUCTS, FEED_URL, RECEIVED,
   FOR_OCCASION, productsFor, kitPackages, questionsFor, cleanFeed, feedCache, occasions, cleanPicks, priceKit, fromPrices, payload, mockupFor, register,
-  cleanContact, cleanAnswers, cleanDesign, cleanPhotos, formFields, leadText, leadPhotos, leadFiles, kitBrief, briefHtml, spotFor, photoNeed, leadNeed, quoteNote, rushLines, placeOrder, addPhotos, MAX_PHOTOS };
+  cleanContact, cleanAnswers, cleanDesign, kitLinks, cleanPhotos, formFields, leadText, leadPhotos, leadFiles, kitBrief, briefHtml, spotFor, photoNeed, leadNeed, quoteNote, rushLines, placeOrder, addPhotos, MAX_PHOTOS };
