@@ -592,6 +592,8 @@ test("Ely's January: grad prep done by Jan 19, at most two steps a day, in the s
     for (const [t, m] of Object.entries(moved)) assert.ok(find(preset, t) && find(preset, t).on < m.from, t);
   }
   assert.ok(!EARLIER.guides.includes(P.guideHash(guide)), 'the new guide must not read as the old one');
+  assert.match(find(ELY, LAUNCH_KIT).how_to, /your Jan 14 ad pictures/);
+  assert.strictEqual(find(ELY, 'Campaign hero, website banner, email header and ad pictures').on, '2027-01-14', 'the day the launch kit names');
 });
 
 test("Ely's January: a live project moves once, with Myra's half of the flyer; started steps and days June picked stay", async () => {
