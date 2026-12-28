@@ -72,13 +72,34 @@ const PERMISSIONS = {
   'gooten.send':           { group: 'Production', label: 'Send orders to Gooten (charged to your Gooten account)', levels: ['off', 'on'] },
   'reviews.manage':        { group: 'Reviews',    label: 'Manage reviews', levels: ['off', 'on'] },
   'certificates.prescreen':{ group: 'Tax',        label: 'See and attach tax certificates', levels: ['off', 'on'] },
-  'payments.record':       { group: 'Money',      label: 'Record cash and Zelle payments (you confirm each one)', levels: ['off', 'on'] },
+  'payments.record':       { group: 'Money',      label: 'Record cash payments (you confirm each one)', levels: ['off', 'on'] },
   'discounts.manage':      { group: 'Money',      label: 'Discount codes', levels: ['off', 'on'] },
   'dashboard.view':        { group: 'Money',      label: 'Dashboard (takings, money owed)', levels: ['off', 'on'] },
   /* Read only: the Finances page and the expense, payment and tax reports.
      Adding, editing or deleting anything there stays the owner's (NEVER_STAFF). */
   'finances.view':         { group: 'Money',      label: 'See Finances and download its reports (read only)', levels: ['off', 'on'] },
   'kb.edit':               { group: 'Playbook',   label: 'Write playbook articles', levels: ['off', 'approval', 'on'] },
+  /* The blog written in the back office (tools/lib/blog.js; owner,
+     2026-11-30: "I want Myra to run our blog", and "she sends it, I
+     publish"). Write, preview and send posts; only the owner puts one on the
+     website or takes it down, so there is no "on". In no preset: it is given
+     to the person running the blog. */
+  'blog.write':            { group: 'Marketing',  label: 'Write blog posts and send them to you to publish', levels: ['off', 'approval'] },
+  /* The whole design back end, as the owner has it (owner, 2026-12-13: "I
+     want Ellie to be able to see the full designer back end like I can";
+     2026-12-21: given by a switch here). The Design library (Live switch,
+     rename, delete, request changes, master files), Designer controls (print
+     areas, fonts, collections, clipart, uploads) and, in the designer itself,
+     the owner's tools (design.jtees.net reads /api/designer-managers), the
+     Artwork workspace as the owner has it, every design request and the art
+     tools on a job: send it to a designer, approve or send back the final
+     art, Fix the words, cut files, Enhance again, remove proofs (owner,
+     2026-12-23: "full access to the design and studio and artwork tools
+     that I do"; "Ely can approve too"). Never
+     prices: a product's details and prices, decoration pricing and the AI
+     allowance stay the owner's (tools/lib/studio-controls.js OWNER_ACTIONS).
+     In no preset: it is given on purpose, one person at a time. */
+  'designs.manage':        { group: 'Designs',    label: 'Design library, designer controls and artwork tools: everything you can do with designs, approving art included (never prices or payments)', levels: ['off', 'on'] },
 };
 
 /* What no helper can ever be given, at any level, by preset or by toggle
@@ -300,6 +321,7 @@ const ROUTES = {
   'POST /admin/quote/:code/uncancel': 'quotes.manage',
   'POST /admin/quote/:code/reinstate': 'quotes.manage',
   'POST /admin/quote/:code/follow-up': 'quotes.manage',
+  'POST /admin/quote/:code/snooze': 'quotes.manage',
 
   'POST /admin/quote/:code/step': 'production.stage',
   'POST /admin/quote/:code/stage': 'production.stage',
@@ -316,10 +338,35 @@ const ROUTES = {
   'POST /admin/shipping/buy': 'shipping.labels',
   'GET /admin/gooten': 'gooten.send',
   'POST /admin/gooten/designer': 'owner',
+  'POST /admin/gooten/designer/all': 'owner',
+  'POST /admin/gooten/on-sale': 'owner',
+  /* The product check (owner, 2026-12-26: Ely checks every Gooten product,
+     approves it or sends it back): the design back end. Asking a helper to
+     do it is the owner's. No price or cost is on the page. */
+  'GET /admin/gooten/check': 'designs.manage',
+  'POST /admin/gooten/check': 'designs.manage',
+  'POST /admin/gooten/check/ask': 'owner',
+  'GET /admin/send-backs': 'owner',
+  'POST /admin/send-backs': 'owner',
+  'POST /admin/gooten/check/photo': 'designs.manage',
+  'POST /admin/gooten/check/photo/reset': 'designs.manage',
+  'GET /admin/cost-review': 'owner',
+  'POST /admin/cost-review': 'owner',
+  /* Prices are the owner's (2026-10-08 price lock): working them out and approving them. */
+  'POST /admin/gooten/prices': 'owner',
+  'POST /admin/gooten/prices/approve': 'owner',
+  'GET /admin/gooten/prices/all': 'owner',
+  'POST /admin/gooten/prices/approve-all': 'owner',
   'POST /admin/quote/:code/gooten/prepare': 'gooten.send',
   'POST /admin/quote/:code/gooten/discard': 'gooten.send',
   'POST /admin/quote/:code/gooten/send': 'gooten.send',
   'POST /admin/quote/:code/gooten/check': 'gooten.send',
+  /* A designer order bought from Gooten (plan step 3): the same toggle. */
+  'GET /admin/studio/:id/gooten': 'gooten.send',
+  'POST /admin/studio/:id/gooten/prepare': 'gooten.send',
+  'POST /admin/studio/:id/gooten/discard': 'gooten.send',
+  'POST /admin/studio/:id/gooten/send': 'gooten.send',
+  'POST /admin/studio/:id/gooten/check': 'gooten.send',
 
   /* Local delivery. Running the day is production work; what it costs and
      where it goes (zones, fees, windows, the courier's rates) is the owner's. */
@@ -366,6 +413,7 @@ const ROUTES = {
 
   'GET /admin/reviews': 'reviews.manage',
   'POST /admin/reviews/google-reply': 'reviews.manage',
+  'POST /admin/reviews/google-reply/send': 'reviews.manage',
   'POST /admin/reviews/:id': 'reviews.manage',
   'POST /admin/reviews/backfill': 'owner',
 
@@ -375,7 +423,7 @@ const ROUTES = {
   'POST /admin/certificates/:id/review': 'owner',
   'POST /admin/quotes/:code/exemption': 'owner',
 
-  /* A helper's cash or Zelle payment is recorded unconfirmed and counts for
+  /* A helper's cash payment is recorded unconfirmed and counts for
      nothing (commission included) until the owner confirms it. Correcting,
      voiding, writing off and moving payments are the owner's alone. */
   'POST /admin/quote/:code/mark-paid': 'payments.record',
@@ -390,14 +438,14 @@ const ROUTES = {
 
   /* A designer's own board, and the job page with no money on it. The
      schedule opens the same job page for any open job (designJobFor). */
-  'GET /admin/design': 'jobs.design',
+  'GET /admin/design': ['jobs.design', 'designs.manage'],
   'GET /admin/schedule': 'jobs.schedule',
-  'GET /admin/design/:code': ['jobs.design', 'jobs.schedule'],
-  'GET /admin/design/:code/artwork/:n': ['jobs.design', 'jobs.schedule'],
-  'GET /admin/design/:code/artwork.zip': ['jobs.design', 'jobs.schedule'],
-  'GET /admin/design/:code/sent-file/:id/:n': ['jobs.design', 'jobs.schedule'],
-  'GET /admin/design/:code/reply-file/:id/:n': ['jobs.design', 'jobs.schedule'],
-  'POST /admin/design/:code/note': ['jobs.design', 'jobs.schedule'],
+  'GET /admin/design/:code': ['jobs.design', 'jobs.schedule', 'designs.manage'],
+  'GET /admin/design/:code/artwork/:n': ['jobs.design', 'jobs.schedule', 'designs.manage'],
+  'GET /admin/design/:code/artwork.zip': ['jobs.design', 'jobs.schedule', 'designs.manage'],
+  'GET /admin/design/:code/sent-file/:id/:n': ['jobs.design', 'jobs.schedule', 'designs.manage'],
+  'GET /admin/design/:code/reply-file/:id/:n': ['jobs.design', 'jobs.schedule', 'designs.manage'],
+  'POST /admin/design/:code/note': ['jobs.design', 'jobs.schedule', 'designs.manage'],
 
   'GET /admin/discounts': 'discounts.manage',
   'POST /admin/discounts': 'discounts.manage',
@@ -439,17 +487,49 @@ const ROUTES = {
   'POST /admin/quote/:code/costs': 'owner',
 
   // The staff workspace itself.
+  'GET /admin/games': 'owner',
+  'GET /admin/games/state': 'owner',
+  'POST /admin/games/create': 'owner',
+  'POST /admin/games/action': 'owner',
+  'GET /admin/quest': 'any',
+  'POST /admin/quest': 'any',
   'GET /admin/my-day': 'any',
+  /* The occasion kit's staff preview (tools/lib/kit.js; owner, 2026-12-26:
+     "a preview link to show ely and myra"): any helper may look at it and
+     price a kit. Sending one from the preview makes a real lead and quote,
+     so that stays the owner's. */
+  'GET /admin/kit': 'any',
+  'GET /admin/kit/page/:slug': 'any',
+  'GET /admin/api/kit': 'any',
+  'POST /admin/api/kit/price': 'any',
+  'POST /admin/api/kit/order': 'owner',
+  'GET /admin/my-day/checklist.json': 'any',
+  'POST /admin/my-day/checklist.json': 'any',
+  'GET /admin/shift-reports': 'any',
+  'POST /admin/shift-reports': 'any',
   /* A helper answers which time zone they work from, once (owner, 2026-10-16). */
   'POST /admin/my-time-zone': 'any',
   'GET /admin/agreement': 'any',
   'POST /admin/agreement': 'any',
   'GET /admin/agreement/:id': 'owner',
+  /* Homepage picks (tools/lib/home-picks.js): every helper may look; the
+     save itself checks it is the helper's own turn this week, or the owner. */
+  'GET /admin/home-picks': 'any',
+  'POST /admin/home-picks': 'any',
   'GET /admin/playbook': 'any',
   'GET /admin/playbook/:id': 'any',
   'POST /admin/playbook': 'kb.edit',
   'POST /admin/playbook/:id': 'kb.edit',
   'GET /admin/api/playbook/replies': 'any',
+  /* The blog (blog.write): publishing, taking down and deleting inside the
+     save route are the owner's alone (blogSave checks). */
+  'GET /admin/blog': 'blog.write',
+  'GET /admin/blog/:id': 'blog.write',
+  'POST /admin/blog/:id': 'blog.write',
+  'POST /admin/blog/upload': 'blog.write',
+  'POST /admin/blog/:id/upload': 'blog.write',
+  'GET /admin/blog/:id/preview': 'blog.write',
+  'POST /admin/api/blog-photo-signature': 'blog.write',
   'POST /admin/lead/:id/note': 'leads.view',
   'POST /admin/lead/:id/email': 'customers.message',
   'POST /admin/lead/:id/text': 'customers.message',
@@ -471,6 +551,7 @@ const ROUTES = {
   'POST /admin/leads/find': 'leads.view',
   'POST /admin/leads/call': 'leads.view',
   'POST /admin/quote/:code/note': 'quotes.view',
+  'POST /admin/weekly-priority': 'owner',
   'GET /admin/tasks': 'owner',
   'POST /admin/tasks': 'any',
   'POST /admin/tasks/:id/done': 'any',
@@ -535,7 +616,8 @@ const ROUTES = {
   'GET /admin/training/quiz/:key/result/:id': 'any',
   'POST /admin/api/proof-signature': 'proofs.upload',
   'POST /admin/quote/:code/proofs': 'proofs.upload',
-  'POST /admin/quote/:code/art/request': 'art.request',
+  'POST /admin/quote/:code/proofs/remove': 'designs.manage',
+  'POST /admin/quote/:code/art/request': ['art.request', 'designs.manage'],
   'POST /admin/quote/:code/art/work': 'art.work',
   'POST /admin/quote/:code/art/file': 'art.work',
   'POST /admin/api/art-signature': 'art.work',
@@ -547,11 +629,23 @@ const ROUTES = {
   'POST /admin/api/lead/:id/call-script': 'customers.message',
   /* Claude reads a message for accuracy and tone before it is sent. */
   'POST /admin/api/quote/:code/review-message': 'customers.message',
-  'POST /admin/quote/:code/art/decide': 'owner',
+  /* Approving final art and the owner's art tools: also a helper with the
+     design back end (designs.manage; owner, 2026-12-23: "Ely can approve too"). */
+  'POST /admin/quote/:code/art/decide': 'designs.manage',
+  /* Fix the words in the final art (tools/lib/art-fix.js). */
+  'GET /admin/quote/:code/art/fix/:n': 'designs.manage',
+  'GET /admin/quote/:code/art/fix/:n/source': 'designs.manage',
+  'POST /admin/quote/:code/art/fix/:n': 'designs.manage',
+  'GET /admin/art-fix/font': 'designs.manage',
+  'GET /admin/art-fix.js': 'designs.manage',
   'POST /admin/quote/:code/art/ack': 'art.work',
+  'POST /admin/quote/:code/photo-enhance': 'designs.manage',
+  'POST /admin/quote/:code/art/cut-tag': 'art.work',
+  'POST /admin/quote/:code/art/cut-make': 'designs.manage',
   'POST /admin/job-notes': 'any',
   'POST /admin/job-notes/:id/address': 'any',
   'POST /admin/job-notes/:id/edit': 'any',
+  'GET /admin/job-notes/:id/file/:n': 'any',
   'POST /admin/training/quiz/:key': 'any',
   'POST /admin/training/signoff': 'owner',
   'POST /admin/training/tips-reset': 'owner',
@@ -569,14 +663,17 @@ const ROUTES = {
   'GET /admin/team-chat/file/:kind/:id': 'any',
   'POST /admin/team-chat/alerts': 'any',
   'POST /admin/team-chat/channels': 'owner',
-  /* The Mailbox: every route checks the conversation itself (mailThreadFor). */
+  /* The Mailbox: every route checks the conversation itself (mailThreadFor;
+     the bulk Done/Reopen through MAIL_MINE_SQL, the same rule in SQL). */
   'GET /admin/mailbox': 'any',
   'GET /admin/mailbox/new': 'any',
   'POST /admin/mailbox': 'any',
   'GET /admin/mailbox/:id': 'any',
   'POST /admin/mailbox/:id/reply': 'any',
   'POST /admin/mailbox/:id/status': 'any',
+  'POST /admin/mailbox/bulk': 'any',
   'POST /admin/mailbox/:id/edit': 'any',
+  'POST /admin/mailbox/:id/project': 'any',
   'GET /admin/mailbox/file/:id': 'any',
   /* Notifications: each route reads and writes only the caller's own rows. */
   'GET /admin/notifications': 'any',
@@ -594,19 +691,26 @@ const ROUTES = {
   'POST /admin/artwork/preview': 'art.work',
   'POST /admin/artwork/save': 'art.work',
   'POST /admin/artwork/submit': 'art.work',
-  'GET /admin/studio-controls/stock': 'owner',
-  'POST /admin/studio-controls/stock': 'owner',
-  'GET /admin/studio-controls': 'owner',
-  'GET /admin/studio-controls/data': 'owner',
-  'POST /admin/studio-controls/data': 'owner',
-  'POST /admin/studio-controls/upload': 'owner',
-  'GET /admin/design-requests': 'owner',
-  'GET /admin/design-library/master': 'owner',
-  'POST /admin/design-library/master': 'owner',
-  'GET /admin/design-library': 'owner',
-  'POST /admin/design-library': 'owner',
-  'POST /admin/design-library/delete': 'owner',
-  'POST /admin/design-library/restore': 'owner',
+  /* The design back end (designs.manage). Inside Designer controls the
+     saves that change a price stay the owner's: the handler refuses them
+     (tools/lib/studio-controls.js OWNER_ACTIONS). Design requests are
+     customer jobs: a helper with the switch sees every one, with no
+     payments (owner, 2026-12-23), so they can start without being told. */
+  'GET /admin/studio-controls/stock': 'designs.manage',
+  'POST /admin/studio-controls/stock': 'designs.manage',
+  'GET /admin/studio-controls': 'designs.manage',
+  'GET /admin/studio-controls/data': 'designs.manage',
+  'POST /admin/studio-controls/data': 'designs.manage',
+  'POST /admin/studio-controls/upload': 'designs.manage',
+  'GET /admin/design-requests': 'designs.manage',
+  'GET /admin/design-library/master': 'designs.manage',
+  'POST /admin/design-library/master': 'designs.manage',
+  'GET /admin/design-library': 'designs.manage',
+  'POST /admin/design-library': 'designs.manage',
+  'POST /admin/design-library/delete': 'designs.manage',
+  'POST /admin/design-library/restore': 'designs.manage',
+  'POST /admin/design-library/live': 'designs.manage',
+  'POST /admin/design-library/changes': 'designs.manage',
   'GET /admin/approvals': 'owner',
   'POST /admin/approvals/:id': 'owner',
   'POST /admin/approvals/:id/edit': 'any',

@@ -258,6 +258,13 @@ const REWORDED = [
    "ask for a quick call instead, then write down what was decided on the job page."],
   ["- If your job messages customers, send from the job page or the Playbook tools, not from your own email or phone.",
    "- Send messages from the job page or the Playbook tools, not from your own email or phone."],
+  /* 2026-12-26: a DM or comment on the shop's pages that the helper answers and logs is theirs
+     (owner: "If myra lists it as a conversation myra gets credit. If they come from facebook
+     without an interaction with myra no credit"). */
+  ["Anyone asking about an order or price goes on Leads: Add a lead, choose **A conversation I'm having**, pick the platform and paste their profile link. Ask for their email or phone in the conversation. A conversation you log is your lead if the shop has not heard from them before. Nothing negative",
+   "Anyone asking about an order or price goes on Leads (Add a lead, pick the platform, paste their profile link). Nothing negative"],
+  ["- A DM or comment on the shop's pages that you answer and log as **A conversation I'm having** is your rep lead too, if the shop has not heard from them before\n- **Shop leads** (the website form or chat, ads, calls, emails, texts, walk-ins, customers the shop knew) are covered by your wage, even when you close them",
+   "- **Shop leads** (website, chat, ads, calls, walk-ins, customers the shop knew) are covered by your wage, even when you close them"],
 ];
 /* Each earlier wording the live copy may still hold (the body and every
    `was`, so a lesson whose blanks were unanswered when it went live is

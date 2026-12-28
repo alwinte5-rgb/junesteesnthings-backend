@@ -172,6 +172,7 @@ test('the save and the accept both keep their ids that way', () => {
 const makeCatchUp = vm.runInThisContext(`((pool, syncQuoteToBrevo, syncQuoteContact, reportError, process,
                                           BREVO_QUOTE_CATCH_UP_SINCE, BREVO_CATCH_UP_TRIES) => {
   ${extract('keepBrevoIds')}
+  ${extract('brevoDealsFull')}
   ${extract('brevoQuoteCatchUp')}
   return brevoQuoteCatchUp;
 })`);

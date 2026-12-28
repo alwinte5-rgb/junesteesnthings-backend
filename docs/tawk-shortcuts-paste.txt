@@ -19,7 +19,7 @@ MESSAGE:  Most orders are ready in 5–10 business days; embroidery takes 7–10
 
 ────────────────────────────────────────────────────────────
 SHORTCUT: design
-MESSAGE:  Yes — free design help is included! You can also build it yourself in our online Design Studio (design.jtees.net) with uploads, fonts, graphics, and an AI designer.
+MESSAGE:  Yes! Designing it yourself is free in our online Design Studio (design.jtees.net), with uploads, fonts, graphics, and an AI designer. Or press Have us design it there and our designer makes it for you, for a design fee shown on your quote before any work starts.
 
 ────────────────────────────────────────────────────────────
 SHORTCUT: files

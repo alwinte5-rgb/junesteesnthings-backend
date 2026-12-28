@@ -1,0 +1,177 @@
+
+import {randomBytes,randomInt,timingSafeEqual,createHash} from "node:crypto";
+import {mkdirSync,existsSync,readFileSync,writeFileSync,renameSync} from "node:fs";
+const KEY=Bun.env.HOST_KEY;
+if(!KEY||KEY.length<32)throw new Error("HOST_KEY is required");
+const dir=Bun.env.DATA_DIR;
+if(!dir)throw new Error("Persistent DATA_DIR is required");
+mkdirSync(dir,{recursive:true,mode:0o700});
+const file=dir+"/event.json";
+const qs=[
+["trivia","Lightning Lock-In","What star-shaped lantern is a Filipino Christmas tradition?",["Parol","Belen","Piñata","Wreath"],0,1],
+["trivia","Lightning Lock-In","What is the Filipino Christmas Eve feast called?",["Fiesta","Noche Buena","Media Noche","Simbang Gabi"],1,1],
+["trivia","Lightning Lock-In","In Home Alone, what is the boy’s first name?",["Harry","Marv","Kevin","Buzz"],2,1],
+["trivia","Lightning Lock-In","Which of these is NOT one of Santa’s traditional eight reindeer?",["Dasher","Cupid","Comet","Rudolph"],3,1],
+["trivia","Lightning Lock-In","Which country is credited with popularizing the modern Christmas tree tradition?",["Germany","Japan","Brazil","Canada"],0,1],
+["estimate","Closest Wins","Count the red ornaments in this picture.",null,17,2,"ornaments"],
+["estimate","Closest Wins","How many gifts are given in total across all verses of The Twelve Days of Christmas?",null,364,2],
+["estimate","Closest Wins","How many seconds are in one day?",null,86400,2],
+["vault","Mystery Vault","Take turns choosing a mystery present.",null,null,0],
+["trivia","Head-to-Head Heist","Unscramble this word: M W A N O N S",["SNOWMAN","SNOWMEN","MONSOON","SNOWDAY"],0,2],
+["trivia","Head-to-Head Heist","Which object was in the bottom-middle square?",["Star","Candy cane","Stocking","Bell"],1,2,"memory"],
+["trivia","Final Showdown","Which gift is different? Look at the ribbons.",["Gift A","Gift B","Gift C","Gift D"],2,2,"gifts"],
+["estimate","Final Showdown","TREE = 4, STAR = 4, SNOWMAN = 7. What is GINGERBREAD?",null,11,2]];
+const hash=(s)=>createHash("sha256").update(s).digest();
+const same=(a,b)=>typeof a==="string"&&typeof b==="string"&&timingSafeEqual(hash(a),hash(b));
+const token=()=>randomBytes(32).toString("hex");
+let game=existsSync(file)?JSON.parse(readFileSync(file,"utf8")):null;
+function save(next){writeFileSync(file+".tmp",JSON.stringify(next),{mode:0o600});renameSync(file+".tmp",file);game=next}
+const editions=["Christmas","New Year","Birthday","Team Celebration","Halloween","Thanksgiving"];
+function shuffle(a){
+ for(let i=a.length-1;i>0;i--){const j=randomInt(i+1);[a[i],a[j]]=[a[j],a[i]]}
+ return a;
+}
+const specials=[
+ [["What tops a traditional parol silhouette?","Star","Cube","Heart","Moon"],["Which plant has bright red bracts?","Poinsettia","Ivy","Pine","Fir"],["Which ballet features the Sugar Plum Fairy?","The Nutcracker","Giselle","Swan Lake","Coppélia"]],
+ [["Which month starts the year?","January","March","April","June"],["Which city drops a ball in Times Square?","New York","Chicago","Manila","Paris"],["What does a leap year add?","A day","A week","An hour","A month"]],
+ [["Which stone marks April birthdays?","Diamond","Ruby","Emerald","Pearl"],["What do you blow out on a cake?","Candles","Sprinkles","Icing","Ribbons"],["Which sign follows Aries?","Taurus","Cancer","Leo","Pisces"]],
+ [["Which tool holds fabric taut for embroidery?","Hoop","Squeegee","Roller","Palette"],["Which city is home to June’s Tees?","Chicago","Denver","Boston","Seattle"],["Complete our slogan: Your Vision. Our …","Craft","Shop","Dream","Design"]],
+ [["What is carved into a jack-o’-lantern today?","Pumpkin","Pear","Corn","Potato"],["Which animal uses echolocation?","Bat","Cat","Crow","Wolf"],["Complete the phrase: Trick or …","Treat","Trade","Trip","Tea"]],
+ [["Which month includes US Thanksgiving?","November","October","May","July"],["Which tart berry often becomes a holiday sauce?","Cranberry","Blueberry","Grape","Blackberry"],["What is a horn of plenty called?","Cornucopia","Carafe","Cauldron","Carousel"]]
+];
+const common=[
+ ["Which ink is the K in CMYK?","Black","Blue","Green","Red"],
+ ["What color combines red and blue paint?","Purple","Green","Yellow","Orange"],
+ ["Which Philippine island contains Manila?","Luzon","Cebu","Palawan","Mindoro"],
+ ["Which lake borders Chicago?","Michigan","Superior","Erie","Huron"],
+ ["Which shape has six sides?","Hexagon","Pentagon","Octagon","Triangle"],
+ ["Which fabric comes from a plant?","Cotton","Silk","Wool","Nylon"],
+ ["Which is a primary RGB color?","Green","Gold","Violet","Orange"],
+ ["Which number is prime?","17","21","33","39"],
+ ["Which is the largest ocean?","Pacific","Indian","Atlantic","Arctic"],
+ ["What is the capital of Japan?","Tokyo","Kyoto","Osaka","Seoul"],
+ ["Which planet has the shortest year?","Mercury","Mars","Earth","Jupiter"],
+ ["Which instrument usually has 88 keys?","Piano","Violin","Flute","Guitar"]
+];
+function deck(theme){
+ const old=game?.deck||[],fresh=a=>shuffle(a).sort((x,y)=>Number(old.some(q=>q[2]===x[0]))-Number(old.some(q=>q[2]===y[0])));
+ const pool=specials[editions.indexOf(theme)].slice();
+ if(theme==="Christmas")for(const q of qs.slice(0,5))pool.push([q[2],q[3][q[4]],...q[3].filter((_,i)=>i!==q[4])]);
+ const d=structuredClone(qs);
+ shuffle([...fresh(pool).slice(0,2),...fresh(common.slice()).slice(0,3)]).forEach(([prompt,...opts],i)=>{
+ const right=opts[0];shuffle(opts);d[i]=["trivia",qs[0][1],prompt,opts,opts.indexOf(right),1]});
+ const count=randomInt(9,24);
+ d[5][4]=count;d[5][7]=shuffle(Array.from({length:35},(_,i)=>i<count?0:randomInt(1,3)));
+ const estimates=fresh([["Minutes in a week?",10080],["Seconds in a day?",86400],["Inches in 12 yards?",432],["Days in 8 weeks?",56],["Squares on a chessboard (single cells)?",64],["Hours in 31 days?",744],["Items in 13 dozen?",156],["Minutes in 36 hours?",2160],["Sides on 17 hexagons combined?",102]]);
+ for(const i of [6,7,12]){const [prompt,n]=estimates.shift();d[i][2]=prompt;d[i][4]=n}
+ const words=shuffle(["RIBBON","BALLOON","CONFETTI","PRESENT","SPARKLE","CUPCAKE","CANDLES","PARTY","DANCING","FESTIVE"]);
+ const word=words[0],letters=shuffle([...word]);if(letters.join("")===word)letters.push(letters.shift());
+ d[9][2]="Unscramble: "+letters.join(" ");d[9][3]=shuffle(words.filter(w=>w!==word&&w.length===word.length).concat(words.filter(w=>w.length!==word.length)).slice(0,3).concat(word));d[9][4]=d[9][3].indexOf(word);
+ const icons=shuffle(["🎁","⭐","🎈","🔔","🎂","🏆","🎯","🎸","🧸"]);
+ d[10][7]=icons;d[10][3]=shuffle([icons[7],...icons.slice(0,3)]);d[10][4]=d[10][3].indexOf(icons[7]);
+ d[11][4]=randomInt(4);
+ return d;
+}
+
+function create(names,cap,theme="Christmas"){
+ if(!editions.includes(theme))throw Error("Unknown edition");
+ if(!Array.isArray(names)||names.length!==2||names.some(n=>typeof n!=="string"||!n.trim()||n.trim().length>40)||new Set(names.map(n=>n.trim().toLowerCase())).size!==2||!Number.isInteger(cap)||cap<0||cap>50000)throw Error("Enter two distinct names and a valid prize pool.");
+ let g={theme,deck:deck(theme),id:token(),players:names.map(name=>({name:name.trim(),token:token(),bank:0,points:0,shield:false,steal:false,used:false})),cap,idx:0,phase:"ready",deadline:0,answers:{},carry:0,turn:0,eligible:null,result:"",boxes:[{kind:"cash",value:Math.floor(cap*2/25)},{kind:"cash",value:Math.floor(cap*4/25)},{kind:"shield"},{kind:"steal"}],alloc:qs.map(q=>Math.floor(cap*q[5]/25))};
+ for(let i=3;i>0;i--){let j=randomInt(i+1);[g.boxes[i],g.boxes[j]]=[g.boxes[j],g.boxes[i]]}
+ g.alloc[g.alloc.length-1]+=cap-g.alloc.reduce((a,b)=>a+b,0)-g.boxes.reduce((a,b)=>a+(b.value||0),0);return g;
+}
+function total(g){return g.players.reduce((s,p)=>s+p.bank,0)}
+function add(g,i,n){if(!Number.isInteger(n)||n<0||total(g)+n>g.cap)throw Error("Prize cap exceeded");g.players[i].bank+=n}
+function clock(g,now){if(g.phase==="memory"&&now>=g.deadline){g.phase="open";g.deadline+=30000}if(g.phase==="open"&&now>=g.deadline)g.phase="locked"}
+function action(g,role,op,v,now=Date.now()){
+ clock(g,now);const q=(g.deck||qs)[g.idx],host=role==="host";if(g.phase==="final")throw Error("Show already finalized");
+ if(op==="start"&&host&&g.phase==="ready"){g.phase=q[0]==="vault"?"vault":q[6]==="memory"?"memory":"open";g.deadline=now+(g.phase==="memory"?12000:q[0]==="estimate"?45000:30000);return}
+ if(op==="answer"&&!host&&g.phase==="open"&&!Object.hasOwn(g.answers,role)){if(typeof v!=="number"||!Number.isFinite(v)||(q[0]==="trivia"&&(!Number.isInteger(v)||v<0||v>3))||(q[0]==="estimate"&&(v<0||v>1e12)))throw Error("Invalid answer");g.answers[role]=v;if(Object.keys(g.answers).length===2)g.phase="locked";return}
+ if(op==="reveal"&&host&&g.phase==="locked"){let w=[];if(q[0]==="trivia")w=[0,1].filter(i=>g.answers[i]===q[4]);else{let d=[0,1].map(i=>Object.hasOwn(g.answers,i)?Math.abs(g.answers[i]-q[4]):Infinity);let m=Math.min(...d);if(Number.isFinite(m))w=[0,1].filter(i=>d[i]===m)}let a=g.alloc[g.idx];if(g.idx===qs.length-1){a+=g.carry;g.carry=0}if(w.length){if(g.idx%2)w.reverse();w.forEach((i,j)=>{add(g,i,Math.floor(a/w.length)+(j<a%w.length?1:0));g.players[i].points++});g.result=w.map(i=>g.players[i].name).join(" & ")+(w.length===2?" split $":" wins $")+(a/100).toFixed(2)+"!"}else{g.carry+=a;g.result=g.idx===qs.length-1?"No winner • balance stays unclaimed.":"No winner • added to the finale."}g.phase="revealed";if(g.idx>=9&&w.length===1&&!g.players[w[0]].used){g.players[w[0]].steal=true;g.eligible=w[0]}return}
+ if(op==="gift"&&g.phase==="vault"&&((!host&&role===g.turn%2)||(host&&v===-1))){let i=host?g.boxes.findIndex(b=>!b.opened):v;if(!Number.isInteger(i)||i<0||i>3||g.boxes[i].opened)throw Error("Gift unavailable");let who=g.turn%2,b=g.boxes[i];b.opened=true;b.by=who;if(b.kind==="cash")add(g,who,b.value);else g.players[who][b.kind]=true;g.turn++;g.result=g.players[who].name+" opened a gift!";if(g.turn===4){g.phase="revealed";g.eligible=g.players.findIndex(p=>p.steal);g.result="Vault unlocked! Use your one heist now or save it for a solo win."}return}
+ if(g.phase==="revealed"&&g.eligible!==null&&((!host&&g.eligible===role&&(op==="steal"||op==="skip"))||(host&&op==="skip"))){let who=g.eligible,p=g.players[who],t=g.players[1-who];g.eligible=null;if(op==="skip"){g.result="Heist declined.";return}if(p.used||!p.steal)throw Error("Heist unavailable");p.used=true;p.steal=false;if(t.shield&&t.bank>0){t.shield=false;g.result="Shield blocked the heist!"}else{let a=Math.min(t.bank,Math.floor(g.cap*2/25));t.bank-=a;add(g,who,a);g.result=p.name+" steals $"+(a/100).toFixed(2)+"!"}return}
+ if(op==="next"&&host&&g.phase==="revealed"&&g.eligible===null){if(g.idx===qs.length-1){g.phase="final";g.result="That’s a wrap!";return}g.idx++;g.phase="ready";g.answers={};g.result="";g.deadline=0;return}
+ throw Error("Action not available");
+}
+function view(g,role,now=Date.now()){const s=structuredClone(g);clock(s,now);let q=(s.deck||qs)[s.idx],revealed=["revealed","final"].includes(s.phase),memory=q[6]==="memory";return {theme:s.theme||"Christmas",art:s.phase==="ready"?null:q[6]==="memory"?(s.phase==="memory"?q[7]:null):q[6]==="gifts"?q[4]:q[7],id:s.id,role,cap:s.cap,unclaimed:s.cap-total(s),idx:s.idx,total:qs.length,round:q[1],kind:q[0],prompt:s.phase==="ready"?(memory?"Get ready to memorize the board":q[0]==="vault"?"Four gifts. Two cash prizes, a shield and a heist.":q[0]==="estimate"?"Closest estimate wins • 45 seconds":"Choose one answer • 30 seconds"):memory&&s.phase==="memory"?"Memorize the objects and positions!":memory&&s.phase==="ready"?"Get ready for the memory challenge!":q[2],choices:s.phase==="ready"||memory&&["ready","memory"].includes(s.phase)?null:q[3],visual:s.phase==="ready"?null:memory?(s.phase==="memory"?"memory":null):q[6],phase:s.phase,deadline:s.deadline,serverTime:now,count:Object.keys(s.answers).length,submitted:role!=="host"&&Object.hasOwn(s.answers,role),answer:revealed?q[4]:null,result:s.result,players:s.players.map(({token,...p})=>p),eligible:s.eligible,sequence:s.turn,turn:s.turn%2,boxes:s.boxes.map(b=>b.opened?b:{opened:false}),...(role==="host"?{invites:s.players.map(({name,token})=>({name,token}))}:{})}}
+function role(req){const t=req.headers.get("authorization")?.match(/^Bearer ([^ ]+)$/)?.[1];if(!t)return null;if(same(t,KEY))return "host";const i=game?.players.findIndex(p=>same(t,p.token));return i>=0?i:null}
+const security={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","X-Robots-Tag":"noindex, nofollow","Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"};
+const respond=(body,type,status=200)=>new Response(body,{status,headers:{...security,"Content-Type":type}});
+const json=(body,status=200)=>respond(JSON.stringify(body),"application/json; charset=utf-8",status);
+const rate=new Map();
+const html='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JTees Games • Holiday Takeover</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head><body><main><header><b>JUNE’S TEES &amp; THINGS</b><span>YOUR VISION. OUR CRAFT.</span><button id="sound" class="secondary" aria-pressed="false">Sound off</button><button id="meet" hidden>Meet view</button><button id="leave" hidden>Leave</button></header><section class="hero"><small>JTEES PRESENTS · CHRISTMAS EDITION</small><h1>The Holiday<br>Takeover</h1><p>Play it. Win it. Protect it. Steal it back!</p><svg viewBox="0 0 280 230" aria-hidden="true"><g stroke="#211819" stroke-width="4" stroke-linejoin="round"><path fill="#168c69" d="M188 20L127 92h30l-55 64h45l-61 51h194l-57-51h38l-53-64h28z"/><path fill="#ffd166" d="M188 2l7 16 18 1-14 12 5 18-16-10-16 10 5-18-14-12 18-1z"/><circle fill="#e94765" cx="166" cy="100" r="9"/><circle fill="#ffd166" cx="215" cy="142" r="11"/><g transform="rotate(-9 67 155)"><rect fill="#e94765" x="16" y="125" width="105" height="75" rx="9"/><rect fill="#fff8e9" x="11" y="115" width="115" height="24" rx="5"/><path fill="#ffd166" d="M60 115h19v85H60zM70 115c-43 0-42-38-21-32 12 4 19 21 21 32 9-23 29-43 41-26 10 16-14 25-41 26z"/></g></g></svg></section><p id="status" role="status"></p><section id="login" class="panel"><h2>Enter the game room</h2><p>Host: enter your private host key. Players: use your personal invitation link.</p><label>Access key<input type="password" id="key" autocomplete="off"></label><button id="enter">Enter game room</button></section><section id="setup" class="panel" hidden><h2>Set up the show</h2><p>Two players • Google Meet</p><label>Occasion<select id="theme"><option>Christmas</option><option>New Year</option><option>Birthday</option><option>Team Celebration</option><option>Halloween</option><option>Thanksgiving</option></select></label><label>Player 1<input id="p1" maxlength="40" placeholder="Player 1"></label><label>Player 2<input id="p2" maxlength="40" placeholder="Player 2"></label><label>Prize pool (USD)<input type="number" id="cap" value="25" min="0" max="500" step=".01"></label><button id="create">Create private event</button></section><section id="room" hidden><details id="invites" class="panel" hidden><summary>Host-only invitations · do not share this panel on Meet</summary><div id="inviteList"></div></details><div id="banks" class="banks"></div><section class="stage panel"><div class="top"><span id="round" class="tag"></span><span id="timer" class="timer"></span></div><h2 id="prompt"></h2><div id="visual"></div><div id="answers"></div><p id="result" role="status"></p><div id="controls"></div><p id="progress"></p></section></section><footer>Private event • No entry fee or automatic payments • Prizes are separate from wages and benefits.</footer></main><div id="confetti" aria-hidden="true"></div></body></html>';
+const css='*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 10% 10%,#ffe3df,transparent 40%),#f8f4e9;color:#211819;font:16px/1.5 system-ui,sans-serif}main{max-width:1050px;margin:auto;padding:18px}header{display:flex;align-items:center;gap:10px;flex-wrap:wrap;color:#a52429}header b{font-weight:950}header span{font-size:11px;color:#211819;font-weight:700;flex:1}.hero{isolation:isolate;position:relative;overflow:hidden;background:repeating-conic-gradient(from 5deg at 80% 50%,#a52429 0 14deg,#bc2d35 14deg 28deg);color:#fff;border:3px solid #211819;box-shadow:0 6px #211819;border-radius:22px;padding:26px;margin:15px 0 25px}.hero h1{font-size:clamp(34px,6.5vw,70px);letter-spacing:-.055em;line-height:1.02;max-width:75%;margin:8px 0;text-shadow:0 4px #65161b}.hero small,.tag{background:#ffd166;color:#211819;border-radius:30px;padding:6px 11px;font-weight:900;font-size:12px}.hero svg{position:absolute;right:0;bottom:0;width:32%;height:100%;z-index:-1}.hero p{font-weight:800}.panel{background:white;border:2px solid #211819;border-radius:18px;padding:20px;box-shadow:0 4px #211819;margin:15px 0}.banks{display:grid;grid-template-columns:1fr 1fr;gap:12px}.bank{background:#211819;color:white;border-radius:15px;padding:14px;overflow-wrap:anywhere}.bank strong{display:block;color:#ffd166;font-size:clamp(26px,5vw,48px)}.bank small{display:block}.stage{text-align:center;background:radial-gradient(ellipse,#fff,#fff2d2)}.stage h2{font-size:clamp(25px,4.3vw,48px);line-height:1.1;margin:24px 0}.top{display:flex;justify-content:space-between;align-items:center;gap:8px}.timer{background:#211819;color:#ffd166;padding:7px 13px;border-radius:10px;font-weight:900;font-size:26px;font-variant-numeric:tabular-nums}#controls,#answers{display:flex;justify-content:center;gap:10px;flex-wrap:wrap;margin:12px 0}button,input{font:inherit;border:2px solid #211819;border-radius:10px;padding:10px 13px}button{font-weight:800;background:#a52429;color:white;cursor:pointer;box-shadow:0 3px #211819}button.secondary,button.choice{background:#fff;color:#211819}button:disabled{opacity:.6;cursor:not-allowed}button:focus-visible,input:focus-visible{outline:3px solid #168c69;outline-offset:3px}button.choice{min-width:44%}.gift{min-width:20%;min-height:120px;font-size:24px;background:#168c69}.gift:nth-child(2){background:#a52429}.gift:nth-child(3){background:#6b3998}.gift:nth-child(4){background:#9b631c}label{display:block;margin:10px 0}input{background:white;max-width:100%;width:100%}#result{color:#11684d;font-weight:900;font-size:23px}#status{color:#a52429;font-weight:700}#visual svg{max-width:640px;width:100%;height:auto}.memory{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:420px;margin:auto}.memory span{font-size:42px;background:#fff;border:2px solid #211819;border-radius:12px;padding:8px}footer{font-size:13px;color:#625253;margin:25px 0}[hidden]{display:none!important}#confetti{position:fixed;inset:0;pointer-events:none;overflow:hidden}#confetti i{position:absolute;top:-20px;width:10px;height:15px;animation:fall 1.6s ease-in forwards}@keyframes fall{to{transform:translateY(105vh) rotate(700deg);opacity:.4}}@media(max-width:600px){main{padding:10px}.hero svg{opacity:.28;width:50%}.hero h1{max-width:100%}.gift{min-width:43%}.bank{padding:10px}}@media(prefers-reduced-motion:reduce){#confetti{display:none}*{animation:none!important}}';
+const skin=String.raw`select{display:block;padding:10px;font:inherit;border-radius:10px;width:100%}
+.playing{background:radial-gradient(ellipse at 50% -30%,#b42c39,transparent 65%),repeating-conic-gradient(from 2deg at 50% 0,#25171b 0 10deg,#30191f 10deg 20deg);min-height:100vh}
+.playing header,.playing header span,.playing footer,.playing #status{color:#fff4db}
+.playing .hero,.meet #invites,.meet #setup,.meet #leave,.meet footer,.meet header span,.meet #controls .secondary{display:none}
+.playing header{margin-bottom:12px}.playing header b{margin-right:auto;letter-spacing:.08em}
+.bank{border:2px solid #f4d38b;background:linear-gradient(120deg,#761820,#a52429);box-shadow:0 5px 0 #150b0e}
+.bank+.bank{background:linear-gradient(120deg,#064536,#11765a)}
+.bank strong{line-height:1.15;font-variant-numeric:tabular-nums}
+.stage{border:5px solid #ffd166;outline:2px dashed #fff4db;outline-offset:3px;margin-top:24px}
+.option,.choice{flex:1 1 42%;padding:10px;border-radius:12px;background:white;border:2px solid #211819;font-size:clamp(16px,2vw,24px)}
+#answers p{flex-basis:100%;margin:0;font-weight:800}
+#progress{margin:0;font-size:14px}.gift:disabled{opacity:.9}
+.memory svg{height:1em!important}.memory span{line-height:1.1}
+.meet main{max-width:1250px;padding:10px 20px}.meet .bank{padding:8px 16px}.meet .bank strong{float:right;font-size:32px}.meet .bank b{font-size:22px}.meet .stage{padding:12px}.meet h2{font-size:clamp(24px,4.6vh,52px);margin:10px}.meet #visual>svg{max-height:32vh}.meet .memory span{font-size:5vh}.meet #result{margin:5px}.meet button{padding:6px 12px}
+[data-phase=final] .stage{background:radial-gradient(white,#ffe39c)}
+@media(prefers-reduced-motion:no-preference){
+@keyframes pop{from{transform:translateY(12px) scale(.96);opacity:.35}}
+@keyframes glow{to{box-shadow:0 0 18px #ffd166}}
+.gift,.choice,.option,.bank strong,#visual>svg{animation:pop .32s ease-out}
+[data-phase=open] .timer,.gift:enabled{animation:glow .75s alternate infinite}
+button:enabled:hover{transform:translateY(-2px)}}
+`;
+const js=String.raw`
+"use strict";
+const $=id=>document.getElementById(id),money=n=>"$"+(n/100).toFixed(2);let key=sessionStorage.getItem("game-key")||"",state=null,busy=false,serial=0,refreshing=false,signature="",offset=0,sound=false,ctx=null;
+if(location.hash.startsWith("#invite=")){key=location.hash.slice(8);history.replaceState(null,"",location.pathname);sessionStorage.setItem("game-key",key)}
+function el(tag,text,cls){const x=document.createElement(tag);if(text!==undefined)x.textContent=text;if(cls)x.className=cls;return x}
+function button(text,fn,cls){const b=el("button",text,cls);b.onclick=fn;return b}
+function status(t){$("status").textContent=t}
+async function api(path,body){const r=await fetch("/api/"+path,{method:body?"POST":"GET",headers:{Authorization:"Bearer "+key,...(body?{"Content-Type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{})});const d=await r.json();if(!r.ok){const e=new Error(d.error||"Request failed");e.status=r.status;throw e}return d}
+$("meet").onclick=()=>{const on=document.body.classList.toggle("meet");$("invites").open=false;$("meet").textContent=on?"Exit Meet view":"Meet view";window.scrollTo(0,0)};
+function logout(){document.body.className="";$("meet").hidden=true;$("meet").textContent="Meet view";$("invites").open=false;key="";sessionStorage.removeItem("game-key");state=null;signature="";serial++;$("login").hidden=false;$("room").hidden=true;$("setup").hidden=true;$("leave").hidden=true;$("inviteList").replaceChildren();$("key").value="";status("")}
+$("leave").onclick=logout;$("enter").onclick=()=>{key=$("key").value.trim();if(!key)return;sessionStorage.setItem("game-key",key);$("key").value="";refresh()};
+async function refresh(){if(!key||refreshing||busy)return;refreshing=true;const n=++serial;try{const started=Date.now(),s=await api("state");if(n!==serial)return;const old=state;state=s;offset=(s.serverTime||Date.now())-(started+Date.now())/2;status("");render(old)}catch(e){if(n!==serial)return;if(e.status===401){logout();status("Invalid or expired access key.")}else status("Connection interrupted — retrying.")}finally{refreshing=false}}
+async function send(op,value){if(busy||!state)return;busy=true;const n=++serial;try{await api("action",{id:state.id,idx:state.idx,turn:state.sequence,op,value});const old=state,s=await api("state");if(n!==serial)return;state=s;offset=s.serverTime-Date.now();status("");render(old)}catch(e){if(n===serial)status(e.message)}finally{busy=false}}
+$("create").onclick=async()=>{if(busy)return;const v=$("cap").value,n=Number(v);if(!v||!Number.isFinite(n)||Math.abs(n*100-Math.round(n*100))>1e-6){status("Enter a valid USD amount");return}busy=true;const seq=++serial;try{await api("create",{theme:$("theme").value,names:[$("p1").value,$("p2").value],cap:Math.round(n*100)});const s=await api("state");if(seq!==serial)return;state=s;render(null);status("")}catch(e){if(seq===serial)status(e.message)}finally{busy=false}};
+function svg(tag,attrs){const e=document.createElementNS("http://www.w3.org/2000/svg",tag);Object.entries(attrs).forEach(([k,v])=>e.setAttribute(k,String(v)));return e}
+function visual(s){const v=$("visual");v.replaceChildren();if(s.visual==="ornaments"){const a=svg("svg",{viewBox:"0 0 630 280",role:"img","aria-label":"Red, green and gold ornaments"});for(let i=0;i<35;i++){const x=45+i%7*90,y=30+Math.floor(i/7)*54;a.append(svg("circle",{cx:x,cy:y,r:19,fill:s.art?["#a52429","#168c69","#ffd166"][s.art[i]]:(i*13)%35<17?"#a52429":i%2?"#168c69":"#ffd166",stroke:"#211819","stroke-width":2}),svg("rect",{x:x-6,y:y-24,width:12,height:7,rx:2,fill:"#8a651e"}))}v.append(a)}else if(s.visual==="memory"){const g=el("div",undefined,"memory");(s.art||["🎄","⛄","🧸","🎁","🎅","🔔","🧦","🍬","⭐"]).forEach((x,i)=>{const cell=el("span",!s.art&&i===7?"":x);if(!s.art&&i===7){const a=svg("svg",{viewBox:"0 0 90 90",role:"img","aria-label":"Candy cane"});a.append(svg("path",{d:"M35 79V27a16 16 0 0 1 32 0v9",fill:"none",stroke:"#a52429","stroke-width":20,"stroke-linecap":"round"}),svg("path",{d:"M35 79V27a16 16 0 0 1 32 0v9",fill:"none",stroke:"#fff","stroke-width":15,"stroke-dasharray":"8 8","stroke-linecap":"round"}));cell.append(a)}g.append(cell)});v.append(g)}else if(s.visual==="gifts"){const a=svg("svg",{viewBox:"0 0 640 200",role:"img","aria-label":"Four labelled gift boxes"});for(let i=0;i<4;i++){const g=svg("g",{transform:"translate("+(i*160+10)+" 0)"});for(const [x,y,w,h,fill] of [[10,60,120,100,"#a52429"],[4,50,132,25,"#e94765"],[60,50,18,110,"#ffd166"],[10,i===(s.art??2)?112:96,120,12,"#ffd166"]])g.append(svg("rect",{x,y,width:w,height:h,fill,rx:2}));const t=svg("text",{x:70,y:190,"text-anchor":"middle"});t.textContent="Gift "+["A","B","C","D"][i];g.append(t);a.append(g)}v.append(a)}}
+$("sound").onclick=async()=>{try{if(sound)sound=false;else{ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();await ctx.resume();sound=ctx.state==="running"}}catch{sound=false}$("sound").textContent="Sound "+(sound?"on":"off");$("sound").setAttribute("aria-pressed",String(sound))};
+function celebrate(){if(!matchMedia("(prefers-reduced-motion: reduce)").matches){const v=$("confetti");v.replaceChildren();for(let i=0;i<35;i++){const x=el("i");x.style.left=Math.random()*100+"%";x.style.background=["#a52429","#ffd166","#168c69","#e94765"][i%4];x.style.animationDelay=Math.random()*.25+"s";v.append(x)}setTimeout(()=>v.replaceChildren(),2100)}if(sound&&ctx?.state==="running"){[523,659,784].forEach((f,i)=>{let o=ctx.createOscillator(),g=ctx.createGain(),t=ctx.currentTime+i*.12;o.frequency.value=f;g.gain.setValueAtTime(.07,t);g.gain.exponentialRampToValueAtTime(.001,t+.24);o.connect(g);g.connect(ctx.destination);o.start(t);o.stop(t+.25)})}}
+async function copy(t){try{await navigator.clipboard.writeText(t);status("Copied. Share privately.")}catch{status("Clipboard unavailable; use your browser's copy controls.")}}
+function render(old){const s=state;if(!s)return;$("login").hidden=true;$("leave").hidden=false;$("setup").hidden=!(s.empty||s.role==="host"&&s.phase==="final");$("room").hidden=!!s.empty;document.body.classList.toggle("playing",!s.empty);if(s.empty){signature="";return}const sig=JSON.stringify({...s,serverTime:0});if(sig===signature)return;signature=sig;const host=s.role==="host";$("meet").hidden=!host;document.body.dataset.phase=s.phase;$("invites").hidden=!host;$("inviteList").replaceChildren();if(host)s.invites.forEach(p=>{const row=el("p",p.name+" — ");row.append(button("Copy private invite",()=>copy(location.origin+"/#invite="+p.token)));$("inviteList").append(row)});
+$("banks").replaceChildren();s.players.forEach((p,i)=>{const b=el("div",undefined,"bank");b.append(el("b",p.name+(i===s.role?" • YOU":"")),el("strong",money(p.bank)),el("small",p.points+" points • "+(p.shield?"🛡 Shield":"No shield")+" • "+(p.used?"Heist used":p.steal?"⚡ Heist ready":"No heist")));$("banks").append(b)});$("round").textContent=s.theme+" • "+s.round+" • "+(s.idx+1)+"/"+s.total;$("prompt").textContent=s.phase==="final"?(s.players[0].bank===s.players[1].bank?"It’s a tie!":(s.players[0].bank>s.players[1].bank?s.players[0].name:s.players[1].name)+" wins!"):s.prompt;$("result").textContent=s.result;$("progress").textContent=money(s.cap)+" pool • "+money(s.unclaimed)+" unclaimed • "+(s.phase==="final"?"final, not paid":"provisional");visual(s);const a=$("answers"),c=$("controls");const focused=a.contains(document.activeElement);const typed=a.querySelector("input")?.value;a.replaceChildren();c.replaceChildren();
+if(s.phase==="vault"||s.kind==="vault"&&s.phase==="revealed"){s.boxes.forEach((b,i)=>{const x=button(b.opened?(b.kind==="cash"?money(b.value):b.kind==="shield"?"🛡 Shield":"⚡ Heist")+" • "+s.players[b.by].name:"🎁 Gift "+(i+1),()=>send("gift",i),"gift");x.disabled=host||s.turn!==s.role||b.opened;a.append(x)});if(s.phase==="vault"){c.append(el("p",s.players[s.turn].name+" is choosing."));if(host)c.append(button("Open next gift for disconnected player",()=>{if(confirm("Open a gift for this player?"))send("gift",-1)},"secondary"))}}
+else if(s.phase==="open"&&!host&&!s.submitted){if(s.choices)s.choices.forEach((q,i)=>a.append(button(q,()=>send("answer",i),"choice")));else{const input=el("input");input.type="number";input.min="0";input.placeholder="Your estimate";input.value=typed||"";a.append(input,button("Lock in answer",()=>{if(input.value.trim()==="")return status("Enter an estimate.");send("answer",Number(input.value))}));if(focused)input.focus()}}
+else if(["open","locked"].includes(s.phase)){if(host&&s.choices)s.choices.forEach(q=>a.append(el("strong",q,"option")));a.append(el("p",host?s.count+" of 2 answers locked":s.submitted?"Answer locked!":"Time is up."))}
+else if(["revealed","final"].includes(s.phase)&&s.answer!==null){a.append(el("p","Answer: "+(s.choices?s.choices[s.answer]:s.answer)))}
+if(host&&s.phase==="ready")c.append(button("Start challenge",()=>send("start")));if(host&&s.phase==="locked")c.append(button("Reveal answers",()=>send("reveal")));
+if(s.phase==="revealed"){if(s.eligible!==null){c.append(el("p",s.players[s.eligible].name+" can use a heist!"));if(s.eligible===s.role)c.append(button("⚡ Steal up to "+money(Math.floor(s.cap*2/25)),()=>send("steal")),button("Skip heist",()=>send("skip")));if(host)c.append(button("Skip for disconnected player",()=>{if(confirm("Skip this heist?"))send("skip")},"secondary"))}else if(host)c.append(button(s.idx===s.total-1?"Finalize prize banks":"Next challenge →",()=>send("next")))}
+if(s.phase==="final"&&host)c.append(button("Copy unpaid Wise totals",()=>copy(["JTees — unpaid prizes",...s.players.map(p=>p.name+": "+money(p.bank)),"Total: "+money(s.cap-s.unclaimed)].join("\n"))));if(old&&(old.phase!==s.phase||old.result!==s.result)&&["revealed","final","vault"].includes(s.phase))celebrate()}
+setInterval(()=>{if(state?.deadline&&["open","memory"].includes(state.phase)){const n=Math.max(0,Math.ceil((state.deadline-Date.now()-offset)/1000));$("timer").textContent=String(Math.floor(n/60)).padStart(2,"0")+":"+String(n%60).padStart(2,"0")}else $("timer").textContent="—"},200);setInterval(refresh,850);refresh();
+`;
+Bun.serve({port:Number(Bun.env.PORT||3000),hostname:"0.0.0.0",async fetch(req,server){
+ const p=new URL(req.url).pathname;
+ if(req.method==="GET"&&p==="/health")return json({ok:true,version:"takeover-2"});
+ if(req.method==="GET"&&p==="/")return respond(html,"text/html; charset=utf-8");
+ if(req.method==="GET"&&p==="/style.css")return respond(css+skin,"text/css; charset=utf-8");
+ if(req.method==="GET"&&p==="/app.js")return respond(js,"text/javascript; charset=utf-8");
+ if(!p.startsWith("/api/"))return json({error:"Not found"},404);
+ let now=Date.now(),ip=server.requestIP(req)?.address||"unknown",lim=rate.get(ip);
+ if(!lim||now-lim.t>60000){lim={t:now,n:0};rate.set(ip,lim)}if(++lim.n>600)return json({error:"Slow down and retry"},429);if(rate.size>1000){for(const [k,v] of rate)if(now-v.t>120000)rate.delete(k);if(rate.size>5000)return json({error:"Try later"},429)}
+ let r=role(req);if(r===null)return json({error:"Invalid or expired access key"},401);
+ try{
+ if(req.method==="GET"&&p==="/api/state")return json(game?view(game,r):{empty:true,role:r,serverTime:Date.now()});
+ if(req.method!=="POST")return json({error:"Method not allowed"},405);
+ if(!/^application\/json(?:;|$)/i.test(req.headers.get("content-type")||""))throw Error("JSON required");
+ const reader=req.body?.getReader();if(!reader)throw Error("Body required");let parts=[],len=0;for(;;){const {value,done}=await reader.read();if(done)break;len+=value.length;if(len>8192){await reader.cancel();throw Error("Request too large")}parts.push(value)}let bytes=new Uint8Array(len),pos=0;for(const part of parts){bytes.set(part,pos);pos+=part.length}const b=JSON.parse(new TextDecoder().decode(bytes));if(!b||typeof b!=="object"||Array.isArray(b))throw Error("Invalid request");
+ r=role(req);if(r===null)return json({error:"Access expired"},401);
+ if(p==="/api/create"&&r==="host"){if(game&&game.phase!=="final")throw Error("Finish the current show first.");const fresh=create(b.names,b.cap,b.theme);if(game)writeFileSync(dir+"/final-"+game.id+".json",JSON.stringify({theme:game.theme,cap:game.cap,players:game.players.map(({name,bank,points})=>({name,bank,points}))}),{mode:0o600});save(fresh);return json({ok:true})}
+ if(p==="/api/action"&&game){if(b.id!==game.id||b.idx!==game.idx)throw Error("Round changed — refresh and retry");const next=structuredClone(game);if(b.op==="gift"&&b.turn!==next.turn)throw Error("Gift turn changed");action(next,r,b.op,b.value);if(next.players.some(p=>p.bank<0)||total(next)>next.cap)throw Error("Prize invariant failed");save(next);return json({ok:true})}
+ return json({error:"Not permitted"},403);
+ }catch(e){return json({error:e instanceof SyntaxError?"Invalid JSON":e.message},400)}
+}});
+console.log("JTees Games ready");

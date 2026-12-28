@@ -13,7 +13,8 @@
 const Anthropic = require('@anthropic-ai/sdk');
 
 const MODEL = 'claude-opus-5-5';
-const LIMITS = { name: 80, text: 4000, job: 200 };
+/* reply: Google takes up to 4,096 characters under a review. */
+const LIMITS = { name: 80, text: 4000, job: 200, reply: 4000 };
 
 const SYSTEM = `You write replies to Google reviews for June's Tees & Things, a
 Black-owned, women-owned custom apparel and printing shop in Chicago (screen
@@ -48,6 +49,19 @@ function validateReview(body) {
   const text = clip(b.text, LIMITS.text);
   if (!text) return { error: 'Paste the review text first.' };
   return { review: { name: clip(b.name, LIMITS.name), stars, text, job: clip(b.job, LIMITS.job) } };
+}
+
+/** A reply written or drafted for the review, checked: {reply} or {error}.
+ *  A helper's reply goes to June before it is posted (owner, 2026-12-23: "I
+ *  want them to be able to write the replies even if they don't get them
+ *  automatically"; she posts it on Google). */
+function validateReply(v) {
+  /* Line breaks counted as a browser counts them (one each), before the cut:
+     a textarea sends them as two characters. */
+  const reply = String(v == null ? '' : v).replace(/\r\n?/g, '\n').replace(/\u0000/g, '').trim().slice(0, LIMITS.reply + 1);
+  if (!reply) return { error: 'Write the reply first.' };
+  if (reply.length > LIMITS.reply) return { error: `Google takes replies of up to ${LIMITS.reply} characters. Make it shorter.` };
+  return { reply };
 }
 
 /** What the model is shown. Kept separate so a test can read it. */
@@ -120,4 +134,4 @@ async function draftReply(review, { client } = {}) {
   return fillFirstName(raw, review.name);
 }
 
-module.exports = { MODEL, SYSTEM, LIMITS, validateReview, reviewMessage, draftReply, failureMessage, fillFirstName };
+module.exports = { MODEL, SYSTEM, LIMITS, validateReview, validateReply, reviewMessage, draftReply, failureMessage, fillFirstName };

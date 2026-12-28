@@ -74,9 +74,22 @@ test('a line holding the SinaLite mug opens as the shop mug; a typed price stays
 });
 
 /* allInSync runs in the browser: the same rows, as plain objects. */
-const sync = vm.runInThisContext(`(function (ALL_IN, ALL_IN_IDS) { ${lift('allInSync')} return allInSync; })`)({ 1: '90', 2: '91' }, ['90', '91']);
+const document = { createElement: () => ({ attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } }) };
+const sync = vm.runInThisContext(`(function (ALL_IN, ALL_IN_IDS, CAT, document) { ${lift('ownOption')} ${lift('allInSync')} return allInSync; })`)(
+  { 1: '90', 2: '91', 5: '95', 6: '96' }, ['90', '91', '95', '96'],
+  { methods: [{ id: 95, title: 'All-in — Chip Bags, set of 12' }, { id: 96, title: 'All-in — Taffy Wrappers, set of 12' }] }, document);
+/* A select as the browser keeps one: a value with no option reads back ''. */
+function select(value) {
+  const opts = ['', '7', '50', '90', '91'].map((v) => ({ value: v, attrs: {} }));
+  let now = value;
+  const pm = { get options() { return opts; }, get value() { return now; }, set value(v) { now = opts.some((o) => o.value === v) ? v : ''; },
+    querySelectorAll: () => opts.filter((o) => o.attrs['data-own']),
+    appendChild: (o) => { o.parentNode = pm; opts.push(o); },
+    removeChild: (o) => { opts.splice(opts.indexOf(o), 1); if (now === o.value) now = ''; } };
+  return pm;
+}
 function line(rows) {
-  const els = rows.map(([on, m]) => { const pon = { checked: on }, pm = { value: m };
+  const els = rows.map(([on, m]) => { const pon = { checked: on }, pm = select(m);
     return { pon, pm, dataset: {}, querySelector: (s) => (s === '.pon' ? pon : pm) }; });
   return { els, querySelector: () => null, querySelectorAll: () => els };
 }
@@ -98,8 +111,22 @@ test('the form puts the mug\'s own decoration on, once, and gives back what it r
   assert.deepStrictEqual(state(L), [[true, '50'], [true, '7']], 'picked by mistake: the tee keeps its printing');
 });
 
+test('a party favor\'s price list is in no decoration list: it comes on with the favor and goes with it', () => {
+  const own = (L) => L.els.map((r) => r.pm.options.filter((o) => o.attrs['data-own']).map((o) => o.textContent));
+  const L = line([[true, '50'], [true, '7']]);
+  sync(L, { id: 5 }); sync(L, { id: 5 });
+  assert.deepStrictEqual(state(L), [[true, '95'], [false, '']]);
+  assert.deepStrictEqual(own(L), [['All-in — Chip Bags, set of 12'], []], 'added once, on the place that carries it');
+  sync(L, { id: 6 });
+  assert.deepStrictEqual([state(L)[0], own(L)[0]], [[true, '96'], ['All-in — Taffy Wrappers, set of 12']], 'one favor for another');
+  sync(L, { id: 4 });
+  assert.deepStrictEqual(state(L), [[true, '50'], [true, '7']], 'a tee again: its printing is back');
+  assert.deepStrictEqual(own(L), [[], []], 'and no favor price is left to pick on it');
+});
+
 test('a new or cleared line does not inherit the printing another line\'s mug replaced', () => {
   assert.strictEqual((src.match(/\.ploc\[data-was\]/g) || []).length, 2, 'addLine and the cleared only line');
+  assert.strictEqual((src.match(/\.pm option\[data-own\]/g) || []).length, 2, 'nor a favor\'s price list');
 });
 
 test('on an agreed quote only newly added items follow the rule', () => {

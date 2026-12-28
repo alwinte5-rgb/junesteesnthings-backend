@@ -26,7 +26,7 @@ const LINKS = {
   kids: `${DESIGN}/products.php?category_id=55`,
   baby: `${DESIGN}/products.php?category_id=56`,
   totes: `${DESIGN}/products.php?category_id=58`,
-  graduation: `${DESIGN}/collection.php?c=graduation`,
+  graduation: `${SITE}/occasions/graduation-prom-chicago.html`,
   reunion: `${DESIGN}/collection.php?c=family-reunion`,
   birthday: `${DESIGN}/collection.php?c=birthday`,
   sports: `${DESIGN}/collection.php?c=sports-teams`,
@@ -146,16 +146,16 @@ const EVENTS = [
   },
   {
     key: 'black-history-month', photo: 'blog/church-group-shirts-and-hats-chicago.jpg', name: 'Black History Month', when: (y) => ymd(y, 2, 1),
-    products: ['Heritage and pride tees', 'School and church program shirts', 'Event banners'],
+    products: ['Heritage and pride tees', 'Family and church program shirts', 'Event banners'],
     link: LINKS.church, cta: 'Make your shirts',
     email: {
-      subject: 'Black History Month shirts for your school, church or team',
-      preview: 'Programs, assemblies and celebrations: order by {orderBy}.',
+      subject: 'Black History Month shirts for your family, church or team',
+      preview: 'Programs, services and celebrations: order by {orderBy}.',
       headline: 'Celebrate it together',
-      intro: 'Black History Month starts {date}. Schools, churches and teams order shirts for programs, assemblies and service days, and we would be proud to print yours.',
+      intro: 'Black History Month starts {date}. Families, churches and teams order shirts for programs, services and celebrations, and we would be proud to print yours.',
       ps: 'June’s Tees is Black-owned and women-owned, right here in Chicago.',
     },
-    ads: { headlines: ['Black History Month Shirts', 'Black-Owned Print Shop Chicago', 'School & Church Shirts'],
+    ads: { headlines: ['Black History Month Shirts', 'Black-Owned Print Shop Chicago', 'Family & Church Shirts'],
            keywords: ['black history month shirts', 'black history month t-shirts bulk', 'black owned custom shirts chicago'] },
   },
   {
@@ -213,20 +213,6 @@ const EVENTS = [
     },
     ads: { headlines: ['Prom Send-Off Banners', 'Prom Big Head Cutouts', 'Prom Squad Shirts Chicago'],
            keywords: ['prom send off ideas', 'prom banner custom', 'prom big head cutout', 'prom squad shirts'] },
-  },
-  {
-    key: 'teacher-appreciation', photo: 'email/school-2035.jpg', name: 'Teacher Appreciation Week', when: (y) => nthWeekday(y, 5, 1, 1),
-    products: ['Staff shirts for the week', 'Thank-you totes', 'School banners'],
-    link: LINKS.bulk, cta: 'Order staff shirts',
-    email: {
-      subject: 'Teacher Appreciation Week starts {date}',
-      preview: 'Staff shirts and thank-you totes for your school. Order by {orderBy}.',
-      headline: 'Say thank you they can wear',
-      intro: 'Teacher Appreciation Week starts {date}. PTOs and principals order matching staff shirts and thank-you totes, and we make it easy with one design for the whole school.',
-      ps: 'Tax-exempt school or PTO? Send your certificate with the order and we will take the tax off.',
-    },
-    ads: { headlines: ['Teacher Appreciation Shirts', 'School Staff Shirts Chicago', 'Thank You Totes Bulk'],
-           keywords: ['teacher appreciation shirts', 'school staff shirts bulk', 'pto shirts chicago'] },
   },
   {
     key: 'mothers-day', photo: 'work/gift-cards.jpg', name: 'Mother’s Day', when: (y) => nthWeekday(y, 5, 0, 2),
@@ -323,7 +309,7 @@ const EVENTS = [
       subject: 'Bud Billiken Parade shirts for your group',
       preview: 'The parade is {date}. Order by {orderBy}.',
       headline: 'Step off in style',
-      intro: 'The Bud Billiken Parade is {date}. Dance teams, schools, churches and community groups order matching shirts for the route, and we would love to make yours.',
+      intro: 'The Bud Billiken Parade is {date}. Dance teams, churches and community groups order matching shirts for the route, and we would love to make yours.',
       ps: 'It is also back-to-school time: ask about first-day shirts for the kids.',
     },
     ads: { headlines: ['Bud Billiken Parade Shirts', 'Group Parade Tees Chicago', 'Dance Team Shirts'],
@@ -331,17 +317,17 @@ const EVENTS = [
   },
   {
     key: 'back-to-school', photo: 'email/school-kinder.jpg', name: 'Back to school', when: (y) => nthWeekday(y, 8, 1, 3),
-    products: ['First-day shirts with their grade', 'Teacher and staff shirts', 'Spirit wear and team shirts'],
+    products: ['First-day shirts with their grade', 'Matching shirts for brothers and sisters', 'Team and club shirts'],
     link: LINKS.kids, cta: 'Make first-day shirts',
     email: {
-      subject: 'First-day-of-school shirts (and staff shirts too)',
+      subject: 'First-day-of-school shirts with their name on them',
       preview: 'School starts around {date}. Order by {orderBy}.',
       headline: 'Their first day, in a shirt made for it',
-      intro: 'School starts around {date}. First-day shirts with their name and grade, staff shirts for teachers, and spirit wear for the whole school.',
-      ps: 'Schools and PTOs: send your tax-exempt certificate and we take the tax off.',
+      intro: 'School starts around {date}. We make first-day shirts with their name and grade, matching shirts for brothers and sisters, and shirts for their team or church group.',
+      ps: 'More than one kid? One design works in every size, from toddler to adult.',
     },
-    ads: { headlines: ['First Day Of School Shirts', 'School Spirit Wear Chicago', 'Teacher Staff Shirts'],
-           keywords: ['first day of school shirt', 'school spirit wear custom', 'teacher shirts bulk chicago'] },
+    ads: { headlines: ['First Day Of School Shirts', 'Back To School Shirts Kids', 'Kids Name Shirts Chicago'],
+           keywords: ['first day of school shirt', 'back to school shirts kids', 'kids name shirts chicago'] },
   },
   {
     key: 'homecoming', weight: 2, photo: 'email/designer-print.jpg', name: 'Homecoming & fall sports', when: (y) => nthWeekday(y, 9, 5, 4),
@@ -506,12 +492,12 @@ function words(send) {
     case 'group':
       return { subject: `Ordering for a group for ${ev.name}?`, preview: 'One design, every size from baby to 5XL, one order.',
                headline: 'One order for the whole group',
-               paras: [`Families, teams, schools and churches order for ${ev.name} together. We make it simple:`],
+               paras: [`Families, teams and churches order for ${ev.name} together. We make it simple:`],
                listTitle: '', list: [
                  'One design, every size from baby to 5XL',
                  'We help you collect everyone’s sizes',
                  'Ask us about pricing for larger orders',
-                 'Schools, churches and nonprofits: send your tax-exempt certificate and we take the tax off'] };
+                 'Churches and nonprofits: send your tax-exempt certificate and we take the tax off'] };
     case 'spotlight': {
       const p = products[(send.n - 4) % products.length];
       return { subject: `${p} for ${ev.name}`, preview: `Order by ${when} to have it in time.`,

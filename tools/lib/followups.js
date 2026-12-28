@@ -84,7 +84,7 @@ function upcomingReminders(q, { now = new Date(), balanceDue = 0, refunded = fal
   };
 
   /* sendQuoteFollowUps */
-  if (!q.accepted_at && !q.followed_up_at && ['sent', 'viewed'].includes(q.status)
+  if (!q.accepted_at && !q.followed_up_at && !q.snoozed_until && ['sent', 'viewed'].includes(q.status)
       && (q.sent_to_customer_at || q.status === 'viewed') && q.created_at) {
     const due = new Date(at(q.created_at).getTime() + d.followup * 864e5);
     /* valid_until is a date: the sweep requires valid_until >= today when it runs. */

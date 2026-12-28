@@ -35,7 +35,18 @@ test('stock ladders never rise with quantity, never fall under x2, and honour th
     }
   }
   const y = t.families.yard_sign.prices['4s'];
-  assert.strictEqual(y['24x18'][''][0][0], 10, 'small yard signs start at 10');
+  /* 18x12 and 24x18 sell one at a time on 4mm one side (owner, 2026-12-07,
+     signage.js YARD_SIGN_SINGLE); everything else on them starts at 10. */
+  assert.deepStrictEqual(y['24x18'][''][0], [1, sg.YARD_SIGN_SINGLE['24x18']], '24x18 sells one at a time');
+  assert.deepStrictEqual(y['18x12'][''][0], [1, sg.YARD_SIGN_SINGLE['18x12']], '18x12 sells one at a time');
+  assert.strictEqual(y['24x18']['gloss'][0][0], 10, 'a sheet upgrade keeps the sheet minimum');
+  for (const mat of ['4d', '10s', '10d']) {
+    assert.strictEqual(t.families.yard_sign.prices[mat]['24x18'][''][0][0], 10, `${mat} yard signs start at 10`);
+  }
+  /* The singles' cost, the owner's figures: sticker + blank + 5 minutes. */
+  const single = (size) => sg.billableSqft(...size.split('x').map(Number)) * sg.GF_VINYL + sg.AMAZON_CORO_BLANK + (sg.SHOP_RATE * sg.YARD_SIGN_SINGLE_MINUTES) / 60;
+  assert.strictEqual(Math.round(single('18x12') * 100) / 100, 13.65);
+  assert.strictEqual(Math.round(single('24x18') * 100) / 100, 18.63);
   /* Owner, 2026-10-10: one 36x24 was $125 because one sign paid for the whole
      sheet. A yard-sign minimum is a full sheet (capped at 10), sold in sets
      of a sheet where 2-9 fit. */
@@ -52,11 +63,31 @@ test('stock ladders never rise with quantity, never fall under x2, and honour th
   assert.strictEqual(Math.round(lab4 * 100) / 100, 14.17, 'labour is in the price');
   assert.strictEqual(y['36x24'][''][0][1], sg.evenUp(((sg.CORO[4].single + lab4) / 4) * sg.MARKUP));
   assert.strictEqual(y['36x24'][''][0][1], 30);
-  assert.ok(y['24x18']['gloss'][0][1] > y['24x18'][''][0][1], 'gloss costs more');
+  const at10 = (lad) => lad.find(([q]) => q === 10)[1];
+  assert.ok(at10(y['24x18']['gloss']) > at10(y['24x18']['']), 'gloss costs more');
   const cost10 = F.stockLadder('yard_sign', F.FAMILIES.yard_sign, F.FAMILIES.yard_sign.materials[0], 24, 18, '')[0][1] * 10;
   assert.ok(cost10 >= (sg.CORO[4].single + sg.labourCost('yard_sign', 10)) * sg.MARKUP, 'ten small signs carry their sheet x2');
   assert.strictEqual(t.families.yard_sign.freight_by_size['96x48:4s'], 75, 'a full coro board ships oversized');
   assert.strictEqual(t.families.rigid_sign.freight_by_size['96x48:foam_d'], 199, 'a full foam board ships at $199');
+});
+
+test('the shop-mounted foam board: 18 x 24 and 20 x 30 only, sticker + board + 5 minutes, x2', () => {
+  /* Owner, 2026-12-14/15: a $2.50 blank board with a Signs365 sticker, 20 x 30
+     the biggest board; "Make a 18x24 version and a 20x30 version". */
+  const t = F.signsTable().families.rigid_sign;
+  const p = t.prices.foam_home;
+  assert.deepStrictEqual(Object.keys(p).filter((k) => Object.keys(p[k]).length), ['24x18', '30x20'], 'two sizes, nothing bigger than the board');
+  const cost = (w, h) => sg.billableSqft(w, h) * sg.GF_VINYL + sg.FOAM_BOARD_BLANK + (sg.SHOP_RATE * sg.FOAM_BOARD_MINUTES) / 60;
+  assert.strictEqual(Math.round(cost(24, 18) * 100) / 100, 16.63);
+  assert.strictEqual(Math.round(cost(30, 20) * 100) / 100, 21.61);
+  assert.deepStrictEqual(p['24x18'][''][0], [1, 34], '$16.63 x2 evened up');
+  assert.deepStrictEqual(p['30x20'][''][0], [1, 44], '$21.61 x2 evened up');
+  for (const [q, each] of p['30x20']['']) assert.strictEqual(each, 44, `no sheet to share: ${q} cost the same each`);
+  /* 20 x 30 is not a new size for the Signs365 boards. */
+  for (const mat of Object.keys(t.prices)) if (mat !== 'foam_home') assert.deepStrictEqual(t.prices[mat]['30x20'], {}, mat);
+  assert.ok(Object.keys(t.prices.foam_s['24x18']).length, 'the Signs365 foamcore keeps its sizes');
+  assert.strictEqual(t.materials[0].key, 'foam_s', 'the designer still opens on the Signs365 foamcore');
+  assert.ok(!t.upgrades.find((u) => u.key === 'standoffs').only.includes('foam_home'), 'no standoffs through foam board');
 });
 
 test('the area formula: whole feet for sqft, exact for sqin, limits refuse', () => {

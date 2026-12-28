@@ -219,3 +219,37 @@ test('customer-supplied blanks (own_blanks): the job books no garment the shop n
   assert.strictEqual(r2(ours.lines[0].unit_cost - theirs.lines[0].unit_cost), 2.82);
   assert.match(theirs.lines[0].basis, /customer's blanks/);
 });
+
+test('a sign or a SinaLite print picked from the catalogue is half its price, never $0', () => {
+  /* Both have no blank and no print method: sent to the quote form (signs from
+     2026-12-21), they read as a $0 job, all profit. */
+  const sized = { products: [{ id: 198, name: 'Rigid Signs — Aluminum, PVC & Foam Board', price: 0, cost: 0 },
+    { id: 300, name: 'Brochures', price: 0, cost: 0, supplier: 'sinalite' },
+    { id: 400, name: 'Setup fee', price: 30, cost: 0, service: true }], methods: [] };
+  const cost = (it) => J.estimateJob([it], sized).lines[0];
+  const foam = cost({ product_id: 198, qty: 2, unit_price: 34, description: 'Welcome sign', sign: { kind: 'rigid_sign' } });
+  assert.deepStrictEqual([foam.unit_cost, foam.basis, foam.estimated], [17, 'rough: half the price', true]);
+  assert.strictEqual(cost({ product_id: 300, qty: 100, unit_price: 0.5, description: 'Brochures', sign: { kind: 'brochure' } }).unit_cost, 0.25);
+  /* A cost typed on the line stays; a design fee is still no supplier cost. */
+  assert.strictEqual(J.estimateJob([{ product_id: 198, qty: 2, unit_price: 34, unit_cost: 9, description: 'Sign' }], sized).lines.length, 0);
+  assert.strictEqual(cost({ product_id: 400, qty: 1, unit_price: 30, description: 'Setup fee' }).unit_cost, 0);
+});
+
+test('a mug or a 3in button is half its price: its blank is already inside', () => {
+  /* The rules added the blank and a table cover's delivery to the half, so a
+     $5 button cost $14.84 and a $20.98 mug $27.98 (2026-12-21). */
+  const made = { products: [{ id: 186, name: '3in Buttons', price: 0, cost: 0.35 }, { id: 520, name: 'White Mug', price: 0, cost: 9.99, supplier: 'shop' }],
+    methods: [{ id: 1, title: '3in Button — One design, repeated', type: 'fixed' }, { id: 3, title: 'All-in — 11 oz White Mug', type: 'fixed' }] };
+  const cost = (p, m, qty, unit) => J.estimateJob([{ product_id: p, qty, unit_price: unit, description: 'x', prints: [{ loc: 'front', method_id: m }] }], made).lines[0];
+  assert.deepStrictEqual([cost(186, 1, 1, 5).unit_cost, cost(186, 1, 1, 5).basis], [2.5, 'rough: half the price']);
+  assert.strictEqual(cost(186, 1, 50, 2).unit_cost, 1);
+  assert.strictEqual(cost(520, 3, 1, 20.98).unit_cost, 10.49);
+});
+
+test('a table cover keeps its blank and delivery: its print has its own sheet, never half the price', () => {
+  const cat = { products: [{ id: 300, name: 'YCC 6ft Fitted Table Cover', price: 0, cost: 18, supplier: 'ycc' }],
+    methods: [{ id: 61, title: 'Table Cover Printing — Sublimation or DTF', type: 'fixed' }] };
+  const cost = (extra) => J.estimateJob([{ product_id: 300, qty: 1, unit_price: 95, description: 'Table cover', prints: [{ loc: 'front', method_id: 61 }], ...extra }], cat).lines[0];
+  assert.match(cost({}).basis, /^blank at cost \+ delivery \+ Anchorfish DTF/);
+  assert.match(cost({ colour: 'Ivory' }).basis, /^blank at cost \+ delivery \+ sublimation supplies$/);
+});

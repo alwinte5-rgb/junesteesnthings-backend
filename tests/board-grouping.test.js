@@ -33,8 +33,8 @@ test('the board groups on money arriving, not on status text', () => {
   /* Open work splits three ways (the owner, 2026-10-08): accepted and owing a
      deposit, still waiting on the customer, and expired — which leaves the board. */
   assert.match(board, /const gAccepted = gOpen\.filter\(\(q\) => !!q\.accepted_at\)/);
-  assert.match(board, /const gQuotes = gOpen\.filter\(\(q\) => !q\.accepted_at && !isQuoteExpired\(q\)\)/);
-  assert.match(board, /const gExpired = gOpen\.filter\(\(q\) => !q\.accepted_at && isQuoteExpired\(q\)\)/);
+  assert.match(board, /const gQuotes = gOpen\.filter\(\(q\) => !q\.accepted_at && !isQuoteExpired\(q\) && !onSnooze\.has\(q\)\)/);
+  assert.match(board, /const gExpired = gOpen\.filter\(\(q\) => !q\.accepted_at && isQuoteExpired\(q\) && !onSnooze\.has\(q\)\)/);
 });
 
 test('every job lands in exactly one group', () => {

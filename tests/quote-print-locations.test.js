@@ -203,7 +203,8 @@ test('job costs: every place is costed, DTF extra places at the second-location 
 });
 
 test('every Signs365 product carries the supplier delivery charge automatically, once an order', () => {
-  const re = eval(src.match(/const SIGNS365_FREIGHT_RE = (\/.*\/i);/)[1]);
+  /* Built from the party favor list (tools/lib/party-favors.js), as server.js builds it. */
+  const re = new Function('PARTYFAVORS', 'return ' + src.match(/const SIGNS365_FREIGHT_RE = (new RegExp\([\s\S]*?'i'\));/)[1])(require('../tools/lib/party-favors'));
   for (const t of ['Big Head Cutout — 24in, 8-pack (full sheet)', 'Vinyl Banner — 3ft x 6ft, 13oz single-sided',
     'Retractable Banner Stand — 33.5in x 80in', 'Poster — 18in x 24in, single-sided', 'Window Graphic — one-way vinyl, per sqft',
     'Wall Graphic — removable fabric, per sqft', 'Vehicle Graphic — 3M ControlTac, per sqft', 'Vehicle Magnet — 24in x 12in, single-sided',

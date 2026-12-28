@@ -58,8 +58,8 @@ const GLOSSARY = {
   'turnaround': 'How many business days an order takes after the proof is approved and the deposit is paid.',
   'proof': 'The picture of the design on the garment that the customer approves in writing before anything is printed.',
   'lead': 'Anyone who has asked about an order, on any channel. Every lead lives on the Leads page.',
-  'rep lead': 'A customer you found through your own outreach and registered with "I found this customer" before quoting. It earns your commission.',
-  'shop lead': 'A customer who came to the shop (website, chat, ads, calls, walk-ins) or that the shop already knew. Your wage covers it.',
+  'rep lead': 'A customer you found through your own outreach ("I found this customer"), or whose DM or comment on the shop\'s pages you answered ("A conversation I\'m having"), registered before quoting. It earns your commission.',
+  'shop lead': 'A customer who came to the shop on their own (the website form or chat, ads, calls, emails, texts, walk-ins) or that the shop already knew. Your wage covers it.',
   'follow-up date': 'The day a lead comes back on My Day for your next message. Every lead you touch gets one.',
   'prospect': 'A group or business that probably needs shirts soon but has not asked yet.',
   'upsell': 'Offering something that makes the order better for the customer: more pieces at a lower price each, a second print place, a pack.',
@@ -1022,7 +1022,7 @@ Review requests are sent automatically after an order. Never offer anything in r
 
 - The system sends payment reminders automatically. Your job is the human touch
 - Check the Quotes board for "accepted but deposit unpaid": text or call once, friendly, with the quote link, and log it
-- Customers pay the shop only: the payment link on their quote, or cash or Zelle that you record. Recorded cash or Zelle shows "not confirmed" until June confirms it arrived
+- Customers pay the shop only: the payment link on their quote, or cash that you record. Recorded cash shows "not confirmed" until June confirms it arrived
 - Never offer a discount to get paid; ask June
 
 **Artwork and proofs**
@@ -1033,7 +1033,7 @@ Review requests are sent automatically after an order. Never offer anything in r
 
 **The social inbox, twice a day**
 
-Morning and afternoon, check comments and DMs on the shop's accounts. Answer with Playbook replies. Anyone asking about an order or price goes on Leads (Add a lead, pick the platform, paste their profile link). Nothing negative gets a reply without June seeing it first.
+Morning and afternoon, check comments and DMs on the shop's accounts. Answer with Playbook replies. Anyone asking about an order or price goes on Leads: Add a lead, choose **A conversation I'm having**, pick the platform and paste their profile link. Ask for their email or phone in the conversation. A conversation you log is your lead if the shop has not heard from them before. Nothing negative gets a reply without June seeing it first.
 
 **AI tools**
 
@@ -1047,7 +1047,8 @@ Before you sign off, post it in Team chat, as in Team basics: leads answered, qu
 
 - **Hourly wage** for every hour you work, tracked in TimeProof
 - **Commission** on your own **rep leads** only: your % of the price **before sales tax**, plus their reorders for 12 months. Example at 3%: a $1,082.50 quote with $82.50 tax is $1,000 before tax, so $30
-- **Shop leads** (website, chat, ads, calls, walk-ins, customers the shop knew) are covered by your wage, even when you close them
+- A DM or comment on the shop's pages that you answer and log as **A conversation I'm having** is your rep lead too, if the shop has not heard from them before
+- **Shop leads** (the website form or chat, ads, calls, emails, texts, walk-ins, customers the shop knew) are covered by your wage, even when you close them
 - Commission is payable once the customer has paid in full and 14 days have passed, never while a card dispute is open. A refund lowers it by the same share
 - Commission starts once June signs off your training
 - My earnings shows every figure and its status. The full guide is "How the platform works and how you are paid" in the Playbook`,
@@ -1081,9 +1082,9 @@ Before you sign off, post it in Team chat, as in Team basics: leads answered, qu
         { id: 'deposit', q: 'A quote is accepted but the deposit is unpaid. What do you do?',
           choices: ['Nothing, reminders are automatic', 'Text or call once, friendly, with the quote link, and log it', 'Start production anyway', 'Offer 10% off to pay today'],
           answer: 1, article: A.money, why: 'The system reminds; you add one friendly human touch, logged.' },
-        { id: 'zelle', q: 'A customer says they paid by Zelle. What shows after you record it?',
+        { id: 'zelle', q: 'A customer says they paid in cash. What shows after you record it?',
           choices: ['Paid', '"Not confirmed" until June confirms it arrived', 'Refunded', 'Nothing'],
-          answer: 1, article: A.money, why: 'Cash and Zelle you record wait for June to confirm the money arrived.' },
+          answer: 1, article: A.money, why: 'Cash you record waits for June to confirm the money arrived.' },
         { id: 'approved', q: 'When can a job\'s proof be marked approved?',
           choices: ['When you send it', 'When they say yes on the phone', 'Only with approval in writing (email, text or chat), logged as a note', 'After 24 hours with no reply'],
           answer: 2, article: A.money, why: 'Written approval, logged, before anything prints.' },
@@ -1180,7 +1181,7 @@ const FINAL = {
       { id: 'f34', q: 'A teammate asks for the Canva login by text. You…',
         choices: ['Text it', 'Tell them to ask June to share it on Resources', 'Email it', 'Post it in Team chat'], answer: 1, article: A.tour, why: 'June shares each login on Resources, once per person.' },
       { id: 'f35', q: 'You record $200 cash from a customer. On the quote it shows…',
-        choices: ['Paid', 'Not confirmed until June confirms it arrived', 'Refunded', 'Nothing'], answer: 1, article: A.money, why: 'Recorded cash or Zelle waits for June\'s confirmation.' },
+        choices: ['Paid', 'Not confirmed until June confirms it arrived', 'Refunded', 'Nothing'], answer: 1, article: A.money, why: 'Recorded cash waits for June\'s confirmation.' },
       { id: 'f36', q: 'Which goes in your end-of-day note?',
         choices: ['Leads answered, quotes sent, follow-ups done, what is stuck, and your first task tomorrow', 'Only hours worked', 'A list of every email', 'Nothing'], answer: 0, article: A.money, why: 'A clear summary so June starts with a list.' },
       { id: 'f37', q: 'A big order for a business needs a decision you cannot make. The customer is waiting. You…',

@@ -40,7 +40,12 @@ const QUOTE_FUNNEL = [
   ['quote_viewed', 'Opened their quote'],
   ['quote_accepted', 'Accepted'],
 ];
-const FUNNEL_EVENTS = [...DESIGN_FUNNEL, ...QUOTE_FUNNEL].map(([e]) => e).concat(['purchase']);
+/* The occasion toolkit (/kit): once it is on, an occasion page's main button
+   opens the kit instead of the designer, so designer opens fall there. */
+const KIT_FUNNEL = [
+  ['kit_open', 'Opened the kit'],
+];
+const FUNNEL_EVENTS = [...DESIGN_FUNNEL, ...QUOTE_FUNNEL, ...KIT_FUNNEL].map(([e]) => e).concat(['purchase']);
 
 /* What went wrong for a customer, as the sites report it (plan 1d/1f): the
    morning email lists yesterday's counts. */
@@ -145,6 +150,7 @@ function summarise(reports) {
   const step = ([name, label]) => ({ name, label, count: ev[name] || 0 });
   t.designFunnel = DESIGN_FUNNEL.map(step);
   t.quoteFunnel = QUOTE_FUNNEL.map(step);
+  t.kitFunnel = KIT_FUNNEL.map(step);
   t.purchases = ev.purchase || 0;
 
   t.landing = rowsOf(landing).map((r) => ({
@@ -291,6 +297,6 @@ function createClient({ env = process.env, fetchImpl = globalThis.fetch, now = (
 
 module.exports = {
   configFromEnv, explainError, summarise, requestBody, createClient,
-  REQUIRED, DESIGN_FUNNEL, QUOTE_FUNNEL, FUNNEL_EVENTS, PROPERTY_DEFAULT,
+  REQUIRED, DESIGN_FUNNEL, QUOTE_FUNNEL, KIT_FUNNEL, FUNNEL_EVENTS, PROPERTY_DEFAULT,
   PROBLEM_EVENTS, weeklyRequestBody, summariseWeek,
 };

@@ -105,7 +105,8 @@ function textLead({ jobs = [], open = [], known = [], letGo = [] } = {}) {
 
 test('a text from someone with no job becomes a lead, ready to quote', async () => {
   const { f, calls } = textLead();
-  assert.deepStrictEqual({ ...(await f('+17735550100', 'Do you do hoodies?', 'SM1')) }, { lead: 77 });
+  assert.deepStrictEqual({ ...(await f('+17735550100', 'Do you do hoodies?', 'SM1')) }, { lead: 77, created: true },
+    'created: a brand-new enquiry, the one the quote link answers (tests/quote-link.test.js)');
   const ins = calls.find((c) => /INSERT INTO submissions/.test(c.sql));
   assert.match(ins.sql, /'text'\)/);
   assert.match(ins.sql, /ON CONFLICT \(dedupe_key\) WHERE dedupe_key IS NOT NULL DO NOTHING/, 'Twilio retries add nothing');

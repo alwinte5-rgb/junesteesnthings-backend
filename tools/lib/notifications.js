@@ -30,6 +30,10 @@ const KINDS = {
   mail:     { label: 'Mailbox messages',             email: true,  chatEmail: true, who: 'any' },
   chat:     { label: 'Team chat messages',           email: true,  chatEmail: true, who: 'any' },
   approval: { label: 'Approvals waiting',            email: false, who: 'owner' },
+  /* Sent back while checked (send-backs.js): to a helper, fixed and ready to
+     check again; to the owner, only what needs her, and one line when a round
+     is done. */
+  sendback: { label: 'Products and designs sent back', email: false, who: 'any' },
   held:     { label: 'Helper quotes held for you',    email: false, who: 'owner' },
   design:   { label: 'Design work and changes for you', email: false, who: 'staff' },
   decided:  { label: 'Your approvals decided',       email: false, who: 'staff' },
@@ -47,6 +51,9 @@ const KINDS = {
   training: { label: 'Training waiting on you',      email: false, who: 'owner' },
   team:     { label: 'Team: agreements, late tasks, notes and follow-ups', email: false, who: 'owner' },
   customer: { label: 'Customers: replies, proofs, notes and changes', email: false, who: 'owner' },
+  /* Books: statements to upload, rows to sort (statements-reminder.js). The
+     monthly email is its own send, so the bell never emails this. */
+  books:    { label: 'Books: statements to upload and rows to sort', email: false, who: 'owner' },
 };
 
 /* The ding and the browser pop-up (owner, 2026-10-21: "the notifications

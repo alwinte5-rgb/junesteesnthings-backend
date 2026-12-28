@@ -81,3 +81,27 @@ test('a discount limited to 48 pieces or more holds smaller quotes for the owner
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'server.js'), 'utf8');
   assert.match(src, /pieces: items\.reduce\(\(n, i\) => n \+ \(Number\(i\.qty\) \|\| 0\), 0\)/);
 });
+
+/* The shop is not set up as a school vendor (owner, 2026-12-26: "remove
+   schools"; 2026-12-27: "reword the school mentions on the website, fix all").
+   A grad's own school, its colors and its mascot are fine: a family buys those.
+   Customers' reviews are quoted word for word and are not checked. */
+test('no public page sells to schools', () => {
+  const PUB = path.join(__dirname, '..', 'public');
+  const files = [];
+  (function walk(d) {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (/\.(html|json)$/.test(e.name) || e.name === 'jt-chat.js') files.push(p);
+    }
+  })(PUB);
+  assert.ok(files.length > 40, 'the pages were found');
+  const PITCH = /\bschools (?:and|order|choose|studying|can)\b|(?:,|&|&amp;|and|for|from|whole|local|do|can) schools\b|\bPT[AO]s?\b|school (?:spirit|shirts|clubs|teams|uniforms|orders|fundraisers?|events?|open houses?)\b|school-wide|classrooms?\b|teachers order|teacher appreciation|student government/i;
+  /* Where to look up a school's official colors is advice to a grad's family. */
+  const FINE = /Many Chicago-area high schools and universities publish official color codes/g;
+  for (const f of files) {
+    const hit = fs.readFileSync(f, 'utf8').replace(FINE, '').match(PITCH);
+    assert.strictEqual(hit && hit[0], null, path.relative(PUB, f));
+  }
+});

@@ -80,7 +80,10 @@ a.jt-studio{color:#0E78B8;font-weight:700;text-decoration:underline;text-underli
 .jtn-drawer-cta{display:grid;gap:.55rem;margin-top:1.2rem;}
 .jtn-btn{display:block;text-align:center;background:#0E78B8;color:#fff;font-weight:700;padding:.8rem;border-radius:999px;text-decoration:none;}
 .jtn-btn-2{background:#F7F6F3;color:#0D0D12;}
-@media(max-width:1340px){.jtn-contact span{display:none;}}
+/* Up to 1400px the phone and text labels hide, icons stay: with them shown the
+   row needs about 1366px of page, so on a 1366px laptop (a scrollbar takes
+   6-17px) the Get a Quote button ran off the right edge (2026-12-14). */
+@media(max-width:1400px){.jtn-contact span{display:none;}}
 @media(max-width:1120px){.jtn-menu,.jtn-contact,.jtn-icon{display:none;}.jtn-burger{display:flex;}.jtn-act{margin-left:auto;}}
 @media(max-width:480px){.jtn-quote{padding:.5rem .8rem;font-size:.8rem;}.jtn-logo small{display:none;}.jtn-logo span{font-size:.92rem;}.jtn-bar{font-size:.72rem;}}
 

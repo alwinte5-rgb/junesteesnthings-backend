@@ -60,8 +60,12 @@ test('a season-long occasion stays open through its busy weeks', () => {
   const g = CAL.datesFor(CAL.OCCASIONS.find((o) => o.id === 'graduation'), 2027);
   assert.strictEqual(CAL.status(g, new Date(Date.UTC(2027, 4, 10))), 'in season'); // May 10
   assert.strictEqual(CAL.status(g, new Date(Date.UTC(2027, 4, 20))), 'in season'); // May 20
-  assert.strictEqual(CAL.status(g, new Date(Date.UTC(2027, 5, 3))), 'orders closed'); // too late even for Jun 15
-  assert.strictEqual(CAL.ymd(g.orderBy), '2027-06-01'); // 2 weeks before Jun 15, the season's last day
+  assert.strictEqual(CAL.status(g, new Date(Date.UTC(2027, 5, 10))), 'in season'); // Jun 10: late-June ceremonies still make it
+  assert.strictEqual(CAL.status(g, new Date(Date.UTC(2027, 5, 18))), 'orders closed'); // too late even for Jun 30
+  assert.strictEqual(CAL.ymd(g.orderBy), '2027-06-16'); // 2 weeks before Jun 30, the season's last day
+  // The Grad Era runs February to June (owner, 2026-11-28): marketing (the ads date) opens Feb 1.
+  assert.strictEqual(CAL.ymd(g.ads), '2027-02-01');
+  assert.strictEqual(g.page, '/occasions/graduation-prom-chicago.html');
   const bhm = CAL.datesFor(CAL.OCCASIONS.find((o) => o.id === 'black-history-month'), 2027);
   assert.strictEqual(CAL.status(bhm, new Date(Date.UTC(2027, 0, 20))), 'in season');
 });

@@ -281,7 +281,7 @@ test('a long message is cut at a word with an ellipsis, and its time goes under 
 
 test('the quick messages fill the box, and one for a balance only when one is owed', async () => {
   const html = await card();
-  assert.match(html, /data-fill="Hi Ada! Your proof for order AB12CD is ready\./);
+  assert.match(html, /data-fill="Hi Ada! Your proof is ready\./);
   assert.doesNotMatch(html, /Balance due</);
 });
 
@@ -409,7 +409,7 @@ test('uploads go to Cloudinary as raw files for design files, with the 10 MB lim
   const fn = src.slice(src.indexOf('const CLD_UPLOAD_FN = `'), src.indexOf('`;', src.indexOf('const CLD_UPLOAD_FN')));
   assert.match(fn, /go\(img \? 'image' : 'raw'\)/);
   assert.match(fn, /\|\| !img \? d : go\('raw'\)/, 'a refused photo is not retried as a raw file');
-  assert.strictEqual((src.match(/\$\{CLD_UPLOAD_FN\}/g) || []).length, 6, 'every uploader uses the one upload function (Team chat and the mailbox through the shared file picker)');
+  assert.strictEqual((src.match(/\$\{CLD_UPLOAD_FN\}/g) || []).length, 8, 'every uploader uses the one upload function (Team chat and the mailbox through the shared file picker, the blog editor, and the team messages on a job)');
   const html = await card();
   assert.match(html, /file\.size > 10485760/);
   assert.match(html, /did not upload' \+ \(e && e\.message/);
@@ -418,8 +418,9 @@ test('uploads go to Cloudinary as raw files for design files, with the 10 MB lim
 /* ── A customer's text, forwarded to the owner's phone (2026-10-06) ─────────── */
 
 async function inboundText({ from = '+13125550199', body = 'Can I add 2 XL?', owner = '+17738491854', quote = 'AB12CD', name = 'Kim Lee',
-                             forwards = [], twilioFails = null, media = {} } = {}) {
+                             forwards = [], twilioFails = null, media = {}, hours = true, gradReply = '1 sent', hadGrad = false } = {}) {
   const ownerTexts = [];
+  const grad = [];
   const emails = [];
   const sent = [];
   const sql = [];
@@ -436,6 +437,7 @@ async function inboundText({ from = '+13125550199', body = 'Can I add 2 XL?', ow
       sql.push([q, args]);
       if (/SELECT name FROM quotes/.test(q)) return { rows: [{ name }] };
       if (/FROM owner_text_forwards/.test(q)) return { rows: forwards };
+      if (/template = 'grad-keyword'/.test(q)) return { rows: hadGrad ? [{ '?column?': 1 }] : [] };
       if (/INSERT INTO sms_messages[\s\S]*RETURNING id/.test(q)) return { rows: [{ id: 1, quote_code: quote }] };
       return { rows: [] };
     } },
@@ -452,6 +454,9 @@ async function inboundText({ from = '+13125550199', body = 'Can I add 2 XL?', ow
     smsPlain: require('../tools/lib/sms-templates').plain,
     PUBLIC_BASE_URL: 'https://www.jtees.net', NOTIFY_EMAIL: 'shop@x', escEmail: (s) => String(s),
     reportError: async () => {}, recordSmsConsent: async () => {}, joinByText: async () => {},
+    /* "Text us GRAD" (Grad Era 2027). */
+    GRADKW: require('../tools/lib/grad-keyword'), inTextingHours: () => hours,
+    sendGradKeywordReplies: async (o) => { grad.push(o); return gradReply; },
     console: { error() {}, warn() {}, log() {} }, String, Number, encodeURIComponent,
   };
   sandbox.MESSAGE_MAX = 10000;
@@ -460,16 +465,32 @@ async function inboundText({ from = '+13125550199', body = 'Can I add 2 XL?', ow
   vm.runInContext(lift('relayOwnerReply') + '\n' + src.slice(start, src.indexOf('\n});', start) + 4), sandbox);
   const res = { type() { return this; }, send() {}, sendStatus() {} };
   await handler({ body: { From: from, Body: body, MessageSid: 'SM1', ...media }, get: () => 'sig' }, res);
-  return { ownerTexts, emails, sent, sql, ownerPics, callbacks };
+  return { ownerTexts, emails, sent, sql, ownerPics, callbacks, grad };
 }
 
 test('a customer\'s text comes to the owner\'s phone with who it is and a link to their job', async () => {
   const { ownerTexts, emails } = await inboundText();
   assert.strictEqual(ownerTexts.length, 1);
-  assert.match(ownerTexts[0], /^Text from Kim Lee \+13125550199 \(AB12CD\): "Can I add 2 XL\?" Reply here to answer them\. https:\/\/www\.jtees\.net\/admin\/production\/AB12CD#messages$/);
+  assert.match(ownerTexts[0], /^Text from Kim Lee \+13125550199 \(order\): "Can I add 2 XL\?" Reply here to answer them\. https:\/\/www\.jtees\.net\/admin\/production\/AB12CD#messages$/);
   assert.strictEqual(emails.length, 1, 'the email still goes too');
   const lead = await inboundText({ quote: null });
   assert.match(lead.ownerTexts[0], /\(new enquiry L7\).*\/admin\/leads#lead-7/);
+});
+
+test('texting GRAD gets the grad questions at once in texting hours, and the owner is told they went', async () => {
+  const r = await inboundText({ body: 'Grad 2027!', quote: null });
+  assert.strictEqual(JSON.stringify(r.grad), '[{"phone":"+13125550199","leadId":7}]', 'sent for this phone, noted on the lead its text made');
+  assert.match(r.ownerTexts[0], /: "Grad 2027!" We texted them the grad questions\. Reply here to answer them\./);
+  assert.strictEqual(r.emails.length, 1, 'the email still goes');
+  const night = await inboundText({ body: 'GRAD', hours: false });
+  assert.strictEqual(night.grad.length, 0, 'out of hours the sweep sends it from 9am');
+  assert.match(night.ownerTexts[0], /: "GRAD" The grad questions go to them after 9am unless you text them first\. Reply here/);
+  const had = await inboundText({ body: 'GRAD', hours: false, hadGrad: true });
+  assert.doesNotMatch(had.ownerTexts[0], /grad questions/, 'already had them this season: nothing is promised');
+  const none = await inboundText({ body: 'GRAD', gradReply: '' });
+  assert.doesNotMatch(none.ownerTexts[0], /grad questions/, 'not claimed when nothing went (STOP, already sent, the shop answered)');
+  const words = await inboundText({ body: 'grad shirts for 12 people?' });
+  assert.strictEqual(words.grad.length, 0, 'a sentence is an enquiry a person answers');
 });
 
 test('the owner\'s own phone texting the shop is not forwarded back to it', async () => {
@@ -485,7 +506,7 @@ const ann = { phone: '+13125550111', quote_code: 'FARYDGZMRY', lead_id: null, na
 test('the owner replying to a forwarded text answers that customer from the shop number, on their job', async () => {
   const r = await inboundText({ from: '+17738491854', body: 'Yes we can add 2 XL', forwards: [kim] });
   assert.deepStrictEqual(r.sent, [['+13125550199', "June's Tees: Yes we can add 2 XL"]]);
-  assert.deepStrictEqual(r.ownerTexts, ['Sent to Kim Lee (AB12CD).']);
+  assert.deepStrictEqual(r.ownerTexts, ['Sent to Kim Lee.']);
   assert.strictEqual(r.emails.length, 0, 'the owner\'s own text is not handled as a customer message');
   const ins = r.sql.find(([q]) => /INSERT INTO sms_messages/.test(q));
   assert.match(ins[0], /'manual'/, 'it counts as an answer on the dashboard');
@@ -495,7 +516,7 @@ test('the owner replying to a forwarded text answers that customer from the shop
 test('two customers within ten minutes: nobody is guessed at; a code picks one, and a word like Thanks is not a code', async () => {
   const both = await inboundText({ from: '+17738491854', body: 'Yes we can', forwards: [kim, ann] });
   assert.strictEqual(both.sent.length, 0);
-  assert.match(both.ownerTexts[0], /^Not sent: 2 customers wrote just now\. Start your reply with their code: AB12CD for Kim Lee, FARYDGZMRY for Ann Cole\.$/);
+  assert.match(both.ownerTexts[0], /^Not sent: 2 customers wrote just now\. Start your reply with their phone number: Kim Lee \(312 555 0199\), Ann Cole \(312 555 0111\)\.$/);
   const coded = await inboundText({ from: '+17738491854', body: 'farydgzmry: ready Friday', forwards: [kim, ann] });
   assert.deepStrictEqual(coded.sent, [['+13125550111', "June's Tees: ready Friday"]]);
   const thanks = await inboundText({ from: '+17738491854', body: 'Thanks so much Kim', forwards: [kim] });
@@ -507,12 +528,12 @@ test('no recent customer, or a customer who texted STOP: the owner is told it wa
   assert.strictEqual(none.sent.length, 0);
   assert.match(none.ownerTexts[0], /^Not sent: no customer has texted in the last day/);
   const stop = await inboundText({ from: '+17738491854', body: 'hello', forwards: [kim], twilioFails: 21610 });
-  assert.match(stop.ownerTexts[0], /^Not sent to Kim Lee \(AB12CD\): they have texted STOP/);
+  assert.match(stop.ownerTexts[0], /^Not sent to Kim Lee: they have texted STOP/);
 });
 
 test('a picture sent by text reaches the owner as a picture, is kept on the job, and is in the email', async () => {
   const r = await inboundText({ body: '', media: { NumMedia: '1', MediaUrl0: 'https://api.twilio.com/2010-04-01/Accounts/AC1/Messages/MM1/Media/ME1', MediaContentType0: 'image/jpeg' } });
-  assert.match(r.ownerTexts[0], /\(AB12CD\): "\(sent a picture\)"/);
+  assert.match(r.ownerTexts[0], /\(order\): "\(sent a picture\)"/);
   assert.deepStrictEqual(r.ownerPics[0], ['https://res.cloudinary.com/shop/image/upload/c_limit,w_1200,q_auto,f_jpg/v1/quote_photos/p0.jpg']);
   assert.match(r.emails[0].html, /<img src="https:\/\/res\.cloudinary\.com\/shop\/image\/upload\/c_limit,w_1200/);
   assert.match(r.emails[0].html, /saved with their files on the job/);
@@ -564,7 +585,7 @@ test('a proof message lists its links last; several proofs make one message', ()
   const one = P.proofMessage({ first: 'Walter', code: '36ABC5', url: PROOF_A });
   assert.ok(one.endsWith('\n\n' + PROOF_A));
   const two = P.proofMessage({ first: 'Walter', code: '36ABC5', urls: [PROOF_A, PROOF_B] });
-  assert.match(two, /^Hi Walter! Your 2 proofs for order 36ABC5 are ready, and we're excited for you to see them\./);
+  assert.match(two, /^Hi Walter! Your 2 proofs are ready, and we're excited for you to see them\./);
   assert.ok(two.endsWith('\n\n' + PROOF_A + '\n' + PROOF_B));
 });
 
