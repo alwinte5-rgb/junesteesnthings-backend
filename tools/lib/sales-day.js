@@ -104,12 +104,17 @@ function blocks(d, live = {}) {
       title: 'Follow up on leads and quotes',
       now: counted(live.followUps, `${people(live.followUps)} to follow up with today.`, 'No lead follow-ups are due today. Check Quotes.'),
       links: [...(live.followUps > 0 ? [['Follow-ups due', '#sec-followups-due']] : []), ['Open Quotes', '/admin/quotes']],
-      steps: ['On this page, find "Follow-ups due". Open each name and write to them the same way you answer a new lead.',
-        'Under the lead, write a short note, pick a "follow up" date 3 days from today, and press "Save".',
-        'Open Quotes. Find the headings "Back from snooze" and "Gone quiet". Open each customer and send one short message: "Hi [name], do you have any questions about your quote?" June checks it first.'],
+      /* The list is only on the page when it has names: a step about a heading
+         that is not there stops her. */
+      steps: [...(live.followUps === 0 ? [] : ['On this page, find "Follow-ups due". Open each name and write to them the same way you answer a new lead.',
+        'Under the lead, write a short note, pick a "follow up" date 3 days from today, and press "Save".']),
+        'Open Quotes. Find the headings "Back from snooze" and "Gone quiet". On the first customer there, press "Open job".',
+        'Go to the "Messages" box. Pick Email. Is Email gray? Pick Text. Write: "Hi [name], do you have any questions about your quote?" Press "Send".',
+        'Claude reads it first. If Claude shows a better version, press "Use the corrected version" and press "Send" again. If you see "Send without the check", press it. Then June checks it. June sends it.',
+        'Go back to Quotes and do the next customer.'],
       know: 'Skip the heading "New — not followed up yet". The system writes to those customers by itself.',
-      done: 'Every name in "Follow-ups due", "Back from snooze" and "Gone quiet" has one message from you today.',
-      instead: 'No names there? Press "Nothing to do" and start the next block early.',
+      done: `Every name in ${live.followUps === 0 ? '' : '"Follow-ups due", '}"Back from snooze" and "Gone quiet" has one message from you today.`,
+      instead: 'Those headings are not there, or have no names? Press "Nothing to do" and start the next block early.',
     },
     facebook: {
       title: 'Answer Facebook comments and messages',
@@ -120,7 +125,7 @@ function blocks(d, live = {}) {
         'On Leads, open "Add a lead". Pick "A conversation I\'m having". Type their name, their phone or email, and their profile link. This is how you earn commission.'],
       know: `${MAY_SAY} ${ASK_FIRST}`,
       done: 'Every new comment and message has an answer. Every person who wants an order is on Leads.',
-      instead: 'Nothing new? Open Reviews, paste one Google review that has no reply, write a short thank-you, and press "Send to June to post".',
+      instead: 'Nothing new? Open Reviews. Paste one Google review that has no reply. Press "Draft a reply, or use mine". Read the reply, then press "Send to June to post".',
       extra: [['Open Reviews', '/admin/reviews']],
     },
     instagram: {
@@ -134,7 +139,15 @@ function blocks(d, live = {}) {
       done: 'Every new comment and message on both apps has an answer. Every person who wants an order is on Leads.',
       instead: 'Nothing new? Press "Nothing to do" and start the next block early.',
     },
-    meeting: {
+    meeting: live.late ? {
+      title: 'Ask June what is most important today',
+      links: [['Open Team chat', '/admin/team-chat']],
+      steps: ['The 11:00 meeting was before you started.', 'Write in Team chat: "What is the most important thing for me today?"',
+        'Do not wait for the answer. Start the next block.'],
+      know: priority ? `This week's priority from June: ${priority.goal}${priority.myra ? `. Your part: ${priority.myra}` : ''}` : '',
+      done: 'Your question is in Team chat.',
+      instead: 'Team chat does not open? Start the next block.',
+    } : {
       title: 'Team meeting with June and Ely',
       links: [['Open Team chat', '/admin/team-chat']],
       steps: ['Join the meeting.', 'Tell June one thing you finished and one question you have.',
@@ -207,7 +220,7 @@ function blocks(d, live = {}) {
       steps: ['Look at each block above. Press a button on any block that has none.', 'Fill in the numbers below. Write 0 if there were none.',
         'Press "Send my day to June". Then clock out.'],
       know: 'What you wrote in "What I did" is added by itself. Do not type it again.',
-      done: 'You see "Your day was sent to June".',
+      done: 'The Shift Reports page opens and you see your day on it.',
       instead: 'Not sure about a number? Leave it empty and send it anyway.',
     },
   };
@@ -215,14 +228,15 @@ function blocks(d, live = {}) {
 }
 
 /** The order she works in and the time of each block: one after another from
- *  `start` (minutes after midnight, Chicago), with the meeting at 11:00. */
+ *  `start` (minutes after midnight, Chicago), with the meeting at 11:00. A day
+ *  that starts after it opens by asking June instead (`live.late`). */
 const ORDER = ['leads', 'followups', 'facebook', 'instagram', 'local', 'rebrand', 'improve', 'project', 'recheck', 'record'];
 function layout(list, start) {
   const by = new Map(list.map((b, index) => [b.key, { ...b, index }]));
   const out = [];
   const put = (key, from) => { const b = by.get(key); out.push({ ...b, from, to: from + b.mins }); return from + b.mins; };
   let at = start, met = start > MEETING_AT;
-  if (met) put('meeting', MEETING_AT);
+  if (met) at = put('meeting', at);
   for (const key of ORDER) {
     if (!met && at >= MEETING_AT) { at = put('meeting', at); met = true; }
     at = put(key, at);
@@ -336,7 +350,7 @@ function page(actor, now, ctx = {}) {
       <p>You are not on the schedule today. If you are working, clock in and open My Day again. Your day will be here.</p>
       <p><a class="btn" href="/admin/clock">Clock in</a> <a class="btn btn-ghost" href="/admin/shift-reports">Days I sent</a></p></section>`;
   }
-  const rows = layout(blocks(d, ctx.live || {}), work.start);
+  const rows = layout(blocks(d, { ...ctx.live, late: work.start > MEETING_AT }), work.start);
   const p = (ctx.live || {}).priority;
   const dayName = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'long', month: 'long', day: 'numeric' }).format(new Date(`${d}T12:00:00Z`));
   return `${CSS}<section id="sales-day" class="card sd" data-person="${Number(actor.id)}" data-day="${d}">
@@ -463,9 +477,10 @@ function client() {
       if (!sent) return say('Your question was not sent. Press the button again.');
       q.value = ''; ask.hidden = true;
       if (note(c) && !note(c).value.trim()) note(c).value = ('Asked June: ' + text).slice(0, 400);
-      const ok = await save(c, 'Blocked');
+      const ok = await save(c, 'Blocked') || await save(c, 'Blocked');
+      if (stale) return;
       next(c);
-      if (ok) say('June has your question. Do not wait for the answer. Do the next block.');
+      say('June has your question. Do not wait for the answer. Do the next block.' + (ok ? '' : ' (The mark on that block did not save.)'));
     };
   });
   if (form) form.onsubmit = () => {

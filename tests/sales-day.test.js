@@ -51,6 +51,10 @@ test('five hours, no gap and no overlap, with the meeting at 11:00', () => {
     assert.equal(rows.at(-1).to, start + 300);
   }
   assert.equal(times(480)[0], '8-8.5 leads');
+  /* A day that starts after the meeting opens by asking June, not by joining it. */
+  const late = SD.layout(SD.blocks('2026-12-28', { late: true }), 780);
+  assert.deepEqual([late[0].key, late[0].from, late[1].from], ['meeting', 780, 810]);
+  assert.doesNotMatch(late[0].steps.join(' '), /Join/);
   /* A late start or a very early one still lists every block once. */
   for (const start of [300, 780]) assert.equal(new Set(SD.layout(SD.blocks('2026-12-28'), start).map((b) => b.key)).size, SD.KEYS.length);
 });
@@ -91,6 +95,13 @@ test('her next task is hers, startable today, and June\'s weekly ask comes first
   assert.equal(SD.nextTask([t(1, { starts_on: new Date('2027-01-04T00:00:00Z') })], 6, '2026-12-28'), null);
   assert.deepEqual(SD.nextTask([t(1, { due_on: '2026-12-18', project_id: 4 }), t(2)], 6, '2026-12-28'), { title: 't1', url: '/admin/projects/4#step-1' });
   assert.equal(SD.nextTask([t(1, { due_on: '2026-12-18' }), t(2, { auto_ref: 'team-priority:2026-12-28:myra' })], 6, '2026-12-28').title, 't2');
+});
+
+test('no step points at a list that is not on the page', () => {
+  const steps = (n) => SD.blocks('2026-12-28', { followUps: n }).find((b) => b.key === 'followups');
+  assert.doesNotMatch(JSON.stringify(steps(0)), /find \\"Follow-ups due|sec-followups/);
+  assert.match(steps(2).steps[0], /find "Follow-ups due"/);
+  assert.match(JSON.stringify(steps(2).links), /sec-followups-due/);
 });
 
 test('names and tasks are escaped on the page', () => {

@@ -43476,7 +43476,7 @@ async function closeMyraDesignWork() {
     `WITH claim AS (INSERT INTO once_fixes (name) VALUES ('sales-helper-projects-2026-12-28') ON CONFLICT DO NOTHING RETURNING 1),
           gone AS (UPDATE task_projects p SET archived_at = NOW() FROM staff s
                     WHERE EXISTS (SELECT 1 FROM claim) AND s.id = p.assigned_to AND p.archived_at IS NULL AND s.name ILIKE 'myra%'
-                      AND (p.auto_ref = 'mcal:senior-night-winter:2027' OR p.title LIKE 'Myra%Shift Work Plan%')
+                      AND (p.auto_ref = 'mcal:senior-night-winter:2027' OR p.title ILIKE 'myra%shift work plan%')
                   RETURNING p.id, p.title)
      UPDATE staff_tasks t SET done_at = NOW(), done_note = 'Closed: the project was archived.'
        FROM gone WHERE t.project_id = gone.id AND t.done_at IS NULL RETURNING gone.title`);

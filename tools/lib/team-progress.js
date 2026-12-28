@@ -8,12 +8,14 @@ const statuses=['Unmarked','Done','Blocked','Deferred','Not needed'];
 const key=(d,r,i,v)=>[d,r,i,r!=='sales'&&i===3?v:0].join(':');
 
 async function read(db,persons,d,v){
- const result=await db.query(`SELECT DISTINCT ON(staff_id,subject_id) staff_id,subject_id,action,detail->>'note' AS note,id::text AS version
+ const result=await db.query(`SELECT DISTINCT ON(staff_id,subject_id) staff_id,subject_id,action,detail->>'note' AS note,detail->>'block' AS block,id::text AS version
  FROM staff_activity WHERE subject_type='day_check' AND staff_id=ANY($1::int[])
  AND subject_id LIKE $2 ORDER BY staff_id,subject_id,id DESC`,[persons.map(p=>p.id),d+':%']);
  const records=new Map(result.rows.map(x=>[x.staff_id+'/'+x.subject_id,x]));
  return persons.map(p=>({id:p.id,items:Array.from({length:p.size},(_,i)=>{
-   const x=records.get(p.id+'/'+key(d,p.role,i,v));
+   let x=records.get(p.id+'/'+key(d,p.role,i,v));
+   // A row ticked on the old checklist that day is not this block: only its version counts.
+   if(x&&p.role==='sales'&&x.block!==salesDay.KEYS[i])x={version:x.version};
    return {status:x?.action||'Unmarked',version:x?.version||'0',...(p.role==='sales'?{note:x?.note||'',name:salesDay.NAMES[salesDay.KEYS[i]]}:{})};
  })}));
 }

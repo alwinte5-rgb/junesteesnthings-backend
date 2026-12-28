@@ -12,11 +12,14 @@ test('goals use Chicago Monday, keep missing data distinct from zero and separat
 test('saved rows are scoped to user and priority, with independent unchanged items',async()=>{
  const db={query:async(sql,args)=>{
    assert.deepEqual(args,[[7],'2026-12-14:%']);
-   return {rows:[{staff_id:7,subject_id:'2026-12-14:sales:0:0',version:'1',action:'Done'},
+   return {rows:[{staff_id:7,subject_id:'2026-12-14:sales:0:0',version:'1',action:'Done',block:'leads'},
+   {staff_id:7,subject_id:'2026-12-14:sales:5:0',version:'4',action:'Done',block:null},
    {staff_id:7,subject_id:'2026-12-14:sales:8:3',version:'2',action:'Done'}]};
  }};
  const [row]=await ui.read(db,[{id:7,role:'sales',size:12}],'2026-12-14',4);
  assert.equal(row.items[0].status,'Done');assert.equal(row.items[8].status,'Unmarked');
+ // Ticked on the checklist this one replaced, the same day: not done, and still saveable.
+ assert.deepEqual([row.items[5].status,row.items[5].version],['Unmarked','4']);
 });
 test('stale device gets conflict without writing, valid write uses session identity',async()=>{
  const log=[];
