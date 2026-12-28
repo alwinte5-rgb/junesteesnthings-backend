@@ -43272,7 +43272,7 @@ app.get('/admin/projects', requireAdmin, async (req, res) => {
         <label style="flex:1 1 260px">Title <input name="title" maxlength="${PROJECTS.TITLE_MAX}" placeholder="Leave empty to use the season's"></label>
         <label>For <select name="assigned_to" required><option value="">Pick a helper</option>${roster.filter((r) => r.active && !r.archived_at).map((r) =>
           `<option value="${Number(r.id)}">${escEmail(r.name)}</option>`).join('')}</select></label>
-        <label>Steps from <select name="season"><option value="">Nothing: I add the steps myself</option><option value="ai">Plan it with AI from what I describe below</option><option value="blog">Run the blog: 2 posts a month, Dec to Jun</option>${projectSeasonOptions().map((e) =>
+        <label>Steps from <select name="season"><option value="">Nothing: I add the steps myself</option><option value="ai">Plan it with AI from what I describe below</option><option value="blog">Run the blog: 2 posts a month, Dec to Jun</option><option value="campaigns">Campaign graphics: a set for each 2027 campaign</option>${projectSeasonOptions().map((e) =>
           `<option value="${escEmail(`${e.id}:${e.year}`)}">${escEmail(`${e.name} ${e.year} (order by ${MKT_CAL.shortDate(e.orderBy)})`)}</option>`).join('')}</select></label>
         <label>Key date <input type="date" name="key_date"></label>
         <label>It is the <input name="key_label" maxlength="60" placeholder="Last day to order"></label>
@@ -43362,6 +43362,10 @@ app.post('/admin/projects', requireAdmin, async (req, res) => {
       /* The blog (PROJECTS.blogProject): one per helper. Writing posts needs
          the "Write blog posts" permission, switched on on the Staff page. */
       p = PROJECTS.blogProject({ today: shopToday(), assignedTo: assignTo });
+    } else if (season === 'campaigns') {
+      /* The year's campaign graphics (PROJECTS.campaignProject): one per helper. */
+      p = PROJECTS.campaignProject({ today: shopToday(), assignedTo: assignTo });
+      if (!p) return back(res, backTo, 'err', 'The 2027 campaigns are over. Ask for next year\'s set.');
     } else if (season) {
       const e = projectSeasonOptions().find((x) => `${x.id}:${x.year}` === season);
       if (!e) return back(res, backTo, 'err', 'That season is not open any more. Pick another.');
@@ -43380,7 +43384,7 @@ app.post('/admin/projects', requireAdmin, async (req, res) => {
       key_date: PROJECTS.validDate(b.key_date) || p.key_date || null,
       key_label: text(b.key_label, 60) || p.key_label || (PROJECTS.validDate(b.key_date) ? 'Key date' : null),
     }, { assignedTo: assignTo });
-    if (!id) return back(res, backTo, 'err', season === 'blog' ? `${helper.name} already has the blog project. Open it from the list.` : 'There is already a project for that season. Open it from the list.');
+    if (!id) return back(res, backTo, 'err', season === 'blog' ? `${helper.name} already has the blog project. Open it from the list.` : season === 'campaigns' ? `${helper.name} already has the campaign graphics project. Open it from the list.` : 'There is already a project for that season. Open it from the list.');
     notifyNow();
     /* The blog needs its permission: say so when the helper does not have it yet. */
     const blogPerm = season === 'blog' && !STAFF.mayUseRoute({ kind: 'staff', id: helper.id, perms: helper.perms }, 'GET', '/admin/blog')

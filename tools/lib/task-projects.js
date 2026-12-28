@@ -14,6 +14,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { escHtml } = require('./html-escape');
+const CAL = require('./marketing-calendar');
 
 const DAY = 86400000;
 /* 20 until Myra's Grad Era project gained nine Challenge steps (owner,
@@ -239,6 +240,24 @@ const SALES_PRESETS = { 'graduation:2027': GRAD_2027_SALES };
    whoever runs it. Not a season of the calendar: started from Projects with
    "Steps from: Run the blog" (blogProject). */
 const BLOG_PROJECT = require('./blog-project')({ step, res, R, workDaysBetween });
+
+/* The year's campaign graphics (owner, 2026-12-27), started from Projects with
+   "Steps from: Campaign graphics" (campaignProject). */
+const CAMPAIGN_PROJECT = require('./campaign-project')({ step, res, R, workDaysBetween });
+
+/** The campaign graphics project for helper `assignedTo`: one per helper. A
+ *  campaign whose orders have closed by the first day is left out; null once
+ *  none is left. */
+function campaignProject({ today: todayIso, now = new Date(), assignedTo }) {
+  const soonest = workdayOnOrAfter(validDate(todayIso) || ymd(now));
+  const { title, summary, guide, key_date, key_label, first } = CAMPAIGN_PROJECT;
+  const steps = CAMPAIGN_PROJECT.steps.filter((s) => {
+    const e = CAL.datesFor(CAL.OCCASIONS.find((o) => o.id === s.campaign), 2027);
+    return ymd(e.noCutoff ? e.end : e.orderBy) >= soonest;
+  });
+  if (!steps.length) return null;
+  return { title, summary, guide, key_date, key_label, auto_ref: `campaigns:2027:${Number(assignedTo)}`, steps: dateSteps(steps, first > soonest ? first : soonest) };
+}
 
 /** The blog project for helper `assignedTo`: one per helper (its auto_ref). */
 function blogProject({ today: todayIso, now = new Date(), assignedTo }) {
@@ -607,6 +626,6 @@ function ymdOf(v) {
 }
 
 module.exports = {
-  RULES, RULES_DONE, CHRISTMAS_2026, GRAD_2027_DESIGN, GRAD_2027_SALES, GRAD_2027_REVISION, GRAD_2027_REVISIONS, SEASON_PRESETS, SALES_PRESETS, BLOG_PROJECT, blogProject, STEP_MAX, TITLE_MAX, GUIDE_MAX, guideHtml,
+  RULES, RULES_DONE, CHRISTMAS_2026, GRAD_2027_DESIGN, GRAD_2027_SALES, GRAD_2027_REVISION, GRAD_2027_REVISIONS, SEASON_PRESETS, SALES_PRESETS, BLOG_PROJECT, blogProject, CAMPAIGN_PROJECT, campaignProject, STEP_MAX, TITLE_MAX, GUIDE_MAX, guideHtml,
   addWorkDays, workDaysBetween, workdayOnOrAfter, validDate, seasonSteps, seasonProject, dateSteps, placeSteps, reviseSteps, guideHash, stepStates, canStart, shapeStepEdit, timelineSvg, ymdOf, withDay,
 };
