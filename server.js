@@ -4680,7 +4680,8 @@ const gradPriceRateLimit = makeRateLimit(120, 60 * 60 * 1000);
 const kitRateLimit = makeRateLimit(300, 60 * 60 * 1000);
 /* A kit ORDER makes a lead and a quote and emails the customer: the quote
    form's own pace, a few an hour. */
-const kitOrderRateLimit = makeRateLimit(6, 60 * 60 * 1000);
+const kitOrderRateLimit = makeRateLimit(6, 60 * 60 * 1000);   // kits sent; a try sent back for a fix is not counted
+const kitTryRateLimit = makeRateLimit(40, 60 * 60 * 1000);    // every try
 
 /* One day's distinct rows per kind are capped, so a flood of made-up paths
    cannot grow the table without limit; the count on an existing row still
@@ -7310,6 +7311,9 @@ function makeRateLimit(maxReqs, windowMs) {
     entry.count++;
     store.set(ip, entry);
     if (entry.count > maxReqs) return res.status(429).json({ error: 'Too many requests' });
+    /* A try sent back for a fix (a mistyped phone) can be given back by its
+       route, so typos never lock a customer out (tools/lib/kit.js). */
+    req.rateRefund = () => { entry.count = Math.max(0, entry.count - 1); };
     next();
   };
 }
@@ -24902,7 +24906,7 @@ KIT.register(app, { requireAdmin, rateLimit: kitRateLimit, getCatalog, getFeed: 
   /* The order (tools/lib/kit.js placeOrder): the quote form's own enquiry
      guards and save, and the quote email staff send with "Email it". */
   order: {
-    guard: [countFormFailures('kit'), kitOrderRateLimit, rejectBots, allowMissingTurnstile, verifyTurnstile],
+    guard: [countFormFailures('kit'), kitTryRateLimit, kitOrderRateLimit, rejectBots, allowMissingTurnstile, verifyTurnstile],
     pool, isValidEmail, reportError, clientIp, parseFirstTouch, parseSmsConsent, recordSmsConsent,
     metaLead: (eventId, s, req) => sendMetaLead(eventId, s, req, 'kit'),
     saveQuote: (fields) => saveQuoteInternally(fields, KIT_ACTOR),
@@ -24963,6 +24967,8 @@ function dealLineOf(it) {
 let HOMEPICKS = null;
 const LIBRARY = require('./tools/lib/design-library').registerDesignLibrary(app, {
   homeShelf: (items) => (HOMEPICKS ? HOMEPICKS.homeShelf(items) : null),
+  /* "Build a kit with this design", once the kit is on (tools/lib/kit.js). */
+  kitLinks: async () => (KIT.KIT_ON ? KIT.kitLinks(await SPOTS.within(getOccasionFeed(), 1500)) : null),
   requireAdmin, isOwner, mayManageDesigns, designsManagerHashes, adminPage, pageHeader, esc: escEmail, studioFetch, getCatalog,
   requireInternalKey, notifyAdd, sendEmail, NOTIFY_EMAIL, pool, rawBody: express.raw,
   designChanges: { pool, designersOnRoster, isValidEmail, pinEmail, esc: escEmail, notifyNow },

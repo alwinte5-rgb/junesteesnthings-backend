@@ -263,7 +263,10 @@ function registerDesignLibrary(app, d) {
     if (!data.ok || !Array.isArray(data.items)) throw new Error('Invalid design library response');
     return data.items;
   }
-  async function publicRead(){if(!cache||Date.now()-at>60000){cache=(await read(true)).map(cleanDesignCard).filter(Boolean);at=Date.now();}return cache;}
+  /* `kit`: the occasion kit with this design picked (d.kitLinks, kit.js), on a
+     design that is in one. A designer too slow or down only means no button. */
+  async function withKits(items){try{const links=typeof d.kitLinks==='function'?await d.kitLinks():null;if(!links||!links.size)return items;return items.map(r=>r.kind!=='clipart'&&links.has(r.id)?{...r,kit:links.get(r.id)}:r);}catch(e){console.error('design-library kits:',e.message);return items;}}
+  async function publicRead(){if(!cache||Date.now()-at>60000){cache=await withKits((await read(true)).map(cleanDesignCard).filter(Boolean));at=Date.now();}return cache;}
   require('./public-design-gallery').registerPublicGallery(app,{read:publicRead});
   app.get('/api/design-library', async (_req, res) => {
     try {

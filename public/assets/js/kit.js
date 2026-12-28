@@ -8,7 +8,8 @@
  *      never adds up money itself, so what it shows is what the quote charges.
  *
  * Everything the feed or the server sends goes in as text (textContent),
- * never as HTML. ?o=<occasion> opens that occasion's card.
+ * never as HTML. ?o=<occasion> opens that occasion's card, and &d=<design>
+ * (a design's "Build a kit with this design" button) picks that design.
  *
  * The same kit is built into an event page under its hero (kit-page.js
  * embedHtml; owner, 2026-12-13: "so they can use it directly without
@@ -81,9 +82,13 @@
         if (S.rules && S.rules.maxQty > 0) MAX_QTY = S.rules.maxQty;
         drawRules();
         drawOccasions();
-        var want = EMBED ? ONLY[0] : new URLSearchParams(location.search).get('o');
+        var q = new URLSearchParams(EMBED ? '' : location.search), want = EMBED ? ONLY[0] : q.get('o');
         var found = want ? S.data.occasions.filter(function (o) { return o.key === want; })[0] : null;
-        if (found) pickOccasion(found, false);
+        /* A link to an occasion opens that one, with what was kept of it. */
+        var kept = readKept(found ? found.key : ''), back = kept ? S.data.occasions.filter(function (o) { return o.key === kept.occ; })[0] : null;
+        if (back) restore(kept, back);
+        else if (found) pickOccasion(found, false);
+        if (found && /^\d{1,9}$/.test(q.get('d') || '')) openDesign(Number(q.get('d')));
       })
       .catch(function () {
         var box = $('kit-occasions');
@@ -97,6 +102,66 @@
         box.appendChild(el('p', 'kt-err', 'The kit builder is not available right now. Please call or text us at (773) 900-4592 and we will build your kit with you.'));
       });
   }
+
+  /* The kit survives a refresh and the Back button (from their quote, say):
+     kept in this tab only (sessionStorage), gone when it closes. Their name,
+     phone and email are never kept. Everything read back is checked again
+     here, and by the server on every price and order. */
+  var KEEP = 'jt-kit:' + API + ':' + ONLY.join(',');
+  var finished = false;
+  /* One kit kept for each occasion, so opening another never loses the first;
+     KEEP itself names the last one. */
+  function keep() {
+    if (!S.occ || finished) return;
+    var files = {};
+    Object.keys(S.files).forEach(function (k) { var f = S.files[k]; if (f && f.state === 'ok') files[k] = { name: f.name, url: f.url }; });
+    try {
+      sessionStorage.setItem(KEEP, S.occ.key);
+      sessionStorage.setItem(KEEP + ':' + S.occ.key, JSON.stringify({ occ: S.occ.key, design: S.design === 'custom' ? 'custom' : S.design ? S.design.id : null,
+        answers: S.answers, files: files, picks: S.picks, order: S.order, pack: S.pack,
+        photos: photosReady().map(function (x) { return { name: x.name, url: x.url, w: x.w, h: x.h }; }) }));
+    } catch (e) { /* storage off or full: the page works without it */ }
+  }
+  function readKept(occ) {
+    try {
+      var k = JSON.parse(sessionStorage.getItem(KEEP + ':' + (occ || sessionStorage.getItem(KEEP))) || 'null');
+      return k && typeof k === 'object' && typeof k.occ === 'string' ? k : null;
+    } catch (e) { return null; }
+  }
+  function restore(k, occ) {
+    var str = function (v, n) { return typeof v === 'string' ? v.slice(0, n) : ''; };
+    var obj = function (v) { return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; };
+    var num = function (v) { return typeof v === 'number' && v > 0 && isFinite(v) ? Math.floor(v) : 0; };
+    var files = obj(k.files), answers = obj(k.answers), picks = obj(k.picks);
+    (occ.questions || []).forEach(function (q) {
+      if (q.type === 'file') {
+        var f = has(files, q.key) ? obj(files[q.key]) : {};
+        if (typeof f.url === 'string' && CLD.test(f.url)) {
+          S.files[q.key] = { name: str(f.name, 120) || 'file', state: 'ok', url: f.url, w: 0, h: 0, why: '' };
+          S.answers[q.key] = f.url;
+        }
+      } else if (has(answers, q.key) && str(answers[q.key], q.max || 80)) S.answers[q.key] = str(answers[q.key], q.max || 80);
+    });
+    (Array.isArray(k.order) ? k.order : []).forEach(function (key) {
+      var p = typeof key === 'string' ? prodOf(key) : null;
+      if (!p || has(S.picks, key) || !has(picks, key)) return;
+      var was = obj(picks[key]), sizes = {};
+      (p.sizeList || []).forEach(function (s) { var n = num(obj(was.sizes)[s.size]); if (n) sizes[s.size] = n; });
+      S.picks[key] = { qty: num(was.qty), sizes: sizes };
+      if (num(was.want)) S.picks[key].want = num(was.want);
+      if ((p.colorList || []).some(function (c) { return c.name === was.color; })) S.picks[key].color = was.color;
+      S.order.push(key);
+    });
+    (Array.isArray(k.photos) ? k.photos : []).slice(0, maxPhotos()).forEach(function (x) {
+      if (x && typeof x.url === 'string' && CLD.test(x.url)) S.photos.push({ name: str(x.name, 120) || 'photo', state: 'ok', url: x.url, w: num(x.w), h: num(x.h), why: '' });
+    });
+    pickOccasion(occ, false);
+    S.pack = str(k.pack, 40);
+    S.design = k.design === 'custom' ? 'custom' : designBy(k.design);
+    drawDesigns(); drawProducts(); drawPhotos(); price();
+  }
+  window.addEventListener('pagehide', keep);
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') keep(); });
 
   /* The kit's rules in words, from the numbers the server prices with. */
   function drawRules() {
@@ -153,6 +218,37 @@
     return S.data.designs.filter(function (d) {
       return d && d.occasion === S.occ.key && typeof d.image === 'string' && IMG.test(d.image);
     });
+  }
+  /* A design by its number, or null. One color of a design (its card lists
+     them) is the card under that color's number and name, from then on: the
+     server's twin is tools/lib/kit.js inColor. */
+  function designBy(id) {
+    var found = null;
+    occDesigns().some(function (x) {
+      var own = x.card || { id: x.id, name: x.name }, as = own.id === id ? own : null;
+      if (!as) (Array.isArray(x.colors) ? x.colors : []).some(function (c) {
+        if (c && c.id === id) as = { id: c.id, name: c.name ? own.name + ', ' + c.name : own.name };
+        return !!as;
+      });
+      /* Always from the card's own name, so a second color never adds to the first. */
+      if (as) { x.card = own; x.id = as.id; x.name = as.name; found = x; }
+      return !!as;
+    });
+    return found;
+  }
+  /* Opened from a design's own button: that design picked, first in the list.
+     The number leaves the address, so a refresh keeps a later change of mind. */
+  function openDesign(id) {
+    var d = designBy(id), all = S.data.designs;
+    if (d) {
+      all.splice(all.indexOf(d), 1); all.unshift(d);
+      S.kind = 'all'; drawKinds(); pickDesign(d);
+    }
+    try {
+      var u = new URL(location.href);
+      u.searchParams.delete('d');
+      history.replaceState(null, '', u.pathname + u.search + u.hash);
+    } catch (e) { /* only the address */ }
   }
   function drawKinds() {
     var box = $('kit-kinds');
@@ -234,6 +330,7 @@
       i.name = 'q_' + q.key;
       if (i.type === 'text') i.maxLength = q.max || 80;
       if (has(S.answers, q.key)) i.value = S.answers[q.key];
+      if (q.key === 'need_by') i.min = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
       i.addEventListener('input', function () { S.answers[q.key] = i.value.slice(0, q.max || 80); });
       l.appendChild(i);
       box.appendChild(l);
@@ -574,6 +671,20 @@
     c.appendChild(t);
     if (!on) return c;
     var pick = S.picks[p.key];
+    if (colorsOf(p).length) {
+      var cl = el('label', 'kt-color', 'Color');
+      var cs = document.createElement('select');
+      cs.setAttribute('aria-label', p.label + ', color');
+      [''].concat(colorsOf(p).map(function (x) { return x.name; })).forEach(function (name) {
+        var o = document.createElement('option');
+        o.value = name; o.textContent = name || 'Choose a color…';
+        cs.appendChild(o);
+      });
+      cs.value = pick.color || '';
+      cs.addEventListener('change', function () { if (cs.value) pick.color = cs.value; else delete pick.color; });
+      cl.appendChild(cs);
+      c.appendChild(cl);
+    }
     if (sizeGrid(p)) {
       c.appendChild(el('div', 'kt-hint', pick.want > 0 ? pick.want + ' in your package: how many of each size?' : 'How many of each size?'));
       var g = el('div', 'kt-sizes');
@@ -607,6 +718,7 @@
     return c;
   }
 
+  function colorsOf(p) { return Array.isArray(p.colorList) ? p.colorList : []; }
   /* A product asked by size: the size boxes, not one quantity. */
   function sizeGrid(p) { return !!(p.sizes && Array.isArray(p.sizeList) && p.sizeList.length); }
 
@@ -988,6 +1100,8 @@
     var built = picksForServer();
     if (!built.picks.length) { say('Add at least one product to your kit in ' + stepName(4) + '.', true); return; }
     if (built.waiting.length) { say(waitingText(built.waiting), true); return; }
+    var bare = built.picks.map(function (x) { return prodOf(x.key); }).filter(function (p) { return p && colorsOf(p).length && !S.picks[p.key].color; })[0];
+    if (bare) { say('Pick a color for your ' + bare.label.toLowerCase() + ' in ' + stepName(4) + '.', true); $('kit-products').scrollIntoView(); return; }
     if (S.photos.some(function (x) { return x.state === 'up'; })) { say('Your photos are still uploading. Send your kit once they finish.', true); return; }
     /* A photo that did not upload is never dropped without a word. */
     if (S.photos.some(function (x) { return x.state === 'fail'; })) {
@@ -1012,7 +1126,8 @@
     ts.ready(8000).then(function () {
       var body = {
         occasion: S.occ.key, design: S.design === 'custom' ? 'custom' : S.design.id,
-        answers: S.answers, picks: built.picks,
+        answers: S.answers,
+        picks: built.picks.map(function (p) { var c = S.picks[p.key].color; return c ? { key: p.key, qty: p.qty, sizes: p.sizes, color: c } : p; }),
         photos: photosReady().map(function (x) { return { url: x.url, name: x.name }; }),
         name: val('name'), phone: val('phone'), email: val('email'),
         sms_transactional: tick('sms_transactional'), sms_marketing: tick('sms_marketing'),
@@ -1034,6 +1149,8 @@
       }
       if (x.status === 200 && d.ok && d.received) {
         countLead(d);
+        finished = true;
+        try { sessionStorage.removeItem(KEEP); sessionStorage.removeItem(KEEP + ':' + S.occ.key); } catch (e) { /* nothing kept */ }
         var done = el('div', 'kt-done', typeof d.message === 'string' ? d.message : 'Thanks! We have your kit and will send your quote shortly.');
         form.parentNode.replaceChild(done, form);
         $('kit-bar').hidden = true;

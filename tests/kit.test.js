@@ -653,7 +653,7 @@ test('the order routes: public behind the off switch and the quote form\'s guard
   assert.ok(code === 404 && !passed, 'off: a 404 before any guard runs');
   assert.deepStrictEqual(pub[2].slice(1, 5), guard, 'the guards, in order');
   assert.strictEqual(routes.find((r) => r[1] === '/admin/api/kit/order')[2][0], requireAdmin);
-  assert.match(SERVER, /guard: \[countFormFailures\('kit'\), kitOrderRateLimit, rejectBots, allowMissingTurnstile, verifyTurnstile\]/);
+  assert.match(SERVER, /guard: \[countFormFailures\('kit'\), kitTryRateLimit, kitOrderRateLimit, rejectBots, allowMissingTurnstile, verifyTurnstile\]/);
   assert.match(SERVER, /saveQuote: \(fields\) => saveQuoteInternally\(fields, KIT_ACTOR\)/);
   assert.match(SERVER, /requireAdmin, saveQuoteRoute\);/, 'the quote form still saves through the same named function');
   assert.match(SERVER, /if \(typeof req\.onQuoteSaved === 'function'\) req\.onQuoteSaved\(q\);/);
@@ -1006,7 +1006,8 @@ test('each occasion offers its own products: weddings the elegant ones, schools 
   for (const o of ['graduation', 'prom', 'senior-night', 'memorial']) {
     assert.ok(!KIT.productsFor(o).some((k) => /^(shot_glasses|mini_liquor|liquor_bottle|party_bucket)(_filled)?$/.test(k)), o);
   }
-  for (const o of ['wedding', 'birthday', 'family-reunion', 'quinceanera']) assert.ok(KIT.productsFor(o).includes('mini_liquor'), o);
+  for (const o of ['wedding', 'birthday', 'family-reunion']) assert.ok(KIT.productsFor(o).includes('mini_liquor'), o);
+  assert.ok(!KIT.productsFor('quinceanera').includes('mini_liquor'), 'a 15th birthday');
   assert.deepStrictEqual(KIT.occasions(null).find((o) => o.key === 'wedding').products, KIT.productsFor('wedding'));
   assert.ok(!KIT.productsFor('toString').some((k) => /^welcome_/.test(k)), 'an inherited name is just another occasion');
 });
@@ -1151,4 +1152,76 @@ test('helpers may open the kit preview and price a kit; only the owner sends one
   /* Pressing send anyway: the preview says why, not "try again" (a 403 only means this on the staff routes). */
   const js = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'js', 'kit.js'), 'utf8');
   assert.match(js, /x\.status === 403 && \/\^\\\/admin\\\/\/\.test\(API\) \? 'Only the owner can send a kit from the staff preview\./);
+});
+
+/* ── Before launch (the audit of 2026-12-28) ─────────────────────────────── */
+
+const COLORED = { ...CATALOG, products: CATALOG.products.map((p) => (p.id === 12
+  ? { ...p, colours: [{ name: 'Black', value: '#000000' }, { name: 'Sport Grey', value: '#97999b' }] } : p)) };
+
+test('a shirt carries its color to the lead and the quote form; a color it does not come in is refused', () => {
+  const { picks } = KIT.cleanPicks([{ key: 'tee', sizes: { S: 4 }, color: 'Sport Grey' }, { key: 'stole', qty: 1, color: 'Pink' }], COLORED);
+  assert.deepStrictEqual(picks.map((p) => p.color), ['Sport Grey', undefined], 'only a garment has a color of its own');
+  assert.match(KIT.cleanPicks([{ key: 'tee', sizes: { S: 4 }, color: 'Plaid' }], COLORED).error, /do not come in that color/);
+  assert.ok(KIT.cleanPicks([{ key: 'tee', sizes: { S: 4 } }], COLORED).picks, 'a price never needs the color');
+  const priced = { complete: true, total: 10, saving: 0, lines: [{ key: 'design', ok: true, tier: 'design_setup' }] };
+  const f = KIT.formFields(picks, priced, COLORED, { signProduct: () => 1, isCut: () => false }, {}).fields;
+  assert.strictEqual(f.colour0, 'Sport Grey');
+  assert.ok(!('colour1' in f));
+  const occ = { name: 'Graduation', questions: [] };
+  assert.match(KIT.leadText({ occ, design: 'custom', answers: {}, picks, priced }), /4 x T-shirts, Sport Grey \(4 S\)/);
+});
+
+test('an order without a color is sent back, and a try sent back is not one of the kits an hour', async () => {
+  const run = async (body) => {
+    let out = null, refunds = 0;
+    const res = { status(c) { this.code = c; return this; }, json(b) { out = { code: this.code || 200, b }; return this; } };
+    await KIT.placeOrder({ body, rateRefund: () => { refunds += 1; } }, res, { catalog: COLORED, env: {} }, null,
+      { isValidEmail: () => true, cloudName: () => 'shop' }).catch((e) => { out = out || { code: 'went on', b: { error: e.message } }; });
+    return { ...out, refunds };
+  };
+  const body = { occasion: 'birthday', design: 'custom', name: 'A', phone: '3125550100', email: 'a@b.co', answers: {}, picks: [{ key: 'tee', sizes: { S: 2 } }] };
+  let r = await run(body);
+  assert.deepStrictEqual([r.code, r.b.error, r.refunds], [400, 'Pick a color for your t-shirts.', 1]);
+  r = await run({ ...body, phone: '12' });
+  assert.deepStrictEqual([r.code, r.refunds], [400, 1]);
+  r = await run({ ...body, answers: { need_by: '2020-01-01' } });
+  assert.match(r.b.error, /that date has passed/);
+  r = await run({ ...body, picks: [{ key: 'tee', sizes: { S: 2 }, color: 'Black' }] });
+  assert.deepStrictEqual([r.code, r.refunds], ['went on', 0], 'a whole kit counts');
+});
+
+test('the hourly limit: a refund gives one try back, never more', () => {
+  const lift = SERVER.slice(SERVER.indexOf('function makeRateLimit('), SERVER.indexOf('// ── Bot rejection middleware'));
+  const make = vm.runInNewContext(`(clientIp, setInterval) => { ${lift}; return makeRateLimit; }`)(() => 'ip', () => ({ unref() {} }));
+  const limit = make(2, 1000);
+  const go = (refund) => { let ok = false; const req = {}; limit(req, { status() { return { json() {} }; } }, () => { ok = true; }); if (ok && refund) { req.rateRefund(); } return ok; };
+  for (let i = 0; i < 9; i += 1) assert.ok(go(true), 'typos never lock a customer out');
+  assert.deepStrictEqual([go(), go(), go(), go()], [true, true, false, false]);
+});
+
+test('drink sets only at the grown-up occasions named; an occasion the designer adds has none', () => {
+  const drinks = (o) => KIT.productsFor(o).some((k) => /^(shot_glasses|mini_liquor|liquor_bottle|party_bucket)/.test(k));
+  for (const o of ['church', 'team', 'graduation', 'kids-birthday', 'first-birthday', 'sweet-16', 'youth', 'baby-shower', 'memorial', 'made-up-next-year']) assert.strictEqual(drinks(o), false, o);
+  for (const o of ['christmas', 'anniversary', 'wedding', 'birthday', 'family-reunion', 'retirement']) assert.strictEqual(drinks(o), true, o);
+});
+
+test('invitations never become an occasion of their own', () => {
+  const d = (occasion, id) => ({ id, name: 'x', image: 'https://design.jtees.net/data/a.png', occasion, kind: 'apparel' });
+  const feed = KIT.cleanFeed({ ok: true, complete: true, occasions: [], designs: [d('graduation', 1), d('graduation-invitations', 2)] });
+  assert.deepStrictEqual(feed.designs.map((x) => x.occasion), ['graduation']);
+});
+
+test('a design links to the kit with it picked, each of its colors too, and nothing links while the kit is off', () => {
+  const feed = KIT.cleanFeed({ ok: true, complete: true, occasions: [], designs: [
+    { id: 7, name: 'Grad Crest', image: 'https://design.jtees.net/data/a.png', occasion: 'graduation', kind: 'apparel', colors: [{ id: 7, name: 'Navy' }, { id: 8, name: 'Pink' }] },
+    { id: 9, name: 'Angel', image: 'https://design.jtees.net/data/b.png', occasion: 'memorial', kind: 'apparel' }] });
+  assert.deepStrictEqual([...KIT.kitLinks(feed, true)], [[7, '/kit?o=graduation&d=7'], [8, '/kit?o=graduation&d=8'], [9, '/kit?o=memorial&d=9']]);
+  assert.strictEqual(KIT.kitLinks(feed, false).size, 0);
+  assert.strictEqual(KIT.kitLinks(null, true).size, 0);
+  const pink = KIT.cleanDesign(8, feed, 'graduation').design;
+  assert.deepStrictEqual([pink.id, pink.name], [8, 'Grad Crest, Pink'], 'the order names the color they came for');
+  assert.strictEqual(KIT.cleanDesign(7, feed, 'graduation').design.name, 'Grad Crest');
+  assert.ok(KIT.cleanDesign(8, feed, 'memorial').error && KIT.cleanDesign(99, feed, 'graduation').error);
+  assert.match(SERVER, /kitLinks: async \(\) => \(KIT\.KIT_ON \? /);
 });
