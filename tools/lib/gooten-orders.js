@@ -856,11 +856,11 @@ function registerGooten(app, d) {
            in their boxes, the print area dashed. Gooten's plain blank alone is
            white for every colour (owner, 2026-12-07: "the mug colors do not match"). */
         const shown = (side) => `<div style="position:relative;width:100%;max-width:440px;aspect-ratio:${side.W} / ${side.H};background:#fff;border:1px solid #ddd">
-          <img src="${esc(side.bg)}" alt="Blank" loading="lazy" style="position:absolute;inset:0;width:100%;height:100%">${
+          ${side.bg.startsWith('plain:') ? '' : `<img src="${esc(side.bg)}" alt="Blank" loading="lazy" style="position:absolute;inset:0;width:100%;height:100%">`}${
           side.overlays.map((ov) => `<img src="${esc(ov.url)}" alt="" loading="lazy" style="position:absolute;left:${pct(ov.box.x1, side.W)};top:${pct(ov.box.y1, side.H)};width:${pct(ov.box.x2 - ov.box.x1, side.W)};height:${pct(ov.box.y2 - ov.box.y1, side.H)}">`).join('')}
           <div title="Print area" style="position:absolute;left:${pct(side.print.x1, side.W)};top:${pct(side.print.y1, side.H)};width:${pct(side.print.x2 - side.print.x1, side.W)};height:${pct(side.print.y2 - side.print.y1, side.H)};border:2px dashed #2563eb;box-sizing:border-box"></div></div>`;
         const body = opts.length ? opts.map((o) => {
-          const sideOf = (sp) => GD.sidesOf([{ ...o, isDefault: true, spaces: [sp] }])[0] || null;
+          const sideOf = (sp) => GD.sidesOf([{ ...o, isDefault: true, spaces: [sp] }], sku)[0] || null;
           /* Gooten's sample photo, only when it is of this product: it sends
              another product's (an accent mug on the acrylic ornaments, a
              framed canvas on others), which the shop never uses. */
@@ -1625,7 +1625,7 @@ function registerGooten(app, d) {
       if (Date.now() - t0 > GD.READ_BUDGET_MS) { late += jobs.length - i; break; }
       read.push(...await Promise.all(jobs.slice(i, i + 4).map(async (j) => {
         try {
-          const sides = GD.sidesOf(G.templateOptions(await api().templates(j.c.sku)) || []);
+          const sides = GD.sidesOf(G.templateOptions(await api().templates(j.c.sku)) || [], j.c.sku);
           return sides.length ? { ...j, sides } : { ...j, error: 'no blank picture or print area' };
         } catch (e) { return { ...j, error: e instanceof G.GootenError ? e.message : 'could not be read' }; }
       })));
@@ -1752,7 +1752,7 @@ function registerGooten(app, d) {
         rec.added[c.id] = r.ok
           ? { ok: true, designer: r.id, sizes: r.cols.sizes, colours: r.cols.colours, left: r.skipped.length + r.capped,
             note: r.late ? 'Some colors were left out for time: press again to read them.' : '' }
-          : { ok: false, why: r.why, left: r.skipped.length };
+          : { ok: false, why: r.why, left: r.skipped.length, ...(r.skipped[0] ? { first: String(r.skipped[0]).slice(0, 300) } : {}) };
       } catch (e) {
         if (!(e instanceof G.GootenError)) console.error(`gooten add all ${c.id}:`, e.message);
         rec.added[c.id] = { ok: false, why: `${e instanceof G.GootenError ? e.message : 'It could not be added.'}${e && e.maybeWritten ? ' It may be half written: press again to finish it.' : ''}` };
@@ -1905,7 +1905,7 @@ function registerGooten(app, d) {
       const a = rec && rec.added && rec.added[c.id], pr = rec && rec.priced && rec.priced[c.id];
       const what = !a ? '<span class="muted">not reached yet</span>'
         : a.ok ? `designer #${Number(a.designer)}: ${plural(Number(a.sizes) || 0, 'size')}, ${plural(Number(a.colours) || 0, 'choice')}${a.left ? `, ${Number(a.left)} left out` : ''}${a.note ? ` <span class="muted">${esc(a.note)}</span>` : ''}`
-          : `<span style="color:#b42318">not added: ${esc(a.why || '')}</span>`;
+          : `<span style="color:#b42318">not added: ${esc(a.why || '')}</span>${a.first ? ` <span class="muted">${esc(a.first)}</span>` : ''}`;
       const money_ = !pr ? '' : `${Number(pr.priced) || 0} of ${Number(pr.total) || 0} sizes priced${pr.more ? ' (more to check: press again)' : ''}${pr.failed ? ` <span class="muted">${esc(pr.first)}</span>` : ''}`;
       return `<tr><td style="padding:6px"><a href="/admin/gooten?product=${c.id}">${esc(c.name)}</a></td><td style="padding:6px">${what}</td><td style="padding:6px">${money_}</td></tr>`;
     };
