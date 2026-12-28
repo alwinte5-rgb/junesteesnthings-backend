@@ -108,9 +108,11 @@ test('the board, the studio list, the job page and the dashboard all use the one
 test('a studio card turns red with its rush, and links to the customer', () => {
   globalThis.__rushFlagLib = R;
   globalThis.__rushFlagSTAFF = require('../tools/lib/staff');
+  globalThis.__rushFlagJOBS = require('../tools/lib/studio-jobs');
   const lib = vm.runInThisContext(`(function () {
     const RUSHFLAG = globalThis.__rushFlagLib;
     const STAFF = globalThis.__rushFlagSTAFF;
+    const STUDIOJOBS = globalThis.__rushFlagJOBS;
     const OWNER_ACTOR = { kind: 'owner', id: null, perms: null };
     const currentActor = () => null;
     const STUDIO_BASE = 'https://design.example';
@@ -123,6 +125,8 @@ test('a studio card turns red with its rush, and links to the customer', () => {
     const STUDIO_SHIPPED_DAYS = 14;
     ${extractFn('studioFullyRefunded')}
     ${extractFn('studioLane')}
+    ${extractFn('milestoneAsk')}
+    ${extractFn('askAttrs')}
     ${extractFn('studioCard')}
     return { studioCard };
   })`)();

@@ -237,7 +237,7 @@ function artAlerts({ submitted = [], questions = [], library = [] }) {
 
 /** Customer news for the bell (the dashboard has its own fuller list). */
 function customerAlerts({ replies = [], proofOk = [], proofChanges = [], changes = [], disputes = [] }) {
-  const job = (code) => `/admin/production/${encodeURIComponent(code)}`;
+  const job = (code) => require('./studio-jobs').adminPath(code);
   return [
     ...replies.map((r) => ({ group: 'customers', kind: 'customer', ref: `reply:${r.code}:${ms(r.last_in)}`, tone: 'amber', icon: 'mail',
       title: r.is_note ? `${r.name || 'Customer'} left a note on their quote` : `${r.name || 'Customer'} is waiting for a reply`,
