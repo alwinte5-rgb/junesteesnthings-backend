@@ -71,7 +71,7 @@ test('the Shop is three category shelves of real products, all into the designer
   assert.strictEqual(links.length, 12, 'four products per category');
   for (const l of links) assert.match(l, /^https:\/\/design\.jtees\.net\/product\.php\?product_id=\d+$/);
   assert.doesNotMatch(box, /\.svg"/, 'no drawn placeholders (signs)');
-  assert.strictEqual((box.match(/class="pb-pr">From \$\d+\.\d\d \+ printing</g) || []).length, 12, 'a price on every card');
+  assert.strictEqual((box.match(/class="pb-pr">From \$\d+\.\d\d each, printing included</g) || []).length, 12, 'an all-in price on every card');
   assert.deepStrictEqual(PB.run('check'), [], 'shelves match page-blocks.json');
   assert.ok(data.home.shelves.length === 3);
   /* A ?v= cache-buster is allowed (Codex #198); the tag itself must stay. */
@@ -165,7 +165,7 @@ test('under the category shelves: every other product type, real photos, into th
   for (const l of links) assert.match(l, /^https:\/\/design\.jtees\.net\/product\.php\?product_id=\d+$/);
   assert.match(box, /product_id=523"/); assert.match(box, /product_id=524"/); assert.match(box, /product_id=530"/); assert.match(box, /product_id=539"/);
   assert.doesNotMatch(box, /\.svg"/, 'no drawn placeholders');
-  assert.strictEqual((box.match(/printing included/g) || []).length, 3, 'mugs and pillow show their all-in price');
+  assert.strictEqual((box.match(/printing included/g) || []).length, 4, 'totes, mugs and pillows show their all-in price');
 });
 
 /* ── Our store and a trust system (owner, 2026-12-13) ─────────────────── */

@@ -113,6 +113,23 @@ test('an all-in product keeps its flag, and its card says the printing is includ
   assert.strictEqual(c[1].pr.textContent, 'From $9.00 + printing');
 });
 
+test('category tiles and best sellers keep the all-in flag too (owner, 2026-12-28: "all in price")', () => {
+  const cat = { name: 'T-Shirts', image: 'https://x/y.jpg', link: D + 'products.php?category_id=52', from_price: 26.63, all_in: true };
+  const best = { name: 'Gildan 5000', image: 'https://x/y.jpg', link: D + 'product.php?product_id=21', from_price: 27.15, all_in: true };
+  const d = cleanShopFeed({ ...good, categories: [cat, { ...cat, link: D + 'products.php?category_id=53', all_in: 1 }], best: [best, { ...best, link: D + 'product.php?product_id=22', all_in: undefined }] });
+  assert.strictEqual(d.categories[0].all_in, true);
+  assert.strictEqual('all_in' in d.categories[1], false, 'only a real true passes');
+  assert.strictEqual(d.best[0].all_in, true);
+  assert.strictEqual('all_in' in d.best[1], false);
+  const c = runPageScript(d);
+  assert.strictEqual(c[3].pr.textContent, 'From $26.63 each, printing included', 'never "$26.63 + printing": the print is in it');
+});
+
+test('the built-in card prices say the printing is included, like the shop', () => {
+  const data = require('../public/assets/data/page-blocks.json');
+  for (const [id, it] of Object.entries(data.catalog)) assert.ok(!/\+ printing/.test(it.price), id + ' still shows a price without its printing');
+});
+
 test('an all-in card keeps its photo, and its price unless the feed sends an all-in one', () => {
   const allIn = { 0: { 'data-all-in': '1' }, 1: { 'data-all-in': '1' } };
   const c = runPageScript({ categories: [], best: [], products_complete: true, products: [
