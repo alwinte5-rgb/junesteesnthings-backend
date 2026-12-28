@@ -1225,3 +1225,15 @@ test('a design links to the kit with it picked, each of its colors too, and noth
   assert.ok(KIT.cleanDesign(8, feed, 'memorial').error && KIT.cleanDesign(99, feed, 'graduation').error);
   assert.match(SERVER, /kitLinks: async \(\) => \(KIT\.KIT_ON \? /);
 });
+
+test('Kids birthday is its own occasion: the birthday products and party sets, never a drink set or a package with one', () => {
+  const adult = new Set(KIT.PRODUCTS.filter((p) => p.adult).map((p) => p.key));
+  assert.ok(adult.size > 0);
+  const occ = Object.fromEntries(KIT.payload({ designs: [], names: {} }, env()).occasions.map((o) => [o.key, o]));
+  const kids = occ['kids-birthday'], grown = occ.birthday;
+  assert.strictEqual(kids.name, 'Kids birthday');
+  assert.deepStrictEqual(kids.products, grown.products.filter((k) => !adult.has(k)));
+  assert.ok(grown.products.some((k) => adult.has(k)) && kids.products.includes('candy_bar'));
+  assert.ok(!kids.packages.includes('adult-cheers') && kids.packages.length > 0);
+  assert.deepStrictEqual(kids.questions.map((x) => x.key), ['name', 'age', 'theme', 'event_date', 'colors', 'need_by']);
+});
