@@ -128,7 +128,8 @@ test('the sweep runs on a timer and, at most every 30 seconds, from a page load,
 test('tasks on the bell: a helper hears of a task waiting for them, the owner of one finished', () => {
   const t = fn('async function taskNotices(');
   assert.match(t, /done_at IS NULL AND started_at IS NULL/, 'only tasks not yet started');
-  assert.match(t, /t\.assigned_to == null \? \[\.\.\.active\.keys\(\)\]/, 'a task for anyone goes to every active helper');
+  assert.match(t, /t\.assigned_to == null \? \[\.\.\.active\.values\(\)\]\.filter\(\(r\) => SHIFT_GUIDE\.role\(r\.name \|\| ''\) !== 'sales'\)/,
+    'a task for anyone goes to every active helper but the sales one, whose My Day does not list it');
   assert.match(t, /Number\(t\.created_by\) === id\) continue/, 'a helper is not told of the task they added');
   assert.match(t, /notifyClearResolved\(`staff:\$\{id\}`, 'task', refs\)/, 'started, done or moved clears it');
   assert.match(t, /recipient: 'owner', kind: 'task', ref: `done:\$\{t\.id\}`/);

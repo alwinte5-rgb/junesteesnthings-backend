@@ -1,24 +1,30 @@
 'use strict';
 const shifts=require('./work-shifts');
+const salesDay=require('./sales-day');
 const zone='America/Chicago';
 const date=now=>new Intl.DateTimeFormat('sv-SE',{timeZone:zone}).format(now);
 const statuses=['Unmarked','Done','Blocked','Deferred','Not needed'];
-const key=(d,r,i,v)=>[d,r,i,i===(r==='sales'?8:3)?v:0].join(':');
+// Only the designer's focus row starts again when June changes the weekly priority.
+const key=(d,r,i,v)=>[d,r,i,r!=='sales'&&i===3?v:0].join(':');
 
 async function read(db,persons,d,v){
- const result=await db.query(`SELECT DISTINCT ON(staff_id,subject_id) staff_id,subject_id,action,id::text AS version
+ const result=await db.query(`SELECT DISTINCT ON(staff_id,subject_id) staff_id,subject_id,action,detail->>'note' AS note,detail->>'block' AS block,id::text AS version
  FROM staff_activity WHERE subject_type='day_check' AND staff_id=ANY($1::int[])
  AND subject_id LIKE $2 ORDER BY staff_id,subject_id,id DESC`,[persons.map(p=>p.id),d+':%']);
  const records=new Map(result.rows.map(x=>[x.staff_id+'/'+x.subject_id,x]));
  return persons.map(p=>({id:p.id,items:Array.from({length:p.size},(_,i)=>{
-   const x=records.get(p.id+'/'+key(d,p.role,i,v));
-   return {status:x?.action||'Unmarked',version:x?.version||'0'};
+   let x=records.get(p.id+'/'+key(d,p.role,i,v));
+   // A row ticked on the old checklist that day is not this block: only its version counts.
+   if(x&&p.role==='sales'&&x.block!==salesDay.KEYS[i])x={version:x.version};
+   return {status:x?.action||'Unmarked',version:x?.version||'0',...(p.role==='sales'?{note:x?.note||'',name:salesDay.NAMES[salesDay.KEYS[i]]}:{})};
  })}));
 }
 
 async function write(pool,p,d,v,input){
- const {index,status,version}=input;
- if(!Number.isInteger(index)||index<0||index>=p.size||!statuses.includes(status)||typeof version!=='string')return 400;
+ const {index,status,version,note=''}=input;
+ if(!Number.isInteger(index)||index<0||index>=p.size||!statuses.includes(status)||typeof version!=='string'||typeof note!=='string'||note.length>salesDay.NOTE_MAX)return 400;
+ // What she wrote is kept with the block, so the day reads as a record later.
+ const detail=p.role==='sales'?JSON.stringify({block:salesDay.KEYS[index],note:note.trim()}):null;
  const k=key(d,p.role,index,v);
  const db=await pool.connect();
  try{
@@ -26,7 +32,7 @@ async function write(pool,p,d,v,input){
    await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',[p.id+'/'+k]);
    const old=await db.query("SELECT id::text AS version FROM staff_activity WHERE staff_id=$1 AND subject_type='day_check' AND subject_id=$2 ORDER BY id DESC LIMIT 1",[p.id,k]);
    if((old.rows[0]?.version||'0')!==version){await db.query('ROLLBACK');return 409;}
-   await db.query("INSERT INTO staff_activity(staff_id,subject_type,subject_id,action) VALUES ($1,'day_check',$2,$3)",[p.id,k,status]);
+   await db.query("INSERT INTO staff_activity(staff_id,subject_type,subject_id,action,detail) VALUES ($1,'day_check',$2,$3,$4::jsonb)",[p.id,k,status,detail]);
    await db.query('COMMIT');
    return 200;
  }catch(err){await db.query('ROLLBACK').catch(()=>{});throw err;}
@@ -47,7 +53,9 @@ function handler(pool,actor,owner,roster,guide){
      const revision=Number((await guide.getPriority(pool,now))?.revision||0);
      if(saving){
        const input=req.body||{};
-       if(input.day!==d||input.revision!==revision)return res.sendStatus(409);
+       // A new weekly priority changes the designer's list, never the sales helper's blocks:
+       // she must not be stopped mid-block by it.
+       if(input.day!==d||(people[0].role!=='sales'&&input.revision!==revision))return res.sendStatus(409);
        const code=await write(pool,people[0],d,revision,input);
        if(code!==200)return res.sendStatus(code);
      }
@@ -98,6 +106,16 @@ function watch(){
        if(!row){t.textContent='Checklist unavailable';continue;}
        const count=s=>row.items.filter(x=>x.status===s).length;
        t.textContent=data.day+' · '+count('Done')+'/'+row.items.length+' done · '+count('Blocked')+' blocked · '+count('Deferred')+' deferred · '+count('Not needed')+' not needed';
+       if(row.items.some(x=>x.name)){
+         const list=document.createElement('ul');
+         list.style.cssText='margin:8px 0 0 18px;padding:0';
+         for(const x of row.items){
+           const li=document.createElement('li');
+           li.textContent=x.name+' · '+(x.status==='Unmarked'?'not yet':x.status==='Blocked'?'asked you a question':x.status)+(x.note?' · '+x.note:'');
+           list.append(li);
+         }
+         t.append(list);
+       }
      }
 
      lock(false);
@@ -127,13 +145,9 @@ function bars(role,results,now,totals){
  const sum=(label,since)=>totals(results.filter(x=>x.age>=0&&shifts.addDays(d,-x.age)>=since),[label])[0];
  const month=shifts.addDays(d,-29);
  if(role==='sales'){
-   add('Posts scheduled',sum('Posts scheduled',monday),21,'since Monday');
-   add('Meaningful interactions',sum('Meaningful interactions',month),150,'30 days','150–200');
-   add('Qualified organic leads',sum('Qualified organic leads',month),8,'30 days','8–12');
-   add('Stories',sum('Stories published',month),20,'30 days');
-   add('Blog drafts',sum('Blog drafts',month),2,'30 days');
-   const n=sum('Decisions reviewed with June',month),ok=sum('Correct first decisions',month);
-   add('Decision accuracy (%)',n>0&&Number.isFinite(ok)&&ok<=n?Math.round(100*ok/n):null,90,'30 days');
+   add('Local comments',sum('Local comments',monday),50,'since Monday');
+   add('New people added to Leads',sum('New people added to Leads',month),8,'30 days','8–12');
+   add('Customer comments answered',sum('Customer comments answered',month),50,'30 days');
  }else{
    add('Videos delivered',sum('Videos delivered',shifts.addDays(d,-13)),1,'14 days');
    add('Graphics uploaded',sum('Graphics uploaded',d.slice(0,8)+'01'),12,'this month','12–16');

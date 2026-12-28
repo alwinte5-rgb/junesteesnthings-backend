@@ -106,7 +106,7 @@ test('uniforms replace back to school on the calendar: posts from Jul 6, orders 
 
 test('Projects offers it, makes it for the helper picked, and says so when they already have it', () => {
   assert.match(src, /<option value="campaigns">Campaign graphics: a set for each 2027 campaign<\/option>/);
-  assert.match(src, /else if \(season === 'campaigns'\) \{[\s\S]{0,160}PROJECTS\.campaignProject\(\{ today: shopToday\(\), assignedTo: assignTo \}\)/);
+  assert.match(src, /else if \(season === 'campaigns'\) \{[\s\S]{0,260}includes\('design'\)\) \{\s*return back\(res, backTo, 'err', 'Campaign graphics are design work[\s\S]{0,60}PROJECTS\.campaignProject\(\{ today: shopToday\(\), assignedTo: assignTo \}\)/);
   assert.match(src, /already has the campaign graphics project/);
 });
 

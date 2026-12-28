@@ -152,12 +152,16 @@ test('Grad Era 2027 steps keep the shop\'s words: no free shipping, no fee amoun
   assert.match(all, /5 to 10 business days/);
 });
 
-test('a season with no sales project gives a sales helper the same steps as before', () => {
+test('a season with no sales project is refused for a sales helper, never given the design steps', () => {
   const e = season('valentines', 2027);
   const a = P.seasonProject(e, { now, longDate: CAL.longDate });
   const b = P.seasonProject(e, { now, longDate: CAL.longDate, lane: 'sales' });
   assert.deepStrictEqual(b, a);
-  assert.match(route("app.post('/admin/projects', requireAdmin"), /audiencesFor\(helper\.training_track\)\.includes\('design'\) \? 'design' : 'sales'/);
+  const add = route("app.post('/admin/projects', requireAdmin");
+  assert.match(add, /paths\.includes\('design'\) \? 'design' : 'sales'/);
+  /* Senior night's hero image and mockups went to the sales helper (owner, 2026-12-28). */
+  assert.match(add, /lane === 'sales' && paths\.includes\('sales'\) && !Object\.hasOwn\(PROJECTS\.SALES_PRESETS, season\)/);
+  assert.ok(!Object.hasOwn(P.SALES_PRESETS, 'senior-night-winter:2027') && Object.hasOwn(P.SALES_PRESETS, 'graduation:2027'));
 });
 
 test('work days between two dates', () => {
