@@ -41,14 +41,16 @@ test('a lost email still leaves the task; a lost task is reported', async () => 
   assert.equal((await CHANGES.requestChanges(deps([]).d, REQ)).told, 0);
 });
 
-function lib({ owner = true, designers = [ELI], answer, over } = {}) {
+function lib({ owner = true, actor, failList = false, designers = [ELI], answer, over } = {}) {
   const routes = new Map(), app = { get(p, ...h) { routes.set('GET ' + p, h); }, post(p, ...h) { routes.set('POST ' + p, h); } };
   const t = deps(designers, over), sent = [], admin = () => {}; let changed = 0;
-  registerDesignLibrary(app, { requireAdmin: admin, requireInternalKey: () => {}, rawBody: () => () => {}, isOwner: () => owner, adminPage: (_, b) => b, pageHeader: () => '', esc: String,
-    getCatalog: async () => ({ products: [] }), notifyAdd: async () => 0, sendEmail: async () => {}, NOTIFY_EMAIL: '', pool: { query: async () => ({ rows: [], rowCount: 0 }), connect: t.d.pool.connect }, invalidate: () => { changed++; },
+  const list = [];
+  const pool = { query: async (q, p) => { if (/send_backs/.test(q)) { if (failList) throw Error('list'); list.push({ q, p }); } return { rows: [], rowCount: 0 }; }, connect: t.d.pool.connect };
+  registerDesignLibrary(app, { ...(actor ? { actor: () => actor, mayManageDesigns: () => true } : {}), requireAdmin: admin, requireInternalKey: () => {}, rawBody: () => () => {}, isOwner: () => owner, adminPage: (_, b) => b, pageHeader: () => '', esc: String,
+    getCatalog: async () => ({ products: [] }), notifyAdd: async () => 0, sendEmail: async () => {}, NOTIFY_EMAIL: '', pool, invalidate: () => { changed++; },
     designChanges: t.d, studioFetch: async (url, init) => { sent.push(Object.fromEntries(new URLSearchParams((init || {}).body || ''))); const a = answer ? answer(sent[sent.length - 1]) : { ok: true, item: { kind: 'template', id: 7, name: 'Trees', status: 'changes', settings: {} } }; return { ok: !!a.ok, status: a.ok ? 200 : 400, json: async () => a }; } });
   const call = async (path, body, accept = 'application/json') => { const r = { code: 200, set() { return r; }, status(c) { r.code = c; return r; }, json(b) { r.body = b; return r; }, send(b) { r.body = b; return r; }, redirect(c, u) { r.code = c; r.to = u; } }; const h = routes.get('POST ' + path); assert.equal(h[0], admin); await h[1]({ body, headers: { accept } }, r); return r; };
-  return { call, sent, t, routes, changed: () => changed };
+  return { call, sent, t, routes, list, changed: () => changed };
 }
 const FORM = { kind: 'template', id: '7', action: 'changes', name: 'Trees', note: 'Bigger' };
 
@@ -61,6 +63,25 @@ test('Request changes says who was told, and needs a note', async () => {
   assert.match((await lib({ designers: [] }).call('/admin/design-library', FORM)).body.message, /no one was told/);
   const lost = await lib({ over: { fail: true } }).call('/admin/design-library', FORM);
   assert.equal(lost.body.ok, true); assert.equal(lost.body.warn, true); assert.match(lost.body.message, /could not be told/);
+});
+test('sent back by a helper: the fix list, never the designers; June’s own request takes it over', async () => {
+  const ely = { kind: 'staff', id: 4, name: 'Eli Reyes' };
+  const s = lib({ actor: ely });
+  const r = await s.call('/admin/design-library', FORM);
+  assert.match(r.body.message, /on the fix list/); assert.equal(r.body.warn, false);
+  assert.equal(s.t.mail.length, 0); assert.ok(!s.t.sql.some((x) => /INSERT INTO staff_tasks/.test(x.q)));
+  const ins = s.list.filter((x) => /INSERT INTO send_backs/.test(x.q));
+  assert.deepEqual(ins.map((x) => x.p), [[['template'], [7], ['Trees'], 'Bigger', 4, 'Eli Reyes']]);
+  const m = lib({ actor: ely });
+  const many = await m.call('/admin/design-library/changes', { items: '["template-7","template-8"]', note: 'Fix' });
+  assert.match(many.body.message, /^Sent back 2 designs, now on the fix list/); assert.equal(m.t.mail.length, 0);
+  assert.deepEqual(m.list.find((x) => /INSERT/.test(x.q)).p[1], [7, 8]);
+  const lost = await lib({ actor: ely, failList: true }).call('/admin/design-library', FORM);
+  assert.equal(lost.body.warn, true); assert.match(lost.body.message, /did not reach the fix list/);
+  const june = lib({ actor: { kind: 'owner' } });
+  assert.match((await june.call('/admin/design-library', FORM)).body.message, /Sent to Eli/);
+  assert.ok(june.list.some((x) => /UPDATE send_backs SET status = 'closed'/.test(x.q)));
+  assert.ok(!june.list.some((x) => /INSERT/.test(x.q)));
 });
 test('a plain form post still gets a page, and a studio refusal tells nobody', async () => {
   assert.equal((await lib().call('/admin/design-library', FORM, 'text/html')).code, 303);

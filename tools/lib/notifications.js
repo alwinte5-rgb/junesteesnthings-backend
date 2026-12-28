@@ -30,6 +30,10 @@ const KINDS = {
   mail:     { label: 'Mailbox messages',             email: true,  chatEmail: true, who: 'any' },
   chat:     { label: 'Team chat messages',           email: true,  chatEmail: true, who: 'any' },
   approval: { label: 'Approvals waiting',            email: false, who: 'owner' },
+  /* Sent back while checked (send-backs.js): to a helper, fixed and ready to
+     check again; to the owner, only what needs her, and one line when a round
+     is done. */
+  sendback: { label: 'Products and designs sent back', email: false, who: 'any' },
   held:     { label: 'Helper quotes held for you',    email: false, who: 'owner' },
   design:   { label: 'Design work and changes for you', email: false, who: 'staff' },
   decided:  { label: 'Your approvals decided',       email: false, who: 'staff' },

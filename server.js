@@ -549,6 +549,8 @@ const PG_CONFIG = {
    (ensureMailMentionIndex), so both connect with the same settings; that
    job adds a connect time limit of its own. */
 const pool = new Pool(PG_CONFIG);
+/* What helpers send back, for Claude to fix (owner, 2026-12-27). */
+const SENDBACKS = require('./tools/lib/send-backs');
 /* Every delivery booking is made, moved and freed through this one store,
    whichever checkout asked (tools/lib/delivery-store.js). */
 const DELIVERY = createDeliveryStore(pool);
@@ -2505,6 +2507,7 @@ async function initStaffTables() {
      log and the webhook outbox (tools/lib/wholesale-routes.js). */
   await WHOLESALE.ensureTables(pool);
   await require('./tools/lib/gooten-orders').ensureTables(pool);
+  await SENDBACKS.ensureTable(pool);
   await repairSentAsDelivered().catch((e) => console.error('sent-as-delivered repair failed:', e.message));
   /* After the server is listening: it calls Twilio and Cloudinary. */
   setTimeout(() => repairTextPictures().catch((e) => console.error('text picture repair failed:', e.message)), 30 * 1000).unref();
@@ -12968,6 +12971,7 @@ const ADMIN_NAV = [
   { key: 'design-requests', href: '/admin/design-requests', label: 'Design requests', icon: 'layers' },
   { key: 'design-library', href: '/admin/design-library', label: 'Design library', icon: 'layers' },
   { key: 'gooten-check', href: '/admin/gooten/check', label: 'Gooten product check', icon: 'check' },
+  { key: 'send-backs', href: '/admin/send-backs', label: 'Sent back', icon: 'check', ownerOnly: true },
   { key: 'dashboard',  href: '/admin/dashboard',     label: 'Dashboard',  icon: 'grid',   badge: 'jobnotes' },
   { key: 'tasks',      href: '/admin/tasks',         label: 'Tasks',      icon: 'check' },
   { key: 'leads',      href: '/admin/leads',         label: 'Leads',      icon: 'inbox',  badge: 'leads' },
@@ -13022,7 +13026,7 @@ const ADMIN_SECTIONS = [
   { key: 'mine',      label: 'My work',   icon: 'check',  items: ['myday', 'design', 'schedule', 'earnings', 'mystats', 'clock', 'myschedule'] },
   { key: 'today',     label: 'Today',     icon: 'grid',   items: ['dashboard', 'notifications', 'tasks', 'shiftreports', 'mailbox', 'chat'] },
   { key: 'sales',     label: 'Sales',     icon: 'inbox',  items: ['leads', 'quotes', 'customers', 'softleads'] },
-  { key: 'jobs',      label: 'Jobs',      icon: 'layers', items: ['production','orders','shipping','gooten','gooten-check','delivery','deliveryset'] },
+  { key: 'jobs',      label: 'Jobs',      icon: 'layers', items: ['production','orders','shipping','gooten','gooten-check','send-backs','delivery','deliveryset'] },
   { key: 'designs', label: 'Designs & studio', icon: 'edit', items: ['artwork','design-library','design-requests','studio-controls','studio-products','studio-pricing','studio-fonts','studio-collections','studio-ai','studio-uploads'] },
   { key: 'marketing', label: 'Marketing', icon: 'star',   items: ['reviews', 'discounts', 'partners', 'calendar', 'campaign', 'blog'] },
   { key: 'money',     label: 'Money',     icon: 'dollar', items: ['money', 'costs', 'certificates', 'exports', 'pay'] },
@@ -24774,6 +24778,7 @@ const LIBRARY = require('./tools/lib/design-library').registerDesignLibrary(app,
   requireAdmin, isOwner, mayManageDesigns, designsManagerHashes, adminPage, pageHeader, esc: escEmail, studioFetch, getCatalog,
   requireInternalKey, notifyAdd, sendEmail, NOTIFY_EMAIL, pool, rawBody: express.raw,
   designChanges: { pool, designersOnRoster, isValidEmail, pinEmail, esc: escEmail, notifyNow },
+  actor: () => currentActor() || OWNER_ACTOR,
   /* A design decided here leaves the owner's alert list at once, not on the
      next 5-minute library read. */
   invalidate: () => { _shopCache.at = 0; libraryWaitingReset(); ownerAlertsCache = null; },
@@ -25552,8 +25557,9 @@ const GOOTEN = require('./tools/lib/gooten-orders').registerGooten(app, {
    gooten products in the designer. give him access to approve and send me a
    message for rejection"): tools/lib/gooten-checks.js. "Put every product
    with an approved price on sale" switches on only what passed it. */
+require('./tools/lib/send-backs').registerSendBacks(app, { pool, requireAdmin, adminPage, pageHeader, esc: escEmail });
 require('./tools/lib/gooten-checks').registerChecks(app, {
-  pool, requireAdmin, adminPage, pageHeader, esc: escEmail, rawBody: express.raw,
+  pool, requireAdmin, adminPage, pageHeader, esc: escEmail, rawBody: express.raw, notifyAdd,
   back: (...a) => back(...a),
   mayUse: (method, route) => STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, method, route),
   designer: GOOTEN_DESIGNER,
@@ -47117,6 +47123,7 @@ async function notifySweep() {
       notifyPart('backlog', backlogNotices(roster)),
     ]);
     const added = await notifyAdd(parts.flat().filter(Boolean));
+    await notifyPart('sent back', SENDBACKS.sweep(pool, notifyAdd));
     await notifyPart('messages', messageNotices(roster));
     const emailed = await notifyPart('emails', notifyEmails(roster));
     return added ? `${added} new${emailed ? `, ${emailed} emailed` : ''}` : '';
