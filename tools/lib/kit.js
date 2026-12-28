@@ -83,6 +83,10 @@ const QUESTIONS = {
     q('number', 'Jersey number', 'text', 4), q('colors', 'School colors'), q('event_date', 'Senior night date', 'date'), NEED_BY],
   wedding: [q('name', "Couple's names", 'text', 100), q('event_date', 'Wedding date', 'date'), COLORS, NEED_BY],
   birthday: [q('name', 'Birthday name'), q('age', 'Turning', 'text', 3), q('event_date', 'Party date', 'date'), COLORS, NEED_BY],
+  /* Its own occasion, so a child's kit is never offered the drink sets a
+     birthday has (owner, 2026-12-28). */
+  'kids-birthday': [q('name', "Birthday child's name"), q('age', 'Turning', 'text', 3), q('theme', 'Party theme'),
+    q('event_date', 'Party date', 'date'), COLORS, NEED_BY],
   'family-reunion': [q('name', 'Family name'), q('year', 'Reunion year', 'text', 4), q('place', 'City or place'),
     q('event_date', 'Reunion date', 'date'), COLORS, NEED_BY],
   memorial: [q('name', "Loved one's name", 'text', 100), q('dates', 'Born and passed (e.g. 1950 - 2026)', 'text', 40),
@@ -93,7 +97,7 @@ const GENERAL = [q('name', 'Event or name', 'text', 100), q('event_date', 'Event
 /* Card names for the occasions above that may have no designs yet (the
    feed names the rest). */
 const NAMES = { graduation: 'Graduation', prom: 'Prom', 'senior-night': 'Senior night', wedding: 'Wedding',
-  birthday: 'Birthday', 'family-reunion': 'Family reunion', memorial: 'Memorial' };
+  birthday: 'Birthday', 'kids-birthday': 'Kids birthday', 'family-reunion': 'Family reunion', memorial: 'Memorial' };
 
 function questionsFor(occasion) { return has(QUESTIONS, occasion) ? QUESTIONS[occasion] : GENERAL; }
 
@@ -206,6 +210,7 @@ const FOR_OCCASION = {
   'senior-night': ['tee', 'hoodie', ...SIGNS, ...PARTY, 'buttons', 'tumbler'],
   wedding: [...WEDDING_SIGNS, ...CANVAS, 'floor_decal', 'tee', 'tumbler'],
   birthday: ['tee', 'hoodie', ...SIGNS, ...PARTY, 'buttons', 'tumbler', ...CANVAS],
+  'kids-birthday': ['tee', 'hoodie', ...SIGNS, ...PARTY, 'buttons', 'tumbler', ...CANVAS],
   'family-reunion': ['tee', 'hoodie', ...SIGNS, ...PARTY, 'buttons', 'tumbler', ...CANVAS],
   memorial: ['tee', 'hoodie', 'buttons', 'paddle_fans', 'banner_4x2', 'banner_6x3', 'tumbler', ...CANVAS],
 };
