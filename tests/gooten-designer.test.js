@@ -574,6 +574,7 @@ test('flat prints: a poster, metal or acrylic print with no Gooten picture gets 
   const inset = T1(L('Design', false, 3075, 2475, 0), { ...L('Image', true, 0, 0, 1), box: { x1: 50, y1: 50, x2: 3025, y2: 2425 } });
   assert.deepStrictEqual(GD.sidesOf(inset, 'Posters-8x10'), [], 'a print smaller than the sheet is not a plain sheet');
   assert.deepStrictEqual(GD.sidesOf(T1(L('Design', false, 9, 9, 0), L('Image', true, 9, 9, 1), L('Design', false, 9, 9, 2, '', CDN + 'frame.png')), 'Posters-1'), [], 'a frame laid over nothing is not one either');
+  assert.strictEqual(GD.pictureColours(GD.sidesOf(FLAT(3075, 2475), 'Posters-8x10')).size, 0, 'the drawn sheet names no colour');
   const png = await GD.plainPng('plain:3075x2475');
   assert.deepStrictEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1600, 1288]);
   const calls = [];
@@ -606,6 +607,12 @@ test('store: a blank or overlay Cloudinary keeps but will not lay on (over 25 me
   calls.length = 0;
   await store.picture('gooten-blanks/378-0123456789abcdef0123', { W: 11814, H: 15990, bg: CDN + 'big.png', overlays: [{ url: CDN + 'big.png', box: { x1: 0, y1: 0, x2: 11814, y2: 15990 } }] });
   assert.match(calls[calls.length - 1][1].transformation[0].overlay, /-o1-small$/, 'a big overlay is laid from its small copy too');
+  /* The small copy refused: that colour is left out, never the whole Add. Any other failure is passed on. */
+  const failing = (err) => GD.designerStore({ cloudinary: { uploader: { upload: async (src, o) => { if (/-small$/.test(o.public_id)) throw err; return cloudinary.uploader.upload(src, o); } } },
+    mysql: async () => null, url: 'mysql://x', cloudReady: true, fetchImpl: async () => { throw new Error('nothing to fetch'); } });
+  const roll = { W: 11814, H: 15990, bg: CDN + 'big.png', overlays: [{ url: CDN + 'big.png', box: { x1: 0, y1: 0, x2: 11814, y2: 15990 } }] };
+  await assert.rejects(failing({ message: 'File size too large. Got 11000000.', http_code: 400 }).picture('gooten-blanks/378-1123456789abcdef0123', roll), GD.PictureTooBig);
+  await assert.rejects(failing(new Error('Cloudinary 503')).picture('gooten-blanks/378-2123456789abcdef0123', roll), (e) => !(e instanceof GD.PictureTooBig) && /503/.test(e.message));
   assert.deepStrictEqual(GD.layable({ width: 5000, height: 5000, secure_url: 'https://res.cloudinary.com/c/image/upload/v1/x.png' }).cut, false, '25 megapixels exactly is allowed');
 });
 

@@ -534,7 +534,11 @@ function designerStore({ cloudinary, mysql, url, cloudReady, client = true, fetc
         const up = await copy(ov.url, { public_id: `${publicId}-o${i + 1}`, overwrite: false, resource_type: 'image' }, deadline);
         const lay = layable(up);
         /* Too many pixels to be laid on as it is: its smaller copy is, under a name of its own. */
-        return lay.cut ? cloudinary.uploader.upload(lay.src, { public_id: `${publicId}-o${i + 1}-small`, overwrite: false, resource_type: 'image' }) : up;
+        if (!lay.cut) return up;
+        try { return await cloudinary.uploader.upload(lay.src, { public_id: `${publicId}-o${i + 1}-small`, overwrite: false, resource_type: 'image' }); } catch (e) {
+          if (TOO_BIG.test(refusal(e))) throw new PictureTooBig(`one of its Gooten pictures is too big for our picture storage (${refusal(e)})`);
+          throw e;
+        }
       }));
       const layers = [];
       for (let i = 0; i < overlays.length; i++) {
