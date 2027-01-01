@@ -78,7 +78,7 @@ function textLead({ jobs = [], open = [], known = [], letGo = [] } = {}) {
   const calls = [];
   const pool = { query: async (sql, args) => {
     calls.push({ sql, args });
-    if (/FROM quotes/.test(sql)) return { rows: jobs };
+    if (/^\s*SELECT code FROM quotes/.test(sql)) return { rows: jobs };
     if (/INSERT INTO lead_notes/.test(sql)) return { rows: [] };
     if (/INSERT INTO submissions/.test(sql)) return { rows: [{ id: 77 }] };
     if (/WHERE dedupe_key = \$1/.test(sql)) return { rows: [] };
