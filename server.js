@@ -33927,10 +33927,11 @@ app.get('/api/shop-feed', signatureRateLimit, async (_req, res) => {
   /* The homepage's "One design, every product" strip (tools/lib/spots.js).
      The spots and the artwork wait at most 1.5 s: a slow designer never holds
      up the cards, and the fetch carries on to fill the cache for the next
-     visitor. */
+     visitor. An answer that missed one is kept 15 seconds, not 5 minutes, so
+     the strip comes back as soon as the designer does. */
   const [spots, library] = await Promise.all([SPOTS.within(getSpots(), 1500), SPOTS.within(LIBRARY.publicRead(), 1500)]);
   const showcase = SPOTS.showcase(SPOTS.stripDesigns(d.readymades, library, Date.now()), spots, Date.now());
-  res.set('Cache-Control', 'public, max-age=300');
+  res.set('Cache-Control', `public, max-age=${spots && library ? 300 : 15}`);
   res.json(showcase ? { ...d, showcase } : d);
 });
 

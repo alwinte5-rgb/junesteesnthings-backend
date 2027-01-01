@@ -120,6 +120,7 @@ test('the strip\'s designs: the clean artwork, never the shirt photo, and nothin
   const xmas = [art(7, { collection: 'Christmas' }), art(8, { collection: 'Faith & Church' })];
   assert.deepStrictEqual(ids([RM(7), RM(8)], xmas), [8], 'Christmas is over');
   assert.deepStrictEqual(ids([RM(7), RM(8)], xmas, nov), [7, 8]);
+  assert.deepStrictEqual(ids([RM(7, { name: 'Merry Christmas Y\'all' }), RM(8)], [art(7), art(8)]), [8], 'the holiday may be in the feed\'s name only');
   for (const lib of [null, undefined, {}, []]) assert.deepStrictEqual(SPOTS.stripDesigns([RM(7)], lib, jan), [], 'no library: no strip');
   assert.deepStrictEqual(SPOTS.stripDesigns(null, [art(7)], jan), []);
 });

@@ -13,5 +13,7 @@ test('once its day has passed a holiday design goes behind the year-round ones, 
  assert.deepEqual(ids(items,jan).slice(3).sort(),[1,3]);
  assert.equal(ids(items,new Date('2027-11-10T18:00:00Z'))[0],1,'Christmas leads again in November');
  const past=seasonal.past(jan);assert.equal(past(item(6,'Valentine Lips')),false,'coming up');assert.equal(past(item(7,'Santa')),true);
+ for(const n of ['Switch It Up','Bewitched','Santana Family Reunion','Merry-Go-Round'])assert.equal(past(item(8,n)),false,n);
+ for(const n of ['Santa12','Santas Helper','Merry and Bright','Witchy Vibes'])assert.equal(past(item(9,n)),true,n);
 });
 module.exports={item,now};

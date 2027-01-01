@@ -149,7 +149,8 @@ function stripDesigns(readymades, library, now) {
     const m = READYMADE_RE.exec(r && r.link);
     const lib = m && art.get(Number(m[1]));
     if (!lib || !lib.image || lib.stand_in === true || NOT_FOR_HOME.has(lib.id)) continue;
-    if (SWEAR_RE.test(`${r.name} ${lib.name}`) || isPast(lib)) continue;
+    const name = `${r.name} ${lib.name}`;
+    if (SWEAR_RE.test(name) || isPast({ name, collection: lib.collection })) continue;
     out.push({ ...r, image: lib.image });
   }
   return out;
