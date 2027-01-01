@@ -370,8 +370,8 @@ function productColumns({ name, sizes }) {
  * (its jt-printarea.php). Adding the product again rebuilds every side from
  * Gooten's template, so a marked box is carried over where it still means the
  * same: the same SKU and side, on the same picture, with the same print shape.
- * Where Gooten changed one of those, the box goes back to Gooten's own and the
- * SKU is named, so somebody places it again. */
+ * Where Gooten changed one of those, or the SKU was not read this time, the box
+ * goes back to Gooten's own and the SKU is named, so somebody places it again. */
 const sidesIn = (st) => (st && st.stages && typeof st.stages === 'object' && st.stages.front ? st.stages : st) || {};
 const near = (a, b, by) => Math.abs(Number(a) - Number(b)) <= by;
 /* Height over width of a side's print. Products added before 2026-12-26 carry
@@ -397,17 +397,22 @@ function keepPlaced(cols, old) {
   const vars = read(cols.variations);
   const list = Object.values(vars.variations || {});
   let kept = 0;
-  const moved = new Set(before.has('') ? ['a choice with no SKU on file'] : []);
+  const moved = new Set(), still = new Set();
   for (const v of list) {
     const was = before.get(String(v.sku)) || {};
     for (const [k, side] of Object.entries(v.stages || {})) {
       if (!was[k] || !was[k].hand_placed) continue;
-      if (!samePlace(side, was[k])) { moved.add(String(v.sku)); continue; }
+      if (!samePlace(side, was[k])) continue;
       const { width, height, left, top } = was[k].edit_zone;
       side.edit_zone = { ...side.edit_zone, width: Number(width), height: Number(height), left: Number(left), top: Number(top) };
       side.hand_placed = true;
       kept += 1;
+      still.add(`${v.sku} ${k}`);
     }
+  }
+  /* Every box that did not make it is named, a SKU or side gone included. */
+  for (const [sku, sides] of before) {
+    for (const k of Object.keys(sides)) if (sides[k] && sides[k].hand_placed && !still.has(`${sku} ${k}`)) moved.add(sku || 'a choice with no SKU on file');
   }
   /* The product's own sides are its first choice's (productColumns). */
   return { cols: { ...cols, variations: enjson(vars), stages: enjson(list[0].stages) }, kept, moved: [...moved] };
@@ -416,8 +421,10 @@ function keepPlaced(cols, old) {
 /** Insert or update by Gooten product id, in one transaction under a named
  *  lock for that product, so two adds at once make one row. Never touches any
  *  other supplier's row. `keepName`: an update leaves the name alone (the
- *  catalog that names it could not be read). */
-function upsertSql(gootenId, cols, { thumb, description, author, keepName = false }) {
+ *  catalog that names it could not be read). `was`: the stored variations the
+ *  new ones were made from; a row changed since (a print area saved in the
+ *  designer in between) is left alone, and save() says so. */
+function upsertSql(gootenId, cols, { thumb, description, author, keepName = false, was = '' }) {
   const id = Number(gootenId);
   if (!Number.isSafeInteger(id) || id < 1) throw new Error('bad Gooten product id');
   const set = `${keepName ? '' : `name=${sq(cols.name)}, `}description=${sq(description)}, stages=${sq(cols.stages)}, attributes=${sq(cols.attributes)}, ` +
@@ -430,7 +437,7 @@ function upsertSql(gootenId, cols, { thumb, description, author, keepName = fals
        answer, so MySQL cannot work it out ahead of time.) */
     `DO JSON_EXTRACT(IF(GET_LOCK('jt-gooten-blank-${id}', 20) = 1, '1', 'no lock'), '$');`,
     'START TRANSACTION;',
-    `UPDATE lumise_products SET ${set} WHERE supplier=${sq(SUPPLIER)} AND supplier_style_id=${id};`,
+    `UPDATE lumise_products SET ${set} WHERE supplier=${sq(SUPPLIER)} AND supplier_style_id=${id}${was ? ` AND variations=${sq(was)}` : ''};`,
     'INSERT INTO lumise_products (name, price, product, thumbnail, thumbnail_url, template, description, stages, variations, attributes, printings, ' +
       '`order`, active, author, created, updated, supplier, supplier_style_id, supplier_cost) ' +
       `SELECT ${sq(cols.name)}, 0, 0, '', ${sq(thumb)}, '', ${sq(description)}, ${sq(cols.stages)}, ${sq(cols.variations)}, ${sq(cols.attributes)}, '', ` +
@@ -638,12 +645,13 @@ function designerStore({ cloudinary, mysql, url, cloudReady, client = true, fetc
     const placed = keepPlaced(fresh, old), cols = placed.cols;
     moved.push(...placed.moved);
     try {
-      await mysql(url, upsertSql(gootenId, cols, { thumb, description, author: a.author, keepName }));
+      await mysql(url, upsertSql(gootenId, cols, { thumb, description, author: a.author, keepName,
+        was: old && /^[A-Za-z0-9+/=]+$/.test(String(old.variations || '')) ? old.variations : '' }));
       /* The stored stages themselves, compared here: production's MySQL has
          no MD5() ("FUNCTION railway.MD5 does not exist", 2026-11-26), and
          stages is base64, so it reads back byte for byte. */
-      const got = await mysql(url, `SELECT id, stages FROM lumise_products WHERE supplier=${sq(SUPPLIER)} AND supplier_style_id=${Number(gootenId)} ORDER BY id;`, { rows: true });
-      if (got.length !== 1 || got[0].stages !== cols.stages) throw new Error(got.length > 1 ? 'more than one designer product has this Gooten id' : 'the designer product could not be confirmed');
+      const got = await mysql(url, `SELECT id, stages, variations FROM lumise_products WHERE supplier=${sq(SUPPLIER)} AND supplier_style_id=${Number(gootenId)} ORDER BY id;`, { rows: true });
+      if (got.length !== 1 || got[0].stages !== cols.stages || got[0].variations !== cols.variations) throw new Error(got.length > 1 ? 'more than one designer product has this Gooten id' : 'the designer product could not be confirmed');
       return Number(got[0].id);
     } catch (e) { e.maybeWritten = true; throw e; }
   }

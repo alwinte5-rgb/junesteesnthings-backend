@@ -178,9 +178,11 @@ test('store: only Gooten hosts are fetched; overlays placed in their boxes; the 
   const cols = GD.productColumns({ name: 'Mugs', sizes: [{ label: 'x', key: 'k', colours: [{ label: 'W', sku: 'S', stages: { front: {} } }] }] });
   const h = cols.stages;
   await assert.rejects(store.save(7, cols, { thumb: 't', description: 'd' }), (e) => /could not be confirmed/.test(e.message) && e.maybeWritten === true);
-  rows = [{ id: '501', stages: h }, { id: '502', stages: h }];
+  rows = [{ id: '501', stages: h, variations: cols.variations }, { id: '502', stages: h, variations: cols.variations }];
   await assert.rejects(store.save(7, cols, { thumb: 't', description: 'd' }), /more than one/);
-  rows = [{ id: '501', stages: h }];
+  rows = [{ id: '501', stages: h, variations: 'older' }];
+  await assert.rejects(store.save(7, cols, { thumb: 't', description: 'd' }), /could not be confirmed/, 'changed in between: said, never taken as written');
+  rows = [{ id: '501', stages: h, variations: cols.variations }];
   assert.strictEqual(await store.save(7, cols, { thumb: 't', description: 'd' }), 501);
   const w = db.find((x) => x.startsWith('START TRANSACTION;'));
   assert.ok(w === undefined, 'the lock comes first');
@@ -232,6 +234,10 @@ test('a print area placed by hand is kept when the product is added again, and n
   assert.deepStrictEqual([shape.kept, shape.moved], [0, ['S-W']], 'a new print shape would stretch designs');
   assert.deepStrictEqual(GD.keepPlaced(build(), byHand(build(), 'S-W', { width: 200, height: 200 })).moved, ['S-W'], 'a box of another shape is never kept');
 
+  /* A size not read this time (Gooten was slow, or dropped it). */
+  const onlyLarge = GD.productColumns({ name: 'Mat', sizes: [{ label: 'Large', key: 'l', colours: [{ label: 'White', sku: 'L-W', stages: GD.stagesOf([side(CDN + 'b', box)], ['https://x/b.png']) }] }] });
+  assert.deepStrictEqual(GD.keepPlaced(onlyLarge, placed).moved, ['S-W'], 'gone from the rebuild: named, never silent');
+
   const fresh = build();
   for (const old of [undefined, { variations: '' }, { variations: 'not readable' }, { variations: build().variations }]) {
     assert.strictEqual(GD.keepPlaced(fresh, old).cols, fresh, 'nothing placed by hand: written as built');
@@ -243,10 +249,12 @@ test('a print area placed by hand is kept when the product is added again, and n
     sent.push(sql);
     if (/^SELECT author/.test(sql)) return [{ author: '' }];
     if (/^SELECT variations/.test(sql)) return [old];
-    return /^SELECT id, stages/.test(sql) ? [{ id: '9', stages: /stages='([^']+)'/.exec(sent.find((x) => /^DO JSON_EXTRACT/.test(x)))[1] }] : null;
+    const up = sent.find((x) => /^DO JSON_EXTRACT/.test(x));
+    return /^SELECT id, stages/.test(sql) ? [{ id: '9', stages: /stages='([^']+)'/.exec(up)[1], variations: /variations='([^']+)'/.exec(up)[1] }] : null;
   } });
   assert.strictEqual(await store.save(7, build(), { thumb: 't', description: 'd' }), 9);
   assert.ok(sent[2].includes(same.cols.variations) && sent[2].includes(same.cols.stages), 'the kept box is what is written');
+  assert.ok(sent[2].includes(`AND supplier_style_id=7 AND variations='${placed.variations}';`), 'only over the row it was made from, so a box saved in between is never lost');
   sent.length = 0; old = placed;
   const moved = [];
   await store.save(7, build('new.png'), { thumb: 't', description: 'd', moved });
