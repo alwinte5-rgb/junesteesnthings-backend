@@ -1678,10 +1678,11 @@ function registerGooten(app, d) {
     const keepName = !p;
     const thumb = first.stages.front.image;
     const description = 'Made to order by our print partner. Pick the size and color, then design it.';
-    const id = await designer.save(pid, cols, { thumb, description, keepName });
+    const moved = [];
+    const id = await designer.save(pid, cols, { thumb, description, keepName, moved });
     const editor = `https://design.jtees.net/editor.php?product_base=${id}`;
     const capped = plan.reduce((n, pl) => n + pl.more, 0) + late;
-    return { ok: true, id, editor, capped, late, keepName, cols, total, picked: picked.length, skipped };
+    return { ok: true, id, editor, capped, late, keepName, cols, total, picked: picked.length, skipped, moved };
   }
 
   app.post('/admin/gooten/designer', requireAdmin, async (req, res) => {
@@ -1698,13 +1699,14 @@ function registerGooten(app, d) {
     try {
       const r = await addBlank(pid, t0);
       if (!r.ok) return page(`${backLink}<div class="warn">${esc(r.why)}</div>${r.skipped.length ? `<ul>${r.skipped.slice(0, 20).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}`, r.status);
-      const { id, editor, capped, late, keepName, cols, total, picked, skipped } = r;
+      const { id, editor, capped, late, keepName, cols, total, picked, skipped, moved } = r;
       return page(`${backLink}<div class="card"><h2 class="card-title">${esc(keepName ? `Gooten product ${pid}` : cols.name)} is in the designer</h2>
         <p>Designer product #${id}, hidden from the shop and the quote form: ${cols.sizes} size${cols.sizes === 1 ? '' : 's'} and ${cols.colours} size-and-color choice${cols.colours === 1 ? '' : 's'}, each with its own picture. Sizes with an approved price (the product’s Firm prices card) can be ordered there.</p>
         <p><a href="${esc(editor)}" target="_blank" rel="noopener noreferrer">Open it in the designer</a></p>
         ${total > picked ? `<p class="muted">Gooten has ${total} sizes/shapes for this product; the first ${picked} were read.</p>` : ''}
         ${capped ? `<p class="muted">${capped} more color${capped === 1 ? ' was' : 's were'} left out to keep this under a minute${late ? '; press Add again to read more (pictures already made are reused)' : ''}.</p>` : ''}
-        ${skipped.length ? `<p class="muted">Left out:</p><ul>${skipped.slice(0, 20).map((x) => `<li>${esc(x)}</li>`).join('')}${skipped.length > 20 ? `<li>…and ${skipped.length - 20} more</li>` : ''}</ul>` : ''}</div>`);
+        ${skipped.length ? `<p class="muted">Left out:</p><ul>${skipped.slice(0, 20).map((x) => `<li>${esc(x)}</li>`).join('')}${skipped.length > 20 ? `<li>…and ${skipped.length - 20} more</li>` : ''}</ul>` : ''}
+        ${moved.length ? `<p class="muted">Gooten changed ${moved.length === 1 ? 'this one' : 'these'}, so the print area placed by hand is back to Gooten’s own. Open the designer and place it again:</p><ul>${moved.slice(0, 20).map((x) => `<li>${esc(x)}</li>`).join('')}${moved.length > 20 ? `<li>…and ${moved.length - 20} more</li>` : ''}</ul>` : ''}</div>`);
       /* Failures below answer 500, never 502: Cloudflare puts its own "Bad
          gateway" page in place of an origin 502, and this page's words are lost. */
     } catch (e) {
@@ -1750,7 +1752,7 @@ function registerGooten(app, d) {
       try {
         const r = await addBlank(c.id);
         rec.added[c.id] = r.ok
-          ? { ok: true, designer: r.id, sizes: r.cols.sizes, colours: r.cols.colours, left: r.skipped.length + r.capped,
+          ? { ok: true, designer: r.id, sizes: r.cols.sizes, colours: r.cols.colours, left: r.skipped.length + r.capped, moved: r.moved.length,
             note: r.late ? 'Some colors were left out for time: press again to read them.' : '' }
           : { ok: false, why: r.why, left: r.skipped.length, ...(r.skipped[0] ? { first: String(r.skipped[0]).slice(0, 300) } : {}) };
       } catch (e) {
@@ -1904,7 +1906,7 @@ function registerGooten(app, d) {
     const row = (c) => {
       const a = rec && rec.added && rec.added[c.id], pr = rec && rec.priced && rec.priced[c.id];
       const what = !a ? '<span class="muted">not reached yet</span>'
-        : a.ok ? `designer #${Number(a.designer)}: ${plural(Number(a.sizes) || 0, 'size')}, ${plural(Number(a.colours) || 0, 'choice')}${a.left ? `, ${Number(a.left)} left out` : ''}${a.note ? ` <span class="muted">${esc(a.note)}</span>` : ''}`
+        : a.ok ? `designer #${Number(a.designer)}: ${plural(Number(a.sizes) || 0, 'size')}, ${plural(Number(a.colours) || 0, 'choice')}${a.left ? `, ${Number(a.left)} left out` : ''}${a.moved ? `, ${plural(Number(a.moved), 'print area')} to place again (Gooten changed the picture)` : ''}${a.note ? ` <span class="muted">${esc(a.note)}</span>` : ''}`
           : `<span style="color:#b42318">not added: ${esc(a.why || '')}</span>${a.first ? ` <span class="muted">${esc(a.first)}</span>` : ''}`;
       const money_ = !pr ? '' : `${Number(pr.priced) || 0} of ${Number(pr.total) || 0} sizes priced${pr.more ? ' (more to check: press again)' : ''}${pr.failed ? ` <span class="muted">${esc(pr.first)}</span>` : ''}`;
       return `<tr><td style="padding:6px"><a href="/admin/gooten?product=${c.id}">${esc(c.name)}</a></td><td style="padding:6px">${what}</td><td style="padding:6px">${money_}</td></tr>`;

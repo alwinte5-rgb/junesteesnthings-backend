@@ -141,7 +141,7 @@ test('store: only Gooten hosts are fetched; overlays placed in their boxes; the 
   const calls = [];
   const cloudinary = { uploader: { upload: async (src, o) => { calls.push([src, o]); return { public_id: o.public_id, width: 2745, secure_url: `https://res.cloudinary.com/c/image/upload/v1/${o.public_id}.png` }; } } };
   const db = []; let rows = [];
-  const mysql = async (url, sql, o) => { db.push(sql); if (/^SELECT author, COUNT/.test(sql)) return [{ author: 'a' }]; if (/^SELECT id, stages/.test(sql)) return rows; return null; };
+  const mysql = async (url, sql, o) => { db.push(sql); if (/^SELECT author, COUNT/.test(sql)) return [{ author: 'a' }]; if (/^SELECT id, stages/.test(sql)) return rows; if (/^SELECT variations/.test(sql)) return []; return null; };
   const store = GD.designerStore({ cloudinary, mysql, url: 'mysql://x', cloudReady: true });
   assert.strictEqual(store.ready(), true);
   assert.strictEqual(GD.designerStore({ cloudinary, mysql, url: '', cloudReady: true }).ready(), false);
@@ -178,9 +178,11 @@ test('store: only Gooten hosts are fetched; overlays placed in their boxes; the 
   const cols = GD.productColumns({ name: 'Mugs', sizes: [{ label: 'x', key: 'k', colours: [{ label: 'W', sku: 'S', stages: { front: {} } }] }] });
   const h = cols.stages;
   await assert.rejects(store.save(7, cols, { thumb: 't', description: 'd' }), (e) => /could not be confirmed/.test(e.message) && e.maybeWritten === true);
-  rows = [{ id: '501', stages: h }, { id: '502', stages: h }];
+  rows = [{ id: '501', stages: h, variations: cols.variations }, { id: '502', stages: h, variations: cols.variations }];
   await assert.rejects(store.save(7, cols, { thumb: 't', description: 'd' }), /more than one/);
-  rows = [{ id: '501', stages: h }];
+  rows = [{ id: '501', stages: h, variations: 'older' }];
+  await assert.rejects(store.save(7, cols, { thumb: 't', description: 'd' }), /could not be confirmed/, 'changed in between: said, never taken as written');
+  rows = [{ id: '501', stages: h, variations: cols.variations }];
   assert.strictEqual(await store.save(7, cols, { thumb: 't', description: 'd' }), 501);
   const w = db.find((x) => x.startsWith('START TRANSACTION;'));
   assert.ok(w === undefined, 'the lock comes first');
@@ -192,10 +194,71 @@ test('store: only Gooten hosts are fetched; overlays placed in their boxes; the 
   const authorSql = db.filter((x) => /^SELECT author, COUNT/.test(x));
   assert.ok(authorSql.length && !/author<>''/.test(authorSql[0]) && /author IS NOT NULL GROUP BY author ORDER BY n DESC/.test(authorSql[0]), 'the most common non-NULL author, empty allowed');
   const empty = GD.designerStore({ cloudinary, url: 'mysql://x', cloudReady: true,
-    mysql: async (u, sql) => (/^SELECT author, COUNT/.test(sql) ? [{ author: '' }] : /^SELECT id, stages/.test(sql) ? rows : null) });
+    mysql: async (u, sql) => (/^SELECT author, COUNT/.test(sql) ? [{ author: '' }] : /^SELECT id, stages/.test(sql) ? rows : /^SELECT variations/.test(sql) ? [] : null) });
   assert.strictEqual(await empty.save(7, cols, { thumb: 't', description: 'd' }), 501);
   const none = GD.designerStore({ cloudinary, url: 'mysql://x', cloudReady: true, mysql: async () => [] });
   await assert.rejects(none.save(7, cols, { thumb: 't', description: 'd' }), /author/);
+});
+
+/* June, 2027-01-01: Ely sizes the print area in the designer. Adding the
+   product again must not undo it. */
+test('a print area placed by hand is kept when the product is added again, and named when it cannot be', async () => {
+  const { enjson } = require('../tools/lib/db');
+  const side = (bg, print) => ({ name: 'Front', W: 4000, H: 4000, bg, overlays: [], print });
+  const box = { x1: 500, y1: 1250, x2: 3500, y2: 2750 };   // 3000 x 1500: 375 x 187.5 on the page
+  const build = (pic = 'a.png', print = box) => GD.productColumns({ name: 'Mat', sizes: [
+    { label: 'Small', key: 's', colours: [{ label: 'White', sku: 'S-W', stages: GD.stagesOf([side(CDN + 'a', print)], [`https://x/${pic}`]) }] },
+    { label: 'Large', key: 'l', colours: [{ label: 'White', sku: 'L-W', stages: GD.stagesOf([side(CDN + 'b', box)], ['https://x/b.png']) }] }] });
+  const sidesOf = (cols) => Object.fromEntries(Object.values(dejson(cols.variations).variations).map((v) => [v.sku, v.stages.front]));
+  /* As the designer stores it: this box, marked. */
+  const byHand = (cols, sku, zone) => { const v = dejson(cols.variations);
+    for (const x of Object.values(v.variations)) if (x.sku === sku) { Object.assign(x.stages.front.edit_zone, zone); x.stages.front.hand_placed = true; }
+    return { variations: enjson(v) }; };
+  const placed = byHand(build(), 'S-W', { width: 200, height: 100, left: 10, top: -20 });
+
+  const same = GD.keepPlaced(build(), placed);
+  assert.deepStrictEqual([same.kept, same.moved], [1, []]);
+  assert.deepStrictEqual(sidesOf(same.cols)['S-W'].edit_zone, { width: 200, height: 100, left: 10, top: -20, radius: '0' });
+  assert.strictEqual(sidesOf(same.cols)['S-W'].hand_placed, true, 'still marked, for the time after');
+  assert.deepStrictEqual(sidesOf(same.cols)['L-W'], sidesOf(build())['L-W'], 'the other size is as Gooten gives it');
+  assert.deepStrictEqual(dejson(same.cols.stages).front, sidesOf(same.cols)['S-W'], 'the product opens on the same box');
+
+  const v = dejson(placed.variations);
+  for (const x of Object.values(v.variations)) delete x.stages.front.gooten_px;
+  assert.strictEqual(GD.keepPlaced(build(), { variations: enjson(v) }).kept, 1, 'a product from before gooten_px (every live one, 2027-01-01)');
+
+  const pic = GD.keepPlaced(build('new.png'), placed);
+  assert.deepStrictEqual([pic.kept, pic.moved], [0, ['S-W']], 'a new picture: the box meant the old one');
+  assert.strictEqual(sidesOf(pic.cols)['S-W'].edit_zone.width, 375, 'Gooten’s own box');
+  const shape = GD.keepPlaced(build('a.png', { ...box, y2: 3250 }), placed);
+  assert.deepStrictEqual([shape.kept, shape.moved], [0, ['S-W']], 'a new print shape would stretch designs');
+  assert.deepStrictEqual(GD.keepPlaced(build(), byHand(build(), 'S-W', { width: 200, height: 200 })).moved, ['S-W'], 'a box of another shape is never kept');
+
+  /* A size not read this time (Gooten was slow, or dropped it). */
+  const onlyLarge = GD.productColumns({ name: 'Mat', sizes: [{ label: 'Large', key: 'l', colours: [{ label: 'White', sku: 'L-W', stages: GD.stagesOf([side(CDN + 'b', box)], ['https://x/b.png']) }] }] });
+  assert.deepStrictEqual(GD.keepPlaced(onlyLarge, placed).moved, ['S-W'], 'gone from the rebuild: named, never silent');
+
+  const fresh = build();
+  for (const old of [undefined, { variations: '' }, { variations: 'not readable' }, { variations: build().variations }]) {
+    assert.strictEqual(GD.keepPlaced(fresh, old).cols, fresh, 'nothing placed by hand: written as built');
+  }
+
+  /* Through the save itself: read before the write, written, and named. */
+  const sent = []; let old = placed;
+  const store = GD.designerStore({ cloudinary: {}, url: 'mysql://x', cloudReady: true, mysql: async (u, sql) => {
+    sent.push(sql);
+    if (/^SELECT author/.test(sql)) return [{ author: '' }];
+    if (/^SELECT variations/.test(sql)) return [old];
+    const up = sent.find((x) => /^DO JSON_EXTRACT/.test(x));
+    return /^SELECT id, stages/.test(sql) ? [{ id: '9', stages: /stages='([^']+)'/.exec(up)[1], variations: /variations='([^']+)'/.exec(up)[1] }] : null;
+  } });
+  assert.strictEqual(await store.save(7, build(), { thumb: 't', description: 'd' }), 9);
+  assert.ok(sent[2].includes(same.cols.variations) && sent[2].includes(same.cols.stages), 'the kept box is what is written');
+  assert.ok(sent[2].includes(`AND supplier_style_id=7 AND variations='${placed.variations}';`), 'only over the row it was made from, so a box saved in between is never lost');
+  sent.length = 0; old = placed;
+  const moved = [];
+  await store.save(7, build('new.png'), { thumb: 't', description: 'd', moved });
+  assert.deepStrictEqual(moved, ['S-W']);
 });
 
 test('masks are told by their own folder or file, and option values may hold commas', () => {
