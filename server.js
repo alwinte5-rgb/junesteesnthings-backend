@@ -26449,6 +26449,10 @@ const MARK_COLS = { artwork: 'artwork_at', proof_sent: 'proof_sent_at', blanks_o
 /* Taking back a move undoes that move only, and tells the customer nothing. */
 const UNDO_SQL = { printing: 'production_at = NULL', ready: 'qc_at = NULL, shipped_at = NULL' };
 const APPROVAL_BY_HAND = 'Approval recorded by the shop: ';
+/* Only what the shop recorded itself can be taken back: an approval the
+   customer signed on their page is their record, not ours. $2 is APPROVAL_BY_HAND. */
+const OUR_APPROVAL_SQL = `(NULLIF(btrim(q.proof_ok_by), '') IS NULL OR EXISTS (SELECT 1 FROM lead_notes n WHERE n.quote_code = q.code
+  AND n.body LIKE $2::text || '%' AND n.created_at >= q.proof_ok_at - interval '1 minute'))`;
 app.post('/admin/quote/:code/mark', requireAdmin, async (req, res) => {
   const code = String(req.params.code || '').toUpperCase();
   const b = req.body || {};
@@ -26461,12 +26465,8 @@ app.post('/admin/quote/:code/mark', requireAdmin, async (req, res) => {
   try {
     let done;
     if (step === 'proof_ok' && off) {
-      /* Only what the shop recorded itself can be taken back here: an approval
-         the customer signed on their page is their record, not ours. */
       done = await pool.query(
-        `UPDATE quotes q SET proof_ok_at = NULL, proof_ok_by = NULL WHERE code = $1 AND ${live}
-            AND (NULLIF(btrim(proof_ok_by), '') IS NULL OR EXISTS (SELECT 1 FROM lead_notes n WHERE n.quote_code = q.code
-                 AND n.body LIKE $2::text || '%' AND n.created_at >= q.proof_ok_at - interval '1 minute'))`, [code, APPROVAL_BY_HAND]);
+        `UPDATE quotes q SET proof_ok_at = NULL, proof_ok_by = NULL WHERE code = $1 AND ${live} AND ${OUR_APPROVAL_SQL}`, [code, APPROVAL_BY_HAND]);
       if (!done.rowCount) return answer('err', 'The customer approved this on their page, so it cannot be undone. Send a new proof and they will be asked again.');
     } else if (step === 'proof_ok' && skip) {
       done = await pool.query(
@@ -28490,11 +28490,12 @@ function jobOrderCard(q, catalog, { money: showMoney = true } = {}) {
 async function jobStepsHtml(q, { sched, sent, mayMark, mayStage, mayDate = false, moved = false, mayMessage = false }) {
   const list = JOBSTEPS.steps(q);
   const next = list.find((x) => !x.done && !x.passed);
-  let changes = new Map(), decided = false, wentOut = false;
+  let changes = new Map(), decided = false, wentOut = false, theirs = false;
   const late = jobLateApproval(q);
   try {
     changes = await proofChangesAt([q.code]);
     wentOut = (await pool.query('SELECT 1 FROM job_proofs WHERE quote_code = $1 AND sent_at IS NOT NULL LIMIT 1', [q.code])).rows.length > 0;
+    theirs = !!q.proof_ok_at && !(await pool.query(`SELECT 1 FROM quotes q WHERE code = $1 AND ${OUR_APPROVAL_SQL}`, [q.code, APPROVAL_BY_HAND])).rows.length;
     if (late) {
       decided = (await pool.query(`SELECT 1 FROM lead_notes WHERE quote_code = $1 AND created_at >= $2 AND body LIKE '%' || $3::text || '.' LIMIT 1`,
         [q.code, q.proof_ok_at, READY_NOTE])).rows.length > 0;
@@ -28522,7 +28523,7 @@ async function jobStepsHtml(q, { sched, sent, mayMark, mayStage, mayDate = false
         <input type="hidden" name="notify" value=""><button type="submit" class="kbtn js-do${on}">${escEmail(x.do)}</button></form>`;
     }
     if (!mayMark || q.delivered_at) return '';
-    if (x.key === 'proof_sent' && x.done && wentOut) return '';
+    if ((x.key === 'proof_sent' && x.done && wentOut) || (x.key === 'proof_ok' && x.done && theirs)) return '';
     if (x.done || (x.key === 'proof_ok' && x.passed && q.proof_ok_at)) return form(x.key, '<button type="submit" class="js-undo">Undo</button>', '<input type="hidden" name="off" value="1">');
     if (x.key === 'proof_sent') {
       return `<a class="kbtn js-do${on}" href="#proofs">Send it</a>${x.passed ? '' : form(x.key, `<button type="submit" class="js-undo">${escEmail(x.do)}</button>`)}${

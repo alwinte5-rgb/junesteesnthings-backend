@@ -143,7 +143,9 @@ test('a yes is texted to June, and emailed at once when the text cannot go', () 
 
 test('only the shop\'s own approval record can be undone', () => {
   const route = src.slice(src.indexOf("app.post('/admin/quote/:code/mark'"), src.indexOf("app.post('/admin/quote/:code/ready-date'"));
-  assert.match(route, /EXISTS \(SELECT 1 FROM lead_notes n WHERE n\.quote_code = q\.code/);
+  assert.match(route, /SET proof_ok_at = NULL, proof_ok_by = NULL WHERE code = \$1 AND \$\{live\} AND \$\{OUR_APPROVAL_SQL\}/);
+  assert.match(src, /const OUR_APPROVAL_SQL = `\(NULLIF\(btrim\(q\.proof_ok_by\), ''\) IS NULL OR EXISTS \(SELECT 1 FROM lead_notes n WHERE n\.quote_code = q\.code/);
+  assert.match(src, /x\.key === 'proof_ok' && x\.done && theirs/, 'no Undo is offered where it would be refused');
 });
 
 test('a name in a card is escaped', () => {
