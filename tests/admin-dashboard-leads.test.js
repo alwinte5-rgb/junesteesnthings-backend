@@ -62,6 +62,7 @@ function shell() {
     grab('const ADMIN_CSS = `', '\n`;'),
     grab('const ADMIN_BADGE_JS = `', '`;'),
     lift('escEmail'), lift('icon'), lift('navItemsFor'), lift('navSectionsFor'), lift('adminNav'), lift('notifyBell'), lift('sectionTabs'), lift('clockChip'), lift('clockScript'), lift('pageTip'), lift('htmlDocument'), lift('adminPage'), lift('quotePage'),
+    grab('const CUSTOMER_CSS = `', '`;'), lift('customerPage'),
   ].join('\n'), sandbox);
   return sandbox;
 }
@@ -107,11 +108,14 @@ test('a title is escaped, in the tab and in the phone header', () => {
 });
 
 test('the customer shell never carries the menu', () => {
-  /* quotePage renders /q/:code and the review form: Books and the enquiries
+  /* customerPage renders /q/:code and the review form: Books and the enquiries
      inbox must never be in front of a customer. */
-  const html = shell().quotePage('Your quote', '<p>hi</p>');
-  assert.doesNotMatch(html, /adm-side|adm-link|nav-counts|New quote/);
-  assert.match(html, /<div class="wrap"><p>hi<\/p><\/div>/);
+  for (const page of ['quotePage', 'customerPage']) {
+    const html = shell()[page]('Your quote', '<p>hi</p>');
+    assert.doesNotMatch(html, /adm-side|adm-link|nav-counts|New quote/, page);
+    assert.match(html, /<div class="wrap"><p>hi<\/p><\/div>/, page);
+  }
+  assert.match(shell().customerPage('x', ''), /class="cust-top"><img src="\/assets\/images\/brand\/logo-current\.webp"/, 'the logo band');
 });
 
 test('the phone drawer needs no script: a checkbox and two labels', () => {

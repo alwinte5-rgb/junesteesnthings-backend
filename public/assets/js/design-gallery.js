@@ -28,7 +28,7 @@
     box.appendChild(bd);return box;
   }
   function draw(){stops.forEach(function(s){s();});stops=[];grid.replaceChildren();var q=search.value.toLowerCase().trim(),c=collection.value;
-    var source=seasonOnly?window.JteesSeasonal.mixed(items):items;var list=source.filter(function(r){return(seasonOnly|| (kind==='clipart'?r.kind==='clipart':r.kind!=='clipart'))&&(!c||r.collection===c)&&(!q||(r.name+' '+r.collection).toLowerCase().indexOf(q)>-1);});
+    var source=seasonOnly?window.JteesSeasonal.mixed(items):items;var list=source.filter(function(r){return(seasonOnly|| (kind==='clipart'?r.kind==='clipart':r.kind!=='clipart'))&&(c?r.collection===c:!window.JteesSeasonal.adult(r))&&(!q||(r.name+' '+r.collection).toLowerCase().indexOf(q)>-1);});
     list=window.JteesSeasonal.order(list);more.hidden=start+limit>=list.length;list.slice(start,start+limit).forEach(function(r){grid.appendChild(card(r));});
     var featured=document.getElementById('dg-featured-grid');if(featured){featured.replaceChildren();window.JteesSeasonal.mixed(items).slice(0,8).forEach(function(r){featured.appendChild(card(r));});}var pager=document.getElementById('dg-pagination');if(pager)pager.hidden=true;status.textContent=list.length?list.length+' '+(kind==='clipart'?'graphics':'designs'):'No matching designs yet. Try another search or ask us to create yours.';
   }

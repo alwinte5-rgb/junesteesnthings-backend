@@ -40,8 +40,8 @@ function audience(contacts, alreadyPartners) {
 function inviteEmail({ first }) {
   const IMG = (p) => `${SITE}/assets/images/${p}`;
   const perk = (big, title, text) => `<tr><td style="padding:8px 12px 8px 0;vertical-align:top;width:92px">
-      <div style="font-size:20px;font-weight:900;color:#1848B8;line-height:1.1">${big}</div></td>
-    <td style="padding:8px 0;color:#374151;line-height:1.5"><b style="color:#0B1F4B">${title}</b><br>${text}</td></tr>`;
+      <div style="font-size:20px;font-weight:900;color:#0E78B8;line-height:1.1">${big}</div></td>
+    <td style="padding:8px 0;color:#374151;line-height:1.5"><b style="color:#0D0D12">${title}</b><br>${text}</td></tr>`;
   return {
     subject: 'Order for a business? Join our free Business Partners Program',
     html: `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6fb;padding:18px 0">
@@ -51,7 +51,7 @@ function inviteEmail({ first }) {
   <tr><td align="center" style="padding:22px 24px 6px"><a href="${SITE}"><img src="${IMG('brand/logo-current-900.png')}" alt="June's Tees &amp; Things"
     width="150" style="display:block;width:150px;height:auto;border:0"></a></td></tr>
   <tr><td style="padding:10px 28px 0">
-    <h1 style="color:#0B1F4B;font-size:23px;margin:8px 0 6px">Hi${first ? ' ' + esc(first) : ''}, it's June!</h1>
+    <h1 style="color:#0D0D12;font-size:23px;margin:8px 0 6px">Hi${first ? ' ' + esc(first) : ''}, it's June!</h1>
     <p style="line-height:1.6;margin:0 0 12px">If you order shirts, uniforms, signs or gifts for a business, a team, a church
       or any group, our new <b>Business Partners Program</b> is for you. It's free, it's for businesses of every size
       (one-person shops too), and joining takes a minute: your email and your business name. No documents.</p>
@@ -64,11 +64,11 @@ function inviteEmail({ first }) {
       ${perk('Team', 'Logins for your people', 'Add whoever orders for you, and see your past jobs in one place.')}
     </table>
   </td></tr>
-  <tr><td align="center" style="padding:16px 24px 6px"><a href="${esc(LINK)}" style="display:inline-block;background:#1848B8;color:#fff;
+  <tr><td align="center" style="padding:16px 24px 6px"><a href="${esc(LINK)}" style="display:inline-block;background:#E0107A;color:#fff;
     padding:13px 28px;border-radius:100px;text-decoration:none;font-weight:700;font-size:15px">Join free</a></td></tr>
   <tr><td style="padding:10px 28px 22px">
     <p style="line-height:1.6;margin:0;font-size:14px">Shopping for yourself? Nothing changes. Order the way you always have.
-      Questions? Call or text me at <a href="tel:+17739004592" style="color:#1848B8">(773) 900-4592</a>.</p>
+      Questions? Call or text me at <a href="tel:+17739004592" style="color:#0E78B8">(773) 900-4592</a>.</p>
     <p style="line-height:1.6;margin:10px 0 0;font-size:14px">June<br>June's Tees &amp; Things</p>
   </td></tr>
 </table>

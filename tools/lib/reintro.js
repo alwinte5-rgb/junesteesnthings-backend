@@ -106,17 +106,17 @@ const { escHtml: esc } = require('./html-escape');
 const IMG = (p) => `${SITE}/assets/images/${p}`;
 function helloEmail({ first, email }) {
   const link = `${SITE}${SIGNUP_PATH}?src=email&e=${encodeURIComponent(email)}`;
-  const btn = (href, label, bg = '#0B1F4B') => `<a href="${esc(href)}" style="display:inline-block;background:${bg};color:#fff;
+  const btn = (href, label, bg = '#E0107A') => `<a href="${esc(href)}" style="display:inline-block;background:${bg};color:#fff;
     padding:13px 26px;border-radius:100px;text-decoration:none;font-weight:700;font-size:15px">${label}</a>`;
   const photo = (p, alt) => `<td width="50%" style="padding:4px"><a href="${SITE}"><img src="${IMG(p)}" alt="${esc(alt)}" width="262"
     style="display:block;width:100%;max-width:262px;height:auto;border-radius:10px;border:0"></a></td>`;
   const garment = (img, label, cat) => `<td width="33%" align="center" style="padding:4px;vertical-align:top">
-    <a href="${DESIGN}/products.php?category_id=${cat}" style="text-decoration:none;color:#0B1F4B">
+    <a href="${DESIGN}/products.php?category_id=${cat}" style="text-decoration:none;color:#0D0D12">
     <img src="${IMG('email/' + img + '.jpg')}" alt="Custom ${label.replace('&amp;', '&')}, your design here" width="164"
       style="display:block;width:100%;max-width:164px;height:auto;border-radius:10px;border:0;margin:0 auto">
     <div style="font-weight:700;font-size:13.5px;margin-top:4px">${label}</div></a></td>`;
   const feature = (icon, title, text) => `<tr><td style="padding:7px 10px 7px 0;vertical-align:top;font-size:20px">${icon}</td>
-    <td style="padding:7px 0;color:#374151;line-height:1.5"><b style="color:#0B1F4B">${title}</b><br>${text}</td></tr>`;
+    <td style="padding:7px 0;color:#374151;line-height:1.5"><b style="color:#0D0D12">${title}</b><br>${text}</td></tr>`;
   return {
     subject: `New: design your own at June's Tees (+${OFFER.short})`,
     html: `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6fb;padding:18px 0">
@@ -126,7 +126,7 @@ function helloEmail({ first, email }) {
   <tr><td align="center" style="padding:22px 24px 6px"><a href="${SITE}"><img src="${IMG('brand/logo-current-900.png')}" alt="June's Tees &amp; Things"
     width="150" style="display:block;width:150px;height:auto;border:0"></a></td></tr>
   <tr><td style="padding:10px 28px 0">
-    <h1 style="color:#0B1F4B;font-size:24px;margin:8px 0 6px">Hi${first ? ' ' + esc(first) : ''}, it's June!</h1>
+    <h1 style="color:#0D0D12;font-size:24px;margin:8px 0 6px">Hi${first ? ' ' + esc(first) : ''}, it's June!</h1>
     <p style="line-height:1.6;margin:0 0 12px">It's been a while, and I have something new I couldn't wait to share:
       you can now <b>design your own</b> custom apparel online at the June's Tees Design Lab. Pick the exact garment you want,
       make it yours, and see the price before you order. Any time, from your phone or computer. We still print every
@@ -136,7 +136,7 @@ function helloEmail({ first, email }) {
     alt="The June's Tees Design Lab, designing a shirt online" width="512"
     style="display:block;width:100%;max-width:512px;height:auto;border-radius:12px;border:0"></a></td></tr>
   <tr><td style="padding:14px 24px 4px">
-    <h2 style="font-size:18px;color:#0B1F4B;margin:0 0 4px 4px">New: choose your product</h2>
+    <h2 style="font-size:18px;color:#0D0D12;margin:0 0 4px 4px">New: choose your product</h2>
     <p style="line-height:1.6;margin:0 4px 8px">Start with the piece you want: 190+ real products, from tees and hoodies to mugs, pillows and totes, in your choice of color and size.</p>
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
       ${/* The Design Studio's own listing photos, June's Tees "your design
@@ -148,7 +148,7 @@ function helloEmail({ first, email }) {
     </table>
   </td></tr>
   <tr><td style="padding:14px 28px 4px">
-    <h2 style="font-size:18px;color:#0B1F4B;margin:0 0 6px">New: design it your way</h2>
+    <h2 style="font-size:18px;color:#0D0D12;margin:0 0 6px">New: design it your way</h2>
     <table role="presentation" cellpadding="0" cellspacing="0">
       ${feature('⬆️', 'Upload your logo or photo', 'Bring your own artwork, or start from ours.')}
       ${feature('🔤', 'Hundreds of fonts and graphics', 'Add names, numbers, dates and designs in a few taps.')}
@@ -160,7 +160,7 @@ function helloEmail({ first, email }) {
     <p style="text-align:center;margin:16px 0 6px">${btn(SITE, 'Start designing')}</p>
   </td></tr>
   <tr><td style="padding:14px 24px 4px">
-    <h2 style="font-size:18px;color:#0B1F4B;margin:0 0 8px 4px">Still printing everything you love</h2>
+    <h2 style="font-size:18px;color:#0D0D12;margin:0 0 8px 4px">Still printing everything you love</h2>
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
       <tr>${photo('email/work-family-christmas.jpg', 'Family Christmas shirts we printed')}${photo('email/work-santa-came-twice.jpg', 'Santa Came Twice Christmas shirt')}</tr>
       <tr>${photo('email/work-embroidered-polo.jpg', 'Embroidered logo polo')}${photo('email/work-family-reunion-order.jpg', 'Family reunion shirts, a full box ready for pickup')}</tr>
@@ -171,7 +171,7 @@ function helloEmail({ first, email }) {
   <tr><td style="padding:10px 24px">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#fdeef6;border:1px solid #f6c3de;border-radius:12px">
       <tr><td style="padding:16px 20px;text-align:center">
-        <div style="font-size:20px;font-weight:800;color:#0B1F4B">🎄 Christmas orders: order by Nov 24</div>
+        <div style="font-size:20px;font-weight:800;color:#0D0D12">🎄 Christmas orders: order by Nov 24</div>
         <p style="line-height:1.6;margin:8px 0 12px">⚡ Small orders are ready in <b>5–10 business days</b>, larger orders 7–14.
           Need it in under 5 days? Rush turnaround is available for a fee.</p>
         ${btn(`${SITE}/contact`, 'Get a quote')}
@@ -181,10 +181,10 @@ function helloEmail({ first, email }) {
   <tr><td style="padding:10px 24px">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#fff8ed;border:1px solid #fde3c0;border-radius:12px">
       <tr><td style="padding:18px 20px;text-align:center">
-        <div style="font-size:22px;font-weight:800;color:#0B1F4B">Get ${OFFER.off} your next order of ${OFFER.floor}+</div>
+        <div style="font-size:22px;font-weight:800;color:#0D0D12">Get ${OFFER.off} your next order of ${OFFER.floor}+</div>
         <p style="line-height:1.6;margin:8px 0 14px">Sign up for our texts and your code is yours right away. That's where I share
           new products, seasonal deals and first dibs on specials.</p>
-        ${btn(link, `Sign up and get ${OFFER.off}`, '#F0275A')}
+        ${btn(link, `Sign up and get ${OFFER.off}`, '#E0107A')}
         <p style="font-size:12px;color:#6b7280;margin:12px 0 0">The code comes with signing up for our texts: up to 4 a month,
           message and data rates may apply, reply STOP any time. One code per person, good for ${CODE_DAYS} days.</p>
       </td></tr>
@@ -194,7 +194,7 @@ function helloEmail({ first, email }) {
     <p style="line-height:1.6;margin:0 0 12px">Have something coming up? Just reply to this email or text (773) 900-4592.
       I'd love to make something with you again.</p>
     <p style="margin:0 0 14px">Thank you for being part of June's Tees,<br><b>June</b></p>
-    <p style="text-align:center;margin:0">${btn(SITE, 'Visit jtees.net', '#0B1F4B')}</p>
+    <p style="text-align:center;margin:0">${btn(SITE, 'Visit jtees.net', '#0E78B8')}</p>
   </td></tr>
 </table>
 </td></tr></table>`,
@@ -208,9 +208,9 @@ function inviteBlock(email) {
   return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;margin:18px auto 0">
   <tr><td style="background:#fff8ed;border:1px solid #fde3c0;border-radius:12px;padding:14px 16px;font-family:system-ui,sans-serif;
     color:#374151;text-align:center">
-    <div style="font-weight:800;font-size:16px;color:#0B1F4B">Get ${OFFER.off} your next order of ${OFFER.floor}+</div>
+    <div style="font-weight:800;font-size:16px;color:#0D0D12">Get ${OFFER.off} your next order of ${OFFER.floor}+</div>
     <div style="font-size:13.5px;line-height:1.5;margin:4px 0 10px">Join our texts for new products, seasonal deals and first dibs on specials.</div>
-    <a href="${esc(link)}" style="display:inline-block;background:#F0275A;color:#fff;padding:10px 22px;border-radius:100px;
+    <a href="${esc(link)}" style="display:inline-block;background:#E0107A;color:#fff;padding:10px 22px;border-radius:100px;
       text-decoration:none;font-weight:700;font-size:14px">Sign up and get ${OFFER.off}</a>
     <div style="font-size:11px;color:#6b7280;margin-top:8px">Up to 4 texts a month, msg &amp; data rates may apply, reply STOP any time.</div>
   </td></tr></table>`;

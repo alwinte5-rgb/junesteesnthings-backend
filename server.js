@@ -3608,7 +3608,7 @@ function designerPromoBlock() {
     `<td style="padding:0 4px;"><a href="https://design.jtees.net/products.php"><img src="https://www.jtees.net/assets/images/email/${file}" alt="${alt}" width="170" style="width:100%;max-width:170px;border-radius:8px;display:block;" /></a></td>`;
   return `
     <div style="margin-top:28px;padding-top:22px;border-top:1px solid #E5E7EB;">
-      <h3 style="color:#0B1F4B;margin:0 0 6px;">Try our new online Design Lab 🎨</h3>
+      <h3 style="color:#0D0D12;margin:0 0 6px;">Try our new online Design Lab 🎨</h3>
       <p style="color:#374151;margin:0 0 14px;">Put your own design on tees, hoodies and more — create it online and see it instantly.</p>
       <table role="presentation" style="width:100%;border-collapse:collapse;"><tr>
         ${img('work-meaq.jpg', 'Custom brand hoodie and hat we printed')}
@@ -3616,7 +3616,7 @@ function designerPromoBlock() {
         ${img('work-kennedy.jpg', 'Custom contractor hoodies we printed')}
       </tr></table>
       <p style="text-align:center;margin:18px 0 6px;">
-        <a href="https://design.jtees.net/products.php" style="background:#1848B8;color:#fff;font-weight:800;text-decoration:none;padding:13px 28px;border-radius:100px;display:inline-block;">Start Designing &rarr;</a>
+        <a href="https://design.jtees.net/products.php" style="background:#E0107A;color:#fff;font-weight:800;text-decoration:none;padding:13px 28px;border-radius:100px;display:inline-block;">Start Designing &rarr;</a>
       </p>
     </div>`;
 }
@@ -7776,7 +7776,7 @@ app.post('/api/embroidery-quote', countFormFailures('embroidery'), orderRateLimi
         subject: 'We got your embroidery request!',
         html: `
           <div style="font-family:sans-serif;max-width:600px;margin:0 auto;">
-            <h2 style="color:#1848B8;">Thanks, ${escEmail(name.split(' ')[0])}!</h2>
+            ${emailBand()}<h2 style="color:#0D0D12;">Thanks, ${escEmail(name.split(' ')[0])}!</h2>
             <p>We received your embroidery request (${escEmail(size)}${qty ? ', qty ' + escEmail(qty) : ''}) and will confirm pricing and timing within 1 business day.</p>
             ${hasFile ? '' : '<p>Since you don\'t have a stitch file yet, we\'ll digitize your artwork — the one-time digitizing fee will be included in your quote.</p>'}
             <p>Questions? Call or text <a href="tel:+17739004592">(773) 900-4592</a>.</p>
@@ -7994,10 +7994,10 @@ app.post('/api/design-lead', requireInternalKey, capPerRecipient('design-lead', 
         to: email,
         subject: 'Your June’s Tees design and price',
         html: `<div style="font-family:sans-serif;max-width:600px;margin:0 auto;">
-          <h2 style="color:#1848B8;">Here’s your design, ${escEmail(name.split(' ')[0])}!</h2>
+          ${emailBand()}<h2 style="color:#0D0D12;">Here’s your design, ${escEmail(name.split(' ')[0])}!</h2>
           ${customerImg}
           <p>${cartQuote ? '' : escEmail(product) + (summary ? '<br>' : '')}${summary ? escEmail(summary).replace(/\n/g, '<br>') : ''}${total ? `<br>Price: <b>$${total.toFixed(2)}</b>` : ''}</p>
-          ${cartQuote ? '' : `<p><a href="${escEmail(designUrl)}" style="display:inline-block;background:#1848B8;color:#fff;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:bold">Open my design</a></p>`}
+          ${cartQuote ? '' : `<p><a href="${escEmail(designUrl)}" style="display:inline-block;background:#E0107A;color:#fff;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:bold">Open my design</a></p>`}
           <p>${saved ? 'Open it any time to finish it and add it to your cart.' : 'We’ll be in touch within 1 business day to help you finish it.'} Questions? Call or text <a href="tel:+17739004592">(773) 900-4592</a>.</p>
           <p style="color:#999;font-size:12px;margin-top:24px;">June’s Tees &amp; Things · Chicago, IL</p></div>`,
       }).then(() => true).catch((err) => {
@@ -8221,32 +8221,32 @@ function signupAllowed(now = Date.now()) {
    garments the email shows. Works without script; phone-first. */
 const TEXTS_CSS = `
 body{margin:0;background:#f7f6f3;font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#374151}
-.tx-top{background:#fff;border-bottom:4px solid #F0275A;text-align:center;padding:14px 16px}
+.tx-top{background:#fff;border-bottom:4px solid #E0107A;text-align:center;padding:14px 16px}
 .tx-top img{height:44px;width:auto}
-.tx-hero{background:#0B1F4B;color:#fff;text-align:center;padding:28px 16px 70px}
+.tx-hero{background:#0D0D12;color:#fff;text-align:center;padding:28px 16px 70px}
 .tx-hero h1{color:#fff;font-size:34px;line-height:1.15;margin:0 0 8px;font-weight:800;letter-spacing:-.5px}
-.tx-hero h1 span{color:#F0275A}
+.tx-hero h1 span{color:#E0107A}
 .tx-hero p{margin:0 auto;max-width:440px;font-size:16px;line-height:1.5;color:#dbe2f1}
 .tx-wrap{max-width:480px;margin:-52px auto 0;padding:0 16px 28px}
 .tx-card{background:#fff;border-radius:16px;box-shadow:0 10px 30px rgba(11,31,75,.12);padding:22px 20px}
-.tx-card label{display:block;font-size:13px;font-weight:700;color:#0B1F4B;margin:12px 0 4px;text-transform:none;letter-spacing:0}
+.tx-card label{display:block;font-size:13px;font-weight:700;color:#0D0D12;margin:12px 0 4px;text-transform:none;letter-spacing:0}
 .tx-card input[type=text],.tx-card input[type=email],.tx-card input[type=tel],.tx-card input:not([type]){width:100%;box-sizing:border-box;
   padding:13px 14px;font-size:16px;border:1.5px solid #E5E7EB;border-radius:10px;font-family:inherit;background:#fff}
-.tx-card input:focus{outline:none;border-color:#F0275A;box-shadow:0 0 0 3px rgba(240,39,90,.15)}
-.tx-btn{display:block;width:100%;border:0;border-radius:100px;background:#F0275A;color:#fff;font-weight:800;font-size:17px;
+.tx-card input:focus{outline:none;border-color:#E0107A;box-shadow:0 0 0 3px rgba(240,39,90,.15)}
+.tx-btn{display:block;width:100%;border:0;border-radius:100px;background:#E0107A;color:#fff;font-weight:800;font-size:17px;
   padding:15px;margin-top:16px;cursor:pointer;font-family:inherit;text-align:center;text-decoration:none}
 .tx-btn:hover{background:#C41E47}
 .tx-err{background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;border-radius:10px;padding:10px 12px;font-size:14px;margin-bottom:6px}
-.tx-code{font-size:30px;font-weight:800;letter-spacing:3px;color:#0B1F4B;background:#fff8ed;border:2px dashed #F0275A;
+.tx-code{font-size:30px;font-weight:800;letter-spacing:3px;color:#0D0D12;background:#fff8ed;border:2px dashed #E0107A;
   border-radius:12px;padding:14px;margin:12px 0;font-family:ui-monospace,Menlo,monospace}
 .tx-garments{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:18px 0 4px}
-.tx-garments a{text-decoration:none;color:#0B1F4B;font-size:12.5px;font-weight:700;text-align:center}
+.tx-garments a{text-decoration:none;color:#0D0D12;font-size:12.5px;font-weight:700;text-align:center}
 .tx-garments img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:10px;background:#fff;display:block;margin-bottom:4px}
 .tx-perks{list-style:none;padding:0;margin:14px 0 0;font-size:14px;line-height:1.5}
-.tx-perks li{padding:4px 0 4px 26px;position:relative}.tx-perks li:before{content:"\\2713";position:absolute;left:4px;color:#F0275A;font-weight:800}
+.tx-perks li{padding:4px 0 4px 26px;position:relative}.tx-perks li:before{content:"\\2713";position:absolute;left:4px;color:#E0107A;font-weight:800}
 .tx-small{font-size:12px;color:#6B7280;line-height:1.5}
 .tx-foot{text-align:center;font-size:12.5px;color:#6B7280;padding:8px 16px 24px;line-height:1.6}
-.tx-foot a{color:#0B1F4B}
+.tx-foot a{color:#0D0D12}
 .sms-consent label{font-weight:400!important;color:#374151!important;font-size:12.5px!important}
 @media(max-width:420px){.tx-hero h1{font-size:28px}}`;
 
@@ -8269,7 +8269,7 @@ function textsPage({ email = '', first = '', phone = '', error = '', code = '', 
       <p>${again ? (code ? 'Here is your code from when you signed up.' : 'Thanks for being with us.')
         : code ? "Here's your code. We've texted it to you too." : 'Your code is on its way.'}</p></div>
     <div class="tx-wrap"><div class="tx-card" style="text-align:center">
-      ${code ? `<div style="font-weight:700;color:#0B1F4B">${again ? 'Your code' : `Your ${REINTRO.OFFER.short} code`}</div>
+      ${code ? `<div style="font-weight:700;color:#0D0D12">${again ? 'Your code' : `Your ${REINTRO.OFFER.short} code`}</div>
         <div class="tx-code">${escEmail(code)}</div>
         <p class="tx-small">Use it at checkout in the Design Lab, or mention it when you get a quote.
           Good once, for ${REINTRO.CODE_DAYS} days${again ? ' from when you signed up. Used or run out? Call or text us at (773) 900-4592' : ''}.</p>`
@@ -8658,7 +8658,7 @@ app.get('/admin/campaign/sign', requireAdmin, (req, res) => {
   res.send(`<!doctype html><html><head><meta charset="utf-8"><title>Get ${REINTRO.OFFER.short} - June's Tees</title>
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <style>body{font-family:system-ui,sans-serif;margin:0;color:#12203c;text-align:center}
-      .s{max-width:640px;margin:0 auto;padding:36px 24px}h1{font-size:54px;margin:8px 0;color:#F0275A}
+      .s{max-width:640px;margin:0 auto;padding:36px 24px}h1{font-size:54px;margin:8px 0;color:#E0107A}
       .k{font-size:30px;font-weight:800;margin:18px 0}.k b{background:#12203c;color:#fff;padding:2px 12px;border-radius:8px}
       img.qr{width:300px;height:300px}.f{font-size:13px;color:#4b5563;line-height:1.5;margin-top:22px}
       @media print{.np{display:none}}</style></head><body><div class="s">
@@ -8761,8 +8761,8 @@ app.post('/api/send-login-code', requireInternalKey, capPerRecipient('send-login
       urgent: true,   // a 15-minute code: never held for the shop's daily summary
       html: `
         <div style="font-family:sans-serif;max-width:480px;margin:0 auto;text-align:center;">
-          <h2 style="color:#1848B8;">Your sign-in code</h2>
-          <div style="font-size:38px;font-weight:900;letter-spacing:10px;color:#0B1F4B;background:#F7F6F3;border-radius:12px;padding:18px 0;margin:14px 0;">${code}</div>
+          ${emailBand()}<h2 style="color:#0D0D12;">Your sign-in code</h2>
+          <div style="font-size:38px;font-weight:900;letter-spacing:10px;color:#0D0D12;background:#F7F6F3;border-radius:12px;padding:18px 0;margin:14px 0;">${code}</div>
           <p style="color:#374151;">Enter this code on jtees.net to sign in. It expires in 15 minutes.</p>
           <p style="color:#999;font-size:12px;">Didn't request this? You can ignore this email.</p>
         </div>`,
@@ -8991,7 +8991,7 @@ function sizeLinkPage(link, note) {
   const q = link.q;
   const who = String(q.name || '').trim();
   const open = !link.q.closed_at && !q.production_at;
-  return quotePage('Pick your size', `
+  return customerPage('Pick your size', `
     <div class="card">
       <h1>Pick your size</h1>
       <p class="muted" style="margin-top:6px">${who ? escEmail(who) + ' is' : 'Your team is'} ordering from June's Tees &amp; Things.
@@ -9022,13 +9022,13 @@ function sizeLinkPage(link, note) {
 app.get('/s/:token', async (req, res) => {
   try {
     const link = await sizeLink(String(req.params.token || ''));
-    if (!link || !link.lines.length) return res.status(404).send(quotePage('Not found', '<div class="card"><h1>That size link is not open</h1><p class="muted">Ask the person who sent it for a new one.</p></div>'));
+    if (!link || !link.lines.length) return res.status(404).send(customerPage('Not found', '<div class="card"><h1>That size link is not open</h1><p class="muted">Ask the person who sent it for a new one.</p></div>'));
     res.set('Cache-Control', 'no-store');
     res.set('Referrer-Policy', 'no-referrer');
     res.send(sizeLinkPage(link, req.query.added ? '<div class="ok" style="margin-top:12px">Thanks! You are on the list. Someone else can use this link too.</div>' : ''));
   } catch (err) {
     console.error('size link page failed:', err.message);
-    res.status(500).send(quotePage('Error', '<div class="card"><p>Something went wrong. Please try again.</p></div>'));
+    res.status(500).send(customerPage('Error', '<div class="card"><p>Something went wrong. Please try again.</p></div>'));
   }
 });
 
@@ -9758,7 +9758,7 @@ app.post('/api/abandoned-cart-email', requireInternalKey, capPerRecipient('aband
       1: { subject: `Your cart is saved ✅`, heading: `We saved your cart!`, body: `${cartLine} This link works on any device, whenever you're ready.`, cta: `Pick Up Where I Left Off →` },
       2: { subject: `Your custom design is waiting for you 🎨`, heading: `You left something great behind!`, body: cartLine, cta: `Pick Up Where I Left Off →` },
       3: firstOrder
-        ? { subject: `Take ${offer.off} your first order 🎉`, heading: `Here's a little something to help`, body: `${cartLine} It's your first order with us, so use code <strong style="color:#F0275A;">${promoCode}</strong> at checkout for ${offer.off} an order of ${offer.floor} or more.`, cta: `Finish My Order →` }
+        ? { subject: `Take ${offer.off} your first order 🎉`, heading: `Here's a little something to help`, body: `${cartLine} It's your first order with us, so use code <strong style="color:#E0107A;">${promoCode}</strong> at checkout for ${offer.off} an order of ${offer.floor} or more.`, cta: `Finish My Order →` }
         : { subject: `Your design is still saved`, heading: `Ready when you are`, body: `${cartLine} Your sizes, colors and artwork are all there, so finishing takes a minute.`, cta: `Finish My Order →` },
       4: { subject: `Still thinking it over? Your design is safe`, heading: `No rush — it's all saved`, body: `${cartLine} Want a hand with sizing, colors, or bulk pricing? Just reply to this email or text us.`, cta: `See My Saved Cart →` },
       5: { subject: `Last call — your saved cart expires soon ⏳`, heading: `Don't lose your design`, body: `${cartLine} Saved carts are cleared after a while, so grab it before it's gone.`, cta: `Rescue My Cart →` },
@@ -9773,10 +9773,10 @@ app.post('/api/abandoned-cart-email', requireInternalKey, capPerRecipient('aband
       subject: c.subject,
       html: `
         <div style="font-family:sans-serif;max-width:520px;margin:0 auto;">
-          <h2 style="color:#1848B8;">${c.heading}</h2>
+          ${emailBand()}<h2 style="color:#0D0D12;">${c.heading}</h2>
           <p style="color:#374151;">${c.body}</p>
           <p style="text-align:center;margin:26px 0;">
-            <a href="${escEmail(url)}" style="background:#1848B8;color:#fff;font-weight:800;text-decoration:none;padding:14px 30px;border-radius:100px;display:inline-block;">${c.cta}</a>
+            <a href="${escEmail(url)}" style="background:#E0107A;color:#fff;font-weight:800;text-decoration:none;padding:14px 30px;border-radius:100px;display:inline-block;">${c.cta}</a>
           </p>
           <p style="color:#374151;">Questions or want a hand? Just reply, or call/text <a href="tel:+17739004592">(773) 900-4592</a>.</p>
           <p style="color:#999;font-size:12px;margin-top:24px;">June's Tees &amp; Things · Chicago, IL</p>
@@ -9823,7 +9823,7 @@ function reviewStrip() {
   return `
     <div class="card" style="overflow:hidden">
       <div style="display:flex;align-items:baseline;gap:8px;margin-bottom:10px">
-        <b style="color:#0B1F4B">What customers say</b>
+        <b style="color:#0D0D12">What customers say</b>
         <span class="muted" style="font-size:12px">${SHOP_REVIEWS.length} Google reviews</span>
       </div>
       <div class="rv-wrap"><div class="rv-track"><div class="rv-set">${cards}</div><div class="rv-set">${cards}</div></div></div>
@@ -9915,7 +9915,7 @@ const quoteMissBudget = (() => {
 
 /** Shared refusal for a caller that is working through the code space. */
 function tooManyQuoteLookups(res) {
-  return res.status(429).send(quotePage('Too many tries', `
+  return res.status(429).send(customerPage('Too many tries', `
     <div class="card"><h1>Too many attempts</h1>
     <p class="muted" style="margin-top:8px">Check the link in your text message, or call the shop
       and we will send it again.</p>
@@ -10471,14 +10471,21 @@ function quoteChecklist(q) {
    which records it against the quote (client_emails) so the job page can show
    what they have been told, and when. */
 
+/** The top of every customer email: the logo on black with the pink line, as
+ *  the site's header (rebrand 2026; owner, 2027-01-01). The logo file follows
+ *  the season. White alt text, so it reads with pictures switched off. */
+function emailBand() {
+  return `<div style="background:#000;border-bottom:4px solid #E0107A;border-radius:10px 10px 0 0;padding:14px 16px;margin:0 0 18px;text-align:center"><img src="https://www.jtees.net/assets/images/brand/logo-current.png" alt="June's Tees &amp; Things" width="150" style="width:150px;max-width:60%;height:auto;border:0;color:#fff;font-weight:800;font-size:18px"></div>`;
+}
+
 /** A plain customer email in the shop's usual dress, with a button to their
  *  own quote page (the code in the link is what lets them in). */
 function customerEmailHtml(heading, inner, code) {
   return `<div style="font-family:system-ui,sans-serif;max-width:520px;margin:0 auto">
-    <h2 style="color:#1848B8">${heading}</h2>
+    ${emailBand()}<h2 style="color:#0D0D12">${heading}</h2>
     <div style="color:#374151;line-height:1.6">${inner}</div>
     ${code ? `<p style="margin-top:18px"><a href="${quoteLink(code)}"
-      style="background:#1848B8;color:#fff;padding:11px 22px;border-radius:100px;text-decoration:none;font-weight:700">View your order</a></p>` : ''}
+      style="background:#E0107A;color:#fff;padding:11px 22px;border-radius:100px;text-decoration:none;font-weight:700">View your order</a></p>` : ''}
     <p style="color:#9ca3af;font-size:12px;margin-top:22px">${SHOP_SIGNER}, ${SHOP_NAME} &middot; ${SHOP_PHONE}</p></div>`;
 }
 
@@ -12595,12 +12602,12 @@ async function emailQuote(q) {
       to,
       subject: `Your quote from ${SHOP_NAME} — ${q.code}`,
       html: `<div style="font-family:system-ui,sans-serif;max-width:560px;color:#111827">
-        <h2 style="color:#0B1F4B;margin:0 0 12px">Hi ${escEmail(first)}, your quote is ready</h2>
+        ${emailBand()}<h2 style="color:#0D0D12;margin:0 0 12px">Hi ${escEmail(first)}, your quote is ready</h2>
         <p style="margin:0 0 6px">${escEmail(quoteSummary(q.items) || 'Your order')}</p>
         <p style="margin:0 0 16px"><b>Total ${money(t.total)}</b>${t.deposit < t.total
           ? ` &middot; ${money(t.deposit)} deposit to start` : ''}</p>
         <p style="margin:0 0 18px"><a href="${escEmail(link)}"
-          style="display:inline-block;background:#1848B8;color:#fff;text-decoration:none;padding:12px 22px;border-radius:999px;font-weight:600">View your quote</a></p>
+          style="display:inline-block;background:#E0107A;color:#fff;text-decoration:none;padding:12px 22px;border-radius:999px;font-weight:600">View your quote</a></p>
         <p style="margin:0 0 6px;font-size:14px">On that page you can accept it, change sizes and quantities,
           upload your artwork, and pay the deposit.</p>
         <p style="margin:0;font-size:14px;color:#6b7280">Questions? Reply to this email or call/text
@@ -13810,6 +13817,26 @@ function catalogWithoutCosts(catalog) {
 function quotePage(title, body) {
   // clockScript() is empty for a customer; a helper on the clock in the quote editor still counts as working.
   return htmlDocument(title, `<div class="wrap">${body}</div>${clockScript()}`);
+}
+
+/* What a customer sees in the new look (rebrand 2026; owner, 2027-01-01): the
+   logo on black with the pink line, pink buttons, blue links. Only the pages
+   customers open use it; the back office keeps its own colors. */
+const CUSTOMER_CSS = `
+body{background:#f7f6f3;color:#1c1c22}
+h1,.tot{color:#0D0D12}
+button,.btn{background:#E0107A}
+.btn-ghost{background:#eef0f4;color:#0D0D12}
+input:focus,select:focus,textarea:focus{outline-color:#0E78B8;border-color:#0E78B8}
+.msg{background:#0D0D12}
+.dmore summary{color:#0E78B8}
+.cust-top{background:#000;border-bottom:4px solid #E0107A;text-align:center;padding:12px 16px;margin:-16px -16px 16px}
+.cust-top img{width:160px;max-width:55%;height:auto;display:inline-block;vertical-align:middle}
+@media print{.cust-top{display:none}}`;
+
+/** A page a customer opens from a link we sent them. */
+function customerPage(title, body) {
+  return htmlDocument(title, `<div class="cust-top"><img src="/assets/images/brand/logo-current.webp" alt="June's Tees &amp; Things" width="382" height="150"></div><div class="wrap">${body}</div>${clockScript()}`, { css: CUSTOMER_CSS });
 }
 
 /* ── Building blocks for the admin pages ────────────────────────────────────
@@ -18547,7 +18574,7 @@ function quotePrintModel(q, ctx) {
 app.get('/q/:code/print', async (req, res) => {
   const code = String(req.params.code || '').toUpperCase();
   if (quoteMissBudget.exhausted(req)) return tooManyQuoteLookups(res);
-  const missing = () => res.status(404).send(quotePage('Quote not found', `
+  const missing = () => res.status(404).send(customerPage('Quote not found', `
     <div class="card"><h1>We couldn't find that quote</h1>
     <p class="muted" style="margin-top:8px">Text or call ${SHOP_PHONE} and we will resend it.</p></div>`));
   if (!QUOTE_CODE_RE.test(code)) { quoteMissBudget.miss(req); return missing(); }
@@ -18568,7 +18595,7 @@ app.get('/q/:code/print', async (req, res) => {
     res.send(QPRINT.renderQuotePrint(quotePrintModel(q, { catalog, back, certLock, staff: String(req.query.staff || '') === '1' })));
   } catch (err) {
     console.error(`quote ${code}: print failed:`, err.message);
-    res.status(500).send(quotePage('Something went wrong', `
+    res.status(500).send(customerPage('Something went wrong', `
       <div class="card"><div class="warn">The printable copy could not be made. Please try again.</div></div>`));
   }
 });
@@ -18916,7 +18943,7 @@ function sinaliteRunsOf(it) {
 
 app.get('/q/:code', async (req, res) => {
   const code = String(req.params.code || '').toUpperCase();
-  const friendly = (msg) => res.status(404).send(quotePage('Quote not found', `
+  const friendly = (msg) => res.status(404).send(customerPage('Quote not found', `
     <div class="card"><h1>We couldn't find that quote</h1>
     <p class="muted" style="margin-top:8px">${msg}</p>
     <p style="margin-top:14px"><a class="btn" href="tel:+17739004592">Call ${SHOP_SIGNER}</a></p></div>`));
@@ -18950,10 +18977,10 @@ app.get('/q/:code', async (req, res) => {
        who typed the parameter would see nothing they could use. */
     const staffView = String(req.query.staff || '') === '1';
     const staffBar = staffView ? `
-      <div style="position:sticky;top:0;z-index:50;margin:-8px -8px 14px;padding:10px 14px;background:#0B1F4B;color:#fff;
+      <div style="position:sticky;top:0;z-index:50;margin:-8px -8px 14px;padding:10px 14px;background:#0D0D12;color:#fff;
                   border-radius:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13.5px">
         <span style="flex:1 1 200px">Staff preview &mdash; this is what the customer sees.</span>
-        <a href="/admin/production/${code}" style="color:#0B1F4B;background:#fff;border-radius:100px;padding:6px 14px;
+        <a href="/admin/production/${code}" style="color:#0D0D12;background:#fff;border-radius:100px;padding:6px 14px;
            text-decoration:none;font-weight:700">&larr; Back to the job</a>
         <a href="/admin/quote/${code}/edit" style="color:#fff;border:1px solid rgba(255,255,255,.5);border-radius:100px;
            padding:6px 14px;text-decoration:none">Edit quote</a>
@@ -19046,10 +19073,10 @@ app.get('/q/:code', async (req, res) => {
           <div data-qp-item style="position:relative;width:84px">
             <a href="${escEmail(d.view)}" target="_blank" rel="noopener" title="${escEmail(d.name)}" style="text-decoration:none">${d.kind === 'image'
               ? `<img src="${escEmail(d.thumb)}" alt="" loading="lazy" style="${TILE};object-fit:cover;display:block">`
-              : `<div style="${TILE};display:flex;align-items:center;justify-content:center;font-weight:700;color:#1848B8;background:#eef3ff">${escEmail(d.ext.toUpperCase())}</div>`}</a>
+              : `<div style="${TILE};display:flex;align-items:center;justify-content:center;font-weight:700;color:#0E78B8;background:#eef3ff">${escEmail(d.ext.toUpperCase())}</div>`}</a>
             <div style="font-size:11px;color:#6b7280;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escEmail(d.name)}</div>
             <button type="button" data-qp-remove="${escEmail(d.url)}" aria-label="Remove ${escEmail(d.name)}"
-                    style="position:absolute;top:-6px;right:-6px;width:24px;height:24px;border-radius:12px;border:0;background:#0B1F4B;color:#fff;font-size:14px;line-height:24px;padding:0;cursor:pointer">&times;</button>
+                    style="position:absolute;top:-6px;right:-6px;width:24px;height:24px;border-radius:12px;border:0;background:#0D0D12;color:#fff;font-size:14px;line-height:24px;padding:0;cursor:pointer">&times;</button>
           </div>`;
     /* The team size link (tools/lib/size-collect.js): open until the job is on
        the press. Its totals fill the size boxes above (changeform), so a new mix
@@ -19088,7 +19115,7 @@ app.get('/q/:code', async (req, res) => {
           Object.entries(collTally.youth).map(([ix, m]) => `${sizeLines.length > 1 ? escEmail(((q.items || [])[ix] || {}).description || '') + ': ' : ''}${
             Object.entries(m).map(([sz, n]) => `${escEmail(sz)} ${n}`).join(' · ')}`).join('; ')}.
           These are not on your quote yet. We will add a youth shirt and send you the new price.</div>` : ''}
-        ${collEntries.length ? `<details style="margin:8px 0"><summary style="cursor:pointer;color:#1848B8;font-weight:600">See who answered</summary>
+        ${collEntries.length ? `<details style="margin:8px 0"><summary style="cursor:pointer;color:#0E78B8;font-weight:600">See who answered</summary>
           <ul style="margin:8px 0 0;padding-left:18px;font-size:14px">${collEntries.map((e) => {
             const l = sizeLines.find((x) => x.ix === e.line_index);
             return `<li>${escEmail(e.name)}: ${escEmail(e.size)}${Number(e.qty) > 1 ? ' &times; ' + Number(e.qty) : ''}${sizeLines.length > 1 && l ? ` <span class="muted">(${escEmail(l.it.description || '')})</span>` : ''}
@@ -19146,7 +19173,7 @@ app.get('/q/:code', async (req, res) => {
           <input type="hidden" name="proof" value="${sentProofs[0].id}">
           <button type="submit" class="btn" style="width:auto;padding:10px 18px">Approve</button>
         </form>
-        <details style="margin-top:10px"><summary style="cursor:pointer;color:#1848B8;font-weight:600">Request changes</summary>
+        <details style="margin-top:10px"><summary style="cursor:pointer;color:#0E78B8;font-weight:600">Request changes</summary>
           <form method="POST" action="/q/${q.code}/proof/changes" style="margin-top:8px" onsubmit="this.querySelector('button').disabled=true">
             <textarea name="note" maxlength="1000" rows="3" placeholder="e.g. make the logo bigger, use navy instead of black" style="width:100%"></textarea>
             <button type="submit" class="btn-ghost" style="margin-top:6px;padding:8px 14px">Send to us</button>
@@ -19160,7 +19187,7 @@ app.get('/q/:code', async (req, res) => {
         <h1 style="font-size:18px">Where your order is</h1>
         <ol style="list-style:none;margin:12px 0 0;padding:0;display:grid;gap:0">${prog.list.map((st, i) => {
           const now = i === prog.current;
-          const dot = st.done ? '#1a9c6b' : now ? '#1848B8' : '#d5dbe6';
+          const dot = st.done ? '#1a9c6b' : now ? '#0E78B8' : '#d5dbe6';
           return `<li style="display:grid;grid-template-columns:22px 1fr;gap:10px;align-items:start;padding:6px 0">
             <span aria-hidden="true" style="width:14px;height:14px;margin-top:4px;border-radius:50%;background:${st.done ? dot : '#fff'};border:3px solid ${dot}"></span>
             <span style="${st.done ? '' : now ? 'font-weight:700' : 'color:#8a93a5'}">${escEmail(st.label)}${
@@ -19258,7 +19285,7 @@ app.get('/q/:code', async (req, res) => {
             box.style.cssText = TILE + ';object-fit:cover;display:block';
           } else {
             box = document.createElement('div'); box.textContent = String(d.ext).toUpperCase();
-            box.style.cssText = TILE + ';display:flex;align-items:center;justify-content:center;font-weight:700;color:#1848B8;background:#eef3ff';
+            box.style.cssText = TILE + ';display:flex;align-items:center;justify-content:center;font-weight:700;color:#0E78B8;background:#eef3ff';
           }
           a.appendChild(box); w.appendChild(a);
           var nm = document.createElement('div'); nm.textContent = d.name;
@@ -19267,7 +19294,7 @@ app.get('/q/:code', async (req, res) => {
           var x = document.createElement('button');
           x.type = 'button'; x.setAttribute('data-qp-remove', d.url); x.setAttribute('aria-label', 'Remove ' + d.name);
           x.textContent = '\\u00d7';
-          x.style.cssText = 'position:absolute;top:-6px;right:-6px;width:24px;height:24px;border-radius:12px;border:0;background:#0B1F4B;color:#fff;font-size:14px;line-height:24px;padding:0;cursor:pointer';
+          x.style.cssText = 'position:absolute;top:-6px;right:-6px;width:24px;height:24px;border-radius:12px;border:0;background:#0D0D12;color:#fff;font-size:14px;line-height:24px;padding:0;cursor:pointer';
           w.appendChild(x); grid.appendChild(w);
         }
         function has(u){
@@ -19455,11 +19482,11 @@ app.get('/q/:code', async (req, res) => {
       <tr class="qline"${opt ? ` data-optline="${ix}"` : ''}>
         <td${inGroup ? ' style="border-left:3px solid #9db8f3;padding-left:10px"' : ''}>
           ${opt && head ? `<label style="display:flex;align-items:center;gap:8px;margin:0 0 6px;cursor:pointer;
-                    text-transform:none;letter-spacing:0;font-size:14px;font-weight:700;color:#1848B8">
+                    text-transform:none;letter-spacing:0;font-size:14px;font-weight:700;color:#0E78B8">
               <input type="checkbox" class="opt" form="accept" name="opt" value="${ix}"
                      style="width:20px;height:20px;margin:0;flex:0 0 20px">
               ${inGroup ? 'Add this option to my order' : 'Add this to my order'}
-              <span title="Not in your total unless you tick it" style="background:#eef3ff;color:#1848B8;
+              <span title="Not in your total unless you tick it" style="background:#eef3ff;color:#0E78B8;
                     border-radius:20px;padding:1px 8px;font-size:11px;font-weight:700;letter-spacing:.04em">OPTIONAL</span></label>
             ${inGroup ? `<div class="muted" style="font-size:12px;margin:-2px 0 4px">One choice: the ${members.length}
               items marked with this blue line come together.</div>` : ''}
@@ -19503,7 +19530,7 @@ app.get('/q/:code', async (req, res) => {
       </tr>${addonRowsFor(i, ix)}`;
     }).join('');
 
-    res.send(quotePage(`Your quote from ${SHOP_NAME}`, `${staffBar}
+    res.send(customerPage(`Your quote from ${SHOP_NAME}`, `${staffBar}
       <div class="card">
         <h1>${SHOP_NAME}</h1>
         <div class="sub">Quote ${escEmail(q.code)} &middot; ${fmtDate(q.created_at)}${q.name ? ' &middot; for ' + escEmail(q.name) : ''}</div>
@@ -19543,7 +19570,7 @@ app.get('/q/:code', async (req, res) => {
 
         ${hasOptions ? `
         <div id="opthelp" style="background:#f4f7ff;border:1px solid #d8e2fb;border-radius:10px;padding:12px 14px;margin:14px 0 4px">
-          <b style="color:#0B1F4B">You choose what goes in this order</b>
+          <b style="color:#0D0D12">You choose what goes in this order</b>
           <ol style="margin:6px 0 0;padding-left:20px;line-height:1.55;color:#374151;font-size:14px">
             <li>Items marked <b>OPTIONAL</b> are not in your total yet.</li>
             <li>Tick <b>Add this to my order</b> on each one you want. Your total and deposit
@@ -19608,13 +19635,13 @@ app.get('/q/:code', async (req, res) => {
           <tr id="estrow" style="display:none"><td colspan="3" class="num" style="color:#b45309;font-weight:700;padding-top:10px">
               With your changes <span style="font-weight:400;font-size:12px">(estimate)</span></td>
               <td class="num" style="color:#b45309;font-weight:700;padding-top:10px" id="esttotal">&mdash;</td></tr>
-          ${!paid ? (stopAsking ? '' : `<tr><td colspan="3" class="num" style="color:#1848B8;font-weight:700" id="qdeplab">
+          ${!paid ? (stopAsking ? '' : `<tr><td colspan="3" class="num" style="color:#0E78B8;font-weight:700" id="qdeplab">
               ${t.deposit >= t.total ? 'Due now (paid in full)' : 'Deposit to start (50%)'}</td>
-              <td class="num" style="color:#1848B8;font-weight:700" id="qdep">${money(t.deposit)}</td></tr>`) : `
+              <td class="num" style="color:#0E78B8;font-weight:700" id="qdep">${money(t.deposit)}</td></tr>`) : `
             <tr><td colspan="3" class="num muted">Paid ${q.paid_at ? fmtDate(q.paid_at) : ''}</td>
                 <td class="num" style="color:#166534">&minus;${money(q.paid_amount)}</td></tr>
-            ${balanceDue > 0 && !stopAsking ? `<tr><td colspan="3" class="num" style="color:#1848B8;font-weight:700">Balance due</td>
-                <td class="num" style="color:#1848B8;font-weight:700">${money(balanceDue)}</td></tr>` : ''}`}
+            ${balanceDue > 0 && !stopAsking ? `<tr><td colspan="3" class="num" style="color:#0E78B8;font-weight:700">Balance due</td>
+                <td class="num" style="color:#0E78B8;font-weight:700">${money(balanceDue)}</td></tr>` : ''}`}
           ${refunded ? `<tr><td colspan="3" class="num muted">Refunded to your card</td>
               <td class="num">${money(refundedToCard)}</td></tr>` : ''}
           ${reversedByIssuer > 0 ? `<tr><td colspan="3" class="num muted">Reversed by your card issuer</td>
@@ -19622,7 +19649,7 @@ app.get('/q/:code', async (req, res) => {
         </tbody></table>
 
         <p style="margin:12px 0 0;text-align:right"><a href="/q/${escEmail(q.code)}/print${staffView ? '?staff=1' : ''}"
-          target="_blank" rel="noopener" style="font-size:13.5px;color:#1848B8;font-weight:600">&#128424; Print ${accepted ? 'invoice' : 'quote'} or save as PDF</a></p>
+          target="_blank" rel="noopener" style="font-size:13.5px;color:#0E78B8;font-weight:600">&#128424; Print ${accepted ? 'invoice' : 'quote'} or save as PDF</a></p>
         <p class="muted" style="margin-top:12px;font-size:12.5px">The price each covers the item
           and all the printing listed on that line. Screens, setup and design work are charged once
           for the job, so they have their own rows above.</p>
@@ -19815,7 +19842,7 @@ app.get('/q/:code', async (req, res) => {
 
       ${(paid || q.cancelled_at) ? '' : `
       <div class="card">
-        <b style="color:#0B1F4B">Need something changed?</b>
+        <b style="color:#0D0D12">Need something changed?</b>
         <p class="muted" style="margin:4px 0 10px">Change the sizes and quantities in the table above,
           and say anything else here — colours, artwork, dates.
           ${SHOP_SIGNER} confirms the new price and <b>this same link refreshes</b>, so there is nothing new to open.</p>
@@ -20279,7 +20306,7 @@ app.get(['/q/:code/pay/card', '/q/:code/pay/balance', '/q/:code/pay/full'], asyn
        say what is actually wrong. */
     const chargeable = round2(amount + cardFee(amount));
     if (chargeable < 0.5) {
-      return res.status(200).send(quotePage('Too small to charge', `
+      return res.status(200).send(customerPage('Too small to charge', `
         <div class="card">
           <div class="warn">This quote totals ${money(t.total)}, which is below the ${money(0.5)} minimum
             a card payment can process.</div>
@@ -20357,7 +20384,7 @@ app.get(['/q/:code/pay/card', '/q/:code/pay/balance', '/q/:code/pay/full'], asyn
       /* 200, not 502 — Cloudflare swaps any 5xx for its own error page, so a
          customer clicking "Pay by card" would see a raw gateway error instead
          of being told how else to pay. */
-      return res.status(200).send(quotePage('Card payment unavailable', `
+      return res.status(200).send(customerPage('Card payment unavailable', `
         <div class="card"><div class="warn">Card payment isn't available right now.</div>
         <p class="muted">Please try again in a few minutes, or text ${SHOP_SIGNER} at ${SHOP_PHONE}.</p>
         <p style="margin-top:12px"><a class="btn btn-ghost" href="/q/${q.code}">Back to the quote</a></p></div>`));
@@ -22368,7 +22395,7 @@ app.post('/q/:code/accept', orderRateLimit, async (req, res) => {
           to: q.email,
           subject: `Thanks — quote ${q.code} accepted`,
           html: `<div style="font-family:system-ui,sans-serif;max-width:560px;margin:0 auto">
-            <h2 style="color:#1848B8">Thank you!</h2>
+            ${emailBand()}<h2 style="color:#0D0D12">Thank you!</h2>
             <p style="color:#374151;line-height:1.6">${escEmail(msgs.accepted)}</p>${table}${payBlock}
             <p style="color:#9ca3af;font-size:12px;margin-top:22px">${SHOP_NAME} &middot; 3047 N Lincoln Ave #435, Chicago, IL 60657</p></div>`,
         }).catch(e => console.error('accept email failed:', e.message));
@@ -22523,7 +22550,7 @@ app.post('/q/:code/note', quoteToolRateLimit, async (req, res) => {
   if (!QUOTE_CODE_RE.test(code)) return res.status(404).send('Quote not found');
   const note = req.body && req.body.customer_note;
   if (typeof note !== 'string' || !note.trim() || note.length > 2000)
-    return res.status(400).send(quotePage('Note not saved', '<p>Please enter a note of up to 2,000 characters. Go back to your quote to try again.</p>'));
+    return res.status(400).send(customerPage('Note not saved', '<p>Please enter a note of up to 2,000 characters. Go back to your quote to try again.</p>'));
   try {
     const { rows } = await pool.query(`SELECT code FROM quotes WHERE code=$1 AND status NOT IN ('held', 'draft') AND cancelled_at IS NULL`, [code]);
     if (!rows.length) return res.status(404).send('Quote not found');
@@ -22531,7 +22558,7 @@ app.post('/q/:code/note', quoteToolRateLimit, async (req, res) => {
     return res.redirect(303, `/q/${code}?note=saved#customer-notes`);
   } catch (err) {
     console.error('customer quote note failed:', err.message);
-    return res.status(500).send(quotePage('Note not saved', '<p>Your note could not be saved. Please go back and try again.</p>'));
+    return res.status(500).send(customerPage('Note not saved', '<p>Your note could not be saved. Please go back and try again.</p>'));
   }
 });
 
@@ -22546,7 +22573,7 @@ app.post('/q/:code/changes', orderRateLimit, async (req, res) => {
     const q = found[0];
     const seenRevision = Number(one(b.revision));
     if (seenRevision && seenRevision !== (Number(q.revision) || 1))
-      return res.status(409).send(quotePage('Quote updated', '<p>This quote was updated while you had it open. Refresh the quote and check the latest items before sending your changes.</p>'));
+      return res.status(409).send(customerPage('Quote updated', '<p>This quote was updated while you had it open. Refresh the quote and check the latest items before sending your changes.</p>'));
 
 
     /* Paid means printed or scheduled — past the point where a quote is a
@@ -22661,7 +22688,7 @@ app.post('/q/:code/changes', orderRateLimit, async (req, res) => {
         WHERE code=$1 AND cancelled_at IS NULL AND COALESCE(paid_amount, 0) = 0
           AND COALESCE(revision, 1) = $6::int RETURNING *`,
       [code, msg || null, requested ? JSON.stringify(requested) : null, `${stamp}:\n`, withdrawn, Number(q.revision) || 1]);
-    if (!rows.length) return res.status(409).send(quotePage('Quote updated', '<p>This quote changed while your request was saving. Refresh it and check the latest details before trying again.</p>'));
+    if (!rows.length) return res.status(409).send(customerPage('Quote updated', '<p>This quote changed while your request was saving. Refresh it and check the latest details before trying again.</p>'));
 
     const saved = rows[0];
     res.locals.quoteEvent = 'changes';   // the page records it in analytics
@@ -22690,7 +22717,7 @@ app.post('/q/:code/changes', orderRateLimit, async (req, res) => {
     }).catch(e => console.error('change alert failed:', e.message));
   } catch (err) {
     console.error('change request failed:', err.message);
-    return res.status(500).send(quotePage('Changes not saved', '<p>Your changes could not be saved. Please go back and try again. Nothing has been accepted or charged.</p>'));
+    return res.status(500).send(customerPage('Changes not saved', '<p>Your changes could not be saved. Please go back and try again. Nothing has been accepted or charged.</p>'));
   }
   /* Each request its own token, so a second one is counted too (Codex #138). */
   res.redirect('/q/' + code + (res.locals.quoteEvent === 'changes' ? '?ev=changes&r=' + Date.now().toString(36) : ''));
@@ -24257,7 +24284,7 @@ function receiptHtml(q, payments) {
   const fees = round2(payments.reduce((s, p) => s + Number(p.fee || 0), 0));
 
   return `<div style="font-family:system-ui,-apple-system,sans-serif;max-width:560px;margin:0 auto;color:#111827">
-    <h2 style="color:#1848B8;margin:0 0 4px">Receipt</h2>
+    ${emailBand()}<h2 style="color:#0D0D12;margin:0 0 4px">Receipt</h2>
     <p style="margin:0 0 18px;color:#6b7280;font-size:13px">Quote ${escEmail(q.code)}${q.name ? ` &middot; ${escEmail(q.name)}` : ''}</p>
 
     <table style="width:100%;border-collapse:collapse;margin-bottom:6px">
@@ -24284,7 +24311,7 @@ function receiptHtml(q, payments) {
     <p style="color:#374151;line-height:1.6;margin:18px 0 0;font-size:14px">
       Thank you — ${SHOP_SIGNER}</p>
     <p style="color:#9ca3af;font-size:12px;margin-top:18px">${SHOP_NAME} &middot; ${SHOP_PHONE}<br>
-      <a href="${quoteLink(q.code)}" style="color:#1848B8">${quoteLink(q.code)}</a></p>
+      <a href="${quoteLink(q.code)}" style="color:#0E78B8">${quoteLink(q.code)}</a></p>
   </div>`;
 }
 
@@ -25589,14 +25616,14 @@ async function sendDiscountEmail(code, email, extra) {
       marketing: true,
       subject: `A ${worth} code from ${SHOP_NAME}`,
       html: `<div style="font-family:system-ui,sans-serif;max-width:520px;margin:0 auto">
-        <h2 style="color:#1848B8;margin:0 0 10px">Here is your ${escEmail(worth)} code</h2>
+        ${emailBand()}<h2 style="color:#0D0D12;margin:0 0 10px">Here is your ${escEmail(worth)} code</h2>
         ${extra ? `<p style="color:#374151;font-size:15px">${escEmail(extra)}</p>` : ''}
-        <p style="margin:18px 0"><span style="display:inline-block;border:2px dashed #1848B8;
+        <p style="margin:18px 0"><span style="display:inline-block;border:2px dashed #E0107A;
           border-radius:10px;padding:14px 26px;font-size:26px;font-weight:800;
-          letter-spacing:2px;color:#0B1F4B;font-family:ui-monospace,Menlo,monospace">${escEmail(c.code)}</span></p>
+          letter-spacing:2px;color:#0D0D12;font-family:ui-monospace,Menlo,monospace">${escEmail(c.code)}</span></p>
         <p style="color:#374151">Enter it at checkout${rules ? ' — ' + escEmail(rules) : ''}.</p>
         <p style="margin-top:18px"><a href="${STUDIO_BASE}/products.php"
-           style="background:#1848B8;color:#fff;padding:12px 24px;border-radius:100px;
+           style="background:#E0107A;color:#fff;padding:12px 24px;border-radius:100px;
            text-decoration:none;font-weight:700">Start designing &rarr;</a></p>
         <p style="color:#6b7280;font-size:13px;margin-top:18px">${escEmail(SHOP_SIGNER)} &middot;
           ${escEmail(SHOP_PHONE)}</p>
@@ -33521,7 +33548,7 @@ app.get('/review/:token', async (req, res) => {
   try {
     const { rows } = await pool.query('SELECT * FROM reviews WHERE token=$1', [token]);
     if (!rows.length) {
-      return res.status(404).send(quotePage('Link not found', `
+      return res.status(404).send(customerPage('Link not found', `
         <div class="card"><h1>That link has expired</h1>
         <p class="muted" style="margin-top:8px">We'd still love your feedback — just reply to our email or
         text ${SHOP_PHONE}.</p></div>`));
@@ -33531,7 +33558,7 @@ app.get('/review/:token', async (req, res) => {
        send them on to Google too. */
     if (!r.submitted_at) return res.redirect(302, GOOGLE_REVIEW_URL);
     if (r.submitted_at) {
-      return res.send(quotePage('Thank you', `
+      return res.send(customerPage('Thank you', `
         <div class="card"><h1>Thanks — we have your review</h1>
         <p class="muted" style="margin-top:8px">You rated us ${STAR(r.rating || 0)}. We appreciate you taking the time.</p>
         ${GOOGLE_REVIEW_URL ? `<p style="margin-top:14px">
@@ -33540,7 +33567,7 @@ app.get('/review/:token', async (req, res) => {
         </div>`));
     }
 
-    res.send(quotePage('How did we do?', `
+    res.send(customerPage('How did we do?', `
       <div class="card">
         <h1>How did we do?</h1>
         <div class="sub">${r.name ? escEmail(String(r.name).split(' ')[0]) + ', your' : 'Your'} feedback helps a small Chicago shop.</div>
@@ -33673,7 +33700,7 @@ ${uploadStatusScript()}
     `));
   } catch (err) {
     console.error('review page failed:', err.message);
-    res.status(500).send(quotePage('Something went wrong',
+    res.status(500).send(customerPage('Something went wrong',
       `<div class="card"><div class="warn">Please try again shortly.</div></div>`));
   }
 });
@@ -33731,7 +33758,7 @@ app.post('/review/:token', orderRateLimit, verifyTurnstile, async (req, res) => 
       }).catch(e => console.error('review alert failed:', e.message));
     }
 
-    const thanks = (extra) => quotePage('Thank you', `
+    const thanks = (extra) => customerPage('Thank you', `
       <div class="card">
         <h1>Thank you${rows.length && rows[0].name ? ', ' + escEmail(String(rows[0].name).split(' ')[0]) : ''}!</h1>
         <p class="muted" style="margin-top:8px">${extra}</p>
@@ -33751,7 +33778,7 @@ app.post('/review/:token', orderRateLimit, verifyTurnstile, async (req, res) => 
        offered either way, which is the part that matters. */
     if (GOOGLE_REVIEW_URL) {
       const happy = rating >= 4;
-      return res.send(quotePage('Thank you', `
+      return res.send(customerPage('Thank you', `
         <div class="card" style="text-align:center">
           <div style="font-size:34px;color:#F4A623">${STAR(rating)}</div>
           <h1 style="margin-top:8px">${happy ? 'Thank you!' : 'Thank you for telling us'}</h1>
@@ -33772,7 +33799,7 @@ app.post('/review/:token', orderRateLimit, verifyTurnstile, async (req, res) => 
       : `Sorry we fell short — ${SHOP_SIGNER} will be in touch personally to put it right.`));
   } catch (err) {
     console.error('review submit failed:', err.message);
-    res.status(500).send(quotePage('Something went wrong',
+    res.status(500).send(customerPage('Something went wrong',
       `<div class="card"><div class="warn">Please try again shortly.</div></div>`));
   }
 });
@@ -33934,6 +33961,7 @@ async function requestReview({ token, name, email, phone, product, order_ref, qu
       <!-- Preview text: what the inbox shows beside the subject. Hidden in the
            body so it never renders twice. -->
       <div style="display:none;max-height:0;overflow:hidden;opacity:0">A quick Google review, about 30 seconds.</div>
+      ${emailBand()}
 
       <p style="color:#374151;line-height:1.7;margin:0 0 14px">${first ? 'Hi ' + first + ',' : 'Hi,'}</p>
 
@@ -33944,7 +33972,7 @@ async function requestReview({ token, name, email, phone, product, order_ref, qu
         a quick review on Google?</p>
 
       <p style="text-align:center;margin:20px 0 22px"><a href="${escEmail(link)}"
-         style="display:inline-block;background:#1a3fa8;color:#fff;font-weight:600;padding:12px 22px;border-radius:8px;text-decoration:none">
+         style="display:inline-block;background:#E0107A;color:#fff;font-weight:600;padding:12px 22px;border-radius:8px;text-decoration:none">
          <span style="color:#F4A623">★★★★★</span>&nbsp; Review us on Google &rarr;</a></p>
 
       <p style="color:#374151;line-height:1.7;margin:0 0 18px">Reviews are genuinely how a small Chicago shop
@@ -34565,9 +34593,9 @@ app.get('/api/unsubscribe', async (req, res) => {
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>${title}</title>
     <div style="font-family:system-ui,sans-serif;max-width:480px;margin:12vh auto;padding:0 20px;text-align:center;">
-      <h1 style="color:#1848B8;font-size:22px;">${title}</h1>
+      <h1 style="color:#0D0D12;font-size:22px;">${title}</h1>
       <p style="color:#374151;line-height:1.6;">${body}</p>
-      <p style="margin-top:26px;"><a href="https://www.jtees.net" style="color:#1848B8;">Back to jtees.net</a></p>
+      <p style="margin-top:26px;"><a href="https://www.jtees.net" style="color:#0E78B8;">Back to jtees.net</a></p>
       <p style="color:#9ca3af;font-size:12px;margin-top:30px;">June&rsquo;s Tees &amp; Things &middot; Chicago, IL</p>
     </div>`;
   if (!isValidEmail(email) || !unsubTokenValid(email, token)) {
@@ -34627,7 +34655,7 @@ function orderWhere(address, delivery) {
   if (delivery && delivery.method === 'local') {
     return `<p ${p}><strong style="color:#374151;">Local delivery</strong><br>${delivery.when ? `${escEmail(delivery.when)}<br>` : ''}${
       address ? escEmail(address) : ''}${delivery.link
-      ? `<br><a href="${escEmail(delivery.link)}" style="color:#1848B8">Change the delivery time</a>` : ''}</p>`;
+      ? `<br><a href="${escEmail(delivery.link)}" style="color:#0E78B8">Change the delivery time</a>` : ''}</p>`;
   }
   if (delivery && delivery.method === 'pickup') {
     return `<p ${p}><strong style="color:#374151;">Pickup</strong><br>Free pickup at
@@ -34646,7 +34674,7 @@ function orderShell({ heading, intro, orderId, items, total, shipping, tax, addr
   else if (exempt) lines.push(`<tr><td style="padding:3px 6px;text-align:right;color:#6b7280;">Sales tax &mdash; exempt${exempt.label ? ` (${escEmail(exempt.label)})` : ''}</td><td style="padding:3px 6px;text-align:right;white-space:nowrap;">${money(0)}</td></tr>`);
   return `
   <div style="font-family:system-ui,-apple-system,'Segoe UI',sans-serif;max-width:560px;margin:0 auto;padding:8px;">
-    <h2 style="color:#1848B8;margin:0 0 4px;">${heading}</h2>
+    ${emailBand()}<h2 style="color:#0D0D12;margin:0 0 4px;">${heading}</h2>
     <p style="color:#6b7280;margin:0 0 18px;font-size:14px;">Order #${escEmail(String(orderId))}</p>
     <p style="color:#374151;line-height:1.6;">${intro}</p>
     ${orderItemsTable(items)}
@@ -34831,7 +34859,7 @@ function balanceEmailInput(b) {
 app.post('/api/balance-link-email', requireInternalKey, capPerRecipient('balance-link-email', 10), async (req, res) => {
   const v = balanceEmailInput(req.body || {});
   if (v.error) return res.status(400).json({ error: v.error });
-  const button = `<p><a href="${escEmail(v.link)}" style="display:inline-block;background:#1a2e5a;color:#fff;padding:12px 28px;border-radius:6px;text-decoration:none;font-weight:bold;">Pay balance securely</a></p>`;
+  const button = `<p><a href="${escEmail(v.link)}" style="display:inline-block;background:#E0107A;color:#fff;padding:12px 28px;border-radius:6px;text-decoration:none;font-weight:bold;">Pay balance securely</a></p>`;
   try {
     await sendClientEmail({
       quote: STUDIOJOBS.keyOf(v.orderId), kind: 'studio-balance',
@@ -34842,7 +34870,7 @@ app.post('/api/balance-link-email', requireInternalKey, capPerRecipient('balance
         : `Balance due on your Design Lab order #${v.orderId}`,
       html: v.taxRefused
         ? `<div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto;color:#222;">
-        <h2 style="color:#1a2e5a;">Sales tax is due on your order</h2>
+        ${emailBand()}<h2 style="color:#0D0D12;">Sales tax is due on your order</h2>
         <p>Hi ${escEmail(v.name || 'there')},</p>
         <p>We could not accept the tax-exemption certificate for your Design Lab order
           <strong>#${v.orderId}</strong>${v.note ? `: ${escEmail(v.note)}` : '.'}</p>
@@ -34854,7 +34882,7 @@ app.post('/api/balance-link-email', requireInternalKey, capPerRecipient('balance
         <p style="color:#666;font-size:.9em;">Payment is handled by Stripe. Questions? Just reply to this email.</p>
         <p>— June's Tees &amp; Things</p></div>`
         : `<div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto;color:#222;">
-        <h2 style="color:#1a2e5a;">Your order is ready to finish up!</h2>
+        ${emailBand()}<h2 style="color:#0D0D12;">Your order is ready to finish up!</h2>
         <p>Hi ${escEmail(v.name || 'there')},</p>
         <p>Here is the remaining balance on your Design Lab order <strong>#${v.orderId}</strong>:</p>
         <p style="font-size:1.4em;"><strong>${money(v.balance)}</strong></p>
@@ -34918,7 +34946,7 @@ app.post('/api/order-shipped', requireInternalKey, capPerRecipient('order-shippe
         orderId: b.order_id, items: b.items, total: b.total,
         shipping: b.shipping, tax: b.tax, address: b.address,
         footer: trackUrl
-          ? `<p style="margin:18px 0;"><a href="${escEmail(trackUrl)}" style="background:#1848B8;color:#fff;font-weight:700;text-decoration:none;padding:12px 26px;border-radius:100px;display:inline-block;">Track my package →</a></p>`
+          ? `<p style="margin:18px 0;"><a href="${escEmail(trackUrl)}" style="background:#E0107A;color:#fff;font-weight:700;text-decoration:none;padding:12px 26px;border-radius:100px;display:inline-block;">Track my package →</a></p>`
           : '',
       }),
     });
@@ -35011,10 +35039,10 @@ async function sendQuoteFollowUp(q, { again = false } = {}) {
       to: q.email,
       subject: `Still thinking it over? Quote ${q.code}`,
       html: `<div style="font-family:system-ui,sans-serif;max-width:520px;margin:0 auto">
-        <h2 style="color:#1848B8">Just checking in</h2>
+        ${emailBand()}<h2 style="color:#0D0D12">Just checking in</h2>
         <p style="color:#374151;line-height:1.6">${escEmail(msgs.followup.split('\n')[0])}</p>
         <p style="text-align:center;margin:22px 0">
-          <a href="${quoteLink(q.code)}" style="background:#1848B8;color:#fff;padding:13px 28px;
+          <a href="${quoteLink(q.code)}" style="background:#E0107A;color:#fff;padding:13px 28px;
              border-radius:100px;text-decoration:none;font-weight:700">View your quote — ${money(t.total)}</a></p>
         <p style="color:#374151;line-height:1.6">Happy to adjust quantities, colours or sizes — just reply
            or text ${SHOP_PHONE}. If the timing is wrong, no problem at all.</p>
@@ -35073,14 +35101,14 @@ async function sendDepositReminders() {
           to: q.email,
           subject: `Deposit needed to secure your order — quote ${q.code}`,
           html: `<div style="font-family:system-ui,sans-serif;max-width:520px;margin:0 auto">
-            <h2 style="color:#1848B8">Secure your place in our order schedule</h2>
+            ${emailBand()}<h2 style="color:#0D0D12">Secure your place in our order schedule</h2>
             <p style="color:#374151;line-height:1.6">
               ${q.name ? escEmail(String(q.name).split(' ')[0]) + ', thanks' : 'Thanks'} for approving your quote.
               We haven't received your deposit yet. <b>The deposit must be paid to secure the position we
               promised you in our order cycle</b> — until it arrives your order is not scheduled, and a
               delay in payment may delay your order.</p>
             <p style="text-align:center;margin:22px 0">
-              <a href="${quoteLink(q.code)}" style="background:#1848B8;color:#fff;padding:13px 28px;
+              <a href="${quoteLink(q.code)}" style="background:#E0107A;color:#fff;padding:13px 28px;
                  border-radius:100px;text-decoration:none;font-weight:700">Pay ${money(t.deposit)} deposit</a></p>
             <p style="color:#374151;line-height:1.6">Card, Apple Pay or cash — whichever suits.
                Already paid? Thank you — just reply and we'll mark it received.
@@ -35141,12 +35169,12 @@ async function sendBalanceReminders() {
           to: q.email,
           subject: `Balance on quote ${q.code} — ${money(due)}`,
           html: `<div style="font-family:system-ui,sans-serif;max-width:520px;margin:0 auto">
-            <h2 style="color:#1848B8">Nearly there</h2>
+            ${emailBand()}<h2 style="color:#0D0D12">Nearly there</h2>
             <p style="color:#374151;line-height:1.6">Hi ${escEmail(String(q.name || '').split(' ')[0] || 'there')} —
                your order is moving along. The remaining balance is
                <b>${money(due)}</b>, due ${BALANCE_WHEN}.</p>
             <p style="text-align:center;margin:22px 0">
-              <a href="${quoteLink(q.code)}" style="background:#1848B8;color:#fff;padding:13px 28px;
+              <a href="${quoteLink(q.code)}" style="background:#E0107A;color:#fff;padding:13px 28px;
                  border-radius:100px;text-decoration:none;font-weight:700">Pay the balance</a></p>
             <p style="color:#374151;line-height:1.6">Prefer cash? Text ${SHOP_PHONE} to arrange it.</p>
             <p style="color:#9ca3af;font-size:12px;margin-top:22px">${SHOP_NAME} &middot; ${SHOP_SIGNER} &middot; ${SHOP_PHONE}</p>
@@ -35241,7 +35269,7 @@ async function sendReorderNudges() {
           marketing: true,   // adds the unsubscribe footer and List-Unsubscribe
           subject: `Need another run, ${String(q.name || '').split(' ')[0] || 'there'}?`,
           html: `<div style="font-family:system-ui,sans-serif;max-width:520px;margin:0 auto">
-            <h2 style="color:#1848B8">Still have your artwork</h2>
+            ${emailBand()}<h2 style="color:#0D0D12">Still have your artwork</h2>
             <p style="color:#374151;line-height:1.6">It has been a while since
                ${escEmail(quoteSummary(q.items) || 'your last order')}. Your artwork is still on
                file, so a reorder is quick and there is no setup to redo.</p>
@@ -35604,7 +35632,7 @@ function sendTrackingEmail(q, tracking) {
     to: q.email,
     subject: `Your order has shipped — ${q.code}`,
     html: `<div style="font-family:system-ui,sans-serif;max-width:520px;margin:0 auto">
-      <h2 style="color:#1848B8">On its way</h2>
+      ${emailBand()}<h2 style="color:#0D0D12">On its way</h2>
       <p style="color:#374151;line-height:1.6">Your order for quote ${escEmail(q.code)} has shipped.</p>
       <p style="color:#374151;line-height:1.6">Tracking: <b>${escEmail(tracking)}</b></p>
       <p style="color:#9ca3af;font-size:12px;margin-top:22px">${SHOP_NAME} &middot; ${SHOP_PHONE}</p></div>`,
@@ -52894,9 +52922,9 @@ function acceptDeliveryHtml(q, req, t, { local: localOffered = true } = {}) {
 
 function deliveryEmailHtml({ heading, paragraphs, link, linkLabel }) {
   return `<div style="font-family:system-ui,sans-serif;max-width:560px;margin:0 auto">
-    <h2 style="color:#1848B8">${heading}</h2>
+    ${emailBand()}<h2 style="color:#0D0D12">${heading}</h2>
     ${paragraphs.map((p) => `<p style="color:#374151;line-height:1.6">${p}</p>`).join('')}
-    ${link ? `<p style="margin:18px 0"><a href="${escEmail(link)}" style="background:#1848B8;color:#fff;font-weight:700;text-decoration:none;padding:12px 26px;border-radius:100px;display:inline-block">${linkLabel}</a></p>` : ''}
+    ${link ? `<p style="margin:18px 0"><a href="${escEmail(link)}" style="background:#E0107A;color:#fff;font-weight:700;text-decoration:none;padding:12px 26px;border-radius:100px;display:inline-block">${linkLabel}</a></p>` : ''}
     <p style="color:#9ca3af;font-size:12px;margin-top:22px">${SHOP_NAME} &middot; ${escEmail(SHOP_ADDRESS_LINE)} &middot; ${SHOP_PHONE}</p></div>`;
 }
 
@@ -53092,7 +53120,7 @@ async function renderDeliveryChange(res, b, { action, msg = '', ok = '' }) {
   }
   const status = b.status === 'delivered' ? 'Delivered' : b.status === 'cancelled' ? 'Cancelled'
     : b.status === 'out' ? 'Out for delivery' : '';
-  return res.send(htmlDocument(`Delivery for ${what}`, `<div class="wrap"><style>${DELIVERY_CSS}</style>
+  return res.send(customerPage(`Delivery for ${what}`, `<style>${DELIVERY_CSS}${CUSTOMER_CSS}</style>
     <div class="card">
       <h2 style="margin-top:0">Delivery for ${escEmail(what)}</h2>
       ${ok ? `<div class="ok" style="background:#e7f6ec;color:#166534;padding:10px 12px;border-radius:8px;margin-bottom:10px">${escEmail(ok)}</div>` : ''}
@@ -53102,7 +53130,7 @@ async function renderDeliveryChange(res, b, { action, msg = '', ok = '' }) {
       ${allowed ? slots : (['held', 'confirmed'].includes(b.status)
         ? `<p class="muted">It is less than ${DELIV.settings().cutoffHours} hours away, so it can't be changed online. Text or call ${SHOP_PHONE} and we will do our best.</p>`
         : `<p class="muted">Questions? Text or call ${SHOP_PHONE}.</p>`)}
-    </div></div>`));
+    </div>`));
 }
 
 async function handleDeliveryChange(req, res, b, back) {
@@ -53130,14 +53158,14 @@ app.get('/d/:token', deliveryRateLimit, async (req, res) => {
   try {
     const b = await DELIVERY.byToken(req.params.token);
     if (!b) {
-      return res.status(404).send(quotePage('Link not found', `<div class="card"><h2 style="margin-top:0">This link has expired</h2>
+      return res.status(404).send(customerPage('Link not found', `<div class="card"><h2 style="margin-top:0">This link has expired</h2>
         <p class="muted">Each time your delivery changes we send a new link, and the old one stops working.
         Use the link in your latest email or text, or text us at ${SHOP_PHONE}.</p></div>`));
     }
     await renderDeliveryChange(res, b, { action: `/d/${encodeURIComponent(req.params.token)}`, ...deliveryPageMessages(req) });
   } catch (e) {
     console.error('delivery page failed:', e.message);
-    res.status(500).send(quotePage('Try again', '<div class="card"><div class="warn">Something went wrong. Please refresh.</div></div>'));
+    res.status(500).send(customerPage('Try again', '<div class="card"><div class="warn">Something went wrong. Please refresh.</div></div>'));
   }
 });
 
@@ -53148,7 +53176,7 @@ app.post('/d/:token', deliveryRateLimit, async (req, res) => {
     await handleDeliveryChange(req, res, b, `/d/${encodeURIComponent(req.params.token)}`);
   } catch (e) {
     console.error('delivery change failed:', e.message);
-    res.status(500).send(quotePage('Try again', '<div class="card"><div class="warn">Something went wrong. Please try again.</div></div>'));
+    res.status(500).send(customerPage('Try again', '<div class="card"><div class="warn">Something went wrong. Please try again.</div></div>'));
   }
 });
 
@@ -53161,7 +53189,7 @@ app.get('/q/:code/delivery', deliveryRateLimit, async (req, res) => {
     await renderDeliveryChange(res, b, { action: `/q/${code}/delivery`, ...deliveryPageMessages(req) });
   } catch (e) {
     console.error('quote delivery page failed:', e.message);
-    res.status(500).send(quotePage('Try again', '<div class="card"><div class="warn">Something went wrong. Please refresh.</div></div>'));
+    res.status(500).send(customerPage('Try again', '<div class="card"><div class="warn">Something went wrong. Please refresh.</div></div>'));
   }
 });
 
@@ -53174,7 +53202,7 @@ app.post('/q/:code/delivery', deliveryRateLimit, async (req, res) => {
     await handleDeliveryChange(req, res, b, `/q/${code}/delivery`);
   } catch (e) {
     console.error('quote delivery change failed:', e.message);
-    res.status(500).send(quotePage('Try again', '<div class="card"><div class="warn">Something went wrong. Please try again.</div></div>'));
+    res.status(500).send(customerPage('Try again', '<div class="card"><div class="warn">Something went wrong. Please try again.</div></div>'));
   }
 });
 

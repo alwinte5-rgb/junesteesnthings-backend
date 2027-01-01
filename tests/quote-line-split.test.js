@@ -166,7 +166,7 @@ test('an add-on label cannot inject markup into the quote', () => {
 
 test('the Amount column no longer carries the extras silently', () => {
   const view = src.slice(src.indexOf("app.get('/q/:code'"));
-  const row = view.slice(0, view.indexOf('res.send(quotePage'));
+  const row = view.slice(0, view.indexOf('res.send(customerPage'));
   assert.match(row, /data-amount="\$\{ix\}">\$\{cut/,
     'the amount cell must render the goods split, not the raw line total');
   assert.match(row, /addonRowsFor\(i, ix\)/,

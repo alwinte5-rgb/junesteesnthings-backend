@@ -34,7 +34,7 @@ const CODE = 'WEEKCODE';
 function run(body, { seen = new Map(), fail = false } = {}) {
   const sent = [];
   const make = new Function('sendEmail', 'activePromoCode', 'promoOffer', 'isValidEmail', 'escEmail', 'recentCartEmails', 'CART_EMAIL_DEDUP_MS',
-    'return ' + handlerSrc);
+    "const emailBand = () => ''; return " + handlerSrc);
   const h = make(async (m) => { if (fail) throw new Error('mail down'); sent.push(m); }, () => CODE, () => ({ off: '$15 off', floor: '$50' }),
     (e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e), (s) => String(s), seen, 6 * 3600e3);
   let out = {};

@@ -22,3 +22,21 @@ test('a design in a kit has its button, the server card and the script card alik
   assert.match(s,/<a class="dg-kit" data-from="design_kit" href="\/kit\?o=graduation&amp;d=1">Build a kit with this design<\/a>/);
   assert.doesNotMatch(s,/d=3"/);
 });
+
+test('the adult jokes are one section, opened only by choosing it: never in the full list, a search or a holiday',()=>{
+  const adult={...item(1,"You Ain't Gettin' It — Rude Santa (Adult)"),collection:'Adult Jokes'},rest=item(2,'Family Christmas'),all=[adult,rest];
+  for(const [route,q] of [['/shop-designs',{}],['/shop-designs',{q:'santa'}],['/seasonal-designs',{}],['/shop-designs',{collection:'Christmas'}]])
+    assert.doesNotMatch(renderGallery(shell,all,route,q,now),/Rude Santa/,route+JSON.stringify(q));
+  const s=renderGallery(shell,all,'/shop-designs',{collection:'Adult Jokes'},now);
+  assert.match(s,/<h1>Adult jokes\.<\/h1>/);assert.match(s,/Rude Santa/);
+  assert.doesNotMatch(s,/Family Christmas|dg-featured-grid/,'nothing else on that page');
+  assert.match(s,/rel="canonical" href="https:\/\/www\.jtees\.net\/shop-designs\?collection=Adult%20Jokes"/);
+  assert.match(renderGallery(shell,all,'/shop-designs',{collection:' adult jokes '},now),/Rude Santa/,'however the link is typed');
+  const many=Array.from({length:55},(_,i)=>({...item(i+1,'Joke '+(i+1)),collection:'Adult Jokes'})),p2=renderGallery(shell,many,'/shop-designs',{collection:'Adult Jokes',page:'2'},now);
+  assert.match(renderGallery(shell,many,'/shop-designs',{collection:'Adult Jokes'},now),/rel="next" href="\/shop-designs\?collection=Adult%20Jokes&amp;page=2"/,'the next page stays in the section');
+  assert.match(p2,/rel="prev" href="\/shop-designs\?collection=Adult%20Jokes"/);assert.match(p2,/Joke 55</);
+  const js=fs.readFileSync(path.join(__dirname,'../public/assets/js/design-gallery.js'),'utf8');
+  assert.match(js,/\(c\?r\.collection===c:!window\.JteesSeasonal\.adult\(r\)\)/,'the browser lists them the same way');
+  const nav=JSON.parse(fs.readFileSync(path.join(__dirname,'../public/assets/data/site-nav.json'),'utf8'));
+  assert.ok(nav.menu.find(m=>m.label==='Designs').items.some(i=>i.label==='Adult Jokes'&&i.href==='/shop-designs?collection=Adult%20Jokes'));
+});

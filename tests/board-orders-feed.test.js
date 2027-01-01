@@ -168,9 +168,10 @@ test('inventory is not in the nav', () => {
 });
 
 test('the customer-facing shell carries no admin nav', () => {
-  const quotePage = extractFn('function quotePage(');
-  assert.doesNotMatch(quotePage, /adminNav|ADMIN_NAV/,
-    'quotePage also renders the public quote at /q/:code — Books and the inbox must never appear there');
+  for (const fn of ['quotePage', 'customerPage']) {
+    assert.doesNotMatch(extractFn(`function ${fn}(`), /adminNav|ADMIN_NAV/,
+      fn + ' renders pages customers open: Books and the inbox must never appear there');
+  }
 });
 
 test('adminPage is the only thing that adds the nav', () => {
@@ -180,6 +181,7 @@ test('adminPage is the only thing that adds the nav', () => {
      viewport, base styles) is one copy rather than two drifting apart. */
   assert.match(adminPage, /htmlDocument\(/, 'it shares the document with the customer shell rather than forking it');
   assert.match(extractFn('function quotePage('), /htmlDocument\(/);
+  assert.match(extractFn('function customerPage('), /htmlDocument\(/);
   assert.doesNotMatch(extractFn('function htmlDocument('), /adminNav|ADMIN_NAV/,
     'the shared document must not carry the menu, or every customer page would');
 });

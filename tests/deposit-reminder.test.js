@@ -67,7 +67,7 @@ async function runReminders(rows, env = {}) {
     quoteTotals: (q) => ({ total: q.total, deposit: q.total / 2 }),
     quoteLink: (c) => 'https://www.jtees.net/q/' + c,
     money: (n) => '$' + Number(n).toFixed(2),
-    escEmail: (s) => String(s),
+    escEmail: (s) => String(s), emailBand: () => '',
     sendClientEmail: async (m) => { calls.email.push(m); },
     sendCustomerSms: async (m) => { calls.sms.push(m); },
     SMS: T,

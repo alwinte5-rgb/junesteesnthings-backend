@@ -127,7 +127,8 @@ function within(p, ms) {
 /* Not for the front page, where the strip also puts a design on a kids' tee.
    A name does not always say what is printed, so the designs live on
    2027-01-01 are listed by number: #119, #179 and #180 print a swear word,
-   #186 stars it out, #121 is an adult joke. They stay on sale. */
+   #186 stars it out, #121 is an adult joke. Anything filed under the "Adult
+   Jokes" collection since is left out too. */
 const NOT_FOR_HOME = new Set([119, 121, 179, 180, 186]);
 const SWEAR_RE = /\b(?:bull)?shit|\bs\*+t\b|\bf[u*][c*]k|\bbitch|\bass(?:hole)?\b/i;
 
@@ -148,7 +149,7 @@ function stripDesigns(readymades, library, now) {
   for (const r of readymades) {
     const m = READYMADE_RE.exec(r && r.link);
     const lib = m && art.get(Number(m[1]));
-    if (!lib || !lib.image || lib.stand_in === true || NOT_FOR_HOME.has(lib.id)) continue;
+    if (!lib || !lib.image || lib.stand_in === true || NOT_FOR_HOME.has(lib.id) || seasonal.adult(lib)) continue;
     const name = `${r.name} ${lib.name}`;
     if (SWEAR_RE.test(name) || isPast({ name, collection: lib.collection })) continue;
     out.push({ ...r, image: lib.image });
