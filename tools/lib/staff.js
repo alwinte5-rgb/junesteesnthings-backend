@@ -136,6 +136,8 @@ const NEVER_STAFF = [
   'POST /admin/staff/:id',
   'GET /admin/approvals',
   'POST /admin/approvals/:id',
+  'POST /admin/approvals-clear',
+  'POST /admin/approvals-clear/undo',
   'GET /admin/commission',
   'POST /admin/commission/pay',
 ];
@@ -730,6 +732,8 @@ const ROUTES = {
   'POST /admin/design-library/changes': 'designs.manage',
   'GET /admin/approvals': 'owner',
   'POST /admin/approvals/:id': 'owner',
+  'POST /admin/approvals-clear': 'owner',
+  'POST /admin/approvals-clear/undo': 'owner',
   'POST /admin/approvals/:id/edit': 'any',
   'GET /admin/activity': 'owner',
   'GET /admin/team': 'owner',

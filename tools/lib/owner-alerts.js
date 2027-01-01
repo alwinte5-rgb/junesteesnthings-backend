@@ -202,12 +202,12 @@ function noteAlerts(notes, followups, roster) {
     return r ? r.name : 'The team';
   };
   return [
-    ...(notes || []).map((n) => ({ group: 'team', kind: 'team', ref: `note:${Number(n.id)}`, tone: 'blue', icon: 'mail',
+    ...(notes || []).map((n) => ({ group: 'team', kind: 'team', ref: `note:${Number(n.id)}`, at: ms(n.created_at), tone: 'blue', icon: 'mail',
       /* Its discussion rings the bell itself (kind mail): see ownerNotices. */
       threaded: !!splitFiles(n.body).thread,
       title: `${nameOf(n.author)} left you a note on ${n.name || 'a customer order'}`, sub: splitFiles(n.body).words ? `"${clip(splitFiles(n.body).words)}"` : 'sent pictures or files',
       href: `/admin/production/${encodeURIComponent(n.quote_code)}#notes` })),
-    ...(followups || []).map((f) => ({ group: 'team', kind: 'team', ref: `followup:${Number(f.id)}`, tone: 'amber', icon: 'alert',
+    ...(followups || []).map((f) => ({ group: 'team', kind: 'team', ref: `followup:${Number(f.id)}`, at: ms(f.created_at), tone: 'amber', icon: 'alert',
       title: clip(f.title, 110), sub: f.quote_code ? `follow-up on a customer order` : 'follow-up for you', href: '/admin/approvals#followups' })),
   ];
 }
@@ -250,7 +250,7 @@ function customerAlerts({ replies = [], proofOk = [], proofChanges = [], changes
       sub: r.body ? `"${clip(r.body)}"` : 'sent a picture', href: `${job(r.code)}#${r.is_note ? 'customer-notes' : 'messages'}` })),
     ...proofOk.map((q) => ({ group: 'customers', kind: 'customer', ref: `proof-ok:${q.code}:${ms(q.proof_ok_at)}`, tone: 'green', icon: 'check',
       title: `${q.name || 'Customer'} approved their proof`, sub: `Ready for production`, href: `${job(q.code)}#steps` })),
-    ...proofChanges.map((n) => ({ group: 'customers', kind: 'customer', ref: `proof-chg:${Number(n.id)}`, tone: 'amber', icon: 'edit',
+    ...proofChanges.map((n) => ({ group: 'customers', kind: 'customer', ref: `proof-chg:${Number(n.id)}`, at: ms(n.created_at), tone: 'amber', icon: 'edit',
       title: `${n.name || 'Customer'} asked for proof changes`, sub: `"${clip(String(n.body).replace(/^Proof changes requested on the quote page:\s*/, ''))}"`, href: job(n.quote_code) })),
     ...changes.map((c) => ({ group: 'customers', kind: 'customer', ref: `change:${c.code}`, tone: 'blue', icon: 'edit',
       title: `${c.name || 'Customer'} asked for a change`, sub: `"${clip(c.change_request)}"`, href: job(c.code) })),

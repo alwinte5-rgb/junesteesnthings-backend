@@ -288,7 +288,7 @@ test('a paid studio order is recorded once, and the shop told once, unless the c
 
 test('a certificate nobody paid with is never put in front of the shop', () => {
   assert.match(src, /const CERT_IN_USE_SQL = `\(c\.source <> 'studio'/);
-  assert.match(src, /const CERTS_WAITING_SQL = `SELECT COUNT\(\*\)::int AS n FROM tax_certificates c\s*\n\s*WHERE c\.status = 'pending' AND \$\{CERT_IN_USE_SQL\}`/);
+  assert.match(src, /const CERTS_WAITING_SQL = `SELECT COUNT\(\*\)::int AS n, MIN\(c\.created_at\) AS oldest, array_agg\(c\.id\) AS of FROM tax_certificates c\s*\n\s*WHERE c\.status = 'pending' AND \$\{CERT_IN_USE_SQL\}`/);
   const page = route("app.get('/admin/certificates', requireAdmin");
   assert.match(page, /WHERE \$\{CERT_IN_USE_SQL\}/);
   assert.match(page, /FROM studio_exemptions s WHERE s\.certificate_id = c\.id/, 'and the card names the studio order');

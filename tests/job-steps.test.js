@@ -163,7 +163,23 @@ test('a job with a proof out or a yes is not "not started", even with no artwork
   assert.strictEqual(J.laneIndex(job()), 0);
   assert.notStrictEqual(J.laneIndex(job({ proof_sent_at: '2027-01-03T16:00:00Z' })), 0);
   assert.notStrictEqual(J.laneIndex(job({ proof_ok_at: '2027-01-04T16:00:00Z', proof_ok_by: 'Maria' })), 0);
-  assert.match(src, /toStart: jobs\.filter\(\(q\) => JOBSTEPS\.laneIndex\(q\) === 0/, 'the list counts the board\'s own first column');
+  assert.match(src, /const unstarted = \[\s*\.\.\.jobs\.filter\(\(q\) => JOBSTEPS\.laneIndex\(q\) === 0/, 'the list counts the board\'s own first column');
+});
+
+test('the board is in order of the day each card is due, quotes and studio orders together (June, 2027-01-01)', () => {
+  const card = (id, due, since) => ({ id, due, since });
+  const order = [card('none-new', null, '2026-12-20'), card('jan14', '2027-01-14', '2026-12-01'), card('dec23', '2026-12-23', '2026-12-02'), card('none-old', '', '2026-11-12'),
+    card('jan4b', '2027-01-04', '2026-12-09'), card('jan4a', '2027-01-04', '2026-12-01')].sort(J.byDue).map((x) => x.id);
+  assert.deepStrictEqual(order, ['dec23', 'jan4a', 'jan4b', 'jan14', 'none-old', 'none-new'], 'no date comes last, the longest waiting first');
+  assert.strictEqual(J.dueOf({ needed_by: '2027-01-04', target_date: '2027-01-02' }), '2027-01-04', 'the customer\'s own date, not ours');
+  assert.strictEqual(J.dueOf({ target_date: new Date(2027, 0, 8) }), '2027-01-08');
+  assert.strictEqual(J.dueOf({}), null);
+  const words = (d) => J.dueHtml(d, Date.parse('2027-01-08T05:30:00Z')).replace(/<[^>]+>/g, '');
+  assert.deepStrictEqual(['2027-01-07', '2027-01-06', null, '<b>'].map(words), ['Due Jan 7', 'Due Jan 6, passed', 'No date', 'No date'], 'the day is Chicago\'s, still the 7th at 11:30 PM');
+  const board = src.slice(src.indexOf('const cols = JOBSTEPS.LANES.map((st, i) => ({\n          ...st, i'));
+  assert.match(board.slice(0, 9000), /\.\.\.c\.studio\.map\(\(o\) => \(\{ \.\.\.studioDue\(o\), o \}\)\)\]\.sort\(JOBSTEPS\.byDue\)/, 'one order for the whole column');
+  const team = src.slice(src.indexOf("app.get('/admin/schedule', requireAdmin"));
+  assert.match(team.slice(0, 1500), /\.sort\(JOBSTEPS\.byDue\)/, 'the team sees the same order');
 });
 
 test('ticking Proof sent never cancels a yes, and a proof that went out is not "undone"', () => {

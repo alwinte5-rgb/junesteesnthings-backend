@@ -85,6 +85,24 @@ function ownBlanks(q) {
   return garments.length > 0 && garments.every((it) => (it.addons || []).some((a) => a && a.code === 'own_blanks'));
 }
 
+/** The day a job is due: the customer's date, else the one we set. Or null. */
+const dueOf = (q) => ymdOf(q && (q.needed_by || q.target_date));
+
+/** Order cards by the day they are due, soonest first (June, 2027-01-01: "can
+ *  we order the production by date due?"). Work with no date comes after every
+ *  dated one, the longest waiting first. A card: { due: 'YYYY-MM-DD', since }. */
+function byDue(a, b) {
+  const x = a.due || '9999-99-99', y = b.due || '9999-99-99';
+  return x < y ? -1 : x > y ? 1 : (ms(a.since) || Infinity) - (ms(b.since) || Infinity) || 0;
+}
+
+/** The day a card is due, for its corner. One that has gone by says so in plain
+ *  words only: June turned the deadline warnings off (2026-11-05). */
+function dueHtml(due, now = Date.now()) {
+  const ymd = ymdOf(due);
+  return `<span class="kcard-due">${ymd ? `Due ${shortYmd(ymd)}${ymd < dayOf(now) ? ', passed' : ''}` : 'No date'}</span>`;
+}
+
 /** Column index on the board (LANES), or -1 once delivered. */
 function laneIndex(q) {
   if (!q || q.delivered_at) return -1;
@@ -249,5 +267,5 @@ function cardHtml(q, o = {}) {
       `<i class="${x.done ? 'd' : x.passed ? 'p' : x === next ? `n-${s.tone}` : ''}" title="${esc(x.label)}"></i>`).join('')}</div></div>`;
 }
 
-module.exports = { STEPS, KEYS, LANES, CSS, approved, proofOut, changesAsked, ownBlanks, laneIndex, steps, nextStep,
+module.exports = { STEPS, KEYS, LANES, CSS, dueOf, byDue, dueHtml, approved, proofOut, changesAsked, ownBlanks, laneIndex, steps, nextStep,
   status, lateApproval, pillHtml, cardHtml, ymdOf, dayOf, shortYmd };

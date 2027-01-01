@@ -38,6 +38,7 @@ function extractConst(anchor) {
 }
 
 globalThis.__studioBoardJOBS = require('../tools/lib/studio-jobs');
+globalThis.__studioBoardSTEPS = require('../tools/lib/job-steps');
 globalThis.__studioBoardSTAFF = require('../tools/lib/staff');
 globalThis.__studioBoardRUSHFLAG = require('../tools/lib/rush-flag');
 const lib = vm.runInThisContext(`(function () {
@@ -51,6 +52,7 @@ const lib = vm.runInThisContext(`(function () {
   const parseFirstTouch = () => null;
   const STAFF = globalThis.__studioBoardSTAFF;
   const STUDIOJOBS = globalThis.__studioBoardJOBS;
+  const JOBSTEPS = globalThis.__studioBoardSTEPS;
   const RUSHFLAG = globalThis.__studioBoardRUSHFLAG;
   const OWNER_ACTOR = { kind: 'owner', id: null, perms: null };
   let actor = null;
@@ -150,7 +152,9 @@ test('the board puts studio cards in the lanes and counts them', () => {
   assert.strictEqual(keys.length, lib.JOB_STAGES.length - 1, 'every studio lane has a column');
   for (const k of keys) assert.ok(require('../tools/lib/job-steps').LANES.some((l) => l.key === k), k);
   assert.match(src, /\$\{c\.jobs\.length \+ c\.studio\.length\}/);
-  assert.match(src, /c\.studio\.map\(\(o\) => studioCard\(o, disputes, gootenOf, boardSent\)\)/);
+  assert.match(src, /\.\.\.c\.studio\.map\(\(o\) => \(\{ \.\.\.studioDue\(o\), o \}\)\)/);
+  assert.match(src, /if \(o\) return studioCard\(o, disputes, gootenOf, boardSent\);/);
+  assert.match(lib.studioCard(order({ needed_by: '2099-02-03' }), null), /kcard-due">Due Feb 3</, 'and the card says when it is due');
 });
 
 test('a studio order with Gooten items: the button that sends them, and where they stand', () => {
