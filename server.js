@@ -33925,9 +33925,11 @@ app.get('/api/shop-feed', signatureRateLimit, async (_req, res) => {
   const d = await getShopFeed();
   if (!d) return res.status(204).end();
   /* The homepage's "One design, every product" strip (tools/lib/spots.js).
-     The spots wait at most 1.5 s: a slow designer never holds up the cards,
-     and the fetch carries on to fill the cache for the next visitor. */
-  const showcase = SPOTS.showcase(d.readymades, await SPOTS.within(getSpots(), 1500), Date.now());
+     The spots and the artwork wait at most 1.5 s: a slow designer never holds
+     up the cards, and the fetch carries on to fill the cache for the next
+     visitor. */
+  const [spots, library] = await Promise.all([SPOTS.within(getSpots(), 1500), SPOTS.within(LIBRARY.publicRead(), 1500)]);
+  const showcase = SPOTS.showcase(SPOTS.stripDesigns(d.readymades, library, Date.now()), spots, Date.now());
   res.set('Cache-Control', 'public, max-age=300');
   res.json(showcase ? { ...d, showcase } : d);
 });

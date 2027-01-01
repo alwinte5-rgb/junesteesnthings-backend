@@ -22,10 +22,18 @@
  }
  function hash(s){var n=2166136261;for(var i=0;i<s.length;i++){n^=s.charCodeAt(i);n=Math.imul(n,16777619);}return n>>>0;}
  function groups(items,now){var events=holidays(now),stamp=day(now),buckets=events.map(function(e){return{holiday:e,items:[]};});
-  var seen=new Set();items.forEach(function(r){var key=r.kind+'|'+String(r.name||'').toLowerCase();if(seen.has(key))return;seen.add(key);if(/^(?:artwork|asset)\s*\d|^\d[\d\s—-]*$/i.test(r.name||''))return;var text=(r.name||'')+' '+(r.collection||'');for(var i=0;i<buckets.length;i++){if(buckets[i].holiday.match.test(text)){buckets[i].items.push(r);break;}}});
+  var seen=new Set();items.forEach(function(r){var key=r.kind+'|'+String(r.name||'').toLowerCase();if(seen.has(key))return;seen.add(key);if(/^(?:artwork|asset)\s*\d|^\d[\d\s—-]*$/i.test(r.name||''))return;var s=text(r);for(var i=0;i<buckets.length;i++){if(buckets[i].holiday.match.test(s)){buckets[i].items.push(r);break;}}});
   return buckets.filter(function(b){return b.items.length;}).map(function(b){b.items.sort(function(a,c){return hash(stamp+a.kind+a.id)-hash(stamp+c.kind+c.id)||a.id-c.id;});return b;});
  }
  function mixed(items,now){var b=groups(items,now),out=[],at=0,more=true;while(more){more=false;b.forEach(function(g){if(g.items[at]){out.push(g.items[at]);more=true;}});at++;}return out;}
- function order(items,now){var first=mixed(items,now),used=new Set(first.map(function(r){return r.kind+'-'+r.id;}));return first.concat(items.filter(function(r){return !used.has(r.kind+'-'+r.id);}).sort(function(a,b){return Number(b.featured)-Number(a.featured)||a.name.localeCompare(b.name,'en',{numeric:true})||a.id-b.id;}));}
- return{day:day,holidays:holidays,groups:groups,mixed:mixed,order:order};
+ /* A design made for one day goes to the back once that day has passed, until it is coming up again (Christmas was leading the designs page in January). Mother's and Father's Day, graduation and Black culture designs sell all year, so they never do. */
+ var ONE_DAY=['new-year','valentines','juneteenth','independence','halloween','thanksgiving','black-friday','christmas'];
+ function text(r){return (r.name||'')+' '+(r.collection||'');}
+ function past(now){var soon=holidays(now),all={},t=(now||new Date()).getTime();
+  for(var i=0;i<12;i++)holidays(new Date(t+i*30*86400000)).forEach(function(h){if(ONE_DAY.indexOf(h.id)>=0)all[h.id]=h;});
+  var days=Object.keys(all).map(function(k){return all[k];}),hit=function(s){return function(h){return h.match.test(s);};};
+  return function(r){var s=text(r);return days.some(hit(s))&&!soon.some(hit(s));};
+ }
+ function order(items,now){var first=mixed(items,now),used=new Set(first.map(function(r){return r.kind+'-'+r.id;})),isPast=past(now);return first.concat(items.filter(function(r){return !used.has(r.kind+'-'+r.id);}).sort(function(a,b){return Number(isPast(a))-Number(isPast(b))||Number(b.featured)-Number(a.featured)||a.name.localeCompare(b.name,'en',{numeric:true})||a.id-b.id;}));}
+ return{day:day,holidays:holidays,groups:groups,mixed:mixed,past:past,order:order};
 });

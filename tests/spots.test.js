@@ -106,6 +106,24 @@ test('the homepage strip: none without a usable design or enough products', () =
   assert.match(bad.link, /id=8$/, 'a bad design is skipped, the next one used');
 });
 
+test('the strip\'s designs: the clean artwork, never the shirt photo, and nothing out of season or with a swear word on it', () => {
+  const art = (id, extra = {}) => ({ id, kind: 'readymade', name: 'Design ' + id, collection: '', image: D + `data/library-previews/readymade-${id}.png`, stand_in: false, ...extra });
+  const jan = Date.parse('2027-01-01T18:00:00Z'), nov = Date.parse('2027-11-20T18:00:00Z');
+  const ids = (rms, lib, now = jan) => SPOTS.stripDesigns(rms, lib, now).map((r) => Number(/id=(\d+)/.exec(r.link)[1]));
+  const one = SPOTS.stripDesigns([RM(7)], [art(7)], jan)[0];
+  assert.strictEqual(one.image, D + 'data/library-previews/readymade-7.png', 'the artwork alone, not the feed\'s picture of it on a shirt');
+  assert.strictEqual(one.link, RM(7).link);
+  assert.deepStrictEqual(ids([RM(7), RM(8)], [art(8), art(7, { kind: 'template' })]), [8], 'no artwork in the library: left out (a template may share the number)');
+  assert.deepStrictEqual(ids([RM(7), RM(8)], [art(7, { stand_in: true }), art(8)]), [8], 'the gray photo box');
+  assert.deepStrictEqual(ids([RM(180), RM(119), RM(8)], [art(180), art(119), art(8)], nov), [8], 'swear words printed on the design, whatever its name');
+  assert.deepStrictEqual(ids([RM(7, { name: 'Merry and S**t' }), RM(8, { name: 'Classy Bassett Hound' })], [art(7), art(8)]), [8], 'or in the name; part of another word is fine');
+  const xmas = [art(7, { collection: 'Christmas' }), art(8, { collection: 'Faith & Church' })];
+  assert.deepStrictEqual(ids([RM(7), RM(8)], xmas), [8], 'Christmas is over');
+  assert.deepStrictEqual(ids([RM(7), RM(8)], xmas, nov), [7, 8]);
+  for (const lib of [null, undefined, {}, []]) assert.deepStrictEqual(SPOTS.stripDesigns([RM(7)], lib, jan), [], 'no library: no strip');
+  assert.deepStrictEqual(SPOTS.stripDesigns(null, [art(7)], jan), []);
+});
+
 test('within: the answer, or null when it is late or fails', async () => {
   assert.strictEqual(await SPOTS.within(Promise.resolve(5), 50), 5);
   assert.strictEqual(await SPOTS.within(new Promise((r) => setTimeout(r, 200, 5)), 20), null);
@@ -144,7 +162,8 @@ test('the spots reader: the public feed, cached, one fetch for visitors arriving
 test('the server: /api/shop-feed adds the strip without waiting on a slow designer, and the kit gets the spots', () => {
   const at = SERVER.indexOf("app.get('/api/shop-feed'");
   const route = SERVER.slice(at, SERVER.indexOf('\n});', at));
-  assert.match(route, /SPOTS\.showcase\(d\.readymades, await SPOTS\.within\(getSpots\(\), 1500\), Date\.now\(\)\)/);
+  assert.match(route, /Promise\.all\(\[SPOTS\.within\(getSpots\(\), 1500\), SPOTS\.within\(LIBRARY\.publicRead\(\), 1500\)\]\)/);
+  assert.match(route, /SPOTS\.showcase\(SPOTS\.stripDesigns\(d\.readymades, library, Date\.now\(\)\), spots, Date\.now\(\)\)/);
   assert.match(route, /showcase \? \{ \.\.\.d, showcase \} : d/, 'the cached feed itself is never changed');
   assert.match(SERVER, /const getSpots = SPOTS\.spotsCache\(\{\n {2}fetch: \(url\) => studioFetch\(url\),\n {2}report: \(err\) => \{ reportError\('product-spots', err\)/);
   const reg = SERVER.slice(SERVER.indexOf('KIT.register(app'), SERVER.indexOf('KIT.register(app') + 200);
