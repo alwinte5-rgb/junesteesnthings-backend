@@ -152,6 +152,11 @@ function rows(d, o = {}) {
     add('ok', 43, { ref: `help:${Number(h.id)}`, icon: 'mail', title: `${h.name} needs your help`, sub: clip(h.words),
       href: `/admin/mailbox/${Number(h.id)}`, at: ms(h.created_at), label: 'Answer' });
   }
+  /* Something sent back that only June can decide (tools/lib/send-backs.js). */
+  for (const b of d.sentBack || []) {
+    add('ok', 43, { ref: `sentback:${Number(b.id)}`, icon: 'edit', title: `Needs your decision: ${b.name || 'something sent back'}`,
+      sub: clip(b.outcome || b.note), href: '/admin/send-backs', at: ms(b.created_at), label: 'Answer' });
+  }
   if (d.certificates) {
     add('ok', 47, { ref: 'certificates', icon: 'cert', title: `${many(d.certificates, 'tax certificate')} to check`,
       sub: 'An order can be waiting on it', href: '/admin/certificates?status=pending', label: 'Check' });

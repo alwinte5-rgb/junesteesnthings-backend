@@ -326,7 +326,7 @@ const ROUTES = {
   'POST /admin/quote/:code/step': 'production.stage',
   'POST /admin/quote/:code/stage': 'production.stage',
   'POST /admin/quote/:code/mark': 'production.stage',
-  'POST /admin/quote/:code/ready-date': 'production.stage',
+  'POST /admin/quote/:code/ready-date': 'owner',
   'POST /admin/quote/:code/target': 'production.stage',
   'POST /admin/quote/:code/shipping': 'production.stage',
   'POST /admin/quote/:code/shipping-fee': 'quotes.price',

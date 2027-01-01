@@ -28275,7 +28275,7 @@ app.get('/admin/production/:code', requireAdmin, async (req, res) => {
     /* Email and text it in one tap (2026-10-24), when both can go from the shop. */
     const mayBoth = !!q.email && mayEmail && textWay === 'shop' && may('/admin/quote/:code/send');
     const mayMark = may('/admin/quote/:code/mark');
-    const stepsCard = await jobStepsHtml(q, { sched, sent, mayMark, mayStage, moved: req.query.moved === '1', mayMessage: may('/admin/quote/:code/message') });
+    const stepsCard = await jobStepsHtml(q, { sched, sent, mayMark, mayStage, mayDate: may('/admin/quote/:code/ready-date'), moved: req.query.moved === '1', mayMessage: may('/admin/quote/:code/message') });
 
     /* Someone without the quote boards is here by an owner's tag: what to make,
        the art and the proofs, and the customer's messages as a designer sees
@@ -28496,7 +28496,7 @@ function jobOrderCard(q, catalog, { money: showMoney = true } = {}) {
 
 /** The eight steps on the job page: the color, the late-approval question when
  *  there is one, and a row per step with its one button (JOBSTEPS). */
-async function jobStepsHtml(q, { sched, sent, mayMark, mayStage, moved = false, mayMessage = false }) {
+async function jobStepsHtml(q, { sched, sent, mayMark, mayStage, mayDate = false, moved = false, mayMessage = false }) {
   const list = JOBSTEPS.steps(q);
   const next = list.find((x) => !x.done && !x.passed);
   let changes = new Map(), decided = false;
@@ -28557,7 +28557,7 @@ async function jobStepsHtml(q, { sched, sent, mayMark, mayStage, moved = false, 
           ${q.phone ? `<label style="margin:0;display:flex;gap:6px;align-items:center"><input type="radio" name="channel" value="text" style="width:auto" checked> Text</label>` : ''}
           ${q.email ? `<label style="margin:0;display:flex;gap:6px;align-items:center"><input type="radio" name="channel" value="email" style="width:auto"${q.phone ? '' : ' checked'}> Email</label>` : ''}
           <button type="submit" class="js-do">Send</button></div></form></div>` : '';
-  const ask = !late || decided || !mayMark ? '' : `
+  const ask = !late || decided || !mayDate ? '' : `
     <div class="card" style="border-color:#f0d78a;background:#fffbeb;margin:10px 0 0">
       <b>They approved ${late.days} business day${late.days === 1 ? '' : 's'} late.</b>
       ${late.kind === 'target' ? `<div style="margin:4px 0 10px">The ready date is ${escEmail(JOBSTEPS.shortYmd(late.due))}. Move it to <b>${escEmail(readyWords(late.to))}</b>?
@@ -39902,8 +39902,9 @@ async function endOfDayPeople(day) {
 /* Once, the first time this runs (June, 2027-01-01): unread items older than
    14 days are marked read, "except customer messages, approvals and money".
    So: team notifications, Team chat and Mailbox between June and the helpers.
-   Customers, leads, orders, payments, Books, approvals, hours, sign-offs and
-   open requests for help are left exactly as they are. Nothing is deleted, and
+   Customers, leads, orders, payments, Books, approvals, hours, sign-offs,
+   sent back items that need June's decision and open requests for help are
+   left exactly as they are. Nothing is deleted, and
    what was marked is written down. */
 const OLD_UNREAD_DAYS = 14;
 const OLD_UNREAD_KINDS = ['mail', 'chat', 'sendback', 'late', 'task', 'backlog', 'team'];
@@ -39916,7 +39917,8 @@ async function clearOldUnreadOnce() {
     if ((await client.query('SELECT 1 FROM staff_activity WHERE action = $1 LIMIT 1', [KEY])).rows.length) { await client.query('ROLLBACK'); return ''; }
     const { rows: [{ cut }] } = await client.query('SELECT NOW() - make_interval(days => $1) AS cut', [OLD_UNREAD_DAYS]);
     const { rows: bell } = await client.query(
-      `UPDATE notifications SET read_at = NOW() WHERE recipient = 'owner' AND read_at IS NULL AND created_at < $1 AND kind = ANY($2::text[]) RETURNING id`, [cut, OLD_UNREAD_KINDS]);
+      `UPDATE notifications SET read_at = NOW() WHERE recipient = 'owner' AND read_at IS NULL AND created_at < $1 AND kind = ANY($2::text[])
+          AND NOT (kind = 'sendback' AND ref LIKE 'june:%') RETURNING id`, [cut, OLD_UNREAD_KINDS]);
     const { rows: direct } = await client.query(
       'UPDATE team_messages SET read_at = NOW() WHERE NOT from_owner AND read_at IS NULL AND created_at < $1 RETURNING id', [cut]);
     const { rows: mail } = await client.query(
@@ -47593,7 +47595,7 @@ async function needsYou({ maxAge = 0, owner = isOwner() } = {}) {
   const count = (name, sql) => part(name, pool.query(sql).then(({ rows: [r] }) => Number((r && r.n) || 0)), 0);
   const mine = (name, p, fallback) => (owner ? part(name, p(), fallback) : Promise.resolve(fallback));
   const roster = await part('team', staffRoster(), []);
-  const [slow, customers, notes, art, held, leads, jobs, ship, studio, hidden, asks, help, certificates, reviews, disputes, unapplied, owing, tax] = await Promise.all([
+  const [slow, customers, notes, art, held, leads, jobs, ship, studio, hidden, asks, help, certificates, reviews, disputes, unapplied, owing, tax, sentBack] = await Promise.all([
     mine('team alerts', () => ownerAlerts({ stale: true }), null),
     part('customer messages', ownerAlertReads.customers(), []),
     mine('job notes', () => ownerAlertReads.notes(roster), []),
@@ -47619,6 +47621,7 @@ async function needsYou({ maxAge = 0, owner = isOwner() } = {}) {
     many('delivered jobs', `SELECT code, name, total, paid_amount, written_off, delivered_at FROM quotes
        WHERE ${OWING_JOBS_WHERE} AND delivered_at IS NOT NULL ORDER BY delivered_at LIMIT 50`),
     part('sales tax', taxToSettle(), 0),
+    mine('sent back', () => SENDBACKS.waiting(pool), []),
   ]);
   /* No studio key here (a local copy) is the studio being off, not a fault. */
   if (studio.error && studio.error !== 'JT_INTERNAL_KEY not set') failed.push('studio orders');
@@ -47641,7 +47644,7 @@ async function needsYou({ maxAge = 0, owner = isOwner() } = {}) {
     toStart: jobs.filter((q) => jobStageIndex(q) === 0 && Number(q.paid_amount || 0) > 0).length + studioLive.filter((o) => studioLane(o) === 0).length,
     leftCheckouts: (studio.abandoned || []).filter((a) => Number(a.id) > 0 && !hidden.has(`checkout:${Number(a.id)}`)).length,
     asks, help: help.map((h) => ({ id: h.id, created_at: h.created_at, name: readerName(roster, h.created_by), words: String(h.body || '').split('\n')[0] })),
-    certificates, reviews,
+    certificates, reviews, sentBack: sentBack.filter((b) => b.status === 'june'),
     disputes: disputes.map((d) => ({ ...d, customer: d.customer || (d.order_ref ? ((studio.orders || []).find((o) => String(o.id) === String(d.order_ref)) || {}).name || 'Studio customer' : ''),
       href: d.quote_code ? jobHref(d.quote_code) : '/admin/orders' })),
     unapplied, deliveredOwing: owing.map((q) => ({ ...q, owes: balanceOf(q), href: jobHref(q.code) })),

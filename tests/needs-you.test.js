@@ -43,6 +43,12 @@ test('a passed date is said on the job\'s own row, and never adds one (deadline 
   assert.strictEqual(rows[0].tone, 'green');
 });
 
+test('something sent back that only June can decide is on the list, with the question', () => {
+  const rows = NEEDS.rows({ sentBack: [{ id: 7, name: 'Camp mug', note: 'Too small', outcome: 'Keep it or drop it?', created_at: new Date(NOW) }] }, { now: NOW });
+  assert.strictEqual(rows.length, 1);
+  assert.deepStrictEqual([rows[0].group, rows[0].title, rows[0].sub, rows[0].href], ['ok', 'Needs your decision: Camp mug', 'Keep it or drop it?', '/admin/send-backs']);
+});
+
 test('news about the team is not waiting on June', () => {
   const alerts = ['task-late:4', 'idle:1:2027-01-04', 'agreement:3', 'moveup:2:supervised', 'tp-missing:1:2026-12-28'].map((ref) => alert(ref, { group: 'team' }));
   assert.deepStrictEqual(refs({ alerts }), []);

@@ -150,3 +150,9 @@ test('a name in a card is escaped', () => {
   const html = J.cardHtml(job({ proof_ok_at: '2027-01-05T12:00:00Z', proof_ok_by: '<img src=x>' }), { now: NOW });
   assert.ok(!html.includes('<img'));
 });
+
+test('only June accepts a new ready date; helpers who move jobs cannot', () => {
+  const STAFF = require('../tools/lib/staff');
+  assert.strictEqual(STAFF.permForRoute('POST', '/admin/quote/:code/ready-date'), 'owner');
+  assert.match(src, /const ask = !late \|\| decided \|\| !mayDate \? ''/);
+});
