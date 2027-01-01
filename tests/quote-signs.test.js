@@ -165,8 +165,16 @@ test('car magnets: the owner\'s price each at any quantity, and the $10 delivery
   for (const [size, cost] of Object.entries(sg.MAGNET_FIXED)) {
     const [w, h] = size.split('x').map(Number);
     const each = (Math.min(cost, w * h * sg.MAGNET_SQIN) + sg.labourCost('car_magnet', 1)) * sg.MARKUP;
-    assert.ok(Math.abs(at(size, 1, false).piece - each) < 0.01, size);
+    const cents = Math.floor(each * 100 + 1e-6) / 100;
+    assert.strictEqual(at(size, 1, false).piece, cents, size);
+    /* The list the website reads (/api/pricing-rules) says the same at every quantity. */
+    const listed = JSON.stringify(require('../tools/lib/sign-families.js').signsTable().families.vehicle_magnet.prices);
+    assert.ok(listed.includes(String(cents)), `${size} is in the published list`);
   }
+  const ladders = require('../tools/lib/sign-families.js').signsTable().families.vehicle_magnet.prices;
+  const bands = (x) => (Array.isArray(x) && typeof x[0] === 'number' ? [x] : Object.values(x).flatMap(bands));
+  const published = bands(ladders).map(([, price]) => price);
+  assert.deepStrictEqual([...new Set(published)].sort((a, b) => a - b), [30.56, 36.56, 48.56, 66.56, 186.06], 'five sizes, one price each');
   /* Magnets cut to any size are priced as before. */
   assert.deepStrictEqual(sg.LABOUR.magnet, { job: 20, piece: 4 });
 });

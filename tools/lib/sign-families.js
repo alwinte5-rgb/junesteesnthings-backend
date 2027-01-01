@@ -19,7 +19,8 @@
  *          and tests/sign-agreement (designer) checks both against this file.
  *   stock  a fixed list of sizes. Every price is precomputed here as a ladder
  *          by quantity (sheet nesting makes ten signs cheaper each than one),
- *          so the designer only looks it up.
+ *          so the designer only looks it up. Evened up like the rest, except a
+ *          family marked to_the_cent (car magnets), which drops the part cent.
  *
  * Upgrades: a per-piece price, offered only on the materials listed. Upgrades
  * charged per SHEET (coro gloss, coro grommets) are folded into the ladders.
@@ -265,7 +266,8 @@ function stockLabour(famKey, fam, qty, mat) {
 }
 
 /** A stock ladder: [[minQty, perPiece], ...], each band at the WORST per-piece
- *  cost inside it so the price never rises with quantity, never under x2. */
+ *  cost inside it so the price never rises with quantity, never under x2 (a
+ *  to_the_cent family drops the part cent: $36.5667 is the owner's $36.56). */
 function stockLadder(famKey, fam, mat, w, h, combo) {
   const out = [];
   let worst = 0;
