@@ -26,7 +26,7 @@ test('what people text, read by its words', () => {
     ['What are your hours', 'info'], ['do you ship to Texas', 'info'], ['What is the minimum', 'info'],
     ['Is my order ready?', 'order'], ['where is my order', 'order'], ['I paid the deposit yesterday', 'order'],
     ['can I come by tomorrow', 'visit'], ['Thanks!', 'thanks'], ['Ok thank you so much', 'thanks'], ['👍', 'thanks'],
-    ['My 2 shirts came out wrong', 'person'], ['Can I speak to June', 'person'],
+    ['My 2 shirts came out wrong', 'person'], ['Can I speak to June', 'person'], ['do you have any openings for a job', 'person'], ['are you hiring?', 'person'], ['can you do a print job for me', 'buying'],
     ['can I sign up for a class?', null], ['do you take bank transfers?', null], ['rip shirts for my uncle, how much', 'buying memorial'], ['20 yard signs', 'buying banners'],
     ['Yes', null], ['Navy please, and 2 more larges', null], ['', null],
   ]) assert.strictEqual(reads(t), want, t);
