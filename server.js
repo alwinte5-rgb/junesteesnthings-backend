@@ -5712,14 +5712,16 @@ async function sendQuoteLinkReplies({ phone = null, dryRun = false, read = null 
 /** What a text is about, and the answer to it (tools/lib/instant-answer.js):
  *  { answer, body }. fresh: the first text from a new number, which gets the
  *  quote form when nobody can tell what it is about; for anyone else that is a
- *  person's to answer. `lead` is textToLead's answer. */
+ *  person's to answer. `lead` is textToLead's answer. talking: a person here
+ *  texted them in the last two weeks, so even an "ok" may be the answer to
+ *  something. */
 async function readText({ phone, text, lead = {}, pictures = 0, fresh = false }) {
   /* What a person here last said to them, so an answer to it is left to them. */
   const { rows: [last] } = fresh ? { rows: [] } : await pool.query(
     `SELECT body FROM sms_messages WHERE phone = $1 AND kind <> 'inbound' AND status <> 'failed' AND template = ANY($2::text[])
         AND created_at > NOW() - INTERVAL '14 days' ORDER BY created_at DESC LIMIT 1`,
     [phone, AUTOREPLY.PERSON]);
-  let answer = await ANSWER.understand(text, { lastFromUs: last ? last.body : '',
+  let answer = await ANSWER.understand(text, { lastFromUs: last ? last.body : '', useClaude: mayAskClaude('text'),
     onError: (e) => { reportError('instant-answer', e).catch(() => {}); } });
   /* A picture with a word of thanks, or none: someone has to look at it. */
   if (pictures && !fresh && (!answer || answer.kind !== 'buying')) answer = null;
@@ -5728,9 +5730,21 @@ async function readText({ phone, text, lead = {}, pictures = 0, fresh = false })
   const studio = lead.quote ? STUDIOJOBS.idOf(lead.quote) : 0;
   const { rows: [job] } = lead.quote && !studio
     ? await pool.query(`SELECT code FROM quotes WHERE code = $1 AND status NOT IN ('held', 'draft')`, [lead.quote]) : { rows: [] };
-  return { answer, body: ANSWER.sms(answer, { open: VOICE.isOpen() && !AUTOREPLY.closedToday(),
+  return { answer, talking: !!last, body: ANSWER.sms(answer, { open: VOICE.isOpen() && !AUTOREPLY.closedToday(),
     orderUrl: job ? `jtees.net/q/${job.code}` : '', known: !!lead.quote, grad: fresh && QLINK.inGradSeason(),
-    style: answer.kind === 'buying' ? await styleNamed(text) : null }) };
+    style: answer.kind === 'buying' ? await styleNamed(text).catch(() => null) : null }) };
+}
+
+/** Whether Claude may read one more message today. Anyone can text or write in
+ *  the chat, so each has a day's limit; past it the words alone decide. */
+const CLAUDE_READS_A_DAY = { text: 500, chat: 300 };
+const claudeReads = { day: '', text: 0, chat: 0 };
+function mayAskClaude(where) {
+  const day = new Date().toISOString().slice(0, 10);
+  if (claudeReads.day !== day) Object.assign(claudeReads, { day, text: 0, chat: 0 });
+  if (claudeReads[where] >= CLAUDE_READS_A_DAY[where]) return false;
+  claudeReads[where]++;
+  return true;
 }
 
 /** Whether this number has ever had a quote or an order here, however long ago. */
@@ -5744,7 +5758,7 @@ async function styleNamed(text) {
   if (!/\d{3}/.test(text)) return null;
   const [catalog, feed] = await Promise.all([SPOTS.within(getCatalog(), 4000), SPOTS.within(getShopFeed(), 4000)]);
   const style = ANSWER.styleIn(text, catalog && catalog.products);
-  const sold = style && feed && (feed.products || []).some((p) => p.link.endsWith(`product_id=${style.id}`));
+  const sold = style && feed && (feed.products || []).some((p) => String(p.link || '').endsWith(`product_id=${style.id}`));
   return sold ? style : null;
 }
 
@@ -6193,9 +6207,9 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
          questions"). It stays on Leads and in the email below. Her phone still
          gets an order, a visit, a request with enough in it to price, a picture,
          anyone who has ever had an order or a quote, and anything nobody answered. */
-      const { answer: about = null, body: answered = '' } = reading ? await reading.catch(() => ({})) : {};
+      const { answer: about = null, body: answered = '', talking = false } = reading ? await reading.catch(() => ({})) : {};
       const settled = !!about && !lead.quote && (linkSent || !media.length)
-        && (about.kind === 'thanks' || ((linkSent || autoSent === 'sent') && ANSWER.settles(about) && !(await hadQuote(from).catch(() => true))));
+        && ((about.kind === 'thanks' && !talking) || ((linkSent || autoSent === 'sent') && ANSWER.settles(about) && !(await hadQuote(from).catch(() => true))));
       /* And to the owner's phone as a text (owner, 2026-10-06), with who it is
          and a link to their job or lead. Not when the owner's own phone wrote,
          or every test would loop back. A failed forward is reported; the
@@ -34055,12 +34069,9 @@ async function requestReview({ token, name, email, phone, product, order_ref, qu
    want real responses"): the page for what they named and the quote form, or a
    common question's answer (tools/lib/instant-answer.js). Nothing is kept and
    nobody is told: a visitor who wants a person starts the live chat. The words
-   are read first; Claude only when they do not say, at most ASK_CLAUDE_A_DAY
-   times a day for the whole site, since anyone can post here. */
+   are read first; Claude only when they do not say (mayAskClaude). */
 const ASK_MAX = 500;
-const ASK_CLAUDE_A_DAY = 300;
 const askRateLimit = makeRateLimit(30, 60 * 60 * 1000);
-let askClaude = { day: '', used: 0 };
 app.post('/api/ask', askRateLimit, async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const ua = req.headers['user-agent'] || '';
@@ -34069,15 +34080,10 @@ app.post('/api/ask', askRateLimit, async (req, res) => {
   if (!text || text.length > ASK_MAX) return res.status(400).json({ error: 'Send one short question.' });
   try {
     let answer = ANSWER.rules(text);
-    if (!answer) {
-      const day = new Date().toISOString().slice(0, 10);
-      if (askClaude.day !== day) askClaude = { day, used: 0 };
-      if (askClaude.used < ASK_CLAUDE_A_DAY) {
-        askClaude.used++;
-        answer = await ANSWER.understand(text, { timeoutMs: 8000, retries: 0, onError: (e) => { reportError('instant-answer', e).catch(() => {}); } });
-      }
+    if (!answer && mayAskClaude('chat')) {
+      answer = await ANSWER.understand(text, { timeoutMs: 8000, retries: 0, onError: (e) => { reportError('instant-answer', e).catch(() => {}); } });
     }
-    return res.json(ANSWER.chat(answer, { style: answer && answer.kind === 'buying' ? await styleNamed(text) : null }));
+    return res.json(ANSWER.chat(answer, { style: answer && answer.kind === 'buying' ? await styleNamed(text).catch(() => null) : null }));
   } catch (err) {
     reportError('api-ask', err).catch(() => {});
     return res.status(500).json({ error: 'That did not work. Please try again.' });

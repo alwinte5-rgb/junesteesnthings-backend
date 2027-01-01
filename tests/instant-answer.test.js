@@ -27,6 +27,7 @@ test('what people text, read by its words', () => {
     ['Is my order ready?', 'order'], ['where is my order', 'order'], ['I paid the deposit yesterday', 'order'],
     ['can I come by tomorrow', 'visit'], ['Thanks!', 'thanks'], ['Ok thank you so much', 'thanks'], ['👍', 'thanks'],
     ['My 2 shirts came out wrong', 'person'], ['Can I speak to June', 'person'],
+    ['can I sign up for a class?', null], ['do you take bank transfers?', null], ['rip shirts for my uncle, how much', 'buying memorial'], ['20 yard signs', 'buying banners'],
     ['Yes', null], ['Navy please, and 2 more larges', null], ['', null],
   ]) assert.strictEqual(reads(t), want, t);
   assert.deepStrictEqual(A.rules('do you ship to Texas').topics, ['shipping']);
@@ -92,7 +93,8 @@ test('every short address leads to a page of ours, and nothing else does', () =>
 });
 
 test('a style is named only with its brand', () => {
-  const products = [{ id: 12, name: 'Gildan 5000 Unisex Heavy Cotton Tee' }, { id: 14, name: 'Bella+Canvas 3001 Unisex Jersey Tee' }, { id: 'x', name: 'Port PC61' }];
+  const products = [{ id: 12, name: 'Gildan 5000 Unisex Heavy Cotton Tee' }, { id: 14, name: 'Bella+Canvas 3001 Unisex Jersey Tee' }, { id: 'x', name: 'Port PC61' }, { id: 20, name: 'Hanes® 5180 Beefy‑T™' }];
+  assert.strictEqual(A.styleIn('hanes 5180', products).name, 'Hanes 5180 BeefyT', 'plain characters, or the text costs double');
   assert.strictEqual(A.styleIn('Gildan 5000 in black price?', products).id, 12);
   assert.strictEqual(A.styleIn('bella canvas 3001', products).id, 14);
   assert.strictEqual(A.styleIn('5000 flyers', products), null);
@@ -159,8 +161,8 @@ function route({ understand = async () => null } = {}) {
     makeRateLimit: (n, ms) => ({ n, ms }), BOT_UA_PATTERNS: [/curl\//i], styleNamed: async () => null, Date, String,
     reportError: async (k) => { box.errors.push(k); }, app: { post: (p, ...h) => { box.path = p; box.limit = h[0]; box.handler = h[h.length - 1]; } } };
   vm.createContext(box);
-  const at = src.indexOf('const ASK_MAX = ');
-  vm.runInContext(src.slice(at, src.indexOf('\n});\n', at) + 5), box);
+  const at = src.indexOf('const ASK_MAX = '), cap = src.indexOf('const CLAUDE_READS_A_DAY = ');
+  vm.runInContext(src.slice(cap, src.indexOf('\n}\n', cap) + 3) + src.slice(at, src.indexOf('\n});\n', at) + 5), box);
   const ask = async (body, ua = 'Mozilla/5.0') => {
     const r = { code: 200, headers: {}, set(k, v) { this.headers[k] = v; }, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
     await box.handler({ body, headers: { 'user-agent': ua } }, r);
@@ -194,7 +196,7 @@ test('/api/ask: one short question, limited per visitor, never cached; Claude on
 /* readText, lifted the same way. */
 function reader({ answer, last = null, job = null }) {
   const at = src.indexOf('async function readText(');
-  const box = { ANSWER: { ...A, understand: async (t, o) => { box.asked = { t, last: o.lastFromUs }; return answer; } },
+  const box = { ANSWER: { ...A, understand: async (t, o) => { box.asked = { t, last: o.lastFromUs, claude: o.useClaude }; return answer; } }, mayAskClaude: () => true,
     AUTOREPLY: require('../tools/lib/auto-reply'), QLINK: require('../tools/lib/quote-link'), STUDIOJOBS: require('../tools/lib/studio-jobs'),
     VOICE: { isOpen: () => true }, styleNamed: async () => null, reportError: async () => {},
     pool: { query: async (q, a) => { (box.sql = box.sql || []).push([q, a]); return { rows: /FROM quotes/.test(q) ? (job ? [job] : []) : (last ? [{ body: last }] : []) }; } } };
@@ -212,6 +214,8 @@ test('nobody can tell: a new number gets the quote form, anyone else a person', 
   assert.strictEqual(known.answer.kind, 'person');
   assert.match(known.body, /A real person will answer you here/);
   assert.strictEqual(box.asked.last, 'What color?');
+  assert.strictEqual(known.talking, true);
+  assert.strictEqual(fresh.talking, false);
 });
 
 test('a picture from someone we know is for a person unless they ask for something; an order links its own page, never a draft', async () => {
@@ -228,15 +232,16 @@ test('a picture from someone we know is for a person unless they ask for somethi
 test('June\'s phone: quiet for a question the answer settled, never for an order, a picture from someone known, or anyone who ever had a quote', async () => {
   const at = src.indexOf('const settled = ');
   const line = src.slice(at, src.indexOf(';', at) + 1);
-  const settled = (o) => vm.runInThisContext(`(async function (about, lead, media, linkSent, autoSent, ANSWER, hadQuote, from) { ${line} return settled; })`)(
+  const settled = (o) => vm.runInThisContext(`(async function (about, lead, media, linkSent, autoSent, ANSWER, hadQuote, from, talking) { ${line} return settled; })`)(
     o.about === undefined ? A.clean({ kind: 'buying' }) : o.about, o.lead || {}, o.media || [], !!o.link, o.auto || '', A,
-    async () => { if (o.past === 'down') throw new Error('db'); return !!o.past; }, '+1');
+    async () => { if (o.past === 'down') throw new Error('db'); return !!o.past; }, '+1', !!o.talking);
   assert.strictEqual(await settled({ link: true }), true);
   assert.strictEqual(await settled({ auto: 'sent' }), true);
   assert.strictEqual(await settled({ auto: 'failed' }), false, 'nothing reached them');
   assert.strictEqual(await settled({ auto: '' }), false, 'asked again after the same answer: a person');
   assert.strictEqual(await settled({ auto: '', about: A.clean({ kind: 'thanks' }) }), true);
   assert.strictEqual(await settled({ auto: 'sent', about: null }), false);
+  assert.strictEqual(await settled({ auto: '', talking: true, about: A.clean({ kind: 'thanks' }) }), false, '"ok" the morning after she asked something');
   assert.strictEqual(await settled({ auto: 'sent', past: true }), false, 'a customer from years ago');
   assert.strictEqual(await settled({ auto: 'sent', past: 'down' }), false, 'not known: her phone');
   assert.strictEqual(await settled({ auto: '', past: true, about: A.clean({ kind: 'thanks' }) }), true);

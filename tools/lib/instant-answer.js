@@ -41,7 +41,7 @@ const ITEMS = {
   mugs:         { say: 'custom mugs and drinkware', name: 'Mugs & drinkware', to: cat(97), pick: 'drinkware', shop: true, re: /\b(?:mugs?|coffee cups?|drinkware)\b/i },
   glassware:    { say: 'custom glassware and tumblers', name: 'Glassware', to: `${SITE}/services/custom-glassware.html`, pick: 'drinkware', re: /\b(?:tumblers?|glass(?:es|ware)|wine glass|cups?)\b/i },
   pillows:      { say: 'custom pillows and home decor', name: 'Pillows & home decor', to: cat(98), pick: 'other', shop: true, re: /\b(?:pillows?|home decor)\b/i },
-  banners:      { say: 'custom banners and signs', name: 'Banners & signs', to: `${SITE}/services/banners-signs.html`, pick: 'signs', re: /\b(?:banners?|yard[\s-]?signs?|signs?|posters?|backdrops?|flags?)\b/i },
+  banners:      { say: 'custom banners and signs', name: 'Banners & signs', to: `${SITE}/services/banners-signs.html`, pick: 'signs', re: /\b(?:banners?|yard[\s-]?signs?|signs?(?! (?:up|in|for (?:it|the|my|this)|off|on)\b)|posters?|backdrops?|flags?)\b/i },
   xframe:       { say: 'X-frame banners', name: 'X-frame banners', to: `${SITE}/print/x-frame-banners.html`, pick: 'xframe', re: /\b(?:x[\s-]?frames?|retractable|stand[\s-]?up banners?)\b/i },
   'table-covers': { say: 'custom table covers', name: 'Table covers', to: `${SITE}/print/table-covers.html`, pick: 'table_cover', re: /\btable[\s-]?(?:covers?|cloths?|throws?|runners?)\b/i },
   labels:       { say: 'custom roll labels', name: 'Roll labels', to: `${SITE}/print/stickers-labels.html`, pick: 'stickers', re: /\b(?:labels?|stickers?|decals?)\b/i },
@@ -50,14 +50,14 @@ const ITEMS = {
   favors:       { say: 'party favors and event decor', name: 'Event decor & favors', to: `${SITE}/services/event-decor.html`, pick: 'other', re: /\b(?:(?:party )?favou?rs?|chip bags?|centerpieces?|party decor(?:ations?)?|event decor)\b/i },
   embroidery:   { say: 'embroidery', name: 'Embroidery', to: `${SITE}/services/embroidery.html`, pick: 'embroidery', re: /\b(?:embroider\w*|stitched|patches|patch)\b/i },
   'screen-printing': { say: 'screen printing', name: 'Screen printing', to: `${SITE}/services/screen-printing.html`, pick: 'apparel', re: /\bscreen[\s-]?print\w*\b/i },
-  transfers:    { say: 'DTF transfers', name: 'DTF transfers', to: `${SITE}/services/dtf-transfers.html`, pick: 'other', re: /\b(?:dtf|transfers?|gang sheets?)\b/i },
+  transfers:    { say: 'DTF transfers', name: 'DTF transfers', to: `${SITE}/services/dtf-transfers.html`, pick: 'other', re: /\b(?:dtf|(?<!\b(?:bank|wire|money|cash) )transfers?|gang sheets?)\b/i },
   design:       { say: 'design work', name: 'Graphic design', to: `${SITE}/services/graphic-design.html`, pick: 'other', re: /\b(?:graphic design\w*|logo (?:made|designed|design)|(?:make|design|create) (?:me |us )?(?:a |my |our )?(?:new )?logo)\b/i },
   graduation:   { say: 'graduation shirts, stoles, signs and big heads', name: 'Graduation & prom', to: `${SITE}/occasions/graduation-prom-chicago.html`, pick: 'apparel', re: /\b(?:grad|grads|graduat\w*|prom|stoles?|class of)\b/i },
   reunion:      { say: 'family reunion shirts', name: 'Family reunions', to: collection('family-reunion'), pick: 'apparel', shop: true, re: /\breunions?\b/i },
   birthday:     { say: 'birthday shirts', name: 'Birthdays', to: collection('birthday'), pick: 'apparel', shop: true, re: /\b(?:birthdays?|b-?days?)\b/i },
   church:       { say: 'church group shirts', name: 'Church groups', to: collection('church-groups'), pick: 'apparel', shop: true, re: /\b(?:church(?:es)?|choir|ministry)\b/i },
   teams:        { say: 'team shirts and jerseys', name: 'Sports teams', to: collection('sports-teams'), pick: 'apparel', shop: true, re: /\b(?:jerseys?|sports? teams?|football|basketball|baseball|softball|soccer|volleyball|bowling)\b/i },
-  memorial:     { say: 'memorial shirts', name: 'Memorial', to: collection('memorial'), pick: 'apparel', shop: true, re: /\b(?:memorial|in loving memory|rest in (?:peace|heaven)|r\.?i\.?p|funeral|repass|celebration of life)\b/i },
+  memorial:     { say: 'memorial shirts', name: 'Memorial', to: collection('memorial'), pick: 'apparel', shop: true, re: /\b(?:memorial|in loving memory|rest in (?:peace|heaven)|r\.i\.p|rip (?:t[\s-]?)?(?:shirts?|tees?|hoodies?)|funeral|repass|celebration of life)\b/i },
   wedding:      { say: 'wedding and bachelorette shirts', name: 'Weddings & bachelorette', to: `${SITE}/occasions/wedding-bachelorette-chicago.html`, pick: 'apparel', re: /\b(?:weddings?|bachelorettes?|bridal|bridesmaids?)\b/i },
 };
 const ITEM_KEYS = Object.keys(ITEMS);
@@ -66,7 +66,7 @@ const ITEM_KEYS = Object.keys(ITEMS);
 const GENERAL = new Set(['tshirts', 'banners', 'glassware', 'bags', 'kids', 'womens']);
 
 /* Other short addresses a reply may send, beside /go/<item>. */
-const PLACES = { shop: `${DESIGN}/products.php`, design: `${DESIGN}/editor.php?product_base=12`, designs: `${SITE}/shop-designs` };
+const PLACES = { shop: `${DESIGN}/products.php`, designs: `${SITE}/shop-designs` };
 
 const KINDS = ['buying', 'greeting', 'info', 'order', 'visit', 'thanks', 'person'];
 
@@ -233,7 +233,7 @@ function styleIn(text, products) {
     const name = String((p && p.name) || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ');
     const style = name.find((w) => /^[a-z]{0,3}\d{3,6}[a-z]{0,3}$/.test(w));
     if (style && words.has(style) && words.has(name[0]) && /^[a-z]{4,}$/.test(name[0]) && /^[1-9]\d{0,6}$/.test(String(p.id))) {
-      return { id: Number(p.id), name: String(p.name).replace(/\s+/g, ' ').trim().slice(0, 60) };
+      return { id: Number(p.id), name: String(p.name).replace(/[^\x20-\x7E]/g, '').replace(/[[\]{}\\^~|`]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60) };
     }
   }
   return null;
