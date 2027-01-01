@@ -146,3 +146,35 @@ test('brochures take any typed quantity from 250, priced as the SinaLite runs th
   /* Every other set-run SinaLite item still refuses an in-between quantity. */
   assert.strictEqual(QS.priceSign('table_cover', { size: '6ft', mat: '3sided' }, 4, true).ok, false);
 });
+
+test('car magnets: the owner\'s price each at any quantity, and the $10 delivery once for the order (2027-01-01)', () => {
+  /* "$36.56 each should be the cost ... 2 of these should be no more than $75.
+     the $10 delivery is for the whole order not per piece." */
+  const QS = require('../tools/lib/quote-signs.js');
+  const at = (size, q, freight) => QS.priceSign('vehicle_magnet', { size, mat: 'magnet' }, q, freight);
+  for (const q of [1, 2, 10, 50, 250, 1000]) {
+    assert.strictEqual(at('24x12', q, false).piece, 36.56, `24x12 at ${q}`);
+    assert.strictEqual(at('18x12', q, false).piece, 30.56, `18x12 at ${q}`);
+    assert.strictEqual(at('24x12', q, false).each, 36.56, 'a second sign line carries no delivery');
+  }
+  assert.ok(at('24x12', 2, false).each * 2 <= 75);
+  assert.strictEqual(Math.round(at('24x12', 2, true).each * 2 * 100) / 100, 83.12, 'two, with the one $10 delivery');
+  assert.strictEqual(Math.round(at('24x12', 10, true).each * 10 * 100) / 100, 375.6, 'ten, with the one $10 delivery');
+  /* Every size is Signs365's price plus 4 minutes at the shop rate, doubled, to the cent. */
+  const sg = require('../tools/lib/signage.js');
+  for (const [size, cost] of Object.entries(sg.MAGNET_FIXED)) {
+    const [w, h] = size.split('x').map(Number);
+    const each = (Math.min(cost, w * h * sg.MAGNET_SQIN) + sg.labourCost('car_magnet', 1)) * sg.MARKUP;
+    const cents = Math.floor(each * 100 + 1e-6) / 100;
+    assert.strictEqual(at(size, 1, false).piece, cents, size);
+    /* The list the website reads (/api/pricing-rules) says the same at every quantity. */
+    const listed = JSON.stringify(require('../tools/lib/sign-families.js').signsTable().families.vehicle_magnet.prices);
+    assert.ok(listed.includes(String(cents)), `${size} is in the published list`);
+  }
+  const ladders = require('../tools/lib/sign-families.js').signsTable().families.vehicle_magnet.prices;
+  const bands = (x) => (Array.isArray(x) && typeof x[0] === 'number' ? [x] : Object.values(x).flatMap(bands));
+  const published = bands(ladders).map(([, price]) => price);
+  assert.deepStrictEqual([...new Set(published)].sort((a, b) => a - b), [30.56, 36.56, 48.56, 66.56, 186.06], 'five sizes, one price each');
+  /* Magnets cut to any size are priced as before. */
+  assert.deepStrictEqual(sg.LABOUR.magnet, { job: 20, piece: 4 });
+});

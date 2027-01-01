@@ -204,7 +204,9 @@ const STANDEE_BACKING = 24.00;
  *
  * ALL OF THESE ARE ESTIMATES. Nobody has timed them. They are the same
  * admission cutouts.js makes about MINUTES_PER_HEAD, and the same instruction
- * applies: time a real job and correct the table. The prices move with it. */
+ * applies: time a real job and correct the table. The prices move with it.
+ *
+ * One row has no job time on purpose: car_magnet, at the owner's own price. */
 const SHOP_RATE = 50;
 /* DOUBLED on 2026-09-23, June's call: the first table was written from a
    standing start and it turned out to be about half the real time. Rigid was
@@ -215,6 +217,11 @@ const LABOUR = {
   rigid:    { job: 10, piece: 6 },   // acrylic, canvas, poster — mount, inspect, wrap
   adhesive: { job: 30, piece: 0 },   // sold by the foot; the time is in the file and the handover
   magnet:   { job: 20, piece: 4 },
+  /* Car magnets in the stock sizes carry their own 4 minutes and nothing for
+     the order (owner, 2027-01-01: "$36.56 each should be the cost ... 2 of
+     these should be no more than $75"). The 20 minutes an order, doubled and
+     shared out, had two 24x12 at $55 each. */
+  car_magnet: { job: 0, piece: 4 },
   paper:    { job: 30, piece: 0 },   // a box of cards is one handling job, not 500
   stand:    { job: 30, piece: 10 },  // assemble and test the mechanism
 

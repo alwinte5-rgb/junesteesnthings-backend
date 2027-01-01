@@ -19,7 +19,8 @@
  *          and tests/sign-agreement (designer) checks both against this file.
  *   stock  a fixed list of sizes. Every price is precomputed here as a ladder
  *          by quantity (sheet nesting makes ten signs cheaper each than one),
- *          so the designer only looks it up.
+ *          so the designer only looks it up. Evened up like the rest, except a
+ *          family marked to_the_cent (car magnets), which drops the part cent.
  *
  * Upgrades: a per-piece price, offered only on the materials listed. Upgrades
  * charged per SHEET (coro gloss, coro grommets) are folded into the ladders.
@@ -170,7 +171,10 @@ const FAMILIES = {
     upgrades: [],
   },
   vehicle_magnet: {
-    label: 'Vehicle Magnets', sizing: 'stock', target_dpi: 200, labour: 'magnet',
+    label: 'Vehicle Magnets', sizing: 'stock', target_dpi: 200, labour: 'car_magnet',
+    /* The owner's own figure, to the cent and not evened up: $36.56 for a
+       24x12, $30.56 for an 18x12 (2027-01-01). */
+    to_the_cent: true,
     note: 'Stock sizes; they lift off for the car wash.',
     sizes: Object.keys(sg.MAGNET_FIXED).map((k) => k.split('x').map(Number)),
     materials: [m('magnet', 'Vehicle magnet, one side', 'item', null)],
@@ -262,7 +266,8 @@ function stockLabour(famKey, fam, qty, mat) {
 }
 
 /** A stock ladder: [[minQty, perPiece], ...], each band at the WORST per-piece
- *  cost inside it so the price never rises with quantity, never under x2. */
+ *  cost inside it so the price never rises with quantity, never under x2 (a
+ *  to_the_cent family drops the part cent: $36.5667 is the owner's $36.56). */
 function stockLadder(famKey, fam, mat, w, h, combo) {
   const out = [];
   let worst = 0;
@@ -282,7 +287,8 @@ function stockLadder(famKey, fam, mat, w, h, combo) {
       bandWorst = Math.max(bandWorst, (c + stockLabour(famKey, fam, q, mat)) / q);
     }
     worst = Math.max(worst, bandWorst);
-    out.unshift([lo, evenUp(worst * sg.MARKUP)]);
+    const price = worst * sg.MARKUP;
+    out.unshift([lo, fam.to_the_cent ? Math.floor(price * 100 + 1e-6) / 100 : evenUp(price)]);
   }
   return withSingles(fam, mat, `${w}x${h}`, combo, out);
 }
