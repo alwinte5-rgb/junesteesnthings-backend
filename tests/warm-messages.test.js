@@ -99,7 +99,9 @@ function textLead({ jobs = [], open = [], known = [], letGo = [] } = {}) {
   /* textToLead reads the shared phone match (#499) from the file around it. */
   const samePhone = src.match(/^const SAME_PHONE_SQL = `[^`]*`;$/m);
   assert.ok(samePhone, 'SAME_PHONE_SQL not found');
-  vm.runInContext(samePhone[0] + liftFn('textToLead') + ';this.f = textToLead;', ctx);
+  /* And what counts as quoted: an old text lead takes a new text only while it is not. */
+  const quoted = ['LEAD_QUOTE_LIVE', 'LEAD_QUOTE_MATCH'].map((n) => src.match(new RegExp('^const ' + n + ' = `[^`]*`;$', 'm'))[0]).join('\n');
+  vm.runInContext(samePhone[0] + '\n' + quoted + '\n' + liftFn('textToLead') + ';this.f = textToLead;', ctx);
   return { f: ctx.f, calls };
 }
 
