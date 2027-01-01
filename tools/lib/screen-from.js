@@ -26,7 +26,9 @@ function withScreenPrices(products, catalog, price) {
     const id = PRODUCT_RE.exec(card.link);
     const p = id && byId.get(id[1]);
     if (!p || !(Number(p.price) > 0) || !(p.printing_ids || []).map(String).includes(String(m.id))) return card;
-    const total = Number(price(p, m, qty));
+    /* One product the calculator refuses must not cost the page the others. */
+    let total = 0;
+    try { total = Number(price(p, m, qty)); } catch (e) { console.error(`screen price for product ${p.id}:`, e.message); }
     if (!(total > 0)) return card;
     return { ...card, screen: { qty, each: Math.round((total / qty) * 100) / 100 } };
   });

@@ -22,6 +22,18 @@ test('only a product that can be screen printed gets the price, at the method\'s
   }
 });
 
+test('one product the calculator refuses keeps its own price and the others still get theirs', () => {
+  const cat = { ...catalog, products: [...catalog.products, { id: 40, price: 5, printing_ids: [9] }] };
+  const quiet = console.error; console.error = () => {};
+  try {
+    const out = withScreenPrices([card(40), card(12)], cat, (p) => { if (p.id === 40) throw new Error('bad data'); return 600; });
+    assert.ok(!('screen' in out[0]));
+    assert.deepStrictEqual(out[1].screen, { qty: 50, each: 12 });
+  } finally { console.error = quiet; }
+  const src = read('server.js');
+  assert.match(src, /reportError\('shop-feed:screen-price', e\)/, 'a failure here never costs the shop its feed');
+});
+
 test('the page never shows a one-shirt price, and the browser writes the same words', () => {
   const html = read('public/services/screen-printing.html');
   const shelf = html.slice(html.indexOf('id="pb-products-h"'), html.indexOf('pb-sticky'));

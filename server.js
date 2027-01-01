@@ -6044,11 +6044,6 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
   const text = String(req.body.Body || '').slice(0, 1600);
   const kind = classifyInbound(text);
   if (!from) return;
-  /* "Yes" is a carrier word for opting back in, and also how a customer
-     answers a question. From someone who never texted STOP it is an answer:
-     it goes to the shop like any other text (2027-01-01; it used to reach
-     nobody). */
-  const plainYes = kind === 'start' && /^\W*yes\W*$/i.test(text) && !(await saidStop(from).catch(() => true));
   /* The owner replying to a forwarded customer text: it goes on to that
      customer from the shop number, never into the shop's own records as a
      customer message. */
@@ -6064,6 +6059,11 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
     });
     return;
   }
+  /* "Yes" is a carrier word for opting back in, and also how a customer
+     answers a question. From someone who never texted STOP it is an answer:
+     it goes to the shop like any other text (2027-01-01; it used to reach
+     nobody). */
+  const plainYes = kind === 'start' && /^\W*yes\W*$/i.test(text) && !(await saidStop(from).catch(() => true));
   /* Kept on the customer's latest quote, matched by the last ten digits of the
      phone, so the job page shows their replies beside what they were sent.
      '\\D' is doubled: in a template string '\D' is just 'D'. */
@@ -16785,11 +16785,14 @@ async function getShopFeed() {
     const d = cleanShopFeed(await r.json());
     if (!d || !d.categories.length) throw new Error('no usable cards in the designer feed');
     /* The screen printing page's price at the 50-piece minimum, from the same
-       calculator as a quote. Without the catalogue the page keeps its own. */
-    const catalog = await SPOTS.within(getCatalog(), 4000);
-    const screens = SCREEN_FEES_LIVE ? ADDONS.filter((a) => a.code === 'screens').map(lineAddonOf) : [];
-    d.products = withScreenPrices(d.products, catalog, (product, method, qty) => priceLine({
-      product, qty, prints: [{ loc: 'front', method, colours: 1 }], addons: screens, blankTiers: BLANK_TIERS }).lineTotal);
+       calculator as a quote. Without the catalogue, or if this step fails, the
+       page keeps its own: every other page's cards never wait on it. */
+    try {
+      const catalog = await SPOTS.within(getCatalog(), 4000);
+      const screens = SCREEN_FEES_LIVE ? ADDONS.filter((a) => a.code === 'screens').map(lineAddonOf) : [];
+      d.products = withScreenPrices(d.products, catalog, (product, method, qty) => priceLine({
+        product, qty, prints: [{ loc: 'front', method, colours: 1 }], addons: screens, blankTiers: BLANK_TIERS }).lineTotal);
+    } catch (e) { reportError('shop-feed:screen-price', e).catch(() => {}); }
     _shopCache = { at: Date.now(), data: d };
     return d;
   } catch (err) {

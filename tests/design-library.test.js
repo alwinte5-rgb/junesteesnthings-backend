@@ -197,5 +197,5 @@ test('the homepage shelf and the design gallery show the thumbnail', () => {
   assert.match(gallery, /im\.src=pic;/);
   assert.match(gallery, /var images=\[pic\]\.concat/);
   assert.match(read('tools/lib/public-design-gallery.js'), /<img src="\$\{esc\(r\.thumb\|\|r\.image\)\}"/);
-  assert.match(read('public/index.html'), /shop-feed\.js\?v=20261214a/, 'browsers fetch the new script');
+  assert.match(read('public/index.html'), /shop-feed\.js\?v=20270101a/, 'browsers fetch the new script');
 });
