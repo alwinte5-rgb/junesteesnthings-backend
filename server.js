@@ -39012,7 +39012,8 @@ app.post('/admin/approvals-clear', requireAdmin, async (req, res) => {
     if (!gone.length) {
       return back(res, '/admin/approvals', 'err', take ? 'Nothing was cleared: those are already off the list, or something new came in on them.' : 'Tick something first.');
     }
-    await NEEDSCLEAR.clear(pool, gone);
+    /* With every source read, what is no longer waiting is forgotten too. */
+    await NEEDSCLEAR.clear(pool, gone, { waiting: waiting.failed.length ? null : [...waiting.rows, ...waiting.cleared] });
     needsYouReset();
     return back(res, '/admin/approvals', 'ok', `${gone.length} taken off your list. Nothing was sent. To put one back, open Cleared at the bottom.`);
   } catch (err) {
@@ -47672,13 +47673,16 @@ function needsYouReset() {
 }
 
 /* Worked out at most every five minutes: it reads two years of payments. */
-let taxToSettleCache = { at: 0, n: 0 };
+let taxToSettleCache = { at: 0, n: 0, of: [] };
 async function taxToSettle() {
   if (Date.now() - taxToSettleCache.at > 5 * 60 * 1000) {
     const t = await taxPositionByMonth(24);
-    taxToSettleCache = { at: Date.now(), n: Number((t && t.undeterminedPayments) || 0) };
+    const n = Number((t && t.undeterminedPayments) || 0);
+    /* Which ones, so a new payment shows again after June cleared the row. */
+    const { rows } = n ? await pool.query('SELECT id FROM unlinked_payments WHERE tax_portion IS NULL ORDER BY id DESC LIMIT 300') : { rows: [] };
+    taxToSettleCache = { at: Date.now(), n, of: rows.map((r) => Number(r.id)) };
   }
-  return taxToSettleCache.n;
+  return taxToSettleCache;
 }
 
 /** What is waiting on June now (tools/lib/needs-you.js): { rows, failed }.
@@ -47731,7 +47735,7 @@ async function readNeedsYou(owner) {
     part('stripe payments', unappliedStripePayments(), []),
     many('delivered jobs', `SELECT code, name, total, paid_amount, written_off, delivered_at FROM quotes
        WHERE ${OWING_JOBS_WHERE} AND delivered_at IS NOT NULL ORDER BY delivered_at LIMIT 50`),
-    part('sales tax', taxToSettle(), 0),
+    part('sales tax', taxToSettle(), null),
     mine('sent back', () => SENDBACKS.waiting(pool), []),
     /* What June took off the list (needs-clear.js). Unread, everything shows. */
     mine('what you cleared', () => NEEDSCLEAR.read(pool), {}),

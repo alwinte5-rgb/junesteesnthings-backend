@@ -84,8 +84,14 @@ async function change(pool, fn) {
   } finally { c.release(); }
 }
 
-/** Take these rows off the list. */
-const clear = (pool, rows, now = Date.now()) => change(pool, (kept) => {
+/** Take these rows off the list. `waiting` is everything waiting now, cleared
+ *  or not: a record of anything else is dropped, so the list never fills up
+ *  with what was dealt with long ago. Null when part of it could not be read. */
+const clear = (pool, rows, { waiting = null, now = Date.now() } = {}) => change(pool, (kept) => {
+  if (waiting) {
+    const live = new Set(waiting.map((r) => r.ref));
+    for (const ref of [...kept.keys()]) if (!live.has(ref)) kept.delete(ref);
+  }
   for (const r of rows) kept.set(r.ref, { of: ofRow(r), at: now });
 });
 

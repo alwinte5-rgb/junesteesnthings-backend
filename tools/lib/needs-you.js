@@ -185,9 +185,9 @@ function rows(d, o = {}) {
     add('money', 48, { ref: `owing:${q.code}`, icon: 'dollar', title: `${q.name || 'Customer'} still shows ${money(q.owes)} owed`,
       sub: 'Delivered. Record what they paid, or settle it.', href: q.href, at: ms(q.delivered_at), label: 'Fix it' });
   }
-  if (d.taxToSettle) {
-    add('money', 70, { ref: 'tax', icon: 'dollar', title: `${many(d.taxToSettle, 'payment')} with the sales tax still to work out`,
-      sub: 'Settle them so the tax figure is complete', href: `${d.financesPath || '/admin/finances'}#settle-tax`, of: Array.from({ length: Math.min(300, d.taxToSettle) }, (_, i) => i + 1), label: 'Settle' });
+  if (d.taxToSettle && d.taxToSettle.n) {
+    add('money', 70, { ref: 'tax', icon: 'dollar', title: `${many(d.taxToSettle.n, 'payment')} with the sales tax still to work out`,
+      sub: 'Settle them so the tax figure is complete', href: `${d.financesPath || '/admin/finances'}#settle-tax`, of: d.taxToSettle.of, label: 'Settle' });
   }
   return out.sort((a, b) => a.rank - b.rank || (a.at || Infinity) - (b.at || Infinity));
 }

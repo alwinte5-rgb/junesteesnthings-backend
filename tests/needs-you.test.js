@@ -15,7 +15,7 @@ const refs = (d) => NEEDS.rows(d, { now: NOW }).map((r) => r.ref);
 
 test('the order June works in: a chargeback, a rush, someone waiting over a day, then what can wait', () => {
   const order = refs({
-    reviews: { n: 2 }, taxToSettle: 1, leads: { n: 1, oldest: new Date(NOW - HOUR) },
+    reviews: { n: 2 }, taxToSettle: { n: 1, of: [5] }, leads: { n: 1, oldest: new Date(NOW - HOUR) },
     disputes: [{ id: 'dp_1', amount: 64.5, href: '/a' }], rush: [{ ref: 'R', code: 'R', name: 'Ann', sub: 'Rush', href: '/r' }],
     alerts: [alert(`reply:Q1:${NOW - HOUR}`), alert(`reply:Q2:${NOW - 50 * HOUR}`), alert(`proof-ok:Q3:${NOW - HOUR}`)],
     asks: [{ id: 7, kind: 'lead_email', requested_by: 1, created_at: new Date(NOW), payload: { text: 'Hi' } }],
@@ -73,7 +73,7 @@ test('a note that became a Mailbox conversation is counted there, not twice', ()
 });
 
 test('every row has a group on the page, a button and a back-office link', () => {
-  const rows = NEEDS.rows({ leads: { n: 2 }, ship: { n: 1, oldest: 1 }, toStart: { n: 1 }, leftCheckouts: { n: 1 }, certificates: { n: 1 }, reviews: { n: 1 }, taxToSettle: 1,
+  const rows = NEEDS.rows({ leads: { n: 2 }, ship: { n: 1, oldest: 1 }, toStart: { n: 1 }, leftCheckouts: { n: 1 }, certificates: { n: 1 }, reviews: { n: 1 }, taxToSettle: { n: 1, of: [5] },
     unapplied: [{ id: 1, amount: 5 }], deliveredOwing: [{ code: 'A', owes: 1, href: '/admin/production/A' }], help: [{ id: 4, name: 'Ely', words: 'Which folder?' }] }, { now: NOW });
   assert.strictEqual(rows.length, 10);
   for (const r of rows) {

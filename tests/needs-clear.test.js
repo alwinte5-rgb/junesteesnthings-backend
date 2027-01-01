@@ -37,7 +37,7 @@ function fakePool(value = null, { failOn = null } = {}) {
 test('what June ticks goes, everything else stays, and it can all come back', async () => {
   const pool = fakePool();
   const list = [row('reply:Q1:1'), row('reply:Q2:2'), row('ask:7'), row('held:Q9:3')];
-  await CLEAR.clear(pool, CLEAR.picked(list, [CLEAR.valueOf(list[0]), CLEAR.valueOf(list[2])]), NOW);
+  await CLEAR.clear(pool, CLEAR.picked(list, [CLEAR.valueOf(list[0]), CLEAR.valueOf(list[2])]), { now: NOW });
   let now = CLEAR.split(list, await CLEAR.read(pool));
   assert.deepStrictEqual([refs(now.rows), refs(now.cleared)], [['reply:Q2:2', 'held:Q9:3'], ['reply:Q1:1', 'ask:7']]);
   assert.strictEqual(await CLEAR.putBack(pool, 'ask:7'), 1);
@@ -50,14 +50,14 @@ test('what June ticks goes, everything else stays, and it can all come back', as
 
 test('a new message after a cleared one is on the list', async () => {
   const pool = fakePool();
-  await CLEAR.clear(pool, [row('reply:Q1:1000')], NOW);
+  await CLEAR.clear(pool, [row('reply:Q1:1000')], { now: NOW });
   const kept = await CLEAR.read(pool);
   assert.deepStrictEqual(refs(CLEAR.split([row('reply:Q1:1000'), row('reply:Q1:2000')], kept).rows), ['reply:Q1:2000']);
 });
 
 test('a row that counts several comes back for a new one, not when one is dealt with', async () => {
   const pool = fakePool();
-  await CLEAR.clear(pool, [row('leads', { of: ['4', '9:reply:1', '12'] })], NOW);
+  await CLEAR.clear(pool, [row('leads', { of: ['4', '9:reply:1', '12'] })], { now: NOW });
   const kept = await CLEAR.read(pool);
   const on = (of) => CLEAR.split([row('leads', { of })], kept).rows.length === 1;
   assert.strictEqual(on(['4', '9:reply:1', '12']), false);
@@ -91,9 +91,27 @@ test('"older than a week" leaves out hours (pay) and what has no time on it', ()
   assert.strictEqual(at({ alerts: [{ ref: 'held:Q1:456', group: 'approvals', title: 'x' }] }), 456);
 });
 
+test('what was dealt with is forgotten, unless part of the list could not be read', async () => {
+  const pool = fakePool({ 'ask:1': { of: [], at: 1 }, 'reply:Q1:1': { of: [], at: 1 } });
+  await CLEAR.clear(pool, [row('ask:2')], { now: NOW });
+  assert.deepStrictEqual(Object.keys(pool.value).sort(), ['ask:1', 'ask:2', 'reply:Q1:1']);
+  await CLEAR.clear(pool, [row('ask:3')], { waiting: [row('ask:2'), row('ask:3'), row('reply:Q1:1')], now: NOW });
+  assert.deepStrictEqual(Object.keys(pool.value).sort(), ['ask:2', 'ask:3', 'reply:Q1:1'], 'ask 1 was decided');
+  const post = src.slice(src.indexOf("app.post('/admin/approvals-clear', requireAdmin")).slice(0, 1400);
+  assert.match(post, /waiting: waiting\.failed\.length \? null : \[\.\.\.waiting\.rows, \.\.\.waiting\.cleared\]/);
+});
+
+test('sales tax to settle comes back for a new payment, even when the count is the same', () => {
+  const tax = (of) => NEEDS.rows({ taxToSettle: { n: of.length, of } }, { now: NOW })[0];
+  const kept = { tax: { of: ['4', '5', '6'], at: 1 } };
+  assert.strictEqual(CLEAR.isCleared(tax([5, 6]), kept), true);
+  assert.strictEqual(CLEAR.isCleared(tax([5, 6, 9]), kept), false);
+  assert.match(src.slice(src.indexOf('async function taxToSettle()')).slice(0, 700), /SELECT id FROM unlinked_payments WHERE tax_portion IS NULL/);
+});
+
 test('a write that fails is undone and says so', async () => {
   const pool = fakePool({ 'ask:1': { of: [], at: 1 } }, { failOn: /^UPDATE/ });
-  await assert.rejects(CLEAR.clear(pool, [row('ask:2')], NOW), /database down/);
+  await assert.rejects(CLEAR.clear(pool, [row('ask:2')], { now: NOW }), /database down/);
   assert.deepStrictEqual(pool.log.slice(-2), ['ROLLBACK', 'release']);
   assert.deepStrictEqual(Object.keys(pool.value), ['ask:1']);
 });
