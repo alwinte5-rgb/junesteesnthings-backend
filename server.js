@@ -19501,7 +19501,7 @@ app.get('/q/:code', async (req, res) => {
           ${(() => {
             const deco = decorationSummary(i, catalog);
             if (!deco.length) return '';
-            return `<div style="margin-top:5px;font-size:13px;color:#24457f">${
+            return `<div style="margin-top:5px;font-size:13px;color:#374151">${
               deco.map((d) => '<div>&#9656; ' + escEmail(d) + '</div>').join('')}</div>`;
           })()}
           ${i.details ? `<div class="muted" style="font-size:13px;margin-top:3px">${escEmail(i.details)}</div>` : ''}
