@@ -7,6 +7,9 @@
  *              back after our last word: the shop owes them a reply
  *   reach_out  a lead the team found (the AI finder, "I found this customer")
  *              that nobody has contacted yet: they never asked us for anything
+ *   to_quote   they texted us, we have answered, and there is no quote yet:
+ *              stays on the main view until there is one (owner, 2027-01-01:
+ *              "the texts should stay until a quote is generated")
  *   contacted  we wrote last and are waiting on them; off the main view, the
  *              automatic follow-ups carry on
  *   quoted / dismissed   as lead_status says
@@ -23,6 +26,13 @@ function theyReplied(l) {
   return !!l && l.lead_status === 'contacted' && LEADFU.isInbound(l.last_word);
 }
 
+/** A lead that came in as a text stays until it is quoted, or a person closes
+ *  it (Not a job, Too late, or an outcome). `l.texted` is leadsWithStatus's:
+ *  they really texted, not only a missed call. */
+function staysUntilQuoted(l) {
+  return !!l && !!l.texted && !l.outcome;
+}
+
 /** The lead's place on the board. `isFound` is server.js isFoundLead. */
 function bucketOf(l, isFound) {
   const st = (l && l.lead_status) || 'new';
@@ -35,14 +45,15 @@ function bucketOf(l, isFound) {
      board, and the lead is still never let go automatically. */
   if (l && l.pending_quote && (st === 'new' || (st === 'contacted' && !l.owner_answered))) return 'answer';
   if (st === 'new') return isFound(l) ? 'reach_out' : 'answer';
-  if (st === 'contacted') return theyReplied(l) ? 'answer' : 'contacted';
+  if (st === 'contacted') return theyReplied(l) ? 'answer' : staysUntilQuoted(l) ? 'to_quote' : 'contacted';
   return st;
 }
 
-/** The main ("Open") view: what someone has to do something about. */
+/** The main ("Open") view: what someone has to do something about, and the
+ *  texts that are not quoted yet. */
 function isOpen(l, isFound) {
   const b = bucketOf(l, isFound);
-  return b === 'answer' || b === 'reach_out';
+  return b === 'answer' || b === 'to_quote' || b === 'reach_out';
 }
 
 /** When the lead started waiting on the shop: their reply, or the enquiry. */
@@ -62,4 +73,4 @@ function noticeRef(l) {
   return theyReplied(l) ? `${l.id}:reply:${new Date(l.last_word.created_at).getTime()}` : String(l.id);
 }
 
-module.exports = { theyReplied, bucketOf, isOpen, waitedFrom, toAnswer, noticeRef };
+module.exports = { theyReplied, staysUntilQuoted, bucketOf, isOpen, waitedFrom, toAnswer, noticeRef };

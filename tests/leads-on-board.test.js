@@ -72,7 +72,10 @@ function leadsDesk(rows) {
   const pAt = src.indexOf('const LEAD_QUOTE_PENDING =');
   assert.notStrictEqual(pAt, -1, 'LEAD_QUOTE_PENDING is gone: leadsWithStatus reads it');
   const pending = src.slice(pAt, src.indexOf('`;', pAt) + 2);
-  vm.runInContext([live, pending, MATCH, kinds, lastWord, liftFn('leadsWithStatus'), liftFn('unansweredLeads')].join('\n'), sandbox);
+  const tAt = src.indexOf('const LEAD_TEXTED =');
+  assert.notStrictEqual(tAt, -1, 'LEAD_TEXTED is gone: leadsWithStatus reads it');
+  const texted = src.slice(tAt, src.indexOf('`;', tAt) + 2);
+  vm.runInContext([live, pending, texted, MATCH, kinds, lastWord, liftFn('leadsWithStatus'), liftFn('unansweredLeads')].join('\n'), sandbox);
   return { sandbox, seen };
 }
 
@@ -131,7 +134,7 @@ test('a lead reads new, contacted, quoted or let go, and only new ones are waiti
 });
 
 test('the board, the Leads page, the dashboard and the menu badge share one definition', () => {
-  assert.ok(board.includes('const leads = await unansweredLeads();'), 'the board');
+  assert.ok(board.includes('const leads = await addLeadTexts(await unansweredLeads());'), 'the board');
   const leadsPage = src.slice(src.indexOf("app.get('/admin/leads', requireAdmin"));
   assert.match(leadsPage.slice(0, 2000), /await leadsWithStatus\(\)/, 'the Leads page');
   const counts = src.slice(src.indexOf("app.get('/admin/nav-counts', requireAdmin"));

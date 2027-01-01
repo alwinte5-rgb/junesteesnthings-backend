@@ -8,7 +8,9 @@
  *
  *   day 2 after our last word    follow-up 1: a text and an email
  *   3 days after follow-up 1     follow-up 2: "we'll close it for now"
- *   3 days after follow-up 2     let go, as "No reply after two follow-ups"
+ *   3 days after follow-up 2     let go, as "No reply after two follow-ups";
+ *                                never a lead that texted us (`l.texted`), which
+ *                                stays until it is quoted (owner, 2027-01-01)
  *
  * Only while the next word is THEIRS. Their reply (a text back, or an email to
  * the lead's reply address) stops it: the shop owes them an answer, not a
@@ -101,6 +103,7 @@ function decide(l, last, now, normalizePhone) {
   }
   if (!fu2) return now - fu1 >= SECOND_AFTER ? { step: 'second', anchor } : null;
   if (anchor > fu2) return null;
+  if (l.texted) return null;   // a text stays on Leads until it is quoted
   return now - fu2 >= LET_GO_AFTER ? { step: 'let_go', anchor } : null;
 }
 
@@ -152,6 +155,7 @@ function cardLine(l, last, fmt) {
   if (!fu1) return '';
   if (isInbound(last) && ms(last.created_at) > fu1) return 'They replied after the automatic follow-up · follow-ups paused';
   if (anchor > fu1) return '';
+  if (fu2 && l.texted) return `Follow-up 2 sent ${fmt(fu2)} · stays here until it is quoted`;
   if (fu2) return `Follow-up 2 sent ${fmt(fu2)} · let go ${fmt(fu2 + LET_GO_AFTER)} if no reply`;
   return `Follow-up 1 sent ${fmt(fu1)} · follow-up 2 ${fmt(fu1 + SECOND_AFTER)} if no reply`;
 }

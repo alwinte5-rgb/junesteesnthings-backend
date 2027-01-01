@@ -43,6 +43,7 @@ const SERVICES = require('./tools/lib/services');
 const LEADMAIL = require('./tools/lib/lead-email');
 const LEADFU = require('./tools/lib/lead-followups');
 const LEADBOARD = require('./tools/lib/lead-board');
+const LEADTEXTS = require('./tools/lib/lead-texts');
 const REINTRO = require('./tools/lib/reintro');
 const PARTNERS = require('./tools/lib/partners');
 /* Wholesale connector (docs/wholesale-api-v1.md): off until JT_WHOLESALE=on. */
@@ -2450,6 +2451,7 @@ async function initStaffTables() {
   ]) await pool.query(sql);
   await letGoOldContactsOnce();
   await restorePendingQuoteLeadsOnce();
+  await restoreTextLeadsOnce();
   /* Once (owner, 2026-11-24: "All shop leads are always the shops. We paid
      for those leads"): shop sales credited to the helper who built them go
      to the shop. Left alone: rep and pending sales, anything with commission
@@ -5537,14 +5539,15 @@ async function textToLead(from, text, sid) {
     const { rows: seen } = await pool.query(`SELECT id FROM submissions WHERE dedupe_key = $1`, ['sms:' + sid]);
     if (seen.length) return { lead: seen[0].id };
   }
-  /* An open lead this number texted in, or one the shop texted from its card
+  /* An open lead this number texted in, however old (texts stay on Leads until
+     they are quoted, 2027-01-01), or one the shop texted from its card
      ("Text them", 2026-11-12) in the last two weeks: the reply belongs with
      what was said. Before, a web-form lead texted from Leads had its answer
      filed as a brand-new lead. The lead texted from most recently wins. */
   const { rows: open } = await pool.query(
     `SELECT s.id FROM submissions s
       WHERE ${samePhone} AND (s.dismissed_at IS NULL OR s.dismiss_reason = ANY($2))
-        AND ((s.source = 'text' AND s.created_at > NOW() - INTERVAL '14 days')
+        AND ((s.source = 'text' AND (s.dismissed_at IS NULL OR s.created_at > NOW() - INTERVAL '14 days'))
           /* Let go in the old-contacts clean-up: quiet 15+ days by definition, so
              the 14-day windows can never hold; their number is enough. */
           OR s.dismiss_reason = $3
@@ -24480,6 +24483,8 @@ app.post('/admin/leads/dismiss-old', requireAdmin, async (req, res) => {
               dismiss_reason = 'Too late — cleared in bulk, older than ${days} days'
         WHERE dismissed_at IS NULL
           AND created_at < NOW() - INTERVAL '${days} days'
+          -- texts stay until they are quoted, or closed one at a time (owner, 2027-01-01)
+          AND NOT EXISTS (SELECT 1 FROM submissions s WHERE s.id = submissions.id AND ${LEAD_TEXTED})
           AND NOT EXISTS (SELECT 1 FROM quotes q WHERE q.from_submission_id = submissions.id)`);
     console.log(`cleared ${rowCount} enquiries older than ${days} days`);
   } catch (err) {
@@ -27212,7 +27217,7 @@ async function renderBoard(VIEW, req, res) {
      * under the same email or phone, and it was not deliberately let go. Matching
      * on contact as well as the explicit link catches the ones quoted before this
      * link existed — otherwise every historical lead would resurface as new. */
-    const leads = await unansweredLeads();
+    const leads = await addLeadTexts(await unansweredLeads());
 
     /* Order by what needs attention, not by what arrived last. A board sorted
        by date buries the job that is about to miss its deadline under three
@@ -27833,7 +27838,7 @@ async function renderBoard(VIEW, req, res) {
        Offered only when there is a backlog old enough to be past acting on —
        below that the per-card buttons are the honest way, and a bulk control
        would invite clearing work that is still live. */
-    const staleLeads = leads.filter((l) =>
+    const staleLeads = leads.filter((l) => !l.texted &&
       (Date.now() - new Date(l.created_at)) / 86400000 > 30);
 
     const clearOld = staleLeads.length < 3 ? '' : `
@@ -32178,9 +32183,17 @@ const LEAD_QUOTE_MATCH = `(NULLIF(lower(trim(q.email)),'') = lower(trim(s.email)
    query parameter that holds LEADFU.CONVERSATION_KINDS. */
 const leadLastWordSql = (param) => `(SELECT row_to_json(w) FROM (SELECT kind, left(body, 40) AS body, created_at FROM lead_notes
               WHERE submission_id = s.id AND NOT auto AND kind = ANY($${param}) ORDER BY created_at DESC, id DESC LIMIT 1) w)`;
+/* Lead s came in as a text, and they really texted: a missed call is kept as a
+   text lead too, and on its own it is not one. Its number is matched as
+   sms_messages keeps it (LEADTEXTS.phoneOf), a few minutes early because their
+   text is saved just before its lead. */
+const LEAD_TEXTED = `(s.source = 'text' AND EXISTS (SELECT 1 FROM sms_messages m
+              WHERE m.phone = '+1' || right(regexp_replace(COALESCE(s.phone, ''), '\\D', '', 'g'), 10)
+                AND m.kind = 'inbound' AND m.template = 'reply' AND m.status <> 'failed'
+                AND m.created_at >= s.created_at - INTERVAL '10 minutes'))`;
 async function leadsWithStatus() {
   const { rows } = await pool.query(
-    `SELECT s.*,
+    `SELECT s.*, ${LEAD_TEXTED} AS texted,
             -- the newest: after a redo the card opens the redo, not the first (Codex #140)
             (SELECT q.code FROM quotes q WHERE q.from_submission_id = s.id AND ${LEAD_QUOTE_LIVE}
               ORDER BY q.created_at DESC LIMIT 1) AS linked_quote,
@@ -32207,6 +32220,27 @@ async function leadsWithStatus() {
     return { ...l, quote_code: quote,
              lead_status: quote ? 'quoted' : l.dismissed_at ? 'dismissed' : l.first_response_at ? 'contacted' : 'new' };
   });
+}
+
+/** The texts for each lead's card (tools/lib/lead-texts.js), read in one go
+ *  and set on the lead as `texts`: { list, more }, or { failed: true } when
+ *  they could not be read, so a card never looks like nothing was said. */
+async function addLeadTexts(leads) {
+  const phones = [...new Set(leads.map(LEADTEXTS.phoneOf).filter(Boolean))];
+  if (!phones.length) return leads;
+  try {
+    const { rows } = await pool.query(
+      `SELECT phone, kind, template, body, status, media, quote_code, created_at FROM sms_messages
+        WHERE phone = ANY($1::text[]) AND template = ANY($2::text[]) ORDER BY created_at, id`, [phones, LEADTEXTS.TEMPLATES]);
+    const byPhone = new Map();
+    for (const m of rows) byPhone.set(m.phone, [...(byPhone.get(m.phone) || []), m]);
+    for (const l of leads) l.texts = LEADTEXTS.textsFor(l, byPhone.get(LEADTEXTS.phoneOf(l)));
+  } catch (e) {
+    console.error('lead texts not read:', e.message);
+    reportError('lead-texts', e).catch(() => {});
+    for (const l of leads) l.texts = { list: [], more: 0, failed: true };
+  }
+  return leads;
 }
 
 /** Speed to lead (tools/lib/lead-nudges.js): one text to the owner naming the
@@ -32261,7 +32295,7 @@ async function sendLeadFollowUps(now = Date.now()) {
   /* Only leads a step could be due on: answered, open, no quote, and something
      (our word, a follow-up) inside the last 15 days. Not every lead ever made. */
   const { rows: leads } = await pool.query(
-    `SELECT s.*, ${leadLastWordSql(1)} AS last_word
+    `SELECT s.*, ${LEAD_TEXTED} AS texted, ${leadLastWordSql(1)} AS last_word
        FROM submissions s
       WHERE s.first_response_at IS NOT NULL AND s.dismissed_at IS NULL AND s.outcome IS NULL
         AND GREATEST(s.first_response_at, COALESCE(s.lead_fu1_at, s.first_response_at), COALESCE(s.lead_fu2_at, s.first_response_at),
@@ -32420,6 +32454,33 @@ async function restorePendingQuoteLeadsOnce() {
   }
 }
 
+/** Once (owner, 2027-01-01: "put them back"): three text leads closed while
+ *  their cards showed only "Missed phone call" or "Merry Christmas", with the
+ *  request in the texts behind it. Named by the message or call that made
+ *  them. Left alone if quoted since. The one-day reminder is marked as sent:
+ *  the owner has just been through these. */
+async function restoreTextLeadsOnce() {
+  try {
+    const { rowCount } = await pool.query(
+      `WITH claim AS (INSERT INTO once_fixes (name) VALUES ('leads-text-back-2027-01-01') ON CONFLICT DO NOTHING RETURNING 1),
+       back AS (
+         UPDATE submissions s SET dismissed_at = NULL, dismiss_reason = NULL, outcome = NULL,
+                unanswered_24h_at = COALESCE(s.unanswered_24h_at, NOW())
+          WHERE EXISTS (SELECT 1 FROM claim) AND s.source = 'text' AND s.dismissed_at IS NOT NULL
+            AND s.dedupe_key = ANY($1::text[])
+            AND NOT EXISTS (SELECT 1 FROM quotes q WHERE q.from_submission_id = s.id OR (${LEAD_QUOTE_MATCH}))
+          RETURNING s.id)
+       INSERT INTO lead_notes (submission_id, kind, body, auto)
+       SELECT id, 'note', 'Back on Leads: it was closed before its texts showed on the card.', TRUE FROM back`,
+      [['sms:SM41879703a0746159c67330a0119fe8a2', 'sms:missed-call-CA3bfae5954d6149249e66abae472ea323',
+        'sms:missed-call-CA3f2d6263f10ca9ccef7a76699482f759']]);
+    if (rowCount) console.log(`leads: ${rowCount} text lead${rowCount === 1 ? '' : 's'} back on the board (once)`);
+  } catch (e) {
+    /* Nothing was claimed or changed (one statement); the next boot tries again. */
+    console.error('text lead restore failed:', e.message);
+  }
+}
+
 async function letGoOldContactsOnce() {
   try {
     const { rowCount } = await pool.query(
@@ -32484,6 +32545,29 @@ function ageInWords(d) {
     : days < 60 ? days + ' days ago' : Math.round(days / 30) + ' months ago';
 }
 
+/** The conversation by text on a lead's card, in full, with the pictures
+ *  (addLeadTexts). '' when there is none. */
+function leadTextsHtml(l) {
+  const t = l.texts;
+  if (!t) return '';
+  if (t.failed) return '<div class="warn" style="margin-top:8px;font-size:13px">Their texts could not be loaded. Reload the page.</div>';
+  if (!t.list.length) return '';
+  const file = (f) => {
+    const small = TMEDIA.smallUrl(f.url);
+    return small ? `<a href="${escEmail(small)}" target="_blank" rel="noopener"><img src="${escEmail(small.replace('w_1200', 'w_400'))}" alt="${escEmail(f.name)}" loading="lazy"
+        style="width:120px;height:120px;object-fit:cover;border-radius:8px;border:1px solid #e3e8f2;background:#fff"></a>`
+      : `<a href="${escEmail(f.url)}" target="_blank" rel="noopener">&#128206; ${escEmail(f.name)}</a>`;
+  };
+  return `<div class="lead-texts" style="margin-top:10px;border:1px solid #e3e8f2;border-radius:10px;padding:8px 12px;background:#fafbfd">${
+    t.more ? `<div class="muted" style="font-size:12px;margin:2px 0 6px">${t.more} older text${t.more === 1 ? '' : 's'} not shown</div>` : ''}${
+    t.list.map((m) => `<div style="margin:6px 0;font-size:13.5px;overflow-wrap:anywhere">
+      <b style="color:${m.theirs ? '#0B1F4B' : '#166534'}">${m.theirs ? 'They texted' : m.auto ? 'Sent automatically' : 'We texted'}</b>
+      <span class="muted" style="font-size:12px">${escEmail(whenShort(m.at))}${m.failed ? ' &middot; <span style="color:#b91c1c">did not go</span>' : ''}</span>${
+      m.body ? `<div style="white-space:pre-wrap">${escEmail(m.body)}</div>` : ''}${
+      m.files.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">${m.files.map(file).join('')}</div>`
+        : m.body ? '' : '<div class="muted">A picture or file that could not be saved.</div>'}</div>`).join('')}</div>`;
+}
+
 /** One enquiry as a card. A new one carries the three ways to deal with it;
  *  an answered one says how it was answered. `back` is the page the dismiss
  *  buttons return to. */
@@ -32518,6 +32602,8 @@ function leadCardHtml(l, { back = '/admin/quotes', roster = null } = {}) {
       escEmail(whenShort(lc.created_at))}${roster ? ` by ${escEmail(nameOf(roster, lc.staff_id))}` : ''}`
       : `Answered ${escEmail(whenShort(l.first_response_at))}`} &middot; waiting on them</div>${fuLine()}` : '';
   const backField = `<input type="hidden" name="back" value="${escEmail(back)}">`;
+  /* A text lead's description is its first text: not said twice. */
+  const inTexts = l.source === 'text' && ((l.texts && l.texts.list) || []).some((t) => t.theirs && t.body === String(l.description || '').trim());
   return `
       <div class="card" style="border-left:4px solid ${edge}">
         <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center">
@@ -32533,7 +32619,7 @@ function leadCardHtml(l, { back = '/admin/quotes', roster = null } = {}) {
         </div>
         ${/* A long message shows its opening and opens in full: cut at 300 with
               no mark, the card read as the whole message and the rest was lost. */
-          l.description ? (String(l.description).length > LEAD_PREVIEW_MAX
+          l.description && !inTexts ? (String(l.description).length > LEAD_PREVIEW_MAX
           ? `<details class="lead-msg" style="margin-top:6px;font-size:13.5px"><summary class="muted" style="cursor:pointer"><span class="lead-prev">${
               escEmail(String(l.description).slice(0, LEAD_PREVIEW_MAX).trimEnd())}… </span><b style="color:#1d4ed8">Read the full message</b></summary>
               <div class="muted" style="margin-top:6px;white-space:pre-wrap">${escEmail(String(l.description))}</div></details>`
@@ -32541,7 +32627,7 @@ function leadCardHtml(l, { back = '/admin/quotes', roster = null } = {}) {
               escEmail(String(l.description))}</div>`) : ''}${
           l.source === 'designer' && l.design_url ? `<div style="margin-top:8px;display:flex;gap:10px;align-items:center">${
             l.photo_url ? `<img src="${escEmail(l.photo_url)}" alt="" style="width:72px;height:72px;object-fit:contain;border:1px solid #e3e8f2;border-radius:6px;background:#fff">` : ''}
-            <a href="${escEmail(l.design_url)}" target="_blank" rel="noopener">Open the design</a></div>` : ''}${contactedLine}
+            <a href="${escEmail(l.design_url)}" target="_blank" rel="noopener">Open the design</a></div>` : ''}${leadTextsHtml(l)}${contactedLine}
         <div class="muted" style="margin-top:8px;font-size:12.5px">
           ${/* Joined, so a lead with no email does not open on a separator. An
                 anonymous chat has neither email nor phone, and tawk.to is the
@@ -32858,15 +32944,20 @@ app.get('/admin/leads', requireAdmin, async (req, res) => {
        team found and has not contacted. Once someone is contacted they leave
        Open (Contacted has them) and come back here if they write back. */
     const toAnswer = LEADBOARD.toAnswer(shown, isFoundLead);
+    /* Texts we have answered that are not quoted yet stay here, the longest
+       since our last word first (owner, 2027-01-01). */
+    const ourWord = (l) => new Date((l.last_word && l.last_word.created_at) || l.first_response_at || l.created_at).getTime();
+    const toQuote = shown.filter((l) => bucket(l) === 'to_quote').sort((a, b) => ourWord(a) - ourWord(b));
     const toReach = shown.filter((l) => bucket(l) === 'reach_out');
     /* The cards in the order they are drawn, so the notes below are read for
        the ones at the top (the longest waiting), not the newest 300. */
-    const rendered = status === 'open' ? [...toAnswer, ...toReach] : status === 'answer' ? toAnswer : shown;
+    const rendered = status === 'open' ? [...toAnswer, ...toQuote, ...toReach] : status === 'answer' ? toAnswer : shown;
     /* Who has each lead and what was said to them (the staff workspace). */
     const [roster, { rows: noteRows }] = await Promise.all([
       staffRoster(),
       rendered.length ? pool.query(`SELECT * FROM lead_notes WHERE submission_id = ANY($1) ORDER BY created_at`,
         [rendered.slice(0, 300).map((l) => l.id)]) : Promise.resolve({ rows: [] }),
+      addLeadTexts(rendered),
     ]);
     const notesBy = {};
     for (const n of noteRows) (notesBy[n.submission_id] ||= []).push(n);
@@ -32934,7 +33025,10 @@ app.get('/admin/leads', requireAdmin, async (req, res) => {
       : status === 'open'
         ? `<h2 class="sec-h" id="to-answer">Answer these <span class="n">${toAnswer.length}</span></h2>
           <p class="muted" style="margin:-4px 0 10px">New enquiries nobody has answered, and anyone who wrote back. Longest waiting first.</p>${
-            toAnswer.length ? grid(toAnswer) : none('Nobody is waiting for a reply.')}
+            toAnswer.length ? grid(toAnswer) : none('Nobody is waiting for a reply.')}${
+            toQuote.length ? `
+          <h2 class="sec-h" id="to-quote">Texts waiting for a quote <span class="n">${toQuote.length}</span></h2>
+          <p class="muted" style="margin:-4px 0 10px">You answered these. They stay here until you make the quote, or press Not a job or Too late.</p>${grid(toQuote)}` : ''}
           <h2 class="sec-h" id="to-reach">Reach out to these <span class="n">${toReach.length}</span></h2>
           <p class="muted" style="margin:-4px 0 10px">Leads the team found that nobody has contacted yet. They have not asked us for anything.</p>${
             toReach.length ? grid(toReach) : none('No found leads waiting for a first message.')}
