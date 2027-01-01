@@ -3,7 +3,7 @@
 (function () {
   'use strict';
   /* The cart's count (owner, 2026-10-20: "the cart says its empty in the
-     menu"). The Design Studio keeps the cart in its own browser storage, which
+     menu"). The Design Lab keeps the cart in its own browser storage, which
      this site cannot read; it publishes only the number of lines, in the
      cookie jt_cart_n on .jtees.net (lumise-designer jt-cart-sync.php). Drawn
      with textContent, from a whole number only. */

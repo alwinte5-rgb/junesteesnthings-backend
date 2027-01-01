@@ -16,11 +16,11 @@
 
 const BRAND = "June's Tees";
 const STOP = 'Reply STOP to opt out.';
-const PICKUP = '3047 N Lincoln Ave, Mon-Fri 10:30am-6pm';
+const PICKUP = '3047 N Lincoln Ave #435, Mon-Fri 10:30am-6pm';
 /* How a pickup works (owner, 2026-10-05). The shop is on the 4th floor
    behind an intercom, so "text when you're outside" left people on the
    street; every ready-for-pickup message carries these steps. */
-const PICKUP_ADDRESS = '3047 N Lincoln Ave, Chicago, IL 60657';
+const PICKUP_ADDRESS = '3047 N Lincoln Ave #435, Chicago, IL 60657';
 const PICKUP_HOURS = 'Mon-Fri 10:30am-6pm';
 const PICKUP_STEPS = [
   'Call or text (773) 900-4592 an hour before you arrive, so we can confirm',

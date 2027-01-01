@@ -12,7 +12,7 @@
  * │                  "Pixel ID"  (a long number)                            │
  * └──────────────────────────────────────────────────────────────────────────┘
  *
- * CROSS-DOMAIN (important): the Design Studio at design.jtees.net is a
+ * CROSS-DOMAIN (important): the Design Lab at design.jtees.net is a
  * separate app/repo (lumise-designer). For a visitor who moves from
  * jtees.net → design.jtees.net to count as ONE session / ONE funnel, the
  * SAME GA4 Measurement ID must also be installed on design.jtees.net, and
@@ -172,7 +172,7 @@
 })();
 
 /* First touch (plan Phase 1c): how this visitor FIRST found us, kept for 90
-   days on .jtees.net so jtees.net and the Design Studio share it, and never
+   days on .jtees.net so jtees.net and the Design Lab share it, and never
    overwritten. A quote request or order sends it along, and the owner's lead
    card shows "Came from: Google Ads / Instagram / …". Marketing tags only —
    no name, email or phone. Same block in lumise-designer/analytics.php;

@@ -1,5 +1,5 @@
 {
-  "_about": "The one menu for every jtees.net page AND the Design Studio (design.jtees.net reads assets/data/site-nav.html). Edit this, then run: node tools/site-nav.js --write  (tests/site-nav.test.js fails if a page drifts).",
+  "_about": "The one menu for every jtees.net page AND the Design Lab (design.jtees.net reads assets/data/site-nav.html). Edit this, then run: node tools/site-nav.js --write  (tests/site-nav.test.js fails if a page drifts).",
   "announcement": [
     {
       "text": "⚡ Fast turnaround · Small orders 5–10 business days · Rush available",
@@ -257,6 +257,7 @@
     "tel": "+17739004592"
   },
   "instagram": "https://www.instagram.com/jtees228",
+  "facebook": "https://www.facebook.com/Jtees228",
   "quote": {
     "label": "Get a Quote",
     "href": "/contact"
@@ -332,7 +333,7 @@
         "href": "https://design.jtees.net/products.php"
       },
       {
-        "label": "Design Studio",
+        "label": "Design Lab",
         "href": "https://design.jtees.net/editor.php?product_base=12"
       },
       {

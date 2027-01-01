@@ -52,7 +52,7 @@ test('the morning email section: real refusals first, bots as a side count, link
   assert.match(html, /Hit the 4-an-hour limit: 2/);
   assert.match(html, /Failed the human check \(embroidery form\): 1/);
   assert.match(html, /jtees\.net \/&lt;b&gt;old&lt;\/b&gt;\.html — 5× <span[^>]*>from google\.com/);
-  assert.match(html, /Design Studio \/gone — 1×<\/div>/);
+  assert.match(html, /Design Lab \/gone — 1×<\/div>/);
   assert.doesNotMatch(html, /<b>old/);
 });
 

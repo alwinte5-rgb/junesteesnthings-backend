@@ -77,6 +77,7 @@ function pages() {
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 const ICON = {
+  fb: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 21.9v-7.7h2.6l.5-3.1h-3.1V9.1c0-.9.4-1.7 1.8-1.7h1.4V4.8s-1.3-.2-2.5-.2c-2.5 0-4.2 1.5-4.2 4.3v2.2H7.2v3.1H10v7.7z"/></svg>',
   ig: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.2c3.2 0 3.6 0 4.8.1 3.3.1 4.8 1.7 4.9 4.9.1 1.3.1 1.6.1 4.8s0 3.6-.1 4.8c-.1 3.2-1.7 4.8-4.9 4.9-1.3.1-1.6.1-4.8.1s-3.6 0-4.8-.1c-3.3-.1-4.8-1.7-4.9-4.9C2.2 15.6 2.2 15.2 2.2 12s0-3.6.1-4.8C2.4 3.9 3.9 2.4 7.2 2.3 8.4 2.2 8.8 2.2 12 2.2zm0 3.6a6.2 6.2 0 1 0 0 12.4 6.2 6.2 0 0 0 0-12.4zm0 10.2a4 4 0 1 1 0-8 4 4 0 0 1 0 8zm6.4-11.8a1.4 1.4 0 1 0 0 2.9 1.4 1.4 0 0 0 0-2.9z"/></svg>',
   phone: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1C7 1 3 5 3 10v7c0 1.7 1.3 3 3 3h3v-8H5v-2c0-3.9 3.1-7 7-7s7 3.1 7 7v2h-4v8h3c1.7 0 3-1.3 3-3v-7c0-5-4-9-9-9z"/></svg>',
   cart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm10 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM5.2 4l.9 2H20a1 1 0 0 1 .9 1.4l-3.3 6A2 2 0 0 1 15.9 14H8.1l-1 1.8V16h12v2H7a2 2 0 0 1-1.8-2.9l1.4-2.5L3 4H1V2h3.3l.9 2z"/></svg>',
@@ -86,7 +87,7 @@ const ICON = {
 };
 
 /* `site` is '' for jtees.net's own pages (links stay relative) and
-   'https://www.jtees.net' for the snippet the Design Studio shows, where every
+   'https://www.jtees.net' for the snippet the Design Lab shows, where every
    jtees.net link and asset must be absolute. */
 function render(nav, site = '') {
   const abs = (h) => (site && h.startsWith('/') ? site + h : h);
@@ -120,7 +121,7 @@ function render(nav, site = '') {
   const ticker = tick ? `<div class="jtn-tick" aria-hidden="true"><div class="jtn-tick-track">${tick}${tick}</div></div>` : '';
   const tel = `tel:${nav.phone.tel}`;
   const sms = `sms:${nav.phone.tel}?&body=Hi%20June%27s%20Tees!%20I%20have%20a%20question%20about%20a%20custom%20order.`;
-  /* Product search: a plain GET form to the Design Studio's product list
+  /* Product search: a plain GET form to the Design Lab's product list
      (products.php?q=). The header icon is a link to that list, so it works
      with no script; assets/js/site-nav.js turns it into a toggle for the
      search field. */
@@ -143,6 +144,7 @@ ${ticker}
     </nav>
     <div class="jtn-act">
       <a href="${esc(nav.instagram)}" class="jtn-icon" target="_blank" rel="noopener noreferrer" aria-label="Instagram">${ICON.ig}</a>
+      <a href="${esc(nav.facebook)}" class="jtn-icon" target="_blank" rel="noopener noreferrer" aria-label="Facebook">${ICON.fb}</a>
       <a href="${tel}" class="jtn-contact" aria-label="Call us">${ICON.phone}<span><b>Talk to a Real Person</b>${esc(nav.phone.display)}</span></a>
       ${/* Text Us opens the Tawk messenger on every device (assets/js/site-nav.js);
             Talk to a Real Person always dials (owner, 2026-10-02). */ ''}<a href="${sms}" class="jtn-contact" aria-label="Text us">${ICON.text}<span><b>Text Us</b>Fast reply</span></a>
@@ -206,6 +208,7 @@ function renderFooter(nav, site = '') {
       <p>${esc(f.areas_note)}</p>
       <div class="jtf-social">
         <a href="${esc(nav.instagram)}" target="_blank" rel="noopener noreferrer">${ICON.ig}<span>Instagram @${esc(nav.instagram.replace(/\/+$/, '').split('/').pop())}</span></a>
+        <a href="${esc(nav.facebook)}" target="_blank" rel="noopener noreferrer">${ICON.fb}<span>Facebook</span></a>
         <a href="${tel}">${ICON.phone}<span>${esc(nav.phone.display)}</span></a>
       </div>
       </div>
@@ -353,7 +356,7 @@ function run(mode) {
   const block = render(nav);
   const footer = renderFooter(nav);
   const drifted = [];
-  /* The Design Studio's copy: same menu, absolute links. design.jtees.net
+  /* The Design Lab's copy: same menu, absolute links. design.jtees.net
      fetches this file (jt-site-nav.php) and keeps a copy in its repo. */
   const snippetFile = path.join(PUBLIC, 'assets', 'data', 'site-nav.html');
   const snippet = render(nav, 'https://www.jtees.net') + '\n';

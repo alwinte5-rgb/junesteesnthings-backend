@@ -20,7 +20,7 @@
     ['💲 How much does a custom shirt cost?', "Printing is priced per piece and drops fast with quantity — for example a full-color print runs about $20 at 1 piece down to $5.50 at 200+ (plus the garment). Design it at design.jtees.net to see your exact price live, or tell us what you need in chat and we'll quote it."],
     ['⏱️ How fast can I get my order?', 'Small orders take 5–10 business days and larger orders 7–14, depending on the project. Need it in under 5 days? Rush turnaround is available for a fee. Have a deadline? Chat with us and tell us the date.'],
     ['👕 Do you have minimums?', 'No minimums with DTF printing! Order a single shirt or hundreds at a great price. Screen printing starts at 50 pieces per design. Bulk orders get volume discounts with big breaks at 12, 24, 48, and 100+.'],
-    ['🎨 Can you help me with my design?', 'Yes! Designing it yourself is free in our online Design Studio (jtees.net), with uploads, fonts, graphics, and an AI designer. Or press "Have us design it" there and our designer makes it for you, for a design fee shown on your quote before any work starts.'],
+    ['🎨 Can you help me with my design?', 'Yes! Designing it yourself is free in our online Design Lab (jtees.net), with uploads, fonts, graphics, and an AI designer. Or press "Have us design it" there and our designer makes it for you, for a design fee shown on your quote before any work starts.'],
     ['🧵 Do you do embroidery?', 'We do! Embroidery is priced by size: small left-chest from $10/ea up to full-back from $45/ea, and prices drop with quantity. No stitch file? One-time digitizing is $30–$80 and reorders never pay it again.'],
     ['📦 Do you ship?', "Yes, we ship nationwide. Local Chicago customers can also pick up at 3047 N Lincoln Ave #435, Mon–Fri 10:30 AM–6 PM, by appointment — call or text (773) 900-4592 to set a time."],
     ['🏢 Business & team orders?', 'We outfit businesses and teams with embroidered polos, branded tees, hats, and jackets. Send your logo once — we keep it on file for every reorder. Volume pricing applies.'],
@@ -58,6 +58,18 @@
     return '';
   }
   window.__jtChatCheckDetails = checkDetails;
+  /** The shop's hours in Chicago (tools/lib/voice.js OPEN), so a visitor at
+      night is told when to expect an answer (owner, 2027-01-01). */
+  function shopOpen(now) {
+    try {
+      var v = {};
+      new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', weekday: 'short', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' })
+        .formatToParts(now || new Date()).forEach(function (p) { v[p.type] = p.value; });
+      var mins = (Number(v.hour) % 24) * 60 + Number(v.minute);
+      return !/^S/.test(v.weekday) && mins >= 630 && mins < 1080;
+    } catch (e) { return true; }
+  }
+  window.__jtShopOpen = shopOpen;
   /* site-nav.js opens chat through this, so "Text us" links get the same step. */
   window.jtOpenChat = function () { openTawk(); };
   window.__jtChatState = function () { return { given: detailsGiven(), pending: pending, shown: tawkShown }; };
@@ -251,7 +263,8 @@
       'border:1px solid #CFE8F6;border-radius:14px;');
     form.setAttribute('novalidate', '');
     var intro = el('div', 'font-size:13px;color:#1f2937;line-height:1.45;');
-    intro.textContent = 'Hi! 👋 What’s your name and email? If you step away, we’ll reply by email.';
+    intro.textContent = shopOpen() ? 'Hi! 👋 What’s your name and email? If you step away, we’ll reply by email.'
+      : 'Hi! 👋 We’re closed right now, but leave us a message. What’s your name and email? We’ll reply by email when we open, Mon–Fri 10:30 AM–6 PM.';
     function field(type, label, auto) {
       var i = el('input', 'width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:14px;font-family:inherit;');
       i.type = type; i.required = true; i.setAttribute('aria-label', label); i.placeholder = label; i.autocomplete = auto;

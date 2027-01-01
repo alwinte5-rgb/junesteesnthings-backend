@@ -210,3 +210,14 @@ test('"Chat with a real person" without details points at the form instead of op
   assert.equal(p.calls.maximize, 1);
   assert.equal(p.form.style.display, 'none');
 });
+
+test('the shop hours the form goes by: Mon-Fri 10:30-6 in Chicago, as the phone line', () => {
+  const at = SRC.indexOf('function shopOpen(now)');
+  const shopOpen = vm.runInNewContext('(' + SRC.slice(at, SRC.indexOf('\n  }\n', at) + 4) + ')', { Intl, Date, Number });
+  const { isOpen } = require('../tools/lib/voice');
+  for (const t of ['2027-01-04T16:29:00Z', '2027-01-04T16:30:00Z', '2027-01-04T23:59:00Z', '2027-01-05T00:00:00Z', '2027-01-02T18:00:00Z',
+    '2027-01-03T18:00:00Z', '2027-01-05T06:10:00Z', '2027-07-06T15:30:00Z', '2027-07-06T23:00:00Z']) {
+    assert.strictEqual(shopOpen(new Date(t)), isOpen(new Date(t)), t);
+  }
+  assert.match(SRC, /We’re closed right now, but leave us a message\./);
+});

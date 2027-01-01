@@ -222,13 +222,14 @@ test('a stamped stylesheet replaces the old link where it stood, so later styles
   assert.match(css.put('<head>\n</head>'), /site-nav\.css\?v=[0-9a-f]{8}" \/>\n<\/head>/, 'no link yet: added before </head>');
 });
 
-test('every page has the one shared footer, with a working Instagram link', () => {
+test('every page has the one shared footer, with working Instagram and Facebook links', () => {
   const nav = JSON.parse(read('assets/data/site-nav.json'));
   for (const rel of NAV.pages()) {
     const html = read(rel);
     assert.strictEqual((html.match(/<footer\b/gi) || []).length, 1, rel + ': exactly one footer');
     assert.ok(html.includes(NAV.FSTART), rel + ': the shared footer');
     assert.ok(html.includes(`href="${nav.instagram}" target="_blank" rel="noopener noreferrer"`), rel + ': Instagram');
+    assert.strictEqual(html.split(`<a href="${nav.facebook}"`).length - 1, 2, rel + ': Facebook, in the header and the footer');
   }
   // Every service and group in the menu is in the footer.
   const foot = NAV.renderFooter(nav);
