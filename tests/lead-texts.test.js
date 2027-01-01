@@ -104,9 +104,10 @@ test('the follow-ups still go, but never let a text lead go', () => {
   assert.match(src.slice(src.indexOf('async function sendLeadFollowUps(')), /SELECT s\.\*, \$\{LEAD_TEXTED\} AS texted/);
 });
 
-test('a text lead still open takes their next text at any age, never a second card', () => {
+test('a text lead still waiting for its quote takes their next text at any age; a quoted or finished one never does', () => {
   const f = src.slice(src.indexOf('async function textToLead('), src.indexOf('/* Their name, if they have ever given it to us'));
-  assert.match(f, /s\.source = 'text' AND \(s\.dismissed_at IS NULL OR s\.created_at > NOW\(\) - INTERVAL '14 days'\)/);
+  assert.match(f, /s\.source = 'text' AND \(s\.created_at > NOW\(\) - INTERVAL '14 days'/);
+  assert.match(f, /OR \(s\.dismissed_at IS NULL AND s\.outcome IS NULL\s+AND NOT EXISTS \(SELECT 1 FROM quotes q WHERE \(q\.from_submission_id = s\.id OR \(\$\{LEAD_QUOTE_MATCH\}\)\) AND \$\{LEAD_QUOTE_LIVE\}\)/);
 });
 
 test('the bulk clear leaves texts alone, on the button and in the query', () => {

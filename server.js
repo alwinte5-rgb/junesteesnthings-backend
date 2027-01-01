@@ -5539,15 +5539,19 @@ async function textToLead(from, text, sid) {
     const { rows: seen } = await pool.query(`SELECT id FROM submissions WHERE dedupe_key = $1`, ['sms:' + sid]);
     if (seen.length) return { lead: seen[0].id };
   }
-  /* An open lead this number texted in, however old (texts stay on Leads until
-     they are quoted, 2027-01-01), or one the shop texted from its card
+  /* An open lead this number texted in (any age until it is quoted: texts stay
+     on Leads until then, 2027-01-01), or one the shop texted from its card
      ("Text them", 2026-11-12) in the last two weeks: the reply belongs with
      what was said. Before, a web-form lead texted from Leads had its answer
      filed as a brand-new lead. The lead texted from most recently wins. */
   const { rows: open } = await pool.query(
     `SELECT s.id FROM submissions s
       WHERE ${samePhone} AND (s.dismissed_at IS NULL OR s.dismiss_reason = ANY($2))
-        AND ((s.source = 'text' AND (s.dismissed_at IS NULL OR s.created_at > NOW() - INTERVAL '14 days'))
+        AND ((s.source = 'text' AND (s.created_at > NOW() - INTERVAL '14 days'
+              /* Older: only one still waiting for its quote. A quoted or finished
+                 one is off Leads, and their new text would never be seen on it. */
+              OR (s.dismissed_at IS NULL AND s.outcome IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM quotes q WHERE (q.from_submission_id = s.id OR (${LEAD_QUOTE_MATCH})) AND ${LEAD_QUOTE_LIVE}))))
           /* Let go in the old-contacts clean-up: quiet 15+ days by definition, so
              the 14-day windows can never hold; their number is enough. */
           OR s.dismiss_reason = $3
@@ -32184,13 +32188,13 @@ const LEAD_QUOTE_MATCH = `(NULLIF(lower(trim(q.email)),'') = lower(trim(s.email)
 const leadLastWordSql = (param) => `(SELECT row_to_json(w) FROM (SELECT kind, left(body, 40) AS body, created_at FROM lead_notes
               WHERE submission_id = s.id AND NOT auto AND kind = ANY($${param}) ORDER BY created_at DESC, id DESC LIMIT 1) w)`;
 /* Lead s came in as a text, and they really texted: a missed call is kept as a
-   text lead too, and on its own it is not one. Its number is matched as
-   sms_messages keeps it (LEADTEXTS.phoneOf), a few minutes early because their
-   text is saved just before its lead. */
-const LEAD_TEXTED = `(s.source = 'text' AND EXISTS (SELECT 1 FROM sms_messages m
+   text lead too, and on its own it is not one. Either a text made the lead (its
+   key is Twilio's message id, a call's is not), or one came after the call. Its
+   number is matched as sms_messages keeps it (LEADTEXTS.phoneOf). */
+const LEAD_TEXTED = `(s.source = 'text' AND (s.dedupe_key ~ '^sms:(SM|MM)' OR EXISTS (SELECT 1 FROM sms_messages m
               WHERE m.phone = '+1' || right(regexp_replace(COALESCE(s.phone, ''), '\\D', '', 'g'), 10)
                 AND m.kind = 'inbound' AND m.template = 'reply' AND m.status <> 'failed'
-                AND m.created_at >= s.created_at - INTERVAL '10 minutes'))`;
+                AND m.created_at >= s.created_at - INTERVAL '10 minutes')))`;
 async function leadsWithStatus() {
   const { rows } = await pool.query(
     `SELECT s.*, ${LEAD_TEXTED} AS texted,
@@ -32233,7 +32237,8 @@ async function addLeadTexts(leads) {
       `SELECT phone, kind, template, body, status, media, quote_code, created_at FROM sms_messages
         WHERE phone = ANY($1::text[]) AND template = ANY($2::text[]) ORDER BY created_at, id`, [phones, LEADTEXTS.TEMPLATES]);
     const byPhone = new Map();
-    for (const m of rows) byPhone.set(m.phone, [...(byPhone.get(m.phone) || []), m]);
+    for (const p of phones) byPhone.set(p, []);
+    for (const m of rows) byPhone.get(m.phone).push(m);
     for (const l of leads) l.texts = LEADTEXTS.textsFor(l, byPhone.get(LEADTEXTS.phoneOf(l)));
   } catch (e) {
     console.error('lead texts not read:', e.message);
@@ -32924,7 +32929,7 @@ app.get('/admin/leads', requireAdmin, async (req, res) => {
     const bucket = (l) => LEADBOARD.bucketOf(l, isFoundLead);
     /* Contacted is everyone we wrote to last; Open leaves them out until they write back. */
     const inStatus = (l, st) => st === 'all' || (st === 'open' ? LEADBOARD.isOpen(l, isFoundLead)
-      : st === 'reach' ? bucket(l) === 'reach_out' : st === 'contacted' ? bucket(l) === 'contacted'
+      : st === 'reach' ? bucket(l) === 'reach_out' : st === 'contacted' ? bucket(l) === 'contacted' || bucket(l) === 'to_quote'
       : st === 'answer' ? bucket(l) === 'answer' : l.lead_status === st);
     const source = SOURCES.includes(String(req.query.source)) ? String(req.query.source) : 'all';
     const q = String(req.query.q || '').trim().slice(0, 80);
@@ -33019,7 +33024,8 @@ app.get('/admin/leads', requireAdmin, async (req, res) => {
 
     const grid = (list) => `<div class="grid-cards">${list.map((l) => `<div id="lead-${l.id}">${leadCardHtml(l, { back: '/admin/leads', roster })}${
       leadWorkPanel(l, notesBy[l.id] || [], roster, currentActor())}</div>`).join('')}</div>`;
-    const contactedCount = count('contacted', source);
+    /* The ones off this list; answered texts are under Contacted too, but stay on it. */
+    const contactedCount = found.filter((l) => bucket(l) === 'contacted' && inSource(l, source)).length;
     const none = (text) => `<div class="card">${emptyState(text)}</div>`;
     const body = q && !shown.length ? none(`Nothing matches &ldquo;${escEmail(q)}&rdquo;.`)
       : status === 'open'
