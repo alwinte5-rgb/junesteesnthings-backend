@@ -27,7 +27,7 @@ Decoration: screen printing, embroidery, DTF transfers (no minimum), sublimation
 Signs and displays: banners, yard signs, X-frame banners, table covers, step and repeat backdrops, big head cutouts.
 Printing: roll labels, trifold brochures.
 Gifts and decor: photo pillows and pillow covers (a big Christmas seller), custom glassware (wine glasses, tumblers), photo socks, personalized Santa sacks, event decor and favors (arches, cutouts, chip bags, gable boxes, goodie bags).
-Services: graphic design, the online Design Studio at jtees.net where customers design their own.
+Services: graphic design, the online Design Lab at jtees.net where customers design their own.
 Not sold: gift wrap, greeting or holiday cards, anything not listed above.`;
 
 const rulesText = () => RULES.map((g) => `${g.head}:\n${g.items.map((x) => `- ${x}`).join('\n')}`).join('\n\n');

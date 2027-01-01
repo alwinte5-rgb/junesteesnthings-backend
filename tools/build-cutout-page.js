@@ -399,7 +399,7 @@ const BODY = `<section class="hero">
       <a href="tel:+17739004592" class="btn btn-outline-white">(773) 900-4592</a>
     </div>
     <div class="hero-badges">
-      <div class="hero-badge">Chicago &mdash; 3047 N Lincoln Ave</div>
+      <div class="hero-badge">Chicago &mdash; 3047 N Lincoln Ave #435</div>
       <div class="hero-badge">Pickup by appointment</div>
       <div class="hero-badge">Any photo, any face</div>
     </div>

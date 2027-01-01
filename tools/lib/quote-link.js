@@ -12,9 +12,11 @@
    it however old (a form, a call logged on Leads, an earlier text), any job
    ever, or any text the shop ever sent it; a person answers those. Never
    after a STOP. GRAD has its own reply (grad-keyword.js). server.js sends it
-   (sendQuoteLinkReplies), in texting hours from the webhook, else from the
-   hourly sweep from 9am; a night text it then cannot answer goes to the
-   owner's phone at that point (forwardHeldText).
+   (sendQuoteLinkReplies) from the webhook at any hour, since they wrote first
+   (owner, 2027-01-01); what could not go at night, the hourly sweep retries
+   from 9am, and a night text it then cannot answer goes to the owner's phone
+   at that point (forwardHeldText). Anyone this is not for gets the plain "we
+   got it" (auto-reply.js).
 
    It is an automatic note on their lead, as the GRAD reply is: the lead still
    waits on Leads for a person, and the lead follow-ups (which ask them to

@@ -14,7 +14,7 @@
  *
  *   hero          H1, pitch, the Google rating and the main photo
  *   our work      shop photos, straight after the hero
- *   products      "Design This" cards that open the Design Studio
+ *   products      "Design This" cards that open the Design Lab
  *   reviews       three Google reviews, the only reviews on the page; every
  *                 review is in the HTML and assets/js/pb-reviews.js picks
  *                 three at random, so pages and visits differ
@@ -27,7 +27,7 @@
  * follow the article.
  *
  * assets/js/shop-feed.js refreshes the cards' photos and prices from the
- * Design Studio when it answers. A sticky "Design yours / Call" bar rides
+ * Design Lab when it answers. A sticky "Design yours / Call" bar rides
  * along with the products block on phones.
  *
  *   node tools/page-blocks.js --write   rewrite every listed page
@@ -45,7 +45,8 @@ const REVIEWS = path.join(PUBLIC, 'assets', 'data', 'reviews.json');
 // Hash-stamped (tools/lib/css-tag.js), like site-nav.css.
 const BLOCKS_CSS = require('./lib/css-tag').cssTag('/assets/css/page-blocks.css');
 const { assetStamp } = require('./lib/css-tag');
-const FEED_TAG = '<script src="/assets/js/shop-feed.js?v=20261214a" defer></script>';
+const { screenText } = require('./lib/screen-from');
+const FEED_TAG = '<script src="/assets/js/shop-feed.js?v=20270101a" defer></script>';
 // Any older shop-feed tag is swapped for FEED_TAG, so a script change reaches every page.
 const FEED_ANY = /<script src="\/assets\/js\/shop-feed\.js(?:\?v=[\w.-]+)?" defer><\/script>/;
 const PHONE = { tel: '+17739004592', display: '(773) 900-4592' };
@@ -61,10 +62,10 @@ const { escHtml: esc } = require('./lib/html-escape');
 
 /* data-from names the page in GA4's designer_open event (analytics.js):
    services/embroidery.html -> svc_embroidery, blog/x.html -> blog_x. */
-/* Every mention of the Design Studio is a link to it (owner, 2026-10-17:
+/* Every mention of the Design Lab is a link to it (owner, 2026-10-17:
    "make sure any mention of the designer takes you there"). */
 const STUDIO = 'https://design.jtees.net/products.php';
-const studioLink = (html, from) => html.replace(/Design Studio/, `<a href="${STUDIO}" data-from="${from}">Design Studio</a>`);
+const studioLink = (html, from) => html.replace(/Design Lab/, `<a href="${STUDIO}" data-from="${from}">Design Lab</a>`);
 
 function fromTag(rel) {
   const [dir, file] = rel.split('/');
@@ -121,15 +122,22 @@ const DOTS_ROW = '<div class="pb-dots" aria-hidden="true"></div>';
    price undersells a pack). item.allIn: an all-in item (mugs, pillows) keeps
    its own photo, the feed's being the bare designer drawing, and takes the
    feed's price only when the feed sends a real all-in one. */
+/* opts.screen: the screen printing page (pages[rel].screen), where a card
+   shows the price at the 50-piece minimum (owner, 2027-01-01). The catalog's
+   `screen50` is what shows before the live price lands (shop-feed.js). */
+function screenPrice(item) {
+  if (!(item.screen50 > 0)) throw new Error(`${item.name}: no screen50 price for the screen printing page`);
+  return screenText({ qty: 50, each: item.screen50 });
+}
 function card(item, from, kind = 'service', opts = {}) {
-  return `<a class="pb-card" href="${esc(item.link)}" data-from="${from}" data-card="${kind}"${item.own ? ' data-own="1"' : ''}${item.allIn ? ' data-all-in="1"' : ''}>
+  return `<a class="pb-card" href="${esc(item.link)}" data-from="${from}" data-card="${kind}"${item.own ? ' data-own="1"' : ''}${item.allIn ? ' data-all-in="1"' : ''}${opts.screen ? ' data-screen="1"' : ''}>
       <div class="pb-im"><img src="${esc(item.image)}" alt="Custom ${esc(item.name)} by June's Tees" loading="lazy" width="300" height="300" /></div>
-      <div class="pb-bd"><div class="pb-nm">${esc(item.name)}</div><div class="pb-pr">${esc(item.price)}</div>${PRODUCT_LINK.test(item.link) && !item.own ? DOTS_ROW : ''}${opts.badges ? badges(item) : ''}<span class="pb-go">Design This &rarr;</span></div>
+      <div class="pb-bd"><div class="pb-nm">${esc(item.name)}</div><div class="pb-pr">${esc(opts.screen ? screenPrice(item) : item.price)}</div>${PRODUCT_LINK.test(item.link) && !item.own ? DOTS_ROW : ''}${opts.badges ? badges(item) : ''}<span class="pb-go">Design This &rarr;</span></div>
     </a>`;
 }
 
 /* The homepage's trust marks on a product card (owner, 2026-12-13: "badges
-   on product cards"). Every product in the Design Studio can be ordered one
+   on product cards"). Every product in the Design Lab can be ordered one
    at a time; "Printed in Chicago" only on what our own shop prints
    (catalog `local: true`: the S&S garments, hats and totes, and the
    sublimation mugs and pillow), never on an item a supplier makes. */
@@ -203,7 +211,7 @@ function featuredBlock(data, rel, from) {
   return `<section class="pb-products pb-featured" aria-labelledby="pb-featured-h">
   <div class="pb-wrap">
     <div class="pb-head">
-      <div><div class="pb-tag"><a href="${STUDIO}" data-from="${from}">Design Studio</a> &middot; design it online</div><h2 id="pb-featured-h">${esc(f.heading)}</h2></div>
+      <div><div class="pb-tag"><a href="${STUDIO}" data-from="${from}">Design Lab</a> &middot; design it online</div><h2 id="pb-featured-h">${esc(f.heading)}</h2></div>
     </div>
     ${body}
   </div>
@@ -229,7 +237,7 @@ function labSection(from) {
   <div class="pb-wrap pb-lab-in">
     <a class="pb-lab-shot" href="${EDITOR}" data-from="${from}_lab" aria-label="Open the Design Lab"><img src="${LAB_IMG}?v=${assetStamp(LAB_IMG)}" alt="The June's Tees Design Lab: a custom tee being designed online" loading="lazy" ${labDims()} /></a>
     <div>
-      <div class="pb-tag">Built into the <a href="${STUDIO}" data-from="${from}">Design Studio</a></div>
+      <div class="pb-tag">Built into the <a href="${STUDIO}" data-from="${from}">Design Lab</a></div>
       <h2 id="pb-lab-h">The <a href="${EDITOR}" data-from="${from}_lab">Design Lab</a> makes it fun &amp; easy</h2>
       <p>Upload your logo or photo, add text, or describe your idea and let the built-in AI design help start it for you. See it on the product as you go, with live pricing.</p>
       <ul class="pb-lab-feats"><li>⬆️ Upload your logo</li><li>🔤 Hundreds of fonts</li><li>✨ AI design help</li></ul>
@@ -248,7 +256,7 @@ function labSection(from) {
    a jump to the kit built into the page. */
 function productsBlock(data, page, rel, opts = {}) {
   /* A printed-product page (calendars, pouches: tools/occasion-pages.js kind
-     "print") is about one item the Design Studio does not sell; apparel
+     "print") is about one item the Design Lab does not sell; apparel
      shelves and the garment Design Lab there would be off the subject. */
   if (page.print) return '';
   const kit = require('./lib/kit-link').kitLink(page.kit, rel, opts);
@@ -260,10 +268,11 @@ ${featuredBlock(data, rel, from)}
 <section class="pb-products" aria-labelledby="pb-products-h">
   <div class="pb-wrap">
     <div class="pb-head">
-      <div><div class="pb-tag"><a href="${STUDIO}" data-from="${from}">Design Studio</a> &middot; see it before you buy</div><h2 id="pb-products-h">${studioLink(esc(page.heading), from)}</h2></div>
+      <div><div class="pb-tag"><a href="${STUDIO}" data-from="${from}">Design Lab</a> &middot; see it before you buy</div><h2 id="pb-products-h">${studioLink(esc(page.heading), from)}</h2></div>
       <a class="pb-all" href="${STUDIO}" data-from="${from}">All products &rarr;</a>
     </div>
-    ${linkRow(data, page, from, rel)}${shelves(data, shelvesFor(data, page, rel), from)}
+    ${linkRow(data, page, from, rel)}${shelves(data, shelvesFor(data, page, rel), from, { screen: !!page.screen })}${page.screen ? `
+    <p class="pb-note">${esc(page.screen)}</p>` : ''}
     <p class="pb-note">Pick a product, add your text, photo or logo, and see the price as you go. Prefer help? <a href="/contact">Send us your idea</a>, call <a href="tel:${PHONE.tel}">${PHONE.display}</a> or email <!--email_off--><a href="mailto:${EMAIL}">${EMAIL}</a><!--/email_off-->.</p>
   </div>
 </section>
@@ -617,7 +626,7 @@ function validate(data) {
   for (const [id, c] of Object.entries(data.catalog)) {
     let u;
     try { u = new URL(c.link); } catch { bad.push(`${id}: bad link`); continue; }
-    if (u.protocol !== 'https:' || u.host !== 'design.jtees.net') bad.push(`${id}: link leaves the Design Studio`);
+    if (u.protocol !== 'https:' || u.host !== 'design.jtees.net') bad.push(`${id}: link leaves the Design Lab`);
     if (!c.name || !c.price) bad.push(`${id}: missing name or price`);
     if (!fs.existsSync(path.join(PUBLIC, c.image))) bad.push(`${id}: no photo at ${c.image}`);
   }

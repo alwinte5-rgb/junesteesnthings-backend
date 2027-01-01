@@ -28,6 +28,7 @@ const DELIV = require('./tools/lib/delivery');
 const { createDeliveryStore } = require('./tools/lib/delivery-store');
 const { quoteAnalyticsTags, paidQuery } = require('./tools/lib/quote-analytics');
 const { cleanShopFeed } = require('./tools/lib/shop-feed');
+const { withScreenPrices } = require('./tools/lib/screen-from');
 const { legacyRedirect, LEGACY_PATHS } = require('./tools/lib/legacy-redirects');
 const { parseFirstTouch, firstTouchLabel } = require('./tools/lib/first-touch');
 const SITEHEALTH = require('./tools/lib/site-health');
@@ -89,6 +90,7 @@ function pickupHowHtml() {
 const { verifyTwilioSignature, classifyInbound } = require('./tools/lib/twilio-webhook');
 const GRADKW = require('./tools/lib/grad-keyword');
 const QLINK = require('./tools/lib/quote-link');
+const AUTOREPLY = require('./tools/lib/auto-reply');
 const BLOG = require('./tools/lib/blog');
 const BLOGPAGE = require('./tools/lib/blog-html');
 const BLOGQ = require('./tools/lib/blog-quality');
@@ -3606,7 +3608,7 @@ function designerPromoBlock() {
     `<td style="padding:0 4px;"><a href="https://design.jtees.net/products.php"><img src="https://www.jtees.net/assets/images/email/${file}" alt="${alt}" width="170" style="width:100%;max-width:170px;border-radius:8px;display:block;" /></a></td>`;
   return `
     <div style="margin-top:28px;padding-top:22px;border-top:1px solid #E5E7EB;">
-      <h3 style="color:#0B1F4B;margin:0 0 6px;">Try our new online Design Studio 🎨</h3>
+      <h3 style="color:#0B1F4B;margin:0 0 6px;">Try our new online Design Lab 🎨</h3>
       <p style="color:#374151;margin:0 0 14px;">Put your own design on tees, hoodies and more — create it online and see it instantly.</p>
       <table role="presentation" style="width:100%;border-collapse:collapse;"><tr>
         ${img('work-meaq.jpg', 'Custom brand hoodie and hat we printed')}
@@ -5486,7 +5488,7 @@ async function studioJobFor({ phone = '', email = '' }) {
       `SELECT quote_code, created_at FROM (
          SELECT quote_code, created_at FROM client_emails WHERE quote_code = ANY($1::text[]) AND status = 'sent'
          UNION ALL
-         SELECT quote_code, created_at FROM sms_messages WHERE quote_code = ANY($1::text[]) AND status IN ('sent', 'delivered')) o
+         SELECT quote_code, created_at FROM sms_messages WHERE quote_code = ANY($1::text[]) AND status IN ('sent', 'delivered') AND template <> 'auto-reply') o
         WHERE created_at > NOW() - INTERVAL '30 days' ORDER BY created_at DESC LIMIT 1`, [[code, ...(q ? [q.code] : [])]]);
     /* An open enquiry of theirs that is newer than anything about the order:
        they are answering that. Left to the rules for leads. */
@@ -5698,6 +5700,32 @@ async function sendQuoteLinkReplies({ phone = null, dryRun = false } = {}) {
       .catch((e) => { reportError('quote-link', e, `note for ${to}`).catch(() => {}); });
   }
   return sent ? `${sent} sent` : '';
+}
+
+/** "We got your text" to a customer who wrote and was sent nothing else
+ *  (tools/lib/auto-reply.js). `lead` is textToLead's answer: the note goes on
+ *  the lead, as an automatic one, so the lead still waits for a person; on a
+ *  job the text itself is in the job's messages. Returns the send's status,
+ *  or '' when none is due. */
+async function sendAutoReply({ phone, text, lead = {} }) {
+  if (AUTOREPLY.isTapback(text) || !VOICE.callable(phone)) return '';
+  const { rows } = await pool.query(
+    `SELECT 1 FROM sms_messages
+      WHERE phone = $1 AND kind <> 'inbound' AND status <> 'failed' AND template = ANY($2::text[])
+        AND created_at > NOW() - make_interval(hours => $3::int)
+      UNION ALL SELECT 1 FROM blocked_callers WHERE phone = $1 LIMIT 1`,
+    [phone, [...GRADKW.ANSWERED_BY, QLINK.TEMPLATE, AUTOREPLY.TEMPLATE], AUTOREPLY.QUIET_HOURS]);
+  if (rows.length) return '';
+  const body = AUTOREPLY.body({ open: VOICE.isOpen() && !AUTOREPLY.closedToday(), customer: !!lead.quote });
+  const status = await sendCustomerSms({ phone, kind: 'transactional', staffSent: true, quote: lead.quote || null,
+    ref: AUTOREPLY.ref(), msg: { template: AUTOREPLY.TEMPLATE, body } });
+  if (status === 'failed') reportError('auto-reply', new Error('the automatic reply was not accepted by Twilio'), phone).catch(() => {});
+  if (status === 'sent' && lead.lead && !lead.quote) {
+    await pool.query(`INSERT INTO lead_notes (submission_id, kind, body, auto) VALUES ($1, 'text', $2::text, TRUE)`,
+      [lead.lead, `You texted: ${body}`])
+      .catch((e) => { reportError('auto-reply', e, `note for ${phone}`).catch(() => {}); });
+  }
+  return status;
 }
 
 /* A night text held back from the owner's phone for the quote link, which
@@ -6031,6 +6059,11 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
     });
     return;
   }
+  /* "Yes" is a carrier word for opting back in, and also how a customer
+     answers a question. From someone who never texted STOP it is an answer:
+     it goes to the shop like any other text (2027-01-01; it used to reach
+     nobody). */
+  const plainYes = kind === 'start' && /^\W*yes\W*$/i.test(text) && !(await saidStop(from).catch(() => true));
   /* Kept on the customer's latest quote, matched by the last ten digits of the
      phone, so the job page shows their replies beside what they were sent.
      '\\D' is doubled: in a template string '\D' is just 'D'. */
@@ -6070,25 +6103,26 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
       // Rejoins order updates only; marketing needs the box ticked again.
       await recordSmsConsent({ phone: from, transactional: true, marketing: false }, { source: 'sms-reply:start' });
     }
-    if (kind === 'message') {
+    if (kind === 'message' || plainYes) {
       /* A text from someone with no job on the go is an enquiry: it becomes a
          lead (2026-10-05), so the shop can quote it from Leads like any other. */
       const lead = await textToLead(from, text, sid)
         .catch((e) => { console.error('text lead not saved:', e.message); return {}; });
-      /* Texted GRAD from the grad campaign: the grad questions go back at once
-         in texting hours (else the hourly sweep sends them from 9am). */
-      const gradSent = GRADKW.isKeyword(text) && inTextingHours()
+      /* Texted GRAD from the grad campaign: the grad questions go back at once,
+         at any hour (owner, 2027-01-01: every text gets an automatic answer).
+         The hourly sweep retries from 9am what could not go. */
+      const gradSent = GRADKW.isKeyword(text)
         ? await sendGradKeywordReplies({ phone: from, leadId: lead.lead || null })
           .catch((e) => { reportError('grad-keyword', e, from).catch(() => {}); return ''; })
         : '';
-      /* At night: the sweep will send them, unless they already had them this season. */
+      /* Could not go at night: the sweep will send them, unless they already had them this season. */
       const gradLater = !gradSent && GRADKW.isKeyword(text) && !inTextingHours()
         && await pool.query(`SELECT 1 FROM sms_messages WHERE phone = $1 AND ref = $2 AND template = 'grad-keyword' AND status <> 'failed' LIMIT 1`,
           [from, GRADKW.ref()]).then((r) => !r.rows.length, () => false);
       /* A brand-new enquiry gets the quote form's address back (tools/lib/quote-link.js):
-         at once in texting hours, else from 9am by the sweep. */
+         at once, at any hour; what could not go at night, from 9am by the sweep. */
       const newEnquiry = lead.created && !GRADKW.isKeyword(text);
-      const linkSent = newEnquiry && inTextingHours()
+      const linkSent = newEnquiry
         ? await sendQuoteLinkReplies({ phone: from })
           .catch((e) => { reportError('quote-link', e, from).catch(() => {}); return ''; })
         : '';
@@ -6096,6 +6130,11 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
       const linkLater = !linkSent && newEnquiry && !inTextingHours()
         && !(await saidStop(from).catch(() => true))
         && await sendQuoteLinkReplies({ phone: from, dryRun: true }).catch(() => false);
+      /* Everyone else who wrote: "we got it", once per conversation. Not for a
+         text Twilio delivers a second time. */
+      if (!linkSent && !gradSent && (kept || !sid)) {
+        await sendAutoReply({ phone: from, text, lead }).catch((e) => { reportError('auto-reply', e, from).catch(() => {}); });
+      }
       /* And to the owner's phone as a text (owner, 2026-10-06), with who it is
          and a link to their job or lead. Not when the owner's own phone wrote,
          or every test would loop back. A failed forward is reported; the
@@ -8222,7 +8261,7 @@ function textsPage({ email = '', first = '', phone = '', error = '', code = '', 
     .map(([img, label, cat]) => `<a href="${D}/products.php?category_id=${cat}"><img src="/assets/images/shop/${img}.jpg"
       alt="Custom ${label}" loading="lazy">${label}</a>`).join('');
   const top = `<div class="tx-top"><a href="/"><img src="/assets/images/brand/logo-current-900.png" alt="June's Tees &amp; Things"></a></div>`;
-  const foot = `<div class="tx-foot">June's Tees &amp; Things &middot; 3047 N Lincoln Ave, Chicago &middot; (773) 900-4592<br>
+  const foot = `<div class="tx-foot">June's Tees &amp; Things &middot; 3047 N Lincoln Ave #435, Chicago &middot; (773) 900-4592<br>
     <a href="/">jtees.net</a> &middot; <a href="${LAB}">Design Lab</a> &middot; <a href="/sms-terms">SMS terms</a> &middot;
     <a href="${D}/privacy.php">Privacy</a></div>`;
   const body = done ? `${top}
@@ -16745,6 +16784,15 @@ async function getShopFeed() {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const d = cleanShopFeed(await r.json());
     if (!d || !d.categories.length) throw new Error('no usable cards in the designer feed');
+    /* The screen printing page's price at the 50-piece minimum, from the same
+       calculator as a quote. Without the catalogue, or if this step fails, the
+       page keeps its own: every other page's cards never wait on it. */
+    try {
+      const catalog = await SPOTS.within(getCatalog(), 4000);
+      const screens = SCREEN_FEES_LIVE ? ADDONS.filter((a) => a.code === 'screens').map(lineAddonOf) : [];
+      d.products = withScreenPrices(d.products, catalog, (product, method, qty) => priceLine({
+        product, qty, prints: [{ loc: 'front', method, colours: 1 }], addons: screens, blankTiers: BLANK_TIERS }).lineTotal);
+    } catch (e) { reportError('shop-feed:screen-price', e).catch(() => {}); }
     _shopCache = { at: Date.now(), data: d };
     return d;
   } catch (err) {
@@ -25801,7 +25849,7 @@ const GOOTEN = require('./tools/lib/gooten-orders').registerGooten(app, {
   SHIP, ART, PHOTOS: QPHOTOS, quoteTotals, balanceOf, inTextingHours, reportError,
   /* Defined further down the file, so reached when a request needs them. */
   back: (...a) => back(...a), money: (n) => money(n),
-  shop: { name: SHOP_NAME, street1: '3047 N Lincoln Ave', street2: '', city: 'Chicago', state: 'IL', zip: '60657',
+  shop: { name: SHOP_NAME, street1: '3047 N Lincoln Ave', street2: '#435', city: 'Chicago', state: 'IL', zip: '60657',
           phone: SHOP_PHONE, email: SHOP_EMAIL },
   mayUse: (method, route) => STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, method, route),
   staffId: attributedStaffId,
@@ -27176,7 +27224,7 @@ async function renderBoard(VIEW, req, res) {
                   MAX(created_at) FILTER (WHERE status = 'received') AS last_in
              FROM (SELECT quote_code, created_at, status FROM client_emails WHERE quote_code = ANY($1)
                    UNION ALL
-                   SELECT quote_code, created_at, status FROM sms_messages WHERE quote_code = ANY($1) AND template <> 'call') m
+                   SELECT quote_code, created_at, status FROM sms_messages WHERE quote_code = ANY($1) AND template <> 'call' AND template <> 'auto-reply') m
             GROUP BY quote_code`, [codes]).catch((e) => { console.error('board contact lines:', e.message); return { rows: [] }; });
         for (const r of cr) contactBy.set(r.quote_code, r);
       }
@@ -34790,13 +34838,13 @@ app.post('/api/balance-link-email', requireInternalKey, capPerRecipient('balance
       to: v.email,
       replyTo: NOTIFY_EMAIL,
       subject: v.taxRefused
-        ? `Sales tax due on your Design Studio order #${v.orderId}`
-        : `Balance due on your Design Studio order #${v.orderId}`,
+        ? `Sales tax due on your Design Lab order #${v.orderId}`
+        : `Balance due on your Design Lab order #${v.orderId}`,
       html: v.taxRefused
         ? `<div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto;color:#222;">
         <h2 style="color:#1a2e5a;">Sales tax is due on your order</h2>
         <p>Hi ${escEmail(v.name || 'there')},</p>
-        <p>We could not accept the tax-exemption certificate for your Design Studio order
+        <p>We could not accept the tax-exemption certificate for your Design Lab order
           <strong>#${v.orderId}</strong>${v.note ? `: ${escEmail(v.note)}` : '.'}</p>
         <p>So the order carries Illinois sales tax${v.tax > 0 ? ` of <strong>${money(v.tax)}</strong>` : ''}.
           Here is what is due now:</p>
@@ -34808,7 +34856,7 @@ app.post('/api/balance-link-email', requireInternalKey, capPerRecipient('balance
         : `<div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto;color:#222;">
         <h2 style="color:#1a2e5a;">Your order is ready to finish up!</h2>
         <p>Hi ${escEmail(v.name || 'there')},</p>
-        <p>Here is the remaining balance on your Design Studio order <strong>#${v.orderId}</strong>:</p>
+        <p>Here is the remaining balance on your Design Lab order <strong>#${v.orderId}</strong>:</p>
         <p style="font-size:1.4em;"><strong>${money(v.balance)}</strong></p>
         ${button}
         <p style="color:#666;font-size:.9em;">Payment is handled by Stripe. Questions? Just reply to this email.</p>
@@ -52651,7 +52699,7 @@ app.use((err, req, res, _next) => {
    partner, and moved — by the shop or the customer — when timeframes change.
    Rules: tools/lib/delivery.js. Every write: tools/lib/delivery-store.js. */
 
-const SHOP_ADDRESS_LINE = '3047 N Lincoln Ave, Chicago, IL 60657';
+const SHOP_ADDRESS_LINE = '3047 N Lincoln Ave #435, Chicago, IL 60657';
 /* Its own budget: a customer typing a ZIP asks for slots on every change, and
    that must not use up the order limit Accept and Pay share. */
 const deliveryRateLimit = makeRateLimit(60, 60 * 60 * 1000);

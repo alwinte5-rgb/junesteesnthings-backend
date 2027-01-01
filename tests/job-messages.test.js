@@ -425,9 +425,10 @@ test('uploads go to Cloudinary as raw files for design files, with the 10 MB lim
 /* ── A customer's text, forwarded to the owner's phone (2026-10-06) ─────────── */
 
 async function inboundText({ from = '+13125550199', body = 'Can I add 2 XL?', owner = '+17738491854', quote = 'AB12CD', name = 'Kim Lee',
-                             forwards = [], twilioFails = null, media = {}, hours = true, gradReply = '1 sent', hadGrad = false } = {}) {
+                             forwards = [], twilioFails = null, media = {}, hours = true, gradReply = '1 sent', hadGrad = false, kind = 'message', stopped = false } = {}) {
   const ownerTexts = [];
   const grad = [];
+  const auto = [];
   const emails = [];
   const sent = [];
   const sql = [];
@@ -439,7 +440,7 @@ async function inboundText({ from = '+13125550199', body = 'Can I add 2 XL?', ow
     process: { env: { TWILIO_AUTH_TOKEN: 't', TWILIO_TO_NUMBER: owner } },
     verifyTwilioSignature: () => true, TWILIO_INBOUND_URL: 'u',
     normalizeUsPhone: (p) => (p ? '+1' + String(p).replace(/\D/g, '').slice(-10) : null),
-    classifyInbound: () => 'message',
+    classifyInbound: () => kind,
     pool: { query: async (q, args) => {
       sql.push([q, args]);
       if (/SELECT name FROM quotes/.test(q)) return { rows: [{ name }] };
@@ -465,6 +466,7 @@ async function inboundText({ from = '+13125550199', body = 'Can I add 2 XL?', ow
     /* "Text us GRAD" (Grad Era 2027). */
     GRADKW: require('../tools/lib/grad-keyword'), inTextingHours: () => hours,
     sendGradKeywordReplies: async (o) => { grad.push(o); return gradReply; },
+    sendAutoReply: async (o) => { auto.push(o); return 'sent'; }, saidStop: async () => stopped,
     console: { error() {}, warn() {}, log() {} }, String, Number, encodeURIComponent,
   };
   sandbox.MESSAGE_MAX = 10000;
@@ -473,7 +475,7 @@ async function inboundText({ from = '+13125550199', body = 'Can I add 2 XL?', ow
   vm.runInContext(lift('relayOwnerReply') + '\n' + src.slice(start, src.indexOf('\n});', start) + 4), sandbox);
   const res = { type() { return this; }, send() {}, sendStatus() {} };
   await handler({ body: { From: from, Body: body, MessageSid: 'SM1', ...media }, get: () => 'sig' }, res);
-  return { ownerTexts, emails, sent, sql, ownerPics, callbacks, grad };
+  return { ownerTexts, emails, sent, sql, ownerPics, callbacks, grad, auto };
 }
 
 test('a customer\'s text comes to the owner\'s phone with who it is and a link to their job', async () => {
@@ -485,15 +487,29 @@ test('a customer\'s text comes to the owner\'s phone with who it is and a link t
   assert.match(lead.ownerTexts[0], /\(new enquiry L7\).*\/admin\/leads#lead-7/);
 });
 
-test('texting GRAD gets the grad questions at once in texting hours, and the owner is told they went', async () => {
+test('every text gets an automatic answer, and a plain Yes reaches the shop like any other text', async () => {
+  const r = await inboundText();
+  assert.strictEqual(JSON.stringify(r.auto), '[{"phone":"+13125550199","text":"Can I add 2 XL?","lead":{"quote":"AB12CD"}}]');
+  const yes = await inboundText({ body: 'Yes!', kind: 'start' });
+  assert.match(yes.ownerTexts[0], /: "Yes!" Reply here/, 'the answer to a question is never lost');
+  assert.strictEqual(yes.auto.length, 1);
+  for (const o of [{ body: 'Yes', kind: 'start', stopped: true }, { body: 'START', kind: 'start' }, { body: 'STOP', kind: 'stop' }]) {
+    const none = await inboundText(o);
+    assert.strictEqual(none.ownerTexts.length + none.auto.length, 0, JSON.stringify(o) + ': the carrier answers it');
+  }
+  assert.strictEqual((await inboundText({ from: '+17738491854' })).auto.length, 0, 'never to the owner');
+});
+
+test('texting GRAD gets the grad questions at once, and the owner is told they went', async () => {
   const r = await inboundText({ body: 'Grad 2027!', quote: null });
   assert.strictEqual(JSON.stringify(r.grad), '[{"phone":"+13125550199","leadId":7}]', 'sent for this phone, noted on the lead its text made');
   assert.match(r.ownerTexts[0], /: "Grad 2027!" We texted them the grad questions\. Reply here to answer them\./);
   assert.strictEqual(r.emails.length, 1, 'the email still goes');
-  const night = await inboundText({ body: 'GRAD', hours: false });
-  assert.strictEqual(night.grad.length, 0, 'out of hours the sweep sends it from 9am');
+  assert.strictEqual(r.auto.length, 0, 'one automatic answer, not two');
+  assert.strictEqual((await inboundText({ body: 'GRAD', hours: false })).grad.length, 1, 'at night too: they wrote first (owner, 2027-01-01)');
+  const night = await inboundText({ body: 'GRAD', hours: false, gradReply: '' });
   assert.match(night.ownerTexts[0], /: "GRAD" The grad questions go to them after 9am unless you text them first\. Reply here/);
-  const had = await inboundText({ body: 'GRAD', hours: false, hadGrad: true });
+  const had = await inboundText({ body: 'GRAD', hours: false, hadGrad: true, gradReply: '' });
   assert.doesNotMatch(had.ownerTexts[0], /grad questions/, 'already had them this season: nothing is promised');
   const none = await inboundText({ body: 'GRAD', gradReply: '' });
   assert.doesNotMatch(none.ownerTexts[0], /grad questions/, 'not claimed when nothing went (STOP, already sent, the shop answered)');

@@ -37,7 +37,7 @@ const REASON_WORDS = {
 };
 const reasonWords = (r) => REASON_WORDS[r] || (r.startsWith('validation: ') ? 'Refused: ' + r.slice(12) : r);
 
-const SITES = { www: 'jtees.net', design: 'Design Studio' };
+const SITES = { www: 'jtees.net', design: 'Design Lab' };
 
 /** A 404 report from a browser, cleaned, or null. The path keeps no query
  *  string (it could carry anything); the referrer keeps only its hostname. */

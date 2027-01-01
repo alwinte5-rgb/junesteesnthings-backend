@@ -176,7 +176,7 @@ function runPageScript(feed, attrs = {}, extra = {}) {
     card(D + 'products.php?category_id=52', 'From $4.00 + printing')];
   for (const [i, a] of Object.entries(attrs)) Object.assign(cards[i], a);
   if (extra.onCards) extra.onCards(cards);
-  const store = { jt_shop_feed6: JSON.stringify({ at: Date.now(), d: feed }) };
+  const store = { jt_shop_feed7: JSON.stringify({ at: Date.now(), d: feed }) };
   const on = {};
   vm.runInNewContext(src, {
     window: { fetch: (url) => { assert.strictEqual(url, '/api/design-library'); const sync = v => ({ then(fn) { return sync(fn(v)); }, catch() { return this; } }); return sync({ ok: true, json: () => ({ok:true, items: (extra.designs || feed.readymades || []).map(r => ({kind:'readymade',...r})), ...(extra.home ? { home: extra.home } : {})}) }); } },

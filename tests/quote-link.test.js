@@ -215,11 +215,11 @@ test('the form closes the text lead only after the duplicate checks, and not for
   assert.strictEqual(body.split('closeQuoteLinkLead(').length, 2, 'called once');
 });
 
-test('the webhook: a new enquiry gets the link at once in texting hours, the sweep sends the rest, and the owner is not buzzed for it', () => {
+test('the webhook: a new enquiry gets the link at once at any hour, the sweep retries the rest, and the owner is not buzzed for it', () => {
   const hook = src.slice(src.indexOf("app.post('/webhooks/twilio/sms'"));
   const body = hook.slice(0, hook.indexOf('\napp.', 10));
   assert.match(body, /const newEnquiry = lead\.created && !GRADKW\.isKeyword\(text\);/);
-  assert.match(body, /newEnquiry && inTextingHours\(\)\s+\? await sendQuoteLinkReplies\(\{ phone: from \}\)/);
+  assert.match(body, /const linkSent = newEnquiry\s+\? await sendQuoteLinkReplies\(\{ phone: from \}\)/);
   assert.match(body, /!linkSent && newEnquiry && !inTextingHours\(\)\s+&& !\(await saidStop\(from\)\.catch\(\(\) => true\)\)\s+&& await sendQuoteLinkReplies\(\{ phone: from, dryRun: true \}\)/,
     'a STOP number\'s night text is forwarded at once, not held for a link that cannot go');
   assert.match(body, /owner && from\.replace\(\/\\D\/g, ''\)\.slice\(-10\) !== owner && !linkSent && !linkLater/);

@@ -131,7 +131,7 @@ test('texting JOIN or DEALS signs up; STOP still wins', () => {
   assert.strictEqual(classifyInbound('STOP'), 'stop');
   assert.strictEqual(classifyInbound('I want to join a team order'), 'message', 'a sentence is a message, not a keyword');
   const hook = src.slice(src.indexOf("app.post('/webhooks/twilio/sms'"));
-  assert.match(hook.slice(0, 4000), /kind === 'join'\) \{\s*await joinByText\(from\)/);
+  assert.match(hook.slice(0, 5000), /kind === 'join'\) \{\s*await joinByText\(from\)/);
   const join = src.slice(src.indexOf('async function joinByText'), src.indexOf('async function sendCampaignEmails'));
   assert.match(join, /transactional: true, marketing: true \}, \{ source: 'sms-keyword:join' \}/, 'consent recorded before anything is sent');
   assert.ok(join.indexOf('recordSmsConsent') < join.indexOf('sendCustomerSms'));

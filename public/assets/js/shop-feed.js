@@ -16,7 +16,7 @@
   /* Page cards keep their place and name. A card the feed lists, by the same
      link, takes the feed's photo and price ("Priced as you design" when the
      product has no set price). A product card missing from the list is hidden
-     (switched off in the Design Studio), but only when the feed says the list
+     (switched off in the Design Lab), but only when the feed says the list
      is the whole catalogue, so an outage or partial answer never empties a
      shelf. */
   /* The homepage's Ready-Made shelf: the designs themselves, as product cards,
@@ -226,7 +226,11 @@
       var img = a.querySelector('.pb-im img');
       if (img && it.image && !allIn) img.src = it.image;
       var pr = a.querySelector('.pb-pr');
-      if (pr && allIn) { if (it.all_in && typeof it.from_price === 'number') pr.textContent = 'From $' + it.from_price.toFixed(2) + ' each, printing included'; }
+      /* The screen printing page shows the price at the smallest order we
+         screen print (tools/lib/screen-from.js), never the price of one shirt. */
+      var atMin = a.getAttribute('data-screen') === '1';
+      if (pr && atMin) { if (it.screen && typeof it.screen.each === 'number' && typeof it.screen.qty === 'number') pr.textContent = 'From $' + it.screen.each.toFixed(2) + ' each at ' + it.screen.qty + ' pieces, 1-color print'; }
+      else if (pr && allIn) { if (it.all_in && typeof it.from_price === 'number') pr.textContent = 'From $' + it.from_price.toFixed(2) + ' each, printing included'; }
       else if (pr) pr.textContent = typeof it.from_price !== 'number' ? 'Priced as you design'
         : 'From $' + it.from_price.toFixed(2) + (it.all_in ? ' each, printing included' : ' + printing');
       if (pr) dots(pr, it.colors, it.color_count);
@@ -326,7 +330,7 @@
   /* The landing pages share /api/shop-feed's per-visitor limit with the quote
      form's token and photo uploads, so one answer is kept per tab for 10
      minutes: browsing twenty service pages asks once, not twenty times. */
-  var KEY = 'jt_shop_feed6', TTL = 10 * 60 * 1000;
+  var KEY = 'jt_shop_feed7', TTL = 10 * 60 * 1000;
   function cached() {
     try {
       var c = JSON.parse(sessionStorage.getItem(KEY) || 'null');

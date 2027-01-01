@@ -83,7 +83,7 @@ test('a refused exemption says so, with the shop\'s reason and the tax', () => {
   assert.strictEqual(v.note, 'The letter expired in 2025.');
   assert.strictEqual(v.tax, 18.46);
   const route = src.slice(src.indexOf("app.post('/api/balance-link-email'"));
-  assert.match(route, /v\.taxRefused\s*\?\s*`Sales tax due on your Design Studio order/);
+  assert.match(route, /v\.taxRefused\s*\?\s*`Sales tax due on your Design Lab order/);
   assert.match(route, /We could not accept the tax-exemption certificate/);
   assert.match(route, /escEmail\(v\.note\)/, 'the reason is escaped into the HTML');
 });
