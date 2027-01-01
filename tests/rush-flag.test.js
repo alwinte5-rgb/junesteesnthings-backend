@@ -89,20 +89,20 @@ test('the board, the studio list, the job page and the dashboard all use the one
   assert.match(card, /RUSHFLAG\.rushOfStudio\(o\)/);
   assert.match(card, /kcard-rush/);
   assert.match(card, /RUSHFLAG\.rushChip\(rush\)/);
-  const list = extractFn('studioOrdersSection');
-  assert.match(list, /RUSHFLAG\.rushOfStudio\(o\)/);
-  assert.match(list, /row-rush/);
+  const section = extractFn('studioOrdersSection');
+  assert.match(section, /RUSHFLAG\.rushOfStudio\(o\)/);
+  assert.match(section, /row-rush/);
   /* The quote card on the Production board. */
   assert.match(src, /const rush = RUSHFLAG\.rushOfQuote\(q\);\s*return `<article class="kcard\$\{risk \? ' kcard-risk' : ''\}\$\{rush \? ' kcard-rush' : ''\}">/, 'a late rush keeps its late outline');
   /* The job page banner. */
   assert.match(src, /RUSHFLAG\.rushOfQuote\(q\) \? `<div class="card row-rush"/);
-  /* The dashboard: rush rows lead "Needs you now", in red. */
-  const at = src.indexOf('const attention = [');
-  assert.notStrictEqual(at, -1);
-  assert.match(src.slice(at, at + 400), /^const attention = \[\s*\.\.\.rushNow\.map\(\(x\) => \(\{ tone: 'red'/);
-  assert.match(src, /const rushNow = \[[\s\S]{0,700}\.filter\(\(x\) => x\.r\)\.sort\(\(a, b\) => RUSHFLAG\.byRushDate\(a\.r, b\.r\)\)/);
-  /* A studio rush counts on the dashboard only once it is paid. */
-  assert.match(src, /studioFeed\.orders \|\| \[\]\)\.filter\(\(o\) => Number\(o\.paid\) > 0 && !hidden\.has/);
+  /* The list June works from: rush rows lead the customers, in red. */
+  const list = src.slice(src.indexOf('async function readNeedsYou('), src.indexOf('async function ownerNotices('));
+  assert.match(list, /rush: \[[\s\S]{0,700}\.filter\(\(x\) => x\.r\)\.sort\(\(a, b\) => RUSHFLAG\.byRushDate\(a\.r, b\.r\)\)/);
+  const rows = require('../tools/lib/needs-you').rows({ late: [{ code: 'B', name: 'Lee', sub: 'late', href: '/b' }], rush: [{ ref: 'A', code: 'A', name: 'Ann', sub: 'Rush', href: '/a' }] });
+  assert.deepStrictEqual([rows[0].title, rows[0].tone], ['Rush: Ann', 'red']);
+  /* A studio rush counts only once it is paid. */
+  assert.match(list, /studioLive\.filter\(\(o\) => Number\(o\.paid\) > 0\)/);
 });
 
 test('a studio card turns red with its rush, and links to the customer', () => {

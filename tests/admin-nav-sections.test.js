@@ -122,13 +122,13 @@ test('the open section is the one holding the page, and a section sums its badge
   const html = menu(OWNER).adminNav('approvals');
   const open = html.match(/<details class="adm-sec" open>/g) || [];
   assert.strictEqual(open.length, 1, 'one section open');
-  assert.match(html, /<details class="adm-sec" open><summary class="adm-link is-here">.*?<span>Team<\/span>/s);
-  const team = (html.match(/data-badge-group="([^"]*approvals[^"]*)"/) || [])[1] || '';
-  assert.ok(team, 'a closed Team section still shows waiting approvals');
+  assert.match(html, /<details class="adm-sec" open><summary class="adm-link is-here">.*?<span>Today<\/span>/s, 'Approvals is part of Today, beside the dashboard');
+  const today = (menu(OWNER).adminNav('money').match(/data-badge-group="([^"]*approvals[^"]*)"/) || [])[1] || '';
+  assert.ok(today, 'a closed Today section still shows what is waiting');
   // ...and hours, training and team problems (owner, 2026-11-18: "I don't want to look for things").
   const groups = (html.match(/data-badge-group="[^"]*"/g) || []).join(',');
   for (const k of ['hours', 'training', 'team']) assert.ok(new RegExp(`[",]${k}[",]`).test(groups), `a section counts ${k}`);
-  assert.match(html, /data-badge-group="jobnotes,mail,chat"/, 'and a closed Today section shows mail and chat');
+  assert.strictEqual(today, 'jobnotes,approvals,mail,chat', 'and mail and chat');
 });
 
 test('every page in a section shows the section as tabs, with this one lit', () => {

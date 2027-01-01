@@ -16,19 +16,29 @@ test('shift plans, 11 AM meeting and handoff in Chicago',()=>{
   assert.match(b,/Protected creative time/);
   assert.doesNotMatch(b,/Before a quote/);
 });
-test('owner separates task records, report counts and escaped requests',async()=>{
- const pool={query:async sql=>({rows:sql.includes('Team help')?
-   [{id:8,latest:77,created_by:'staff:2',body:'Clip <script>\nNeeded by: Friday'}]:
-   sql.includes('DISTINCT')?[{id:9,subject:'Shift results',created_by:'staff:1',age:0,body:'Decisions reviewed with June: 4\nCorrect first decisions: 3\nNotes: x'}]:
-   [{done_by:2,age:10,dated:true,timely:true}]})};
- const html=await guide.owner(pool,people);
- assert.ok(html.includes('action="/admin/mailbox/8/status"'));
- assert.ok(html.includes('name="last" value="77"'));
- assert.match(html,/75%/);
- assert.match(html,/100%/);
- assert.match(html,/Clip &lt;script&gt;/);
- assert.doesNotMatch(html,/Clip <script>/);
- assert.match(await guide.owner({query:async()=>{throw Error()}},people),/Could not load requests/);
+test('owner gets each person\'s 30 days from task records and their reports, and no help requests',async()=>{
+ const pool={query:async sql=>{
+   assert.doesNotMatch(sql,/Team help request/,'a help request is waiting on June: Approvals has it');
+   return {rows:sql.includes('DISTINCT')?[{id:9,subject:'Shift results',created_by:'staff:1',age:0,body:'Leads answered: 4\nQuote drafts: 3\nNotes: <script>x'}]:
+   [{done_by:2,age:10,dated:true,timely:true}]};
+ }};
+ const {progress,routine}=await guide.owner(pool,people);
+ assert.match(progress,/<td>Leads answered<\/td><td>4<\/td>/);
+ assert.match(progress,/100%/);
+ assert.doesNotMatch(progress,/<script>x/);
+ assert.match(routine,/How to run your day/);
+ const down=await guide.owner({query:async()=>{throw Error()}},people);
+ assert.match(down.progress,/Some performance records could not load/);
+});
+test('hours and progress cover every active employee, not only Myra and Ely',async()=>{
+ const roster=[...people,{name:'Nia',id:3,active:true},{name:'Gone',id:4,active:false}];
+ const db={query:async(sql,args)=>({rows:sql.includes('staff_shifts')?(assert.deepEqual(args[0],[1,2,3]),[]):sql.includes('DISTINCT')?[{id:9,subject:'Shift results',created_by:'staff:3',age:0,body:'Tasks finished: 7\nNotes: x'}]:[]})};
+ const clock={shiftMinutes:()=>0,dayOf:()=>'2026-12-14'};
+ assert.match(await guide.hours(db,roster,'2026-12-14','2026-12-14',clock),/Nia/);
+ const {progress}=await guide.owner(db,roster);
+ assert.match(progress,/Nia · progress/);assert.match(progress,/<td>Tasks finished<\/td><td>7<\/td>/);
+ assert.doesNotMatch(progress,/Gone/);
+ assert.equal((progress.match(/data-live-person="/g)||[]).length,2,'only the two with a daily checklist wait for one');
 });
 test('zero differs from no report and note text cannot add counts',()=>{
  assert.deepEqual(guide.totals([{body:'A: 0\nNotes: example\nB: 4'}],['A','B']),[0,'—']);
@@ -52,7 +62,7 @@ test('saved shifts take precedence, unscheduled days have no routine',async()=>{
  const schedule=[{weekday:1,start_min:600,end_min:900,zone:'America/Chicago'}];
  assert.match(await guide.daily(db,myra,schedule,[],monday),/data-check/);
  assert.doesNotMatch(await guide.daily(db,myra,schedule,[],new Date('2026-12-15T17:00:00Z')),/<input type="checkbox"/);
- assert.match(await guide.daily(db,myra,[],[],monday),/Blog drafts reported/);
+ assert.match(await guide.daily(db,myra,[],[],monday),/New people added to Leads/);
  assert.equal(guide.role('Eleazr Daniel'),'creative');
 });
 test('history scopes by authenticated id, owner gets both, report text escaped',async()=>{
@@ -70,11 +80,11 @@ test('duplicate report does not trigger delivery, stale date and wrong user reje
  await assert.rejects(guide.saveReport(pool,myra,{...input,day:'2026-12-10'},monday));
  await assert.rejects(guide.saveReport(pool,{...myra,kind:'owner'},input,monday));
 });
-test('email only to configured recipient with escaped report',async()=>{
- let message;
- await guide.deliver(x=>{message=x},'owner@example.test','Myra','Shift plan','<script>bad</script>');
- assert.equal(message.to,'owner@example.test');assert.doesNotMatch(message.html,/<script>/);
- assert.equal(message.promo,false);
+test('a shift ends on one form, at the clock, and nothing is emailed per person',()=>{
+ assert.equal(guide.deliver,undefined);
+ const html=guide.staff(myra,monday);
+ assert.match(html,/href="\/admin\/clock#finish"/);
+ assert.doesNotMatch(html,/value="Shift results"/,'no second form to fill in');
 });
 
 test('weekly priorities are scoped to Chicago weeks and roles, can be cleared and create only explicit deliverables',async()=>{

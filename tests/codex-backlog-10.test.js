@@ -8,7 +8,8 @@ const after = (a, n = 1500) => { const i = src.indexOf(a); assert.ok(i > -1, a);
 
 test('#161 the designer has a queue for jobs waiting on the customer, and the SOP points at it', () => {
   const q = after('async function artQueues(', 2600);
-  assert.match(q, /a\.status = 'needs_info' OR \(q\.proof_sent_at IS NOT NULL AND q\.proof_ok_at IS NULL\)/);
+  assert.match(q, /a\.status = 'needs_info' OR \$\{PROOF_OUT_SQL\}/);
+  assert.match(after('const PROOF_OUT_SQL', 300), /q\.proof_ok_at IS NULL OR q\.proof_ok_at < q\.proof_sent_at/);
   assert.match(q, /ORDER BY q\.needed_by NULLS LAST/);
   assert.match(q, /return \{ todo, questions, approve, customer \}/);
   assert.match(src, /title: `Waiting on the customer \(\$\{art\.customer\.length\}\)`, n: art\.customer\.length,/,

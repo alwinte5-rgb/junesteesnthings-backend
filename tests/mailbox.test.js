@@ -447,10 +447,10 @@ test('mailbox emails ride on the chat alerts: a few a day listing what is unread
   assert.match(alerts, /if \(off\.has\(reader\)\) continue;/, 'the Team chat Email alerts switch covers it');
 });
 
-test('the dashboards and the job page show the mailbox; Done ones leave the dashboards', () => {
+test('My Day and the job page show the mailbox; Done ones leave My Day; the dashboard has none', () => {
   const dash = src.slice(src.indexOf('async function mailDashboard('), src.indexOf('\n}\n', src.indexOf('async function mailDashboard(')));
   assert.match(dash, /WHERE status = 'open' OR unread > 0/, 'Done ones leave, unless they hold something you have not seen');
-  assert.match(route("app.get('/admin/dashboard', requireAdmin"), /mailDashboard\(/);
+  assert.doesNotMatch(route("app.get('/admin/dashboard', requireAdmin"), /mailDashboard\(/, 'Mailbox has its own page and badge (June, 2027-01-01)');
   assert.match(route("app.get('/admin/my-day', requireAdmin"), /mailDashboard\(actor, 6\)/);
   assert.match(route("app.get('/admin/production/:code', requireAdmin"), /mailOrderCard\(q\.code/);
   assert.match(src, /href="\/admin\/mailbox\/new\?task=\$\{Number\(t\.id\)\}"/, 'every task offers a conversation');
@@ -473,13 +473,10 @@ test('Done by one person never hides unread messages from the others', () => {
   assert.doesNotMatch(badge, /status/, 'the menu badge counts Done conversations with unseen messages too');
 });
 
-test('the dashboards count unread in one query and load messages only for the rows shown', () => {
+test('My Day counts unread in one query and loads messages only for the rows shown', () => {
   const dash = fn('async function mailDashboard(');
   assert.match(dash, /SELECT COUNT\(\*\)::int FROM mail_messages m WHERE m\.thread_id = t\.id AND \$\{MAIL_UNSEEN_SQL\}/);
-  /* The rows shown, plus the new ones the dashboard lists under From your
-     team (at most 20): bounded, never every thread. */
-  assert.match(dash, /const ids = \[\.\.\.new Set\(\[\.\.\.shown, \.\.\.unreadAll, \.\.\.readFirst\]\.map\(\(t\) => t\.id\)\)\];/);
-  assert.match(dash, /const unreadAll = threads\.filter\(\(t\) => t\.unread\)\.slice\(0, 20\);/);
+  assert.match(dash, /const ids = shown\.map\(\(t\) => t\.id\);/);
   assert.match(dash, /mailDetails\(ids\)/);
   assert.doesNotMatch(dash, /mailDetails\(threads\./);
 });

@@ -203,8 +203,8 @@ test('the Add a lead form and route take a conversation, check it, and keep a kn
 test('My earnings, the pay guide and the course say a logged conversation earns commission', () => {
   const earn = src.slice(src.indexOf("res.send(adminPage('My earnings'"), src.indexOf('${commissionStartNote(e, false)}'));
   assert.match(earn, /"A conversation I'm having" for a DM or comment on the shop's pages that you are answering/);
-  const i = src.indexOf('const PAY_GUIDE_BODY = PAY_GUIDE_BODY_WISE');
-  const fix = src.slice(i, src.indexOf("KB_ADDED.push({ kind: 'sop', title: PAY_GUIDE_TITLE", i));
+  const i = src.indexOf('const PAY_GUIDE_BODY_CONVERSATIONS = PAY_GUIDE_BODY_WISE');
+  const fix = src.slice(i, src.indexOf('const PAY_GUIDE_BODY = PAY_GUIDE_BODY_CONVERSATIONS', i));
   assert.match(fix, /\*\*A conversation you log\*\* \(also yours\)/);
   assert.match(fix, /anyone who came to the shop on their own, with no conversation with you/);
   // Every replaced line is in the guide as it is live now, or the guide would silently keep it.
@@ -258,13 +258,13 @@ test('the pay guide states the rules the code applies', () => {
 });
 
 test('a live guide that still says 10% is rewritten to 3%', () => {
-  assert.match(src, /body: PAY_GUIDE_BODY,\n  was: \[PAY_GUIDE_BODY_10PCT, PAY_GUIDE_BODY_EASYPAY, PAY_GUIDE_BODY_WISE\]/);
+  assert.match(src, /body: PAY_GUIDE_BODY,\n  was: \[PAY_GUIDE_BODY_10PCT, PAY_GUIDE_BODY_EASYPAY, PAY_GUIDE_BODY_WISE, PAY_GUIDE_BODY_CONVERSATIONS\]/);
 });
 
 /* Owner, 2026-10-13: clock in on the platform, TimeProof alongside, paid by Wise. */
 test('the pay guide explains the clock, TimeProof and Wise, and no longer EasyPay', () => {
   const i = src.indexOf('const PAY_GUIDE_BODY_WISE = PAY_GUIDE_BODY_EASYPAY');
-  const fix = src.slice(i, src.indexOf('const PAY_GUIDE_BODY = PAY_GUIDE_BODY_WISE', i));
+  const fix = src.slice(i, src.indexOf('const PAY_GUIDE_BODY_CONVERSATIONS = PAY_GUIDE_BODY_WISE', i));
   assert.match(fix, /\*\*Clock in\*\* when you start/);
   assert.match(fix, /Keep \*\*TimeProof\*\* running/);
   assert.match(fix, /by \*\*Wise\*\*/);
@@ -305,4 +305,20 @@ test('a found lead known only by a profile waits for the owner: the shop\'s cust
   assert.strictEqual(l.rep_id, 4);
   assert.strictEqual(CREDIT.classifyLead({ by: 'staff', staffId: 4, foundIt: true, known: 'Already a customer', profileOnly: true }).sale_type, 'shop');
   assert.strictEqual(CREDIT.classifyQuote({ lead: { sale_type: 'pending', rep_id: 4 } }).sale_type, 'pending', 'its quotes need the owner\'s OK');
+});
+
+/* June, 2027-01-01: the day is listed on the clock-out form. */
+test('the pay guide says how a shift ends, in the words the page uses', () => {
+  const i = src.indexOf('const PAY_GUIDE_BODY = PAY_GUIDE_BODY_CONVERSATIONS');
+  const fix = src.slice(i, src.indexOf('// tests/sales-credit.test.js', i));
+  const unescape = (x) => x.replace(/\\n/g, '\n');
+  const old = unescape(src.slice(src.indexOf('const PAY_GUIDE_BODY_EASYPAY = '), i));
+  const searches = [...fix.matchAll(/\.replace\("((?:[^"\\]|\\.)*)",/g)].map((m) => unescape(m[1]));
+  assert.strictEqual(searches.length, 2);
+  for (const x of searches) assert.ok(old.includes(x), `in the guide before: ${x}`);
+  const form = require('../tools/lib/end-of-day').formHtml({ role: 'sales', zone: 'America/Chicago', key: 'k' });
+  assert.match(fix, /\*\*Send my day and clock out\*\*/);
+  assert.match(form, />Send my day and clock out</);
+  assert.match(fix, /\*\*Clock out for a break\*\*/);
+  assert.match(src, />Clock out for a break</);
 });

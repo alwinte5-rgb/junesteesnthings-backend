@@ -216,7 +216,8 @@ test('a later step cannot be started early, and lists show only the step now', (
   assert.match(route("app.post('/admin/tasks/:id/start', requireAdmin"), /if \(!PROJECTS\.canStart\(steps, id\)\)/);
   assert.match(route("app.get('/admin/my-day', requireAdmin"), /AND \$\{TASK_STEP_NOW\}/);
   assert.match(route("app.get('/admin/tasks', requireAdmin"), /AND \$\{TASK_STEP_NOW\}/);
-  assert.match(route("app.get('/admin/dashboard', requireAdmin"), /AND \$\{TASK_STEP_NOW\}/);
+  const alerts = src.slice(src.indexOf('async function readOwnerAlerts('), src.indexOf('let ownerAlertsGen'));
+  assert.match(alerts, /FROM staff_tasks\s+WHERE done_at IS NULL AND COALESCE\(lane, ''\) <> \$1 AND \$\{TASK_STEP_NOW\}/, 'the late tasks on Team reports');
 });
 
 test('the calendar never closes a started kit, and waits on it like an open project', () => {

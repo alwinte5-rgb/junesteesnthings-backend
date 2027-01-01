@@ -41,27 +41,16 @@ function extractConst(anchor) {
   throw new Error(`unterminated ${anchor}`);
 }
 
-const { JOB_STAGES, jobReachedIndex, milestoneAsk } = vm.runInThisContext(`(function () {
+const { JOB_STAGES, milestoneAsk } = vm.runInThisContext(`(function () {
   ${extractConst('const JOB_STAGES = [')}
-  ${extractFn('jobReachedIndex')}
   ${extractFn('milestoneAsk')}
-  return { JOB_STAGES, jobReachedIndex, milestoneAsk };
+  return { JOB_STAGES, milestoneAsk };
 })`)();
 
 const PRODUCTION = { artwork_at: 'x', proof_sent_at: 'x', proof_ok_at: 'x',
                      blanks_ordered_at: 'x', blanks_in_at: 'x', production_at: 'x' };
 const job = (m = {}) => ({ code: 'JT-TEST', name: 'Tom Koleno', email: 't@example.com', ...m });
 const at = (key) => JOB_STAGES.findIndex((s) => s.key === key);
-
-test('the job page lights the stage just tapped', () => {
-  assert.strictEqual(jobReachedIndex(job()), at('start'));
-  assert.strictEqual(jobReachedIndex(job(PRODUCTION)), at('production'),
-    'In production stays lit after tapping it, not Ready / Shipped');
-  assert.strictEqual(jobReachedIndex(job({ artwork_at: 'x' })), at('production'),
-    'a job part-way through the old production dates is in production');
-  assert.strictEqual(jobReachedIndex(job({ ...PRODUCTION, qc_at: 'x', shipped_at: 'x' })), at('out'));
-  assert.strictEqual(jobReachedIndex(job({ ...PRODUCTION, qc_at: 'x', shipped_at: 'x', delivered_at: 'x' })), at('done'));
-});
 
 test('a move that tells the customer something asks first, by name', () => {
   assert.deepStrictEqual(milestoneAsk(job(), at('production')),

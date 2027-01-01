@@ -148,5 +148,5 @@ test('the card is on the dashboard for the owner only, beside Google Ads', () =>
   assert.match(dash, /const owner = isOwner\(\);/);
   assert.match(dash, /owner \? safe\(GOOGLE_ANALYTICS\.overview\(\), null, '[^']+'\) : Promise\.resolve\(undefined\)/);
   assert.equal(dash.split('GOOGLE_ANALYTICS.overview(').length, 2);
-  assert.match(src, /traffic === undefined \? '' : googleAnalyticsCard\(traffic\)/);
+  assert.match(dash.slice(dash.indexOf('id="ads"')), /googleAdsCard\(ads\)\}\$\{googleAnalyticsCard\(traffic\)/);
 });

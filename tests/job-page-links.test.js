@@ -36,6 +36,9 @@ test('Orders: the customer\'s name opens the job page; the customer page lists j
 });
 
 test('a change request opens the job page, which shows it with an Edit button', () => {
-  assert.match(src, /asked for a change`,\n\s+sub: [^\n]+href: `\/admin\/production\/\$\{escEmail\(c\.code\)\}`/);
+  const alerts = require('../tools/lib/owner-alerts').customerAlerts({ replies: [], proofOk: [], proofChanges: [], changes: [{ code: 'ABCDEF1234', name: 'Ann', change_request: 'Blue' }], disputes: [] });
+  const [row] = require('../tools/lib/needs-you').rows({ alerts });
+  assert.match(row.title, /asked for a change/);
+  assert.match(row.href, /^\/admin\/production\/ABCDEF1234/);
   assert.match(src, /<b>They asked for a change<\/b>\n\s+<div style="margin:6px 0 10px;white-space:pre-wrap">&ldquo;\$\{escEmail\(String\(q\.change_request\)/);
 });

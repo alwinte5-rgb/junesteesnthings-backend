@@ -17,7 +17,7 @@ test('#124 a Cloudflare key-fetch failure names the service, route and reason', 
 test('#123 the job page shows only the controls this account may use', () => {
   const p = after("app.get('/admin/production/:code'", 14000);
   assert.match(p, /const may = \(route\) => STAFF\.mayUseRoute\(currentActor\(\) \|\| OWNER_ACTOR, 'POST', route\);/);
-  for (const g of ['st.manual && mayStep', '!mayStage ?', '!q.needed_by && mayTarget', 'q.email && mayEmail']) assert.ok(p.includes(g), g);
+  for (const g of ['sent, mayMark, mayStage,', '!q.needed_by && mayTarget', 'q.email && mayEmail']) assert.ok(p.includes(g), g);
 });
 test('#125 only someone who may buy labels sees Buy', () => {
   assert.match(after('function shipRatesHtml(', 1600), /\$\{canBuy \? `<div class="ship-buy">/);

@@ -18,7 +18,7 @@ test('one rule: cancelled, or run out unanswered and unpaid, is finished', () =>
 
 test('every list of change requests, and the morning email, uses it', () => {
   const lists = src.match(/WHERE NULLIF\(btrim\(change_request\), ''\) IS NOT NULL AND [^\n]+/g);
-  assert.strictEqual(lists.length, 2, 'the dashboard and the bell');
+  assert.strictEqual(lists.length, 1, 'one list: the dashboard, the bell and Approvals all read it');
   for (const l of lists) assert.ok(l.includes('${QUOTE_IN_PLAY_SQL}'), l);
   const digest = src.slice(src.indexOf('async function sendDailyDigest('));
   assert.match(digest.slice(0, 6000), /delivered_at IS NULL AND \$\{QUOTE_IN_PLAY_SQL\}/);

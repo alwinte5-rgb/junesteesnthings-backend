@@ -85,7 +85,6 @@ test('My Day: task text is escaped, a helper sees Start then Mark completed, and
   assert.match(details, /\$\{escEmail\(t\.done_note\)\}/);
   const action = src.slice(src.indexOf('function taskActionForm('), src.indexOf('function taskDoneForm('));
   assert.match(page, /taskActionForm\(t, '\/admin\/my-day', me != null\)/);
-  assert.match(src, /taskActionForm\(t, '\/admin\/dashboard#todo', me != null\)/, 'the Dashboard gives a helper the same buttons');
   assert.match(action, /if \(helper && !t\.started_at\)[\s\S]*action="\/admin\/tasks\/\$\{Number\(t\.id\)\}\/start"/);
   assert.match(action, />Start: I accept this task</);
   assert.match(src.slice(src.indexOf('function taskDoneForm('), src.indexOf('function taskDoneForm(') + 1200), />Mark completed</);
@@ -94,10 +93,7 @@ test('My Day: task text is escaped, a helper sees Start then Mark completed, and
   assert.match(page, /try\{localStorage\.setItem/, 'a browser that blocks storage still works');
 });
 
-test('dashboard: a helper sees only their own and unassigned tasks, open AND completed', () => {
-  const at = src.indexOf("'tasks done', [me]");
-  assert.notStrictEqual(at, -1, 'the completed list must be scoped to the viewer');
-  const q = src.slice(src.lastIndexOf('many(`SELECT * FROM staff_tasks', at), at);
-  assert.match(q, /done_at > NOW\(\) - interval '7 days'/);
-  assert.match(q, /\$1::int IS NULL OR assigned_to = \$1 OR assigned_to IS NULL/);
+test('tasks are on Tasks and My Day, not on the dashboard (June, 2027-01-01)', () => {
+  const dash = route("app.get('/admin/dashboard', requireAdmin");
+  assert.doesNotMatch(dash, /staff_tasks|staff_projects|taskActionForm/);
 });

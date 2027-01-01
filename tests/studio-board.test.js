@@ -145,7 +145,10 @@ test('a failed feed is said, not shown as "nothing waiting"', () => {
 });
 
 test('the board puts studio cards in the lanes and counts them', () => {
-  assert.match(src, /studio: studio\.orders\.filter\(\(o\) => studioLane\(o\) === i\)/);
+  assert.match(src, /studio: studio\.orders\.filter\(\(o\) => studioLane\(o\) !== null && STUDIO_LANE_KEYS\[studioLane\(o\)\] === st\.key\)/);
+  const keys = eval(/const STUDIO_LANE_KEYS = (\[[^\]]*\])/.exec(src)[1]);
+  assert.strictEqual(keys.length, lib.JOB_STAGES.length - 1, 'every studio lane has a column');
+  for (const k of keys) assert.ok(require('../tools/lib/job-steps').LANES.some((l) => l.key === k), k);
   assert.match(src, /\$\{c\.jobs\.length \+ c\.studio\.length\}/);
   assert.match(src, /c\.studio\.map\(\(o\) => studioCard\(o, disputes, gootenOf, boardSent\)\)/);
 });

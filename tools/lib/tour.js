@@ -24,7 +24,7 @@ const STOPS = [
   { key: 'bell', title: 'The bell, sound and pop-ups', href: '/admin/notifications', minutes: 1,
     what: 'The bell at the top counts what is new for you. Turn on sound and pop-ups from the bar on My Day so a new task or message reaches you even in another tab.' },
   { key: 'chat', title: 'Team chat', href: '/admin/team-chat', minutes: 1, fact: 'chatted', tryIt: 'Say hello in a channel',
-    what: 'Channels for the whole team or your part of it, and Direct with June. Post status with a time in it ("proof sent; banner next, by 3pm") and your end-of-day note.' },
+    what: 'Channels for the whole team or your part of it, and Direct with June. Post status with a time in it ("proof sent; banner next, by 3pm"). Your end of shift list posts here by itself when you clock out.' },
   { key: 'mailbox', title: 'Mailbox', href: '/admin/mailbox', minutes: 1,
     what: 'Conversations about one job or one task, kept with it, so nothing about an order is lost in chat. Every task has "Message about this task". Tick several to mark them Done together.' },
   { key: 'playbook', title: 'Playbook search', href: '/admin/playbook', minutes: 1,

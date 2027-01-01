@@ -184,6 +184,11 @@ const REWORDED = [
   /* 2026-10-13: nothing works out a prospecting reply rate for you. */
   ["- Your messages and their replies are on record, so you and June can work out your reply rate (replies divided by first messages)",
    "- Your messages and replies are counted, which is how your reply rate is worked out"],
+  /* 2027-01-01: the clock-out form posts it (June). */
+  ["- **End:** press **Finish my shift** on My Day. List each task with the time you started and ended it, fill in your numbers, and write what is not finished and what you need. **Send my day and clock out** posts it to Team chat and sends it to June, so you write it once",
+   "- **End:** post your end-of-day note in Team chat, in your channel where June sees it: what you finished, what is waiting and on whom, and what you will do first next time. Someone else may need to pick it up before you are back"],
+  ["Fill in **Finish your shift** on My hours before you clock out, as in Team basics: each task with its times, your numbers (leads answered, follow-ups sent, quote drafts), what is not finished and what you need. It posts to Team chat for you.",
+   "Before you sign off, post it in Team chat, as in Team basics: leads answered, quotes sent, follow-ups done, anything stuck and what you need, and the first thing you will do tomorrow."],
   /* 2026-10-13: one end-of-day note, posted in Team chat. */
   ["- **End:** post your end-of-day note in Team chat, in your channel where June sees it: what you finished, what is waiting and on whom, and what you will do first next time. Someone else may need to pick it up before you are back",
    "- **End:** write a short note in your channel: what you finished, what is waiting and on whom, and what you will do first next time. Someone else may need to pick it up before you are back"],

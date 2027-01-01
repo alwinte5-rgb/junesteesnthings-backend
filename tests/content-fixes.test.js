@@ -39,8 +39,9 @@ test('the developer stops at an open pull request; June merges, deploys and roll
   assert.match(dev, /Can write the rollback note/);
 });
 
-test('one end-of-day note, posted in Team chat; no hidden step for it', () => {
-  assert.match(all('sales-core'), /post it in Team chat, as in Team basics/);
+test('one end of shift form, which posts to Team chat; no hidden step for it', () => {
+  assert.match(all('sales-core'), /\*\*Finish your shift\*\* on My hours before you clock out, as in Team basics/);
+  assert.match(all('sales-core'), /It posts to Team chat for you/);
   for (const track of ['sales', 'design', 'content', 'ads', 'bookkeeper', 'developer']) {
     assert.ok(!TRAINING.visibleSteps(new Set(['eod', 'proofs']), track).some((s) => s.key === 'do:eod'), track);
   }

@@ -317,7 +317,7 @@ test('the server wires the blog in: Approvals publishes, the public pages and th
   assert.match(page, /existsSync\(path\.join\(BLOG_DIR, `\$\{m\[1\]\}\.html`\)\)\) return next\(\)/);
   assert.match(src, /send\(BLOG\.withSitemap\(sitemap, posts\)\)/);
   assert.match(src, /APPROVAL_WORDS = \{[^}]*blog: 'a blog post'/);
-  assert.match(src, /APPROVAL_KIND_WORDS = \{[^}]*blog: 'publish a blog post'/);
+  assert.match(require('../tools/lib/needs-you').ASKS.blog[1], /wrote a blog post/, 'named on the list');
   assert.match(src, /items: \['reviews', 'discounts', 'partners', 'calendar', 'campaign', 'blog'\]/);
 });
 

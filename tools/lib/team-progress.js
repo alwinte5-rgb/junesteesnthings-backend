@@ -127,17 +127,10 @@ function bars(role,results,now,totals){
  const sum=(label,since)=>totals(results.filter(x=>x.age>=0&&shifts.addDays(d,-x.age)>=since),[label])[0];
  const month=shifts.addDays(d,-29);
  if(role==='sales'){
-   add('Posts scheduled',sum('Posts scheduled',monday),21,'since Monday');
-   add('Meaningful interactions',sum('Meaningful interactions',month),150,'30 days','150–200');
-   add('Qualified organic leads',sum('Qualified organic leads',month),8,'30 days','8–12');
-   add('Stories',sum('Stories published',month),20,'30 days');
-   add('Blog drafts',sum('Blog drafts',month),2,'30 days');
-   const n=sum('Decisions reviewed with June',month),ok=sum('Correct first decisions',month);
-   add('Decision accuracy (%)',n>0&&Number.isFinite(ok)&&ok<=n?Math.round(100*ok/n):null,90,'30 days');
+   add('New people added to Leads',sum('New people added to Leads',month),8,'30 days','8–12');
  }else{
    add('Videos delivered',sum('Videos delivered',shifts.addDays(d,-13)),1,'14 days');
-   add('Graphics uploaded',sum('Graphics uploaded',d.slice(0,8)+'01'),12,'this month','12–16');
-   add('Blog visuals',sum('Blog visuals',d.slice(0,8)+'01'),2,'this month');
+   add('Graphics finished',sum('Graphics finished',d.slice(0,8)+'01'),12,'this month','12–16');
  }
  return '<details open><summary>Goals · reported results</summary>'+lines.join('')+'<small>From submitted results. A dash means no reported count. Social totals are self-reported.</small></details>';
 }
