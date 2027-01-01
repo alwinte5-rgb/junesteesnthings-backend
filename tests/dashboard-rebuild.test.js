@@ -2,9 +2,8 @@
 
 /* The dashboard, rebuilt (dashboard plan, Part 4, 2026-11-06).
  *
- * Important things first: what customers and the team are waiting on, then
- * money in and out, how the shop is doing, the Production board in numbers,
- * and the to-do list folded. A panel that fails says so instead of reading
+ * Since 2027-01-01 it is two things (June: "the dashboard is too cluttered",
+ * "I want the finances"): the five most urgent, and the money. A panel that fails says so instead of reading
  * "All clear" or $0, and the Money panel reads the same months as Finances.
  *
  * Run: node --test tests/*.test.js
@@ -18,6 +17,7 @@ const vm = require('node:vm');
 
 const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
 const STAFF = require('../tools/lib/staff');
+const NEEDS = require('../tools/lib/needs-you');
 
 function block(anchor) {
   const start = src.indexOf(anchor);
@@ -33,65 +33,64 @@ const DASH = route("app.get('/admin/dashboard', requireAdmin");
 
 /* ── The order of the page ──────────────────────────────────────────────── */
 
-test('all numbers before action lists', () => {
-  const at = (s) => { const i = DASH.indexOf(s); assert.notStrictEqual(i, -1, s); return i; };
-  const order = ['id="financials"', 'id="ads-summary"', 'id="money"', 'id="doing"', 'id="production"', 'id="needs"', 'id="todo"', 'Latest leads', 'Recent payments'];
+test('two things: what is waiting, then the money (June, 2027-01-01)', () => {
+  const at = (x) => { const i = DASH.indexOf(x); assert.notStrictEqual(i, -1, x); return i; };
+  const order = ['id="needs"', 'id="financials"', 'id="money"', 'id="doing"', 'id="production"', 'action="/admin/find"', 'id="ads"'];
   for (let i = 1; i < order.length; i++) assert.ok(at(order[i - 1]) < at(order[i]), `${order[i - 1]} before ${order[i]}`);
 });
 
-test('needs you now has a customers group and a "from your team" group', () => {
-  assert.match(DASH, /Customers <span class="muted">/);
-  assert.match(DASH, /id="team">\$\{owner \? 'Approvals and messages from your team' : 'From your team'\}/);
-  assert.match(DASH, /owner \? many\(`SELECT \*, \(status = 'processing'\) AS interrupted FROM staff_approvals\s+WHERE status = 'pending' OR \(status = 'processing' AND COALESCE\(claimed_at, created_at\) < NOW\(\) - INTERVAL '10 minutes'\)/,
-    'the owner\'s, and the same list as /admin/approvals, interrupted ones included');
-  assert.match(DASH, /mail && mail\.unreadThreads/, 'a team conversation with something new is its own row');
+test('nothing about the team\'s day is on it, and it has no more sections than these', () => {
+  assert.doesNotMatch(DASH, /staff_tasks|mailDashboard|SHIFT_GUIDE|activityRows|pinNotes|approvalBody|id="(todo|team|recent-activity|pin-notes)"/);
+  const sections = [...DASH.matchAll(/<(?:div|section|details|form)[^>]*class="card/g)].length;
+  assert.ok(sections <= 7, `${sections} cards: something new needs something else to come off`);
 });
 
-test('paid orders not started and left checkouts are on the customers list', () => {
-  assert.match(DASH, /jobStageIndex\(q\) === 0 && Number\(q\.paid_amount \|\| 0\) > 0/);
-  assert.match(DASH, /studioLane\(o\) === 0 && !hidden\.has\(`order:\$\{Number\(o\.id\)\}`\)/);
-  assert.match(DASH, /!hidden\.has\(`checkout:\$\{Number\(a\.id\)\}`\)/, 'a checkout removed from the board stays off here');
-});
-
-test('the to-do list shows five and folds the rest; projects fold too', () => {
-  assert.match(DASH, /const TASKS_SHOWN = 5;/);
-  assert.match(DASH, /tasks\.slice\(0, TASKS_SHOWN\)/);
-  assert.match(DASH, /<a href="\/admin\/tasks">all tasks &rarr;<\/a>/);
-  assert.doesNotMatch(DASH, /pill\('overdue'/, 'no overdue pills (Part 1)');
-  assert.match(DASH, /<details><summary class="card-title" style="cursor:pointer">Projects/);
+test('five rows with one button each, and one link to the rest', () => {
+  assert.strictEqual(NEEDS.SHOWN, 5);
+  assert.match(DASH, /list\.slice\(0, NEEDS\.SHOWN\)\.map\(needRowHtml\)/);
+  assert.match(DASH, /href="\/admin\/approvals">See the rest \(\$\{list\.length - NEEDS\.SHOWN\}\)<\/a>/);
+  assert.strictEqual((block('function needRowHtml(').match(/<a |<button/g) || []).length, 1, 'one button in a row');
 });
 
 test('money and how-we-are-doing are the owner\'s only', () => {
   assert.match(DASH, /owner \? safe\(moneyThisAndLast\(\), null, 'money in and out'\) : Promise\.resolve\(undefined\)/);
   assert.match(DASH, /owner \? safe\(howWeAreDoing\(\), null, 'how we are doing'\) : Promise\.resolve\(undefined\)/);
-  assert.match(DASH, /\$\{money2 === undefined \? '' :/);
-  assert.match(DASH, /\$\{doing === undefined \? '' :/);
+  assert.match(DASH, /owner \? safe\(GOOGLE_ADS.overview/);
+  assert.match(DASH, /owner \? safe\(GOOGLE_ANALYTICS.overview/);
+  assert.match(DASH, /\$\{owner \? `<div class="panels-2">\s*<div class="card" id="money">/);
+  assert.match(DASH, /safe\(needsYou\(\{ owner \}\)/, 'a helper with the dashboard gets the customers and money only');
 });
 
 /* ── A failure says so ──────────────────────────────────────────────────── */
 
-test('a failed panel is named in a banner, and never reads "All clear"', () => {
+test('a failed part is named, and never reads "All clear" or $0', () => {
   assert.match(DASH, /failed\.push\(what\);\s*return fallback;/);
   assert.match(DASH, /Couldn&rsquo;t load: \$\{escEmail\(\[\.\.\.new Set\(failed\)\]\.join\(', '\)\)\}\.<\/b>\s*Numbers below may be incomplete/);
-  assert.match(DASH, /: customersFailed\.length \? '' : emptyState\('All clear\. No customer is waiting on you\.'\)/);
-  assert.match(DASH, /if \(studioFeed\.error && studioFeed\.error !== 'JT_INTERNAL_KEY not set'\) failed\.push\('studio orders'\);/,
+  assert.match(DASH, /: missing\.length \? '' : emptyState\('All clear\. Nobody is waiting on you\.'\)/);
+  assert.match(DASH, /value: lost\('money in'\) \? '—'/, 'a tile that could not load reads a dash, not $0');
+  assert.match(block('async function needsYou('), /studio\.error !== 'JT_INTERNAL_KEY not set'\) failed\.push\('studio orders'\)/,
     'a studio feed error shows the same way; a copy with no studio key is not an alarm');
-  assert.match(DASH, /value: failed\.includes\('money in'\) \? '—'/, 'a tile that could not load reads a dash, not $0');
-  assert.match(DASH, /'money in'\),/, 'the tile and the Money panel fail under their own names');
   assert.match(DASH, /updated \$\{escEmail\(updatedAt\)\}/, 'the time it was read is shown');
 });
 
-/* ── From your team, decided in place ───────────────────────────────────── */
+/* ── Requests are decided on Approvals ──────────────────────────────────── */
 
-test('a request is decided on the dashboard with what it says on screen, then goes back there', () => {
-  assert.match(DASH, /<input type="hidden" name="back" value="\/admin\/dashboard#team">/);
-  assert.match(DASH, /approvalBody\(a, a\.kind === 'lead_email' \? apLeadBy\[a\.subject_id\] : apQuoteBy\[a\.subject_id\]\)/,
+test('a request is decided on Approvals with what it says on screen, and every answer goes back where it was pressed', () => {
+  const page = route("app.get('/admin/approvals', requireAdmin");
+  assert.match(page, /approvalBody\(a, a\.kind === 'lead_email' \? leadBy\[a\.subject_id\] : quoteBy\[a\.subject_id\]\)/,
     'the wording of a held message or email is shown before Approve and send');
-  assert.match(DASH, /\$\{a\.interrupted \|\| apFailed \? '' : `<form method="post"/, 'no buttons when it was interrupted, or its details could not be read');
   const r = route("app.post('/admin/approvals/:id', requireAdmin");
   assert.match(r, /const backTo = safeAdminPath\(\(req\.body \|\| \{\}\)\.back, '\/admin\/approvals'\);/);
   assert.doesNotMatch(r, /back\(res, '\/admin\/approvals'/, 'every answer goes to backTo');
   assert.strictEqual(STAFF.ROUTES['POST /admin/approvals/:id'], 'owner', 'still the owner\'s alone');
+});
+
+test('the bell, the dashboard and Approvals read one list, so they say one number', () => {
+  assert.match(DASH, /needsYou\(/);
+  assert.match(route("app.get('/admin/approvals', requireAdmin"), /const waiting = await needsYou\(\);/);
+  const counts = route("app.get('/admin/nav-counts', requireAdmin");
+  assert.match(counts, /out\.notify = n; if \(isOwner\(\)\) out\.approvals = n;/);
+  assert.match(counts, /if \(isOwner\(\)\) out\.jobnotes = 0;/, 'job messages are lines in the list, not a second count');
 });
 
 /* ── Money: the same months as Finances ─────────────────────────────────── */
@@ -184,26 +183,4 @@ test('the trend figures compare like with like', () => {
   assert.match(f, /s\.created_at < LEAST\(w\.b, NOW\(\) - interval '1 day'\)/, 'a lead counts once it has had its day');
   assert.match(f, /u\.order_ref IS NOT NULL AND u\.created_at >= w\.a AND u\.created_at < w\.b\) AS studio_value/,
     'studio money and studio orders read the same rows');
-});
-
-test('the mailbox lists each new conversation once, and every one of them', () => {
-  const m = block('async function mailDashboard(');
-  assert.match(m, /const unreadAll = threads\.filter\(\(t\) => t\.unread\)\.slice\(0, 20\);/);
-  assert.match(m, /const unreadThreads = unreadAll\.map/);
-  assert.match(DASH, /mail\.readRows \?/, 'the Mailbox card lists the rest, not the new ones again');
-});
-
-test('only the owner can request detailed business reports', () => {
-  assert.match(DASH, /const owner = isOwner\(\);/);
-  assert.match(DASH, /owner \? safe\(GOOGLE_ADS.overview/);
-  assert.match(DASH, /owner \? safe\(GOOGLE_ANALYTICS.overview/);
-  assert.match(DASH, /id="recent-activity"/);
-  assert.match(DASH, /owner \? safe\(SHIFT_GUIDE.owner/);
-  assert.match(DASH, /if \(!shown.length && !why.length\) return ''/);
-});
-
-test('owner sees financials and hours before approval rows',()=>{
-  assert.ok(DASH.includes('id="financials"') && DASH.indexOf('id="financials"')<DASH.indexOf('id="needs"'));
-  assert.match(DASH,/owner \? safe\(SHIFT_GUIDE.hours/);
-  assert.match(DASH,/owner \? .<script>.*dashboardCleanup/);
 });

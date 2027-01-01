@@ -325,6 +325,8 @@ const ROUTES = {
 
   'POST /admin/quote/:code/step': 'production.stage',
   'POST /admin/quote/:code/stage': 'production.stage',
+  'POST /admin/quote/:code/mark': 'production.stage',
+  'POST /admin/quote/:code/ready-date': 'production.stage',
   'POST /admin/quote/:code/target': 'production.stage',
   'POST /admin/quote/:code/shipping': 'production.stage',
   'POST /admin/quote/:code/shipping-fee': 'quotes.price',
@@ -609,6 +611,7 @@ const ROUTES = {
   'GET /admin/clock': 'any',
   'POST /admin/clock/in': 'any',
   'POST /admin/clock/out': 'any',
+  'POST /admin/clock/finish': 'any',
   'POST /admin/clock/ping': 'any',
   'GET /admin/timeclock': 'owner',
   'POST /admin/timeclock/shift': 'owner',

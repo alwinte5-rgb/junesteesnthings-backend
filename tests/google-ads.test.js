@@ -100,5 +100,6 @@ test('the card is on the dashboard for the owner only', () => {
   assert.match(dash, /const owner = isOwner\(\);/);
   assert.match(dash, /owner \? safe\(GOOGLE_ADS\.overview\(\), null, '[^']+'\) : Promise\.resolve\(undefined\)/);
   assert.equal(dash.split('GOOGLE_ADS.overview(').length, 2);
-  assert.match(src, /ads === undefined \? '' : googleAdsCard\(ads\)/);
+  assert.match(dash, /\$\{ads === undefined \? '' : `<details class="card" id="ads">/, 'folded at the foot of the page');
+  assert.match(dash, /googleAdsCard\(ads\)/);
 });

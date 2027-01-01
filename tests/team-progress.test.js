@@ -3,11 +3,12 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const ui=require('../tools/lib/team-progress'),guide=require('../tools/lib/shift-guide');
 const now=new Date('2026-12-15T01:00:00Z');
 test('goals use Chicago Monday, keep missing data distinct from zero and separate roles',()=>{
- const html=ui.bars('sales',[{age:0,body:'Posts scheduled: 0\nMeaningful interactions: 12'},{age:1,body:'Posts scheduled: 21\nMeaningful interactions: 5'}],now,guide.totals);
- assert.match(html,/0 \/ 21/);assert.match(html,/17 \/ 150/);assert.match(html,/— \/ 90/);
- assert.doesNotMatch(html,/Graphics uploaded/);
- const creative=ui.bars('creative',[{age:14,body:'Videos delivered: 1'},{age:0,body:'\nBlog visuals: 2'}],now,guide.totals);
- assert.match(creative,/— \/ 1 · 14 days/);assert.match(creative,/2 \/ 2/);
+ const html=ui.bars('sales',[{age:0,body:'New people added to Leads: 0\nLeads answered: 12'},{age:1,body:'New people added to Leads: 9\nLeads answered: 5'}],now,guide.totals);
+ assert.match(html,/9 \/ 8–12/);
+ assert.match(ui.bars('sales',[{age:0,body:'Leads answered: 12'}],now,guide.totals),/— \/ 8–12/,'no number is not a zero');
+ assert.doesNotMatch(html,/Graphics finished/);
+ const creative=ui.bars('creative',[{age:14,body:'Videos delivered: 1'},{age:0,body:'Graphics finished: 2'}],now,guide.totals);
+ assert.match(creative,/— \/ 1 · 14 days/);assert.match(creative,/2 \/ 12–16/);
 });
 test('saved rows are scoped to user and priority, with independent unchanged items',async()=>{
  const db={query:async(sql,args)=>{

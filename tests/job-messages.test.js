@@ -236,12 +236,16 @@ test('a reply nobody has answered says so, with No reply needed; an answer writt
   assert.match(handled, /Add a to-do for this job[\s\S]*name="quote_code" value="AB12CD"/);
 });
 
-test('the dashboard lists replies waiting and the to-do list, and the routes are mapped', () => {
+test('replies waiting are on the one list, and the routes are mapped', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
-  const d = src.slice(src.indexOf("app.get('/admin/dashboard'"), src.indexOf("app.get('/admin/dashboard'") + 40000);
-  assert.match(d, /many\(UNANSWERED_REPLIES_SQL/);
-  assert.match(d, /is waiting for a reply/);
-  assert.match(d, /id="todo"[\s\S]*\$\{addTaskForm\}/);
+  const reads = src.slice(src.indexOf('const ownerAlertReads = {'), src.indexOf('async function readOwnerAlerts('));
+  assert.match(reads, /pool\.query\(UNANSWERED_REPLIES_SQL\)/);
+  const NEEDS = require('../tools/lib/needs-you');
+  const OA = require('../tools/lib/owner-alerts');
+  const alerts = OA.customerAlerts({ replies: [{ quote_code: 'ABCDEF1234', name: 'Ann', body: 'Hello?', created_at: new Date() }], proofOk: [], proofChanges: [], changes: [], disputes: [] });
+  const [row] = NEEDS.rows({ alerts });
+  assert.match(row.title, /is waiting for a reply/);
+  assert.strictEqual(row.group, 'customers');
   assert.match(src.slice(src.indexOf('async function taskAddForm('), src.indexOf('async function taskAddForm(') + 400), /action="\/admin\/tasks"/);
   const STAFF = require('../tools/lib/staff');
   assert.strictEqual(STAFF.ROUTES['POST /admin/quote/:code/replies-handled'], 'customers.message');

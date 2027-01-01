@@ -95,7 +95,11 @@ function hoursAlerts({ staff, thisWeek = null, lastWeek = null, unapproved = [],
     if (!approved) {
       out.push({ group: 'hours', kind: 'hours', ref: `approve:${Number(staff.id)}:${lastWeek.week}`, tone: 'amber', icon: 'clock',
         title: lastWeek.approval ? `${name}'s hours changed after you approved them` : `${name}'s hours for last week need approving`,
-        sub: `${fmt(lastWeek.minutes)} on the clock, week of ${lastWeek.week}`, href: page(lastWeek.week) });
+        sub: `${fmt(lastWeek.minutes)} on the clock, week of ${lastWeek.week}`, href: page(lastWeek.week),
+        /* What the Approvals page needs to approve it right there. */
+        act: { staff: Number(staff.id), week: lastWeek.week, business: (lastWeek.approval || {}).business || '', hours: TC.hoursOf(lastWeek.minutes),
+          typed: !lastWeek.approval && (lastWeek.hours || []).length ? lastWeek.hours.reduce((n, h) => n + Number(h.hours), 0) : null,
+          running: !!lastWeek.open, look: (lastWeek.flags || []).map((f) => String(f.text)).slice(0, 6), more: Math.max(0, (lastWeek.flags || []).length - 6) } });
     }
     if (lastWeek.timeproofMinutes == null) {
       out.push({ group: 'hours', kind: 'hours', ref: `tp-missing:${Number(staff.id)}:${lastWeek.week}`, tone: 'amber', icon: 'clock',
@@ -150,7 +154,8 @@ function trainingAlerts({ staff, progress, nextPreset = null, nextLabel = '', re
   if (due.length) {
     out.push({ group: 'training', kind: 'training', ref: `signoff:${Number(staff.id)}:${due[0].key}`, tone: 'amber', icon: 'check',
       title: `${name} is waiting for your sign-off`,
-      sub: `${clip(due[0].title, 80)}${due.length > 1 ? ` and ${due.length - 1} more` : ''}`, href });
+      sub: `${clip(due[0].title, 80)}${due.length > 1 ? ` and ${due.length - 1} more` : ''}`, href,
+      act: { staff: Number(staff.id), key: String(due[0].key), title: String(due[0].title || '') } });
   }
   if (readyDone && nextPreset) {
     out.push({ group: 'training', kind: 'training', ref: `moveup:${Number(staff.id)}:${nextPreset}`, tone: 'blue', icon: 'check',
@@ -225,13 +230,14 @@ function heldAlerts(held, roster) {
 function artAlerts({ submitted = [], questions = [], library = [] }) {
   return [
     ...submitted.map((a) => ({ group: 'approvals', kind: 'approval', ref: `art:${a.quote_code}:${ms(a.updated_at)}`, tone: 'blue', icon: 'check',
-      title: `Art to approve`, sub: a.name ? `for ${a.name}` : 'final art is ready for you', href: '/admin/approvals' })),
+      title: `Art to approve`, sub: a.name ? `for ${a.name}` : 'final art is ready for you', href: `/admin/production/${encodeURIComponent(a.quote_code)}#art` })),
     ...questions.map((a) => ({ group: 'approvals', kind: 'art', ref: `art-q:${a.quote_code}:${ms(a.updated_at)}`, tone: 'amber', icon: 'edit',
       title: `The designer has a question`, sub: a.name ? `for ${a.name}: answer it on the job` : 'answer it on the job',
       href: `/admin/production/${encodeURIComponent(a.quote_code)}#art` })),
     ...library.map((r) => ({ group: 'approvals', kind: 'library', ref: `poll:${r.kind}-${Number(r.id)}`, tone: 'blue', icon: 'star',
       title: `Design awaiting approval: ${clip(r.name, 80)}`, sub: `${r.kind}${r.submitted_by ? `, from ${r.submitted_by}` : ''}`,
-      href: `/admin/design-library?item=${encodeURIComponent(`${r.kind}-${Number(r.id)}`)}` })),
+      href: `/admin/design-library?item=${encodeURIComponent(`${r.kind}-${Number(r.id)}`)}`,
+      act: { item: `${r.kind}-${Number(r.id)}`, name: String(r.name || ''), image: String(r.image || '') } })),
   ];
 }
 
@@ -243,12 +249,12 @@ function customerAlerts({ replies = [], proofOk = [], proofChanges = [], changes
       title: r.is_note ? `${r.name || 'Customer'} left a note on their quote` : `${r.name || 'Customer'} is waiting for a reply`,
       sub: r.body ? `"${clip(r.body)}"` : 'sent a picture', href: `${job(r.code)}#${r.is_note ? 'customer-notes' : 'messages'}` })),
     ...proofOk.map((q) => ({ group: 'customers', kind: 'customer', ref: `proof-ok:${q.code}:${ms(q.proof_ok_at)}`, tone: 'green', icon: 'check',
-      title: `${q.name || 'Customer'} approved their proof`, sub: `Ready for production`, href: job(q.code) })),
+      title: `${q.name || 'Customer'} approved their proof`, sub: `Ready for production`, href: `${job(q.code)}#steps` })),
     ...proofChanges.map((n) => ({ group: 'customers', kind: 'customer', ref: `proof-chg:${Number(n.id)}`, tone: 'amber', icon: 'edit',
       title: `${n.name || 'Customer'} asked for proof changes`, sub: `"${clip(String(n.body).replace(/^Proof changes requested on the quote page:\s*/, ''))}"`, href: job(n.quote_code) })),
     ...changes.map((c) => ({ group: 'customers', kind: 'customer', ref: `change:${c.code}`, tone: 'blue', icon: 'edit',
       title: `${c.name || 'Customer'} asked for a change`, sub: `"${clip(c.change_request)}"`, href: job(c.code) })),
-    ...disputes.map((d) => ({ group: 'customers', kind: 'customer', ref: `dispute:${Number(d.id)}`, tone: 'red', icon: 'alert',
+    ...disputes.map((d) => ({ group: 'customers', kind: 'customer', ref: `dispute:${String(d.id)}`, tone: 'red', icon: 'alert',
       title: `Chargeback${d.customer ? ' for ' + d.customer : ''}`, sub: 'respond in Stripe', href: d.quote_code ? job(d.quote_code) : '/admin/orders' })),
   ];
 }

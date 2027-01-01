@@ -80,10 +80,12 @@ test('jobs in hand are the undelivered ones; delivered ones are counted apart', 
 });
 
 test('each delivered job still showing a balance is named, and links to its card', () => {
-  assert.match(DASH, /WHERE \$\{OWING_JOBS_WHERE\} AND delivered_at IS NOT NULL/);
-  assert.match(DASH, /\.\.\.deliveredOwing\.map\(/);
+  const list = src.slice(src.indexOf('async function needsYou('), src.indexOf('async function ownerNotices('));
+  assert.match(list, /WHERE \$\{OWING_JOBS_WHERE\} AND delivered_at IS NOT NULL/);
   /* Opens the job page, where the payment is recorded (2026-10-06; it was the Quotes board card). */
-  assert.match(DASH, /href: `\/admin\/production\/\$\{escEmail\(q\.code\)\}`/);
+  assert.match(list, /deliveredOwing: owing\.map\(\(q\) => \(\{ \.\.\.q, owes: balanceOf\(q\), href: jobHref\(q\.code\) \}\)\)/);
+  const [row] = require('../tools/lib/needs-you').rows({ deliveredOwing: [{ code: 'AB12', name: 'Ann', owes: 40, href: '/admin/production/AB12' }] });
+  assert.deepStrictEqual([row.group, row.title, row.href], ['money', 'Ann still shows $40.00 owed', '/admin/production/AB12']);
   /* ...and the card is there to land on. */
   assert.match(src, /return `<div class="card" id="q-\$\{q\.code\}">/);
 });

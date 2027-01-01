@@ -81,7 +81,9 @@ test('derived from the records, so every way a lead, approval, review, payment o
   assert.match(owner, /FROM staff_approvals WHERE status = 'pending'/);
   // Art to approve is read with the owner's other alerts (owner-alerts.js), and its rows go to the bell.
   assert.match(owner, /ownerAlerts\(\{ fresh: true \}\)/);
-  assert.match(fn('async function readOwnerAlerts('), /FROM art_requests a JOIN quotes q/);
+  const reads = src.slice(src.indexOf('const ownerAlertReads = {'), src.indexOf('async function readOwnerAlerts('));
+  assert.match(reads, /FROM art_requests a JOIN quotes q/);
+  assert.match(fn('async function readOwnerAlerts('), /ownerAlertReads\.art\(\)/);
   assert.match(owner, /FROM reviews[\s\S]*approved IS NOT TRUE/);
   assert.match(owner, /FROM quote_payments[\s\S]*kind = 'payment' AND amount > 0/);
   assert.match(owner, /quoteSchedule\(q\)[\s\S]*kind: 'late', ref: String\(q\.code\)/, 'a late job once per job');
@@ -119,20 +121,20 @@ test('the sweep runs on a timer and, at most every 30 seconds, from a page load,
   assert.match(sweep, /if \(notifyRunning\) \{ notifyAgain = true; return ''; \}/);
   assert.match(sweep, /if \(notifyAgain\) \{ notifyAgain = false; notifyNow\(\); \}/);
   const counts = route("app.get('/admin/nav-counts', requireAdmin");
-  assert.match(counts, /notifyUnread\(me\)\.then\(\(n\) => \{ out\.notify = n; \}\)/);
+  /* June's bell is the list; a helper's is their unread notifications. */
+  assert.match(counts, /isOwner\(\) \? needsYou\(\{ maxAge: 25000 \}\)\.then\(\(w\) => w\.rows\.length\) : notifyUnread\(me\)/);
   /* Both ask for a (throttled) sweep; the live poll is answered before the heavy counts. */
   assert.ok(counts.indexOf('notifySoon();') < counts.indexOf('if (live)'), 'the live poll also keeps the bell fresh');
   assert.ok(counts.indexOf('return res.json(out);') < counts.indexOf('liveJobs()'), 'live poll skips the heavy counts');
 });
 
-test('tasks on the bell: a helper hears of a task waiting for them, the owner of one finished', () => {
+test('tasks on the bell: a helper hears of a task waiting for them; June is not told of each one finished', () => {
   const t = fn('async function taskNotices(');
   assert.match(t, /done_at IS NULL AND started_at IS NULL/, 'only tasks not yet started');
   assert.match(t, /t\.assigned_to == null \? \[\.\.\.active\.keys\(\)\]/, 'a task for anyone goes to every active helper');
   assert.match(t, /Number\(t\.created_by\) === id\) continue/, 'a helper is not told of the task they added');
   assert.match(t, /notifyClearResolved\(`staff:\$\{id\}`, 'task', refs\)/, 'started, done or moved clears it');
-  assert.match(t, /recipient: 'owner', kind: 'task', ref: `done:\$\{t\.id\}`/);
-  assert.match(t, /done_by IS NOT NULL/, 'the owner closing a task herself is no news to her');
+  assert.doesNotMatch(t, /recipient: 'owner'/, 'daily tasks are in the end of day report (June, 2027-01-01)');
   assert.match(fn('async function notifySweep('), /notifyPart\('tasks', taskNotices\(roster\)\)/);
   /* Giving out a task, or a helper finishing one, rings at once rather than at the next 2-minute sweep. */
   assert.match(route("app.post('/admin/tasks', requireAdmin"), /notifyNow\(\);\s*return back\(res, backTo, 'ok', 'Task added\.'\)/);
@@ -140,7 +142,6 @@ test('tasks on the bell: a helper hears of a task waiting for them, the owner of
   assert.match(route("app.post('/admin/tasks/:id/start', requireAdmin"), /if \(rowCount\) notifyNow\(\);/);
   /* Clearing needs every waiting task, never a capped list; old tasks are not announced as new. */
   assert.doesNotMatch(t.slice(0, t.indexOf('tasks done')), /LIMIT/);
-  assert.match(t, /TASK_NOTICES_SINCE/);
 });
 
 test('the ding: quiet on the first look, once per new thing, once across tabs', () => {
@@ -213,11 +214,11 @@ test('the list escapes what it shows and opens through a POST, not a link that m
 
 test('the bell is in the side menu and the phone top bar, filled by the menu counts', () => {
   const bell = fn('function notifyBell(');
-  assert.match(bell, /href="\/admin\/notifications"/);
+  assert.match(bell, /staff \? \['\/admin\/notifications', 'Notifications'\] : \['\/admin\/approvals', 'Waiting for you'\]/, 'June\'s opens the list it counts');
   assert.match(bell, /data-badge="notify" hidden/);
   assert.match(fn('function adminNav('), /\$\{notifyBell\(\)\}/);
   assert.match(fn('function adminPage('), /\$\{clockChip\(\)\}\s*\$\{notifyBell\(\)\}/);
-  assert.match(src, /items: \['dashboard', 'notifications', 'tasks', 'shiftreports', 'mailbox', 'chat'\]/);
+  assert.match(src, /items: \['dashboard', 'approvals', 'notifications', 'tasks', 'shiftreports', 'mailbox', 'chat'\]/);
 });
 
 /* ── Code review fixes, 2026-10-19 ───────────────────────────────────────── */

@@ -175,6 +175,9 @@ const MAILPURGE = require('./tools/lib/mailbox-purge');
 const CLOCKNOTE = require('./tools/lib/clockin-note');
 const NOTIFY = require('./tools/lib/notifications');
 const OWNER_ALERTS = require('./tools/lib/owner-alerts');
+const JOBSTEPS = require('./tools/lib/job-steps');
+const EOD = require('./tools/lib/end-of-day');
+const NEEDS = require('./tools/lib/needs-you');
 const BOOKSFEED = require('./tools/lib/books-feed');
 const STATEMENTS = require('./tools/lib/statements-reminder');
 const BOOKSCARD = require('./tools/lib/books-card');
@@ -2161,6 +2164,13 @@ async function initStaffTables() {
       sent_at     TIMESTAMPTZ
     )`);
   await pool.query('CREATE INDEX IF NOT EXISTS job_proofs_code ON job_proofs (quote_code, created_at)');
+  /* quotes.proof_sent_at is the day the latest proof went to the customer
+     (tools/lib/job-steps.js). Until 2027-01-01 only the In production move
+     wrote it, so jobs with a proof already out are brought up to date here. */
+  await pool.query(`UPDATE quotes q SET proof_sent_at = p.last
+      FROM (SELECT quote_code, MAX(sent_at) AS last FROM job_proofs WHERE sent_at IS NOT NULL GROUP BY quote_code) p
+     WHERE p.quote_code = q.code AND q.delivered_at IS NULL AND (q.proof_sent_at IS NULL OR q.proof_sent_at < p.last)`)
+    .catch((e) => console.error('proof dates not brought up to date:', e.message));
   /* The artwork pipeline (tools/lib/art-pipeline.js): one row per job, the
      final print files, and every move in `events`. */
   await pool.query(`
@@ -9018,6 +9028,26 @@ app.post('/s/:token', sizeRateLimit, async (req, res) => {
   }
 });
 
+/* A customer's yes reaches June's phone at once (June, 2027-01-01: "Can you
+   find out why I am not being notified of approval"). It was an email held for
+   the next morning's summary. A text that cannot go makes the email urgent, so
+   one of the two always arrives the same day. */
+async function tellOwnerProofApproved(q, by) {
+  const link = `${PUBLIC_BASE_URL}/admin/production/${encodeURIComponent(q.code)}`;
+  const late = jobLateApproval(q);
+  const dates = !late ? '' : late.kind === 'target'
+    ? `It came ${late.days} business day${late.days === 1 ? '' : 's'} late: the job page suggests a new ready date.`
+    : `It came ${late.days} business day${late.days === 1 ? '' : 's'} late and they need it by ${JOBSTEPS.shortYmd(late.due)}.`;
+  const who = smsPlain(q.name || 'A customer', 60), signer = smsPlain(by, 60);
+  const texted = await sendOwnerSms(`${who} approved the proof for ${q.code}${signer && signer.toLowerCase() !== who.toLowerCase() ? ` (signed ${signer})` : ''}. ${
+    dates || 'You can start the job.'} ${link}`).catch((e) => { console.error('proof approval text failed:', e.message); return false; });
+  if (!NOTIFY_EMAIL) return;
+  await sendEmail({ to: NOTIFY_EMAIL, promo: false, ...(texted ? {} : { urgent: true }), subject: `Proof approved: ${q.name || q.code} (${q.code})`,
+    html: `<p><b>${escEmail(by)}</b> approved the proof for <b>${escEmail(q.code)}</b> on the quote page.</p>
+      ${dates ? `<p>${escEmail(dates)}</p>` : ''}
+      <p><a href="${link}">Open the job</a></p>` });
+}
+
 /* ── Proof approval from the quote page ────────────────────────────────────
    The quote code is the key, as it is for paying. Approving needs a typed
    name: with the time it is the written approval the shop asks for, and it
@@ -9042,19 +9072,14 @@ app.post('/q/:code/proof/approve', quoteToolRateLimit, async (req, res) => {
            it (a fixed typo) needs approving again. */
         `UPDATE quotes SET proof_ok_at = NOW(), proof_ok_by = $2
           WHERE code = $1 AND (proof_ok_at IS NULL OR proof_ok_at < $3) AND cancelled_at IS NULL AND status NOT IN ('held', 'draft')
-          RETURNING code, name, email`, [code, name, pf[0].sent_at]);
+          RETURNING *`, [code, name, pf[0].sent_at]);
       return result.rows;
     });
     if (!rows) return res.redirect(303, `/q/${code}#proofs`);
     if (!rows.length) return back('approved');
     await pool.query(`INSERT INTO lead_notes (quote_code, kind, body) VALUES ($1, 'note', $2)`,
       [code, `Proof approved on the quote page by "${name}" (proof #${proofId}, from ${clientIp(req) || 'unknown'}).`]).catch(() => {});
-    if (NOTIFY_EMAIL) {
-      sendEmail({ to: NOTIFY_EMAIL, promo: false, subject: `Proof approved: ${rows[0].name || code} (${code})`,
-        html: `<p><b>${escEmail(name)}</b> approved the proof for <b>${escEmail(code)}</b> on the quote page.</p>
-          <p><a href="${PUBLIC_BASE_URL}/admin/production/${encodeURIComponent(code)}">Open the job</a></p>` })
-        .catch((e) => console.error('proof approval notice failed:', e.message));
-    }
+    tellOwnerProofApproved(rows[0], name).catch((e) => console.error('proof approval notice failed:', e.message));
     return back('approved');
   } catch (err) {
     console.error('proof approve failed:', err.message);
@@ -10322,6 +10347,35 @@ function quoteSchedule(q) {
         by: shipBy, late: late(shipBy, q.shipped_at) },
     ].filter((r) => r.late),
   };
+}
+
+/** A late approval's effect on the ready date (JOBSTEPS.lateApproval), with
+ *  the shop's own calendar and the job's schedule. Null when it was in time. */
+function jobLateApproval(q) {
+  const sched = quoteSchedule(q);
+  if (!sched) return null;
+  const at = (ymd) => { const [y, m, d] = ymd.split('-').map(Number); return new Date(y, m - 1, d); };
+  return JOBSTEPS.lateApproval(q, {
+    proofBy: localYmd(sched.proof_by),
+    arrived: q.accepted_at || q.paid_at ? JOBSTEPS.dayOf(q.accepted_at || q.paid_at, SHOP_TZ) : null,
+    open: (ymd) => !SHOPDAYS.shopClosed(ymd),
+    add: (ymd, n) => localYmd(addBusinessDays(at(ymd), n)),
+  });
+}
+
+/** When customers last asked for proof changes: code -> Date. */
+async function proofChangesAt(codes) {
+  if (!codes.length) return new Map();
+  const { rows } = await pool.query(
+    `SELECT quote_code, MAX(created_at) AS at FROM lead_notes
+      WHERE quote_code = ANY($1) AND kind = 'note' AND body LIKE 'Proof changes requested on the quote page:%'
+      GROUP BY quote_code`, [codes]);
+  return new Map(rows.map((r) => [r.quote_code, r.at]));
+}
+
+/** What the eight steps need beyond the job's own row. */
+function stepFacts(q, changes) {
+  return { changesAt: changes && changes.get(q.code), deposit: awaitingDeposit(q) };
 }
 
 /**
@@ -13007,6 +13061,10 @@ form:has(>.step-row){display:block}
   .kanban{grid-template-columns:minmax(0,1fr)}
   .kcol{min-height:0}
 }
+.kanban-5{grid-template-columns:repeat(5,minmax(0,1fr))}
+@media (max-width:1180px){.kanban-5{grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr))}}
+@media (max-width:640px){.kanban-5{grid-template-columns:minmax(0,1fr)}.kcol-empty{padding:6px 9px}.kcol-empty .kempty,.kcol-empty .kcol-hint{display:none}}
+.js-key{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 12px}
 .kcol-head{display:flex;justify-content:space-between;align-items:center;font-weight:700;font-size:13px;color:#0B1F4B}
 .kcount{background:#e3e8f2;border-radius:100px;padding:1px 8px;font-size:11.5px;color:#5a6a86}
 .kcol-hint{color:#8a97ad;font-size:10.5px;margin:2px 0 8px}
@@ -13014,6 +13072,7 @@ form:has(>.step-row){display:block}
   box-shadow:0 1px 2px rgba(12,28,60,.05)}
 .kcard-risk{border-color:#f5c6c0;background:#fffaf9}
 ${RUSHFLAG.RUSH_CSS}
+${JOBSTEPS.CSS}
 .kcard-top{display:flex;justify-content:space-between;gap:6px;align-items:baseline}
 .kcard-name{font-weight:700;font-size:13px;color:#0B1F4B;text-decoration:none}
 .kcard-name:hover{color:#1848B8;text-decoration:underline}
@@ -13142,7 +13201,7 @@ const ADMIN_NAV = [
   { key: 'blog',       href: '/admin/blog',          label: 'Blog',       icon: 'edit' },
   /* No badge here: the bell carries the count, and a Today total would count messages twice. */
   { key: 'notifications', href: '/admin/notifications', label: 'Notifications', icon: 'bell' },
-  { key: 'shiftreports', href: '/admin/shift-reports', label: 'Shift Reports', icon: 'clock' },
+  { key: 'shiftreports', href: '/admin/shift-reports', label: 'Team reports', icon: 'clock' },
   { key: 'mailbox',    href: '/admin/mailbox',       label: 'Mailbox',    icon: 'mail',   badge: 'mail' },
   { key: 'chat',       href: '/admin/team-chat',     label: 'Team chat',  icon: 'chat',   badge: 'chat' },
   { key: 'playbook',   href: '/admin/playbook',      label: 'Playbook',   icon: 'book' },
@@ -13169,13 +13228,13 @@ const ADMIN_NAV = [
    tests/admin-nav-sections.test.js fails when a page or an entry has no home. */
 const ADMIN_SECTIONS = [
   { key: 'mine',      label: 'My work',   icon: 'check',  items: ['myday', 'design', 'schedule', 'earnings', 'mystats', 'clock', 'myschedule'] },
-  { key: 'today',     label: 'Today',     icon: 'grid',   items: ['dashboard', 'notifications', 'tasks', 'shiftreports', 'mailbox', 'chat'] },
+  { key: 'today',     label: 'Today',     icon: 'grid',   items: ['dashboard', 'approvals', 'notifications', 'tasks', 'shiftreports', 'mailbox', 'chat'] },
   { key: 'sales',     label: 'Sales',     icon: 'inbox',  items: ['leads', 'quotes', 'customers', 'softleads'] },
   { key: 'jobs',      label: 'Jobs',      icon: 'layers', items: ['production','orders','shipping','gooten','gooten-check','send-backs','delivery','deliveryset'] },
   { key: 'designs', label: 'Designs & studio', icon: 'edit', items: ['artwork','design-library','design-requests','studio-controls','studio-products','studio-pricing','studio-fonts','studio-collections','studio-ai','studio-uploads'] },
   { key: 'marketing', label: 'Marketing', icon: 'star',   items: ['reviews', 'discounts', 'partners', 'calendar', 'campaign', 'blog'] },
   { key: 'money',     label: 'Money',     icon: 'dollar', items: ['money', 'costs', 'certificates', 'exports', 'pay'] },
-  { key: 'team',      label: 'Team',      icon: 'team',   items: ['team', 'approvals', 'activity', 'timeclock', 'workschedule', 'staff', 'agreement', 'hiring'] },
+  { key: 'team',      label: 'Team',      icon: 'team',   items: ['team', 'activity', 'timeclock', 'workschedule', 'staff', 'agreement', 'hiring'] },
   { key: 'learn',     label: 'Knowledge', icon: 'book',   items: ['playbook', 'resources', 'training', 'paths', 'quest'] },
 ];
 /* Ordered the way a shop is actually worked, not the way the routes grew: what
@@ -13383,7 +13442,7 @@ a.tile:hover{border-color:#c6d3ee;box-shadow:0 4px 14px rgba(12,28,60,.08)}
 .chip-f.is-on{background:#0B1F4B;border-color:#0B1F4B;color:#fff}
 .chip-f .n{font-size:11px;font-weight:700;opacity:.7}
 .empty{text-align:center;padding:26px 16px;color:#6b7280;font-size:14px}
-.panels-2{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));align-items:start}
+.panels-2{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));align-items:start}
 .card-title{font-size:15px;margin:0 0 8px;color:#0B1F4B;display:flex;align-items:center;gap:8px}
 .card-title .muted{font-weight:500;margin-left:auto}
 .card-title a{font-size:12.5px;font-weight:600;color:#1848B8;text-decoration:none;margin-left:auto}
@@ -13592,9 +13651,13 @@ function adminNav(active) {
   </aside>`;
 }
 
-/** The bell: unread notifications, filled in by the menu's counts. */
+/** The bell, filled in by the menu's counts: for June, what is waiting on her
+ *  page; for a helper, their unread notifications. */
 function notifyBell() {
-  return `<a class="adm-bell" href="/admin/notifications" title="Notifications" aria-label="Notifications">${icon('bell')}<span class="adm-badge" data-badge="notify" hidden></span></a>`;
+  const a = typeof currentActor === 'function' ? currentActor() : null;
+  const staff = !!a && a.kind === 'staff';
+  const [href, words] = staff ? ['/admin/notifications', 'Notifications'] : ['/admin/approvals', 'Waiting for you'];
+  return `<a class="adm-bell" href="${href}" title="${words}" aria-label="${words}">${icon('bell')}<span class="adm-badge" data-badge="notify" hidden></span></a>`;
 }
 
 /** The tabs across the top of a page: every page in its section, by name, so
@@ -24977,7 +25040,7 @@ const LIBRARY = require('./tools/lib/design-library').registerDesignLibrary(app,
   actor: () => currentActor() || OWNER_ACTOR,
   /* A design decided here leaves the owner's alert list at once, not on the
      next 5-minute library read. */
-  invalidate: () => { _shopCache.at = 0; libraryWaitingReset(); ownerAlertsCache = null; },
+  invalidate: () => { _shopCache.at = 0; libraryWaitingReset(); ownerAlertsReset(); },
 });
 HOMEPICKS = require('./tools/lib/home-picks').registerHomePicks(app, {
   requireAdmin, adminPage, pageHeader, esc: escEmail, pool, currentActor, read: LIBRARY.publicRead, notifyNow,
@@ -26139,15 +26202,19 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
 /* Three moves since 2026-09-28: In production, Ready / Shipped, Delivered. It
    was five columns and seven checklist marks, and a job took five taps to get
    through a shop where one person does all of it; the owner asked for fewer.
-   In production stands for everything up to the press (artwork, proof, blanks
-   ordered and in, printing), so it stamps all of their dates at once and the
-   older readers of those dates still see a finished step. It is also the move
+   In production stands for everything up to the press (artwork, blanks ordered
+   and in, printing), so it stamps all of their dates at once and the older
+   readers of those dates still see a finished step. Each of the eight steps in
+   tools/lib/job-steps.js can also be marked on its own (2027-01-01). It is also the move
    that tells the customer their order has started. */
 const JOB_STAGES = [
   { key: 'start',      label: 'To start',        cols: [],
     hint: 'accepted, not started yet' },
   { key: 'production', label: 'In production',   hint: 'artwork, proof, blanks and printing',
-    cols: ['artwork_at', 'proof_sent_at', 'proof_ok_at', 'blanks_ordered_at', 'blanks_in_at', 'production_at'] },
+    /* Not proof_sent_at or proof_ok_at: those are the customer's own dates.
+       Stamping them here said "approved their proof" about proofs nobody had
+       approved, and moving a card back wiped real approvals (2027-01-01). */
+    cols: ['artwork_at', 'blanks_ordered_at', 'blanks_in_at', 'production_at'] },
   { key: 'out',        label: 'Ready / Shipped', cols: ['qc_at', 'shipped_at'],
     hint: 'checked, then picked up or sent' },
   { key: 'done',       label: 'Delivered',       cols: ['delivered_at'],
@@ -26172,17 +26239,6 @@ function jobStageIndex(q) {
     if (!JOB_STAGES[n].cols.every(c => q[c])) return Math.min(n, lastWorking);
   }
   return lastWorking;
-}
-
-/* The stage a job has REACHED: the last move made on it. The job page's stage
-   buttons light this one, because tapping a button means "it is at this
-   stage now". They used to light jobStageIndex (the work still in hand), so
-   tapping In production lit Ready / Shipped and the tap looked refused. */
-function jobReachedIndex(q) {
-  for (let n = JOB_STAGES.length - 1; n > 0; n--) {
-    if (JOB_STAGES[n].cols.some(c => q[c])) return n;
-  }
-  return 0;
 }
 
 /* What moving a job to `target` would tell the customer, as the question put
@@ -26403,6 +26459,104 @@ app.post('/admin/quote/:code/stage', requireAdmin, async (req, res) => {
   res.redirect(String((req.body && req.body.back) || '') === 'job' ? `/admin/production/${code}` : '/admin/production');
 });
 
+/* One of the eight steps on its own (tools/lib/job-steps.js), for the steps
+   that tell the customer nothing. Printing, Ready and Delivered go through
+   /stage, which asks before it messages anyone. */
+const MARK_COLS = { artwork: 'artwork_at', proof_sent: 'proof_sent_at', blanks_order: 'blanks_ordered_at', blanks_in: 'blanks_in_at' };
+/* Taking back a move undoes that move only, and tells the customer nothing. */
+const UNDO_SQL = { printing: 'production_at = NULL', ready: 'qc_at = NULL, shipped_at = NULL' };
+const APPROVAL_BY_HAND = 'Approval recorded by the shop: ';
+app.post('/admin/quote/:code/mark', requireAdmin, async (req, res) => {
+  const code = String(req.params.code || '').toUpperCase();
+  const b = req.body || {};
+  const step = String(b.step || ''), off = b.off === '1', skip = b.skip === '1';
+  const known = step === 'proof_ok' || Object.hasOwn(MARK_COLS, step) || (off && Object.hasOwn(UNDO_SQL, step));
+  if (!QUOTE_CODE_RE.test(code) || !known) return res.redirect('/admin/production');
+  const page = `/admin/production/${code}`;
+  const answer = (k, v) => back(res, String(b.back || '') === 'board' ? '/admin/production' : `${page}#steps`, k, v);
+  const live = 'cancelled_at IS NULL AND delivered_at IS NULL';
+  try {
+    let done;
+    if (step === 'proof_ok' && off) {
+      /* Only what the shop recorded itself can be taken back here: an approval
+         the customer signed on their page is their record, not ours. */
+      done = await pool.query(
+        `UPDATE quotes q SET proof_ok_at = NULL, proof_ok_by = NULL WHERE code = $1 AND ${live}
+            AND (NULLIF(btrim(proof_ok_by), '') IS NULL OR EXISTS (SELECT 1 FROM lead_notes n WHERE n.quote_code = q.code
+                 AND n.body LIKE $2::text || '%' AND n.created_at >= q.proof_ok_at - interval '1 minute'))`, [code, APPROVAL_BY_HAND]);
+      if (!done.rowCount) return answer('err', 'The customer approved this on their page, so it cannot be undone. Send a new proof and they will be asked again.');
+    } else if (step === 'proof_ok' && skip) {
+      done = await pool.query(
+        `UPDATE quotes SET proof_sent_at = COALESCE(proof_sent_at, NOW()), proof_ok_at = NOW(), proof_ok_by = NULL
+          WHERE code = $1 AND ${live} AND NULLIF(btrim(proof_ok_by), '') IS NULL`, [code]);
+      if (!done.rowCount) return answer('err', 'This job already has an approval on it.');
+    } else if (step === 'proof_ok') {
+      const name = PROGRESS.cleanApprover(b.name);
+      const how = ['text', 'email', 'phone', 'person'].includes(b.how) ? b.how : '';
+      if (name.length < 2 || !how) return answer('err', 'Type who approved it and choose how they told you.');
+      done = await pool.query(
+        `UPDATE quotes SET proof_ok_at = NOW(), proof_ok_by = $2 WHERE code = $1 AND ${live}
+            AND (NULLIF(btrim(proof_ok_by), '') IS NULL OR proof_ok_at < proof_sent_at)`, [code, name]);
+      if (!done.rowCount) return answer('err', 'This job already has an approval on it.');
+      await pool.query(`INSERT INTO lead_notes (quote_code, kind, body) VALUES ($1, 'note', $2)`,
+        [code, `${APPROVAL_BY_HAND}"${name}" approved the proof ${{ text: 'by text', email: 'by email', phone: 'by phone', person: 'in person' }[how]}.`]);
+    } else if (step === 'proof_sent' && off) {
+      done = await pool.query(
+        `UPDATE quotes SET proof_sent_at = (SELECT MAX(sent_at) FROM job_proofs WHERE quote_code = $1) WHERE code = $1 AND ${live}`, [code]);
+    } else if (Object.hasOwn(UNDO_SQL, step)) {
+      done = await pool.query(`UPDATE quotes SET ${UNDO_SQL[step]} WHERE code = $1 AND ${live}${step === 'printing' ? ' AND shipped_at IS NULL' : ''}`, [code]);
+    } else {
+      const col = MARK_COLS[step];
+      done = await pool.query(`UPDATE quotes SET ${col} = ${off ? 'NULL' : `COALESCE(${col}, NOW())`} WHERE code = $1 AND ${live}`, [code]);
+    }
+    if (!done.rowCount) return answer('err', 'That job is cancelled, delivered or gone, so nothing was changed.');
+    logActivity(currentActor() || OWNER_ACTOR, off ? 'job step undone' : 'job step done', { type: 'quote', id: code }, { step, ...(skip ? { skipped: true } : {}) });
+    const label = (JOBSTEPS.STEPS.find((x) => x.key === step) || {}).label;
+    return answer('ok', off ? `${label}: undone.` : skip ? 'Marked as needing no proof.' : `${label}: done.`);
+  } catch (err) {
+    console.error(`job step ${step} on ${code} failed:`, err.message);
+    reportError('job-step', err, `quote ${code}`).catch(() => {});
+    return answer('err', 'That did not save. Try again.');
+  }
+});
+
+/* A late approval moves the ready date only when June says so, and the
+   customer hears only when June sends the message (2027-01-01). A date the
+   customer gave is never moved. The suggestion is worked out again here: the
+   page only says which date June was looking at. */
+const READY_NOTE = 'after a late approval';
+app.post('/admin/quote/:code/ready-date', requireAdmin, async (req, res) => {
+  const code = String(req.params.code || '').toUpperCase();
+  if (!QUOTE_CODE_RE.test(code)) return res.redirect('/admin/production');
+  const b = req.body || {}, page = `/admin/production/${code}`;
+  const fail = (msg) => back(res, `${page}#steps`, 'err', msg);
+  try {
+    const { rows: [q] } = await pool.query('SELECT * FROM quotes WHERE code = $1', [code]);
+    const late = q && jobLateApproval(q);
+    if (!late) return fail('This job no longer needs a new date. Nothing was changed.');
+    if (b.decision === 'keep') {
+      await pool.query(`INSERT INTO lead_notes (quote_code, kind, body) VALUES ($1, 'note', $2)`,
+        [code, `Ready date kept at ${late.due} ${READY_NOTE}.`]);
+      return back(res, `${page}#steps`, 'ok', `Keeping ${JOBSTEPS.shortYmd(late.due)}.`);
+    }
+    if (b.decision !== 'move' || late.kind !== 'target' || b.to !== late.to) return fail('The suggested date has changed. Look at it again before you accept it.');
+    const moved = await pool.query(
+      `UPDATE quotes SET target_date = $2::date WHERE code = $1 AND needed_by IS NULL AND target_date = $3::date
+          AND shipped_at IS NULL AND delivered_at IS NULL AND cancelled_at IS NULL`, [code, late.to, late.due]);
+    if (!moved.rowCount) return fail('The date changed while you were looking. Nothing was moved.');
+    await pool.query(`INSERT INTO lead_notes (quote_code, kind, body) VALUES ($1, 'note', $2)`,
+      [code, `Ready date moved from ${late.due} to ${late.to} ${READY_NOTE}.`]);
+    await DELIVERY.setReadyBy('quote:' + code, late.to)
+      .catch((e) => { console.error('delivery ready date failed:', e.message); reportError('ready-date', e, `quote ${code}`).catch(() => {}); });
+    logActivity(currentActor() || OWNER_ACTOR, 'ready date moved', { type: 'quote', id: code }, { from: late.due, to: late.to });
+    return back(res, `${page}?moved=1#steps`, 'ok', `Ready date is now ${JOBSTEPS.shortYmd(late.to)}. The customer has not been told yet.`);
+  } catch (err) {
+    console.error(`ready date on ${code} failed:`, err.message);
+    reportError('ready-date', err, `quote ${code}`).catch(() => {});
+    return fail('That did not save. Try again.');
+  }
+});
+
 /* /admin/quotes is the money board and /admin/production is the work board — the same
    query and sort, different panels. One card carrying money, production,
    costing and history at once was unreadable; splitting the surfaces is what
@@ -26565,6 +26719,8 @@ function studioFullyRefunded(o) {
  *  studio has one status, so a paid order waits in To start until the shop
  *  starts it here (studio_jobs.production_at) or it ships. */
 const STUDIO_SHIPPED_DAYS = 14;
+/* studioLane's index as a column of the board (JOBSTEPS.LANES). */
+const STUDIO_LANE_KEYS = ['start', 'printing', 'ready'];
 function studioLane(o, now = Date.now()) {
   const st = String(o.status || '').toLowerCase();
   if (!(Number(o.paid) > 0) || studioFullyRefunded(o) || st === 'complete' || st === 'cancel') return null;
@@ -27636,6 +27792,10 @@ async function renderBoard(VIEW, req, res) {
       ? await sentMilestones([...rows.filter(q => !q.delivered_at && q.accepted_at && !q.cancelled_at).map(q => q.code),
                               ...studio.orders.filter((o) => studioLane(o) === 0).map((o) => STUDIOJOBS.keyOf(o.id))])
       : new Map();
+    const boardChanges = VIEW === 'work'
+      ? await proofChangesAt(rows.filter(q => !q.delivered_at && q.accepted_at && !q.cancelled_at && q.proof_sent_at).map(q => q.code))
+        .catch((e) => { console.error('proof changes for the board failed:', e.message); return new Map(); })
+      : new Map();
     const needCount = (body.match(/Needs a text/g) || []).length;
     const changeCount = (body.match(/Change requested/g) || []).length;
     res.send(adminPage(VIEW === 'work' ? 'Production' : 'Quotes',
@@ -27801,11 +27961,13 @@ async function renderBoard(VIEW, req, res) {
         /* Delivered is a destination, not a column — a job that reaches it leaves
            the board, so rendering it produced an always-empty sixth column that
            wrapped onto a second row. The move buttons still target it by index. */
-        const cols = JOB_STAGES.slice(0, -1).map((st, i) => ({
-          ...st, i, jobs: live.filter(q => jobStageIndex(q) === i),
+        /* Five columns since 2027-01-01 (JOBSTEPS.LANES): June asked for more
+           steps than three, in color. Late and waiting jobs come first. */
+        const cols = JOBSTEPS.LANES.map((st, i) => ({
+          ...st, i, jobs: live.filter(q => JOBSTEPS.laneIndex(q) === i),
           /* Paid studio orders (design.jtees.net) in the same lanes, so both
              halves of the shop are worked from one board (2026-11-05). */
-          studio: studio.orders.filter((o) => studioLane(o) === i),
+          studio: studio.orders.filter((o) => studioLane(o) !== null && STUDIO_LANE_KEYS[studioLane(o)] === st.key),
         }));
         const studioLive = cols.reduce((n, c) => n + c.studio.length, 0);
         const desk = require('./print-run');
@@ -27852,8 +28014,10 @@ async function renderBoard(VIEW, req, res) {
           });
         })();
         </script>` : '';
-        return `${printDesk}<div class="kanban">${cols.map(c => `
-          <section class="kcol">
+        return `${printDesk}<div class="js-key" aria-hidden="true">${[['gray', 'Not started'], ['yellow', 'Waiting on the customer'], ['green', 'Your turn'],
+          ['blue', 'Being made'], ['red', 'Late or changes asked']].map(([tone, label]) => JOBSTEPS.pillHtml({ tone, label })).join(' ')}</div>
+        <div class="kanban kanban-5">${cols.map(c => `
+          <section class="kcol${c.jobs.length + c.studio.length ? '' : ' kcol-empty'}">
             <header class="kcol-head">
               <span>${c.label}</span>
               <span class="kcount">${c.jobs.length + c.studio.length}</span>
@@ -27866,16 +28030,13 @@ async function renderBoard(VIEW, req, res) {
                 days < 0 ? (DEADLINE_ALERTS ? `<b style="color:#b91c1c">${-days}d late</b>` : 'date passed') :
                 days === 0 ? (DEADLINE_ALERTS ? '<b style="color:#b45309">today</b>' : 'today') :
                 days <= 3 && DEADLINE_ALERTS ? `<b style="color:#b45309">${days}d</b>` : `${days}d`;
-              /* The next action finishes the column the card is sitting in, it
-                 does not jump to the one after it. Targeting c.i+1 meant a card
-                 in Check & ship offered only "✓ Delivered": checked-and-shipped
-                 could never be recorded, and one tap stamped delivered_at and
-                 dropped the job off the board. A column whose milestones are
-                 already set is the one case where the action really is to
-                 advance — To start owns none (vacuously done), and Check & ship
-                 holds a finished job until it actually arrives. */
-              const act = JOB_STAGES[c.i].cols.every(col => q[col])
-                ? JOB_STAGES[c.i + 1] : JOB_STAGES[c.i];
+              /* One button: the next of the eight steps. Printing, Ready and
+                 Delivered are moves (JOB_STAGES) that may tell the customer, so
+                 they ask first. The others are marked on their own. A proof is
+                 sent and its approval recorded on the job page, where the proof
+                 and the customer are. */
+              const step = JOBSTEPS.nextStep(q);
+              const act = JOB_STAGES.find((x) => x.key === (step && step.stage));
               const rush = RUSHFLAG.rushOfQuote(q);
               return `<article class="kcard${risk ? ' kcard-risk' : ''}${rush ? ' kcard-rush' : ''}">
                 <div class="kcard-top">
@@ -27891,6 +28052,13 @@ async function renderBoard(VIEW, req, res) {
                   !q.deposit_nudged_at ? '' : reminderSkipped(q, 'deposit-reminder') ? ' · reminder skipped'
                     : ` · reminded ${dayShort(q.deposit_nudged_at)}`}</div>` : ''}
                 ${disputes.byQuote.has(q.code) ? `<div style="margin-top:4px">${disputeChip(disputes.byQuote.get(q.code))}</div>` : ''}
+                ${JOBSTEPS.cardHtml(q, stepFacts(q, boardChanges))}
+                ${step && !act ? (['proof_sent', 'proof_ok'].includes(step.key)
+                  ? `<div class="knext"><a class="kbtn kbtn-next" href="/admin/production/${q.code}#${step.key === 'proof_sent' ? 'proofs' : 'steps'}">${
+                      step.key === 'proof_sent' ? 'Send the proof' : 'They approved it? Record it'}</a></div>`
+                  : `<form method="POST" action="/admin/quote/${q.code}/mark" class="knext" onsubmit="this.querySelector('button').disabled=true">
+                      <input type="hidden" name="step" value="${step.key}"><input type="hidden" name="back" value="board">
+                      <button type="submit" class="kbtn kbtn-next">✓ ${escEmail(step.do)}</button></form>`) : ''}
                 ${act ? `
                 <form method="POST" action="/admin/quote/${q.code}/stage" data-stageform class="knext"${
                   askAttrs(q, milestoneAsk(q, JOB_STAGES.indexOf(act), boardSent.get(q.code)))}>
@@ -27899,7 +28067,7 @@ async function renderBoard(VIEW, req, res) {
                   <input type="hidden" name="notify" value="">
                   <input type="hidden" name="json" value="" data-jsonflag>
                   <button type="submit" class="kbtn kbtn-next" title="${escEmail(act.hint)}">
-                    ✓ ${escEmail(act.label)}</button>
+                    ✓ ${escEmail(step.do)}</button>
                 </form>` : ''}
                 ${(() => {
                   /* A step reached before order texts went out (2026-10-23)
@@ -27911,10 +28079,10 @@ async function renderBoard(VIEW, req, res) {
                       String(q.name || '').trim().split(/\s+/)[0] || 'them')} the update</button></form>`;
                 })()}
                 <div class="kmove">
-                  ${c.i > 0 ? `<form method="POST" action="/admin/quote/${q.code}/stage" data-stageform>
-                    <input type="hidden" name="stage" value="${JOB_STAGES[c.i-1].key}">
-                    <input type="hidden" name="json" value="" data-jsonflag>
-                    <button type="submit" class="kbtn kbtn-sm" title="Back to ${JOB_STAGES[c.i-1].label}">←</button></form>` : '<span></span>'}
+                  ${q.production_at || q.shipped_at ? `<form method="POST" action="/admin/quote/${q.code}/mark">
+                    <input type="hidden" name="step" value="${q.shipped_at ? 'ready' : 'printing'}"><input type="hidden" name="off" value="1">
+                    <input type="hidden" name="back" value="board">
+                    <button type="submit" class="kbtn kbtn-sm" title="Undo ${q.shipped_at ? 'Ready' : 'Printing'}">←</button></form>` : '<span></span>'}
                   <a class="kbtn kbtn-link" href="/admin/production/${q.code}">Open job</a>
                 </div>
               </article>`;
@@ -28088,9 +28256,7 @@ app.get('/admin/production/:code', requireAdmin, async (req, res) => {
     /* Fetched alongside the cards below, not after them: on a cold cache it
        is a round trip to the studio. */
     const catalogP = getCatalog().catch(() => null);
-    const cl = quoteChecklist(q);
     const sched = quoteSchedule(q);
-    const si = jobReachedIndex(q);
     const sent = (await sentMilestones([q.code])).get(q.code) || new Set();
     /* What these lines cost last time, for the cost form's suggestions. */
     const { rows: knownCosts } = await pool.query('SELECT cost_key, unit_cost, samples FROM blank_costs')
@@ -28101,33 +28267,15 @@ app.get('/admin/production/:code', requireAdmin, async (req, res) => {
        every button on it and was refused by the server after pressing
        (Codex #123). The owner passes every check. */
     const may = (route) => STAFF.mayUseRoute(currentActor() || OWNER_ACTOR, 'POST', route);
-    const mayStep = may('/admin/quote/:code/step'), mayStage = may('/admin/quote/:code/stage'),
+    const mayStage = may('/admin/quote/:code/stage'),
           mayTarget = may('/admin/quote/:code/target'), mayEmail = may('/admin/quote/:code/email'),
           maySent = may('/admin/quote/:code/delivered'), mayText = may('/admin/quote/:code/text');
     const textWay = mayText ? await quoteTextWay(q).catch(() => '') : '';
     const textLink = quoteTextControl(q, textWay, 'link'), textButton = quoteTextControl(q, textWay, 'button');
     /* Email and text it in one tap (2026-10-24), when both can go from the shop. */
     const mayBoth = !!q.email && mayEmail && textWay === 'shop' && may('/admin/quote/:code/send');
-    const stepRows = cl.steps.map((st) => {
-      const inner = `<span class="step-tick" style="color:${st.done ? '#047857' : '#9ca3af'}">${st.done ? '☑' : '☐'}</span>
-        <span class="step-label" style="color:${st.done ? '#6b7280' : '#111827'};${st.done ? 'text-decoration:line-through' : 'font-weight:600'}">${st.label}</span>
-        <span class="step-hint">${escEmail(st.hint)}</span>`;
-      return st.manual && mayStep
-        ? `<form method="POST" action="/admin/quote/${q.code}/step" style="margin:0" data-stepform${
-               /* Computed as if unticked: the checklist ticks in place, so a row
-                  unticked after the page loaded must still ask when re-ticked.
-                  Delivered only asks while nothing has said "ready" yet. */
-               askAttrs(q, milestoneAsk(st.key === 'delivered' ? q : { ...q, production_at: null, shipped_at: null },
-                 JOB_STAGES.findIndex((x) => x.key === STEP_STAGE[st.key]), sent))}>
-             <input type="hidden" name="step" value="${st.key}">
-             <input type="hidden" name="notify" value="">
-             <input type="hidden" name="clear" value="${st.done ? '1' : ''}">
-             <input type="hidden" name="json" value="" data-jsonflag>
-             <button type="submit" class="step-row${st.done ? ' is-done' : ''}">${inner}</button>
-           </form>`
-        : st.manual ? `<div class="step-row step-auto" title="ticked by someone with production access">${inner}</div>`
-        : `<div class="step-row step-auto" title="set automatically from your data — nothing to tap">${inner}<span class="step-auto-tag">auto</span></div>`;
-    }).join('');
+    const mayMark = may('/admin/quote/:code/mark');
+    const stepsCard = await jobStepsHtml(q, { sched, sent, mayMark, mayStage, moved: req.query.moved === '1', mayMessage: may('/admin/quote/:code/message') });
 
     /* Someone without the quote boards is here by an owner's tag: what to make,
        the art and the proofs, and the customer's messages as a designer sees
@@ -28226,16 +28374,6 @@ app.get('/admin/production/:code', requireAdmin, async (req, res) => {
                      : `<a href="#costs" style="color:#b45309">Costs not entered</a>`}
           </div>`;
         })()}
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
-          ${!mayStage ? JOB_STAGES.map((st, i) => `<span class="kbtn${i === si ? ' kbtn-go' : ''}" style="cursor:default">${st.label}</span>`).join('')
-            : JOB_STAGES.map((st, i) => `
-            <form method="POST" action="/admin/quote/${q.code}/stage" style="margin:0"${askAttrs(q, milestoneAsk(q, i, sent))}>
-              <input type="hidden" name="stage" value="${st.key}"><input type="hidden" name="back" value="job">
-              <input type="hidden" name="notify" value="">
-              <button type="submit" class="kbtn${i === si ? ' kbtn-go' : ''}"
-                      title="${escEmail(st.hint)}">${st.label}</button>
-            </form>`).join('')}
-        </div>
         ${!q.needed_by && mayTarget ? `
         <form method="POST" action="/admin/quote/${q.code}/target"
               style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;background:#fff8ed;
@@ -28249,16 +28387,9 @@ app.get('/admin/production/:code', requireAdmin, async (req, res) => {
           <button type="submit" class="kbtn kbtn-go" style="font-size:12px">Set</button>
           <button type="submit" name="flexible" value="1" class="kbtn" style="font-size:12px">No fixed date</button>
         </form>` : ''}
-        ${jobScheduleHtml(q, sched, { canSetDate: mayTarget })}
-        <div data-next style="font-size:13px;margin-bottom:6px">
-          ${cl.next ? `<b style="color:#1848B8">Next: ${escEmail(cl.next.label)}</b>
-            <span class="muted" style="font-size:12px"> — ${escEmail(cl.next.hint)}</span>`
-            : '<b style="color:#047857">Complete</b>'}
-        </div>
-        <div style="height:4px;background:#e3e8f2;border-radius:3px;margin:6px 0 10px;overflow:hidden">
-          <div data-bar style="height:100%;width:${Math.round(cl.done/cl.of*100)}%;background:#1848B8;transition:width .2s"></div></div>
-        <span class="muted" style="font-size:11.5px" data-progress>${cl.done}/${cl.of}</span>
-        <div style="margin-top:8px">${stepRows}</div>
+        ${stepsCard}
+        ${sched ? `<details style="margin-top:10px"><summary style="cursor:pointer;font-size:13px;font-weight:600">Latest safe dates</summary>
+          ${jobScheduleHtml(q, sched, { canSetDate: mayTarget })}</details>` : jobScheduleHtml(q, sched, { canSetDate: mayTarget })}
         ${q.cancelled_at ? '' : `
         <div style="margin-top:12px;padding-top:10px;border-top:1px solid #eef1f6">
           <button type="button" class="kbtn" style="font-size:12px;color:#b91c1c"
@@ -28286,47 +28417,7 @@ app.get('/admin/production/:code', requireAdmin, async (req, res) => {
       ${upsellCard}
       ${historyCard}
       ${notesCard}
-      ${STAGE_ASK_SCRIPT}
-
-      <script>
-        document.querySelectorAll('form[data-stepform]').forEach(function(form){
-          form.addEventListener('submit', function(e){
-            e.preventDefault();
-            var btn = form.querySelector('.step-row');
-            var clear = form.querySelector('input[name="clear"]');
-            var jf = form.querySelector('[data-jsonflag]');
-            if (jf) jf.value = '1';
-            fetch(form.action, { method:'POST',
-              headers:{'Accept':'application/json','Content-Type':'application/x-www-form-urlencoded'},
-              body:new URLSearchParams(new FormData(form)).toString() })
-            .then(function(r){
-              if (r.redirected || !(r.headers.get('content-type')||'').includes('json')) throw new Error('x');
-              return r.json(); })
-            .then(function(d){
-              if(!d||!d.ok) throw new Error('x');
-              (d.steps||[]).forEach(function(st){
-                var f=document.querySelector('form[data-stepform] input[name="step"][value="'+st.key+'"]');
-                if(!f) return; f=f.form;
-                var b=f.querySelector('.step-row'); b.classList.toggle('is-done', st.done);
-                f.querySelector('input[name="clear"]').value = st.done ? '1' : '';
-                var t=b.querySelector('.step-tick');
-                if(t){t.textContent=st.done?'☑':'☐';t.style.color=st.done?'#047857':'#9ca3af';}
-                var l=b.querySelector('.step-label');
-                if(l){l.style.textDecoration=st.done?'line-through':'none';l.style.fontWeight=st.done?'400':'600';}
-              });
-              if(d.progress){
-                var p=document.querySelector('[data-progress]'); if(p)p.textContent=d.progress.done+'/'+d.progress.of;
-                var b=document.querySelector('[data-bar]'); if(b)b.style.width=Math.round(d.progress.done/d.progress.of*100)+'%';
-              }
-              var nx=document.querySelector('[data-next]');
-              if(nx) nx.innerHTML = d.next
-                ? '<b style="color:#1848B8">Next: '+d.next.label+'</b><span class="muted" style="font-size:12px"> — '+d.next.hint+'</span>'
-                : '<b style="color:#047857">Complete</b>';
-            })
-            .catch(function(){ form.submit(); });
-          });
-        });
-      </script>`, 'production'));
+      ${STAGE_ASK_SCRIPT}`, 'production'));
   } catch (err) {
     console.error('job detail failed:', err.message);
     res.redirect('/admin/production');
@@ -28401,6 +28492,92 @@ function jobOrderCard(q, catalog, { money: showMoney = true } = {}) {
         </table>
       </div>
     </div>`;
+}
+
+/** The eight steps on the job page: the color, the late-approval question when
+ *  there is one, and a row per step with its one button (JOBSTEPS). */
+async function jobStepsHtml(q, { sched, sent, mayMark, mayStage, moved = false, mayMessage = false }) {
+  const list = JOBSTEPS.steps(q);
+  const next = list.find((x) => !x.done && !x.passed);
+  let changes = new Map(), decided = false;
+  const late = jobLateApproval(q);
+  try {
+    changes = await proofChangesAt([q.code]);
+    if (late) {
+      decided = (await pool.query(`SELECT 1 FROM lead_notes WHERE quote_code = $1 AND created_at >= $2 AND body LIKE '%' || $3::text || '.' LIMIT 1`,
+        [q.code, q.proof_ok_at, READY_NOTE])).rows.length > 0;
+    }
+  } catch (e) { console.error('job steps details failed:', e.message); }
+  const s = JOBSTEPS.status(q, stepFacts(q, changes));
+  const when = (v) => new Date(v).toLocaleString('en-US', { timeZone: SHOP_TZ, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const by = sched ? { artwork: sched.artwork_by, proof_ok: sched.proof_by, blanks_order: sched.blanks_order_by,
+    blanks_in: sched.blanks_in_by, printing: sched.press_by, ready: sched.ship_by, delivered: q.needed_by || q.target_date } : {};
+  const open = !q.cancelled_at;
+  const form = (step, body, extra = '') => `<form method="POST" action="/admin/quote/${q.code}/mark" style="margin:0" onsubmit="this.querySelectorAll('button').forEach(function(b){b.disabled=true})">
+    <input type="hidden" name="step" value="${step}">${extra}${body}</form>`;
+  const button = (x) => {
+    if (!open) return '';
+    const on = x === next ? ' kbtn-go' : '';
+    if (x.stage) {
+      if (x.done) {
+        if (x.key === 'delivered') return mayStage ? `<form method="POST" action="/admin/quote/${q.code}/stage" style="margin:0"><input type="hidden" name="stage" value="out"><input type="hidden" name="back" value="job"><button type="submit" class="js-undo">Undo</button></form>` : '';
+        const latest = x.key === 'ready' ? !q.delivered_at : !q.shipped_at && !q.delivered_at;
+        return mayMark && latest ? form(x.key, '<button type="submit" class="js-undo">Undo</button>', '<input type="hidden" name="off" value="1">') : '';
+      }
+      const target = JOB_STAGES.findIndex((y) => y.key === x.stage);
+      return !mayStage ? '' : `<form method="POST" action="/admin/quote/${q.code}/stage" style="margin:0"${askAttrs(q, milestoneAsk(q, target, sent))}>
+        <input type="hidden" name="stage" value="${x.stage}"><input type="hidden" name="keep_later" value="1"><input type="hidden" name="back" value="job">
+        <input type="hidden" name="notify" value=""><button type="submit" class="kbtn js-do${on}">${escEmail(x.do)}</button></form>`;
+    }
+    if (!mayMark || q.delivered_at) return '';
+    if (x.done || (x.key === 'proof_ok' && x.passed && q.proof_ok_at)) return form(x.key, '<button type="submit" class="js-undo">Undo</button>', '<input type="hidden" name="off" value="1">');
+    if (x.key === 'proof_sent') {
+      return `<a class="kbtn js-do${on}" href="#proofs">Send it</a>${form(x.key, `<button type="submit" class="js-undo">${escEmail(x.do)}</button>`)}${
+        q.proof_ok_at ? '' : form('proof_ok', '<button type="submit" class="js-undo">No proof needed</button>', '<input type="hidden" name="skip" value="1">')}`;
+    }
+    if (x.key === 'proof_ok') {
+      return `<details style="flex:1 1 100%"><summary class="kbtn js-do${on}" style="list-style:none;cursor:pointer;width:max-content">${escEmail(x.do)}</summary>${
+        form(x.key, `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:8px">
+          <label style="flex:1 1 150px;margin:0">Who approved it <input name="name" required minlength="2" maxlength="80" value="${escEmail(q.name || '')}"></label>
+          <label style="flex:0 1 130px;margin:0">How <select name="how"><option value="text">By text</option><option value="email">By email</option><option value="phone">By phone</option><option value="person">In person</option></select></label>
+          <button type="submit" class="kbtn kbtn-go js-do">Save the approval</button></div>`)}</details>`;
+    }
+    return form(x.key, `<button type="submit" class="kbtn js-do${on}">${escEmail(x.do)}</button>`);
+  };
+  const first = String(q.name || '').trim().split(/\s+/)[0];
+  const readyWords = (ymd) => new Date(`${ymd}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'long', month: 'long', day: 'numeric' });
+  const due = JOBSTEPS.ymdOf(q.target_date);
+  const tell = moved && due && mayMessage && (q.email || q.phone) ? `
+    <div class="card" style="border-color:#b9cdfb;background:#f5f8ff;margin:10px 0 0">
+      <b>Tell ${escEmail(first || 'the customer')}?</b> <span class="muted">Nothing has gone out. Change the words if you like.</span>
+      <form method="POST" action="/admin/quote/${q.code}/message" style="margin-top:8px" onsubmit="this.querySelector('button').disabled=true">
+        <input type="hidden" name="subject" value="Your order&rsquo;s ready date">
+        <textarea name="body" rows="4" maxlength="300" required style="width:100%">Hi${first ? ' ' + escEmail(first) : ''}, thank you for approving your proof. Your order will now be ready by ${escEmail(readyWords(due))}. Reply here with any questions. - June, June's Tees</textarea>
+        <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-top:8px">
+          ${q.phone ? `<label style="margin:0;display:flex;gap:6px;align-items:center"><input type="radio" name="channel" value="text" style="width:auto" checked> Text</label>` : ''}
+          ${q.email ? `<label style="margin:0;display:flex;gap:6px;align-items:center"><input type="radio" name="channel" value="email" style="width:auto"${q.phone ? '' : ' checked'}> Email</label>` : ''}
+          <button type="submit" class="js-do">Send</button></div></form></div>` : '';
+  const ask = !late || decided || !mayMark ? '' : `
+    <div class="card" style="border-color:#f0d78a;background:#fffbeb;margin:10px 0 0">
+      <b>They approved ${late.days} business day${late.days === 1 ? '' : 's'} late.</b>
+      ${late.kind === 'target' ? `<div style="margin:4px 0 10px">The ready date is ${escEmail(JOBSTEPS.shortYmd(late.due))}. Move it to <b>${escEmail(readyWords(late.to))}</b>?
+        <span class="muted">The customer is not told until you send a message.</span></div>`
+        : `<div style="margin:4px 0 10px">They need it by <b>${escEmail(readyWords(late.due))}</b>, so that date is at risk. It is their date, so it does not move on its own.</div>`}
+      <form method="POST" action="/admin/quote/${q.code}/ready-date" style="display:flex;gap:8px;flex-wrap:wrap;margin:0">
+        ${late.to ? `<input type="hidden" name="to" value="${late.to}"><button type="submit" name="decision" value="move" class="js-do">Move to ${escEmail(JOBSTEPS.shortYmd(late.to))}</button>` : ''}
+        <button type="submit" name="decision" value="keep" class="btn-ghost js-do">${late.to ? `Keep ${escEmail(JOBSTEPS.shortYmd(late.due))}` : 'I can still make it'}</button></form></div>`;
+  return `<div id="steps" style="scroll-margin-top:80px">
+    <div>${JOBSTEPS.pillHtml(s)}${s.sub ? `<div class="js-sub" style="font-size:13.5px">${escEmail(s.sub)}</div>` : ''}${
+      s.warn ? `<div class="js-sub" style="color:#a11c14;font-weight:600">${escEmail(s.warn)}</div>` : ''}</div>
+    ${ask}${tell}
+    <ol class="js-list">${list.map((x, i) => {
+      const small = x.done ? `${escEmail(when(x.at))}${x.by ? ` by ${escEmail(x.by)}` : ''}`
+        : x.passed ? escEmail(x.note || 'not recorded')
+          : by[x.key] ? `by ${escEmail(dayShort(by[x.key]))}` : '';
+      return `<li><span class="js-dot ${x.done ? 'd' : x === next ? `n-${s.tone}` : ''}">${x.done ? '&#10003;' : x.passed ? '&ndash;' : i + 1}</span>
+        <span class="js-what"><b${x.done || x.passed ? ' style="font-weight:600;color:#46505f"' : ''}>${escEmail(x.label)}</b>${small ? `<small>${small}</small>` : ''}</span>
+        ${button(x)}</li>`;
+    }).join('')}</ol></div>`;
 }
 
 /** The job's dates. With a deadline: every latest-safe date, step by step.
@@ -29322,6 +29499,11 @@ app.post('/admin/api/art-signature', requireAdmin, (req, res) => {
   res.json({ signature, timestamp, folder: ART.FOLDER, cloud, apiKey: process.env.CLOUDINARY_API_KEY });
 });
 
+/* JOBSTEPS.proofOut in SQL: with the customer and not answered, on a job that
+   has not gone to print without it. */
+const PROOF_OUT_SQL = `(q.proof_sent_at IS NOT NULL AND (q.proof_ok_at IS NULL OR q.proof_ok_at < q.proof_sent_at)
+  AND q.production_at IS NULL AND q.shipped_at IS NULL)`;
+
 /** Art waiting on this person: the designer's queue, sales' questions, the owner's approvals. */
 async function artQueues(actor) {
   const me = actor && actor.kind === 'staff' ? actor.id : null;
@@ -29338,11 +29520,11 @@ async function artQueues(actor) {
        proof sent and not approved. The SOP sends them here each morning; the
        to-do list above cannot hold either (Codex #161). Unfinished jobs only. */
     lvl('art.work') === 'on' && me != null
-      ? q(`SELECT a.*, q.name, q.needed_by, (q.proof_sent_at IS NOT NULL AND q.proof_ok_at IS NULL) AS proof_out
+      ? q(`SELECT a.*, q.name, q.needed_by, ${PROOF_OUT_SQL} AS proof_out
              FROM art_requests a JOIN quotes q ON q.code = a.quote_code
             WHERE q.cancelled_at IS NULL AND q.delivered_at IS NULL
               AND (a.assigned_to IS NULL OR a.assigned_to = $1)
-              AND (a.status = 'needs_info' OR (q.proof_sent_at IS NOT NULL AND q.proof_ok_at IS NULL))
+              AND (a.status = 'needs_info' OR ${PROOF_OUT_SQL})
               AND NOT ${ART_HELD_SQL('a')}
             ORDER BY q.needed_by NULLS LAST, a.updated_at`, [me]) : [],
   ]);
@@ -30288,7 +30470,7 @@ app.get('/admin/schedule', requireAdmin, async (req, res) => {
       `SELECT q.*, a.status AS art_status FROM quotes q LEFT JOIN art_requests a ON a.quote_code = q.code
         WHERE q.cancelled_at IS NULL AND ${SCHEDULED_JOB_SQL}
         ORDER BY q.accepted_at LIMIT 500`);
-    const jobs = rows.map((q) => ({ q, sched: quoteSchedule(q), cl: quoteChecklist(q) }))
+    const jobs = rows.map((q) => ({ q, sched: quoteSchedule(q) }))
       .sort((x, y) => (y.sched && y.sched.risks.length ? 1 : 0) - (x.sched && x.sched.risks.length ? 1 : 0)
         || (x.sched ? new Date(x.sched.ship_by) : Infinity) - (y.sched ? new Date(y.sched.ship_by) : Infinity));
     /* The same board as the owner's Production page (owner, 2026-10-14: "make
@@ -30297,13 +30479,12 @@ app.get('/admin/schedule', requireAdmin, async (req, res) => {
        the art, the next step and the progress bar. Read-only and without
        money: moving a job and ticking steps stay on the owner's board. */
     const today0 = new Date(new Date().toDateString());
-    const card = ({ q, sched, cl }) => {
+    const card = ({ q, sched }) => {
       const byDate = q.needed_by || q.target_date;
       const days = byDate ? Math.round((new Date(byDate) - today0) / 86400000) : null;
       const due = days === null ? '' : days < 0 ? (DEADLINE_ALERTS ? `<b style="color:#b91c1c">${-days}d late</b>` : 'date passed')
         : days === 0 ? (DEADLINE_ALERTS ? '<b style="color:#b45309">today</b>' : 'today') : days <= 3 && DEADLINE_ALERTS ? `<b style="color:#b45309">${days}d</b>` : `${days}d`;
       const risk = sched && sched.risks.length;
-      const pct = Math.round((cl.done / cl.of) * 100);
       const art = q.art_status && ART.STATES[q.art_status] ? ART.STATES[q.art_status] : null;
       return `<article class="kcard${risk ? ' kcard-risk' : ''}">
         <div class="kcard-top"><a href="/admin/design/${escEmail(q.code)}" class="kcard-name">${escEmail(firstNameOf(q.name))}</a>
@@ -30311,22 +30492,20 @@ app.get('/admin/schedule', requireAdmin, async (req, res) => {
         <div class="kcard-sub">Design${sched ? ` &middot; ${sched.isPickup ? 'ready' : 'ships'} ${escEmail(dayShort(sched.ship_by))}` : ''}</div>
         ${risk ? `<div class="kcard-risk-note">&#9888; ${escEmail(sched.risks[0].label)} was due ${escEmail(dayShort(sched.risks[0].by))}</div>` : ''}
         ${art ? `<div style="margin-top:5px">${pill(`Art: ${art.label}`, art.tone)}</div>` : ''}
-        <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline;margin-top:7px;font-size:12px">
-          ${cl.next ? `<b style="color:#1848B8">Next: ${escEmail(cl.next.label)}</b>` : '<b style="color:#047857">Complete</b>'}
-          <span class="muted" style="white-space:nowrap">${cl.done}/${cl.of}</span></div>
-        <div style="height:5px;background:#e3e8f2;border-radius:3px;margin-top:5px;overflow:hidden" role="progressbar"
-          aria-valuemin="0" aria-valuemax="${cl.of}" aria-valuenow="${cl.done}" aria-label="${cl.done} of ${cl.of} steps done">
-          <div style="height:100%;width:${pct}%;background:${pct === 100 ? '#047857' : '#1848B8'}"></div></div>
+        ${/* No money words here: a helper's board never says what is unpaid. */
+          JOBSTEPS.cardHtml(q, { changesAt: changes.get(q.code) })}
         <div class="kmove"><span></span><a class="kbtn kbtn-link" href="/admin/design/${escEmail(q.code)}">Open job</a></div>
       </article>`;
     };
-    const cols = JOB_STAGES.slice(0, -1).map((st, i) => ({ ...st, jobs: jobs.filter((x) => jobStageIndex(x.q) === i) }));
+    const cols = JOBSTEPS.LANES.map((st, i) => ({ ...st, jobs: jobs.filter((x) => JOBSTEPS.laneIndex(x.q) === i) }));
+    const changes = await proofChangesAt(rows.filter((q) => q.proof_sent_at).map((q) => q.code))
+      .catch((e) => { console.error('proof changes for the schedule failed:', e.message); return new Map(); });
     const late = jobs.filter((x) => x.sched && x.sched.risks.length).length;
     res.set('Cache-Control', 'no-store');
     res.send(adminPage('Schedule', `
       ${pageHeader('Production schedule', `Every job in hand, by stage, the late ones first, then soonest due. ${jobs.length} job${jobs.length === 1 ? '' : 's'}${
         late ? ` &middot; <b style="color:#b91c1c">${late} behind</b>` : ''}. Open one for its files, what to make and the messages.`)}
-      ${jobs.length ? `<div class="kanban">${cols.map((c) => `<section class="kcol">
+      ${jobs.length ? `<div class="kanban kanban-5">${cols.map((c) => `<section class="kcol${c.jobs.length ? '' : ' kcol-empty'}">
           <header class="kcol-head"><span>${escEmail(c.label)}</span><span class="kcount">${c.jobs.length}</span></header>
           <div class="kcol-hint">${escEmail(c.hint)}</div>
           ${c.jobs.map(card).join('') || '<div class="kempty">&mdash;</div>'}</section>`).join('')}</div>`
@@ -30500,7 +30679,7 @@ async function jobProofsCard(q, query) {
                      added: 'Proofs added. Check them before sending.', bad: 'That upload could not be used. Upload a JPG, PNG, WebP or PDF.',
                      full: 'This job has as many proofs as it can hold.' }[String(query.proof_msg || '')];
   const live = !['held', 'draft'].includes(q.status) && !q.cancelled_at;
-  const item = (r, n) => `<div class="row-i"><span class="row-main" style="display:flex;gap:10px;align-items:center">
+  const item = (r, n) => `<div class="row-i" style="flex-wrap:wrap;row-gap:8px"><span class="row-main" style="display:flex;gap:10px;align-items:center;flex:1 1 220px">
       ${owner && !r.protected_proof ? `<input type="checkbox" name="proof" value="${r.id}" aria-label="Select proof ${r.id}">` : ''}
       ${r.protected_proof ? pill('Protected', 'green') : ''}
       <a href="${escEmail(r.url)}" target="_blank" rel="noopener"><img src="${escEmail(PROOFS.thumbOf(r.url, cloud))}" alt="Proof"
@@ -31226,8 +31405,10 @@ async function textLength(code, text) {
 /** Proofs whose link went out in a message that was really sent. */
 async function markProofsSent(code, text) {
   await pool.query(
-    `UPDATE job_proofs SET sent_at = NOW()
-      WHERE quote_code = $1 AND sent_at IS NULL AND strpos($2, url) > 0`, [code, String(text || '')])
+    `WITH sent AS (
+       UPDATE job_proofs SET sent_at = NOW()
+        WHERE quote_code = $1 AND sent_at IS NULL AND strpos($2, url) > 0 RETURNING 1)
+     UPDATE quotes SET proof_sent_at = NOW() WHERE code = $1 AND EXISTS (SELECT 1 FROM sent)`, [code, String(text || '')])
     .catch((e) => console.error(`marking proofs sent on ${code} failed:`, e.message));
 }
 
@@ -31621,12 +31802,12 @@ async function claudeJobContext(code, ask, fullView) {
       : q.delivered_at ? 'delivered' : q.shipped_at ? 'ready or shipped' : q.left ? 'checkout not finished, nothing paid'
       : !(Number(q.paid_amount) > 0) ? 'placed, not paid yet'
       : q.production_at ? 'in production' : 'paid, not started yet')
-    : q.cancelled_at ? 'cancelled' : q.accepted_at || q.paid_at ? JOB_STAGES[jobStageIndex(q)].label
+    : q.cancelled_at ? 'cancelled' : q.accepted_at || q.paid_at ? (JOBSTEPS.LANES[JOBSTEPS.laneIndex(q)] || { label: 'Delivered' }).label
     : 'quote, not accepted yet';
   const job = {
     code: studioId ? `online order ${STUDIOJOBS.labelOf(code)}` : code, name: q.name, status: !studioId ? q.status : q.refunded > 0 ? `${money(q.refunded)} refunded` : '', stage, today: new Date().toLocaleDateString('en-CA', { timeZone: SHOP_TZ }),
     needed_by: q.needed_by || q.target_date, deadline_flexible: q.deadline_flexible,
-    proof: q.proof_ok_at ? 'approved' : q.proof_sent_at ? 'sent, waiting for their approval' : '',
+    proof: JOBSTEPS.approved(q) ? 'approved' : JOBSTEPS.proofOut(q) ? 'sent, waiting for their approval' : '',
     delivery: q.ship_method || '', tracking: q.shipped_at ? q.tracking || '' : '',
     items: (Array.isArray(q.items) ? q.items : []).slice(0, 30).map((it) => ({
       qty: Number(it && it.qty) || 0, description: String((it && (it.description || it.name)) || 'Item').slice(0, 200),
@@ -32698,7 +32879,10 @@ app.get('/admin/nav-counts', requireAdmin, async (req, res) => {
     : { leads: 0, reviews: 0, late: 0, certificates: 0, approvals: 0, chat: 0, mail: 0, notify: 0, design: 0, jobnotes: 0, pinned: 0,
       latest: null, sound: true, popup: true, who };
   const alerts = () => Promise.all([
-    notifyUnread(me).then((n) => { out.notify = n; }).catch(() => {}),
+    /* June's bell is the list itself (needsYou), so it always says the same
+       number as the dashboard; a helper's is their unread notifications. */
+    (isOwner() ? needsYou({ maxAge: 25000 }).then((w) => w.rows.length) : notifyUnread(me))
+      .then((n) => { out.notify = n; if (isOwner()) out.approvals = n; }).catch(() => {}),
     teamChatUnread().then((n) => { out.chat = n; }).catch(() => {}),
     mailUnreadCount(me).then((n) => { out.mail = n; }).catch(() => {}),
     notifyLatest(me).then((l) => { out.latest = l; }).catch(() => {}),
@@ -32722,14 +32906,10 @@ app.get('/admin/nav-counts', requireAdmin, async (req, res) => {
     unansweredLeads().then((l) => { out.leads = l.length; }).catch(() => {}),
     pool.query(REVIEWS_WAITING_SQL).then(({ rows }) => { out.reviews = rows[0].n; }).catch(() => {}),
     pool.query(CERTS_WAITING_SQL).then(({ rows }) => { out.certificates = rows[0].n; }).catch(() => {}),
-    /* Approvals counts what the Approvals page shows: staff requests, art
-       submitted or asking a question, and helpers' held quotes with no
-       request, read live; library designs from the cached studio reading.
-       Hours, Training and Team come from the owner's alert list. */
-    isOwner() ? approvalsWaiting().then((n) => {
-      out.approvals = n;
-      if (ownerAlertsCache) Object.assign(out, OWNER_ALERTS.counts(ownerAlertsCache.rows.filter((r) => !r.ref.startsWith('note:'))));
-    }).catch(() => {}) : Promise.resolve(),
+    /* Hours, Training and Team come from the owner's alert list. */
+    isOwner() && ownerAlertsCache ? Promise.resolve().then(() => {
+      Object.assign(out, OWNER_ALERTS.counts(ownerAlertsCache.rows.filter((r) => !r.ref.startsWith('note:'))));
+    }) : Promise.resolve(),
     liveJobs().then((jobs) => {
       out.late = jobs.filter((q) => { const s = quoteSchedule(q); return !!(s && s.risks.length); }).length;
     }).catch(() => {}),
@@ -32744,6 +32924,8 @@ app.get('/admin/nav-counts', requireAdmin, async (req, res) => {
                  WHERE n.recipient = $1 AND n.addressed_at IS NULL AND q.cancelled_at IS NULL`, [JOBNOTES.readerOf(me)])
       .then(({ rows }) => { out.jobnotes = rows[0].n; }).catch(() => {}),
   ]);
+  /* June's are lines in "Waiting for you", so the bell has counted them. */
+  if (isOwner()) out.jobnotes = 0;
   /* Pinned is what has a pin card: art not yet seen and unaddressed notes. */
   out.pinned = (out.unacked || 0) + out.jobnotes;
   delete out.unacked;
@@ -32894,10 +33076,6 @@ async function brokenLinksCheck() {
 /* What needs June today, and how the business is doing, on one screen. Every
    figure comes from the same place its own page reads it, and each panel fails
    on its own: a broken query shows a dash, never a blank dashboard. */
-/** What a helper is asking the owner to approve, in plain words. */
-const APPROVAL_KIND_WORDS = { quote: 'send a quote', message: 'send a message to a customer',
-  lead_email: 'email a lead', kb: 'add to the playbook', blog: 'publish a blog post', review_reply: 'post a reply to a Google review' };
-
 /** The last 30 days against the 30 before, for the dashboard (plan Part 4):
  *  orders (quotes accepted and studio orders paid), the average order, quotes
  *  won of those sent, and leads answered within a day. Each figure is null
@@ -32938,298 +33116,97 @@ async function howWeAreDoing() {
   return { now: by.now, before: by.before };
 }
 
+/* The list of what is waiting on June (needsYou), drawn the same way on the
+   dashboard and on the phone page. Every button is big enough for a thumb. */
+const NEEDS_CSS = `<style>
+.ny-row{display:flex;align-items:center;gap:12px;padding:12px 2px;border-top:1px solid #eef1f8}
+.ny-row:first-child{border-top:0}
+.ny-row .row-main{white-space:normal;min-width:0}
+.ny-row .row-main b{font-size:15px;color:#0B1F4B;overflow-wrap:anywhere}
+.ny-row .row-sub{white-space:normal;overflow-wrap:anywhere}
+.ny-green{background:#effaf3;border-left:4px solid #1f9d55;padding-left:10px;border-radius:8px}
+.ny-go{flex:none;min-height:44px;display:inline-flex;align-items:center;justify-content:center;padding:8px 16px;border-radius:10px;font-weight:700;font-size:14px;text-align:center}
+.ny-green .ny-go{background:#1f9d55;border-color:#1f9d55;color:#fff}
+.ny-more{display:block;margin-top:10px;text-align:center;min-height:44px;line-height:28px}
+.fin-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 14px}
+.fin-tiles .tile{margin:0}
+#doing .row-sub{white-space:normal}
+/* On a computer the money sits beside the list, both on the first screen. */
+@media (min-width:1180px){.home-top{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:16px;align-items:start}.home-top .fin-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:900px){.fin-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.fin-tiles .tile-value{font-size:20px}}
+@media (max-width:640px){.ny-row{flex-wrap:wrap;row-gap:8px}.ny-row .row-main{flex:1 1 0}.ny-go{flex:1 0 100%}}
+</style>`;
+function needRowHtml(r) {
+  return `<div class="ny-row${r.tone === 'green' ? ' ny-green' : ''}"><span class="ico ico-${escEmail(r.tone)}">${icon(r.icon)}</span>
+    <span class="row-main"><b>${escEmail(r.title)}</b>${r.sub ? `<div class="row-sub">${escEmail(r.sub)}</div>` : ''}</span>
+    <a class="btn ny-go" href="${escEmail(r.href)}">${escEmail(r.label)}</a></div>`;
+}
+const couldNotLoad = (list) => `<div class="warn" style="margin:0 0 8px">Couldn&rsquo;t load ${escEmail(list.join(', '))}, so this may not be everything. Refresh to try again.</div>`;
+
+/* The dashboard (June, 2027-01-01: "the dashboard is too cluttered. There are
+   so many unread things that I don't see ... I want the finances"). Two things:
+   the five most urgent, each with one button, and the money. Everything else
+   has its own page: the whole list on Approvals, the team on Team reports,
+   tasks on Tasks, conversations in Mailbox. Nothing new goes here without
+   something coming off. */
 app.get('/admin/dashboard', requireAdmin, async (req, res) => {
-  /* Every panel fails on its own, and says so: a failure is added to
-     `failed`, the page opens with a banner naming them, and the panel reads
-     "Couldn't load" rather than "All clear" or $0 (plan Part 4). */
+  /* Every panel fails on its own, and says so: a failure is added to `failed`
+     and the panel reads "Couldn't load" rather than "All clear" or $0. */
   const failed = [];
   const safe = (p, fallback, what) => p.catch((e) => {
     console.error(`dashboard: ${what} failed:`, e.message);
     failed.push(what);
     return fallback;
   });
-  const one = (sql, what, args) => safe(pool.query(sql, args).then((r) => r.rows[0] || {}), {}, what);
-  const many = (sql, what, args) => safe(pool.query(sql, args).then((r) => r.rows), [], what);
-
-  /* Paid orders waiting to go out (the Shipping page), read beside the rest
-     and failing on its own like every panel here. */
-  const shipP = safe(shippingQueues().then(shippingWaiting), null, 'shipping');
+  const one = (sql, what) => safe(pool.query(sql).then((r) => r.rows[0] || {}), {}, what);
+  const many = (sql, what) => safe(pool.query(sql).then((r) => r.rows), [], what);
   const owner = isOwner();
-
-  const me = (currentActor() || OWNER_ACTOR).kind === 'staff' ? currentActor().id : null;
-  const [takings, owed, out, leads, jobs, reviewsWaiting, changes, disputes, unapplied, badTexts, recent, tax,
-         certsWaiting, deliveredOwing, ads, traffic, replies, tasks, tasksDone, roster] =
-    await Promise.all([
-      /* Quotes and everything else apart: the board's "Collected this month"
-         and the Finances months count the quote ledger only, so the total here
-         says what it adds on top rather than disagreeing with them. */
-      one(`SELECT
-             (SELECT COALESCE(SUM(amount),0) FROM quote_payments WHERE created_at >= date_trunc('month', NOW()))
-             AS quotes_month,
-             (SELECT COALESCE(SUM(amount),0) FROM unlinked_payments WHERE created_at >= date_trunc('month', NOW()))
-             AS other_month,
-             (SELECT COALESCE(SUM(amount),0) FROM quote_payments
-               WHERE created_at >= date_trunc('month', NOW()) - interval '1 month' AND created_at < date_trunc('month', NOW()))
-           + (SELECT COALESCE(SUM(amount),0) FROM unlinked_payments
-               WHERE created_at >= date_trunc('month', NOW()) - interval '1 month' AND created_at < date_trunc('month', NOW()))
-             AS last_month`, 'money in'),
-      /* "Jobs in hand" is work still being made. A delivered job that still
-         shows a balance is money to collect or a payment nobody recorded, so
-         it is counted apart: counted in, it made the tile say 7 jobs beside
-         In production's 2. */
-      one(`SELECT COUNT(*) FILTER (WHERE delivered_at IS NULL)::int AS jobs,
-                  COUNT(*) FILTER (WHERE delivered_at IS NOT NULL)::int AS delivered,
-                  COALESCE(SUM(total - COALESCE(paid_amount,0) - COALESCE(written_off,0)),0) AS owed
-             FROM quotes WHERE ${OWING_JOBS_WHERE}`, 'owed'),
-      one(`SELECT COUNT(*)::int AS n, COALESCE(SUM(total),0) AS value FROM quotes
-            WHERE accepted_at IS NULL AND cancelled_at IS NULL AND COALESCE(paid_amount,0) = 0
-              AND status NOT IN ('expired', 'held', 'draft') AND (valid_until IS NULL OR valid_until >= CURRENT_DATE)`, 'quotes out'),
-      safe(leadsWithStatus(), [], 'leads'),
-      safe(liveJobs(), [], 'jobs'),
-      one(REVIEWS_WAITING_SQL, 'reviews'),
-      many(`SELECT code, name, change_request FROM quotes
-             WHERE NULLIF(btrim(change_request), '') IS NOT NULL AND ${QUOTE_IN_PLAY_SQL}
-               AND COALESCE(paid_amount,0) = 0
-             ORDER BY created_at DESC LIMIT 5`, 'change requests'),
-      many(`SELECT id, quote_code, order_ref, amount, evidence_due, (SELECT name FROM quotes WHERE code = stripe_disputes.quote_code) AS customer FROM stripe_disputes
-             WHERE status IN ('warning_needs_response','warning_under_review','needs_response','under_review')
-             ORDER BY evidence_due NULLS LAST`, 'disputes'),
-      safe(unappliedStripePayments(), [], 'stripe payments'),
-      one(`SELECT COUNT(*)::int AS n FROM sms_messages
-            WHERE status IN ('undelivered','failed') AND created_at > NOW() - interval '7 days'`, 'texts'),
-      many(`SELECT * FROM (
-              SELECT p.created_at, p.amount, p.quote_code, NULL::text AS order_ref, q.name, p.method AS how
-                FROM quote_payments p JOIN quotes q ON q.code = p.quote_code WHERE p.amount > 0
-              UNION ALL
-              SELECT created_at, amount, NULL, order_ref, customer_name, channel
-                FROM unlinked_payments WHERE amount > 0) x
-            ORDER BY created_at DESC LIMIT 6`, 'recent payments'),
-      safe(taxPositionByMonth(24), null, 'tax'),
-      one(CERTS_WAITING_SQL, 'certificates'),
-      many(`SELECT code, name, total, paid_amount, written_off, delivered_at FROM quotes
-             WHERE ${OWING_JOBS_WHERE} AND delivered_at IS NOT NULL
-             ORDER BY delivered_at LIMIT 8`, 'delivered owing'),
-      owner ? safe(GOOGLE_ADS.overview(), null, 'google ads') : Promise.resolve(undefined),
-      owner ? safe(GOOGLE_ANALYTICS.overview(), null, 'google analytics') : Promise.resolve(undefined),
-      many(UNANSWERED_REPLIES_SQL, 'customer replies'),
-      /* The to-do list: the owner sees every open task, a helper theirs and anyone's. */
-      many(`SELECT *, ${TASK_PROJECT_COLS} FROM staff_tasks WHERE done_at IS NULL AND ($1::int IS NULL OR assigned_to = $1 OR assigned_to IS NULL)
-               AND ${TASK_STEP_NOW}
-             ORDER BY due_on NULLS LAST, created_at LIMIT 50`, 'tasks', [me]),
-      many(`SELECT * FROM staff_tasks WHERE done_at > NOW() - interval '7 days'
-               AND ($1::int IS NULL OR assigned_to = $1 OR assigned_to IS NULL)
-             ORDER BY done_at DESC LIMIT 50`, 'tasks done', [me]),
-      safe(staffRoster(), [], 'roster'),
-    ]);
-
-
-  /* The rest of what the page needs, read side by side. */
-  const [studioFeed, hidden, approvals, money2, doing, alerts, supportCard, projectsBoard, staffHoursCard, priorityCard] = await Promise.all([
-    safe(fetchStudioOrders(), { orders: [], abandoned: [], error: null }, 'studio orders'),
-    hiddenStudio(),
-    /* The same list as /admin/approvals: pending, and any interrupted by a
-       restart mid-send, which need deciding again. */
-    owner ? many(`SELECT *, (status = 'processing') AS interrupted FROM staff_approvals
-                   WHERE status = 'pending' OR (status = 'processing' AND COALESCE(claimed_at, created_at) < NOW() - INTERVAL '10 minutes')
-                   ORDER BY created_at LIMIT 20`, 'team approvals') : Promise.resolve([]),
+  const [waiting, takings, owed, out, recent, tax, money2, doing, ads, traffic] = await Promise.all([
+    safe(needsYou({ owner }), null, 'what is waiting'),
+    /* Quotes and everything else apart: the board's "Collected this month"
+       and the Finances months count the quote ledger only, so the total here
+       says what it adds on top rather than disagreeing with them. */
+    one(`SELECT
+           (SELECT COALESCE(SUM(amount),0) FROM quote_payments WHERE created_at >= date_trunc('month', NOW()))
+           AS quotes_month,
+           (SELECT COALESCE(SUM(amount),0) FROM unlinked_payments WHERE created_at >= date_trunc('month', NOW()))
+           AS other_month,
+           (SELECT COALESCE(SUM(amount),0) FROM quote_payments
+             WHERE created_at >= date_trunc('month', NOW()) - interval '1 month' AND created_at < date_trunc('month', NOW()))
+         + (SELECT COALESCE(SUM(amount),0) FROM unlinked_payments
+             WHERE created_at >= date_trunc('month', NOW()) - interval '1 month' AND created_at < date_trunc('month', NOW()))
+           AS last_month`, 'money in'),
+    /* "Jobs in hand" is work still being made. A delivered job that still
+       shows a balance is money to collect or a payment nobody recorded, so
+       it is counted apart: counted in, it made the tile say 7 jobs beside
+       In production's 2. */
+    one(`SELECT COUNT(*) FILTER (WHERE delivered_at IS NULL)::int AS jobs,
+                COUNT(*) FILTER (WHERE delivered_at IS NOT NULL)::int AS delivered,
+                COALESCE(SUM(total - COALESCE(paid_amount,0) - COALESCE(written_off,0)),0) AS owed
+           FROM quotes WHERE ${OWING_JOBS_WHERE}`, 'owed'),
+    one(`SELECT COUNT(*)::int AS n, COALESCE(SUM(total),0) AS value FROM quotes
+          WHERE accepted_at IS NULL AND cancelled_at IS NULL AND COALESCE(paid_amount,0) = 0
+            AND status NOT IN ('expired', 'held', 'draft') AND (valid_until IS NULL OR valid_until >= CURRENT_DATE)`, 'quotes out'),
+    many(`SELECT * FROM (
+            SELECT p.created_at, p.amount, p.quote_code, NULL::text AS order_ref, q.name, p.method AS how
+              FROM quote_payments p JOIN quotes q ON q.code = p.quote_code WHERE p.amount > 0
+            UNION ALL
+            SELECT created_at, amount, NULL, order_ref, customer_name, channel
+              FROM unlinked_payments WHERE amount > 0) x
+          ORDER BY created_at DESC LIMIT 6`, 'recent payments'),
+    safe(taxPositionByMonth(24), null, 'tax'),
     owner ? safe(moneyThisAndLast(), null, 'money in and out') : Promise.resolve(undefined),
     owner ? safe(howWeAreDoing(), null, 'how we are doing') : Promise.resolve(undefined),
-    /* Hours, training, team, art and library (owner-alerts.js): the same list
-       the bell and the menu badges are made from. */
-    owner ? safe(ownerAlerts({ stale: true }), null, 'team alerts') : Promise.resolve(null),
-    owner ? safe(SHIFT_GUIDE.owner(pool, roster, new Date(), true), '', 'team support') : '',
-    owner ? safe(SHIFT_GUIDE.priorityCard(pool), '<p>Weekly priority unavailable.</p>', 'weekly priority') : '',
-    owner ? safe(SHIFT_GUIDE.hours(pool, roster, TEAM.weekOf(new Date()), TIMECLOCK.dayOf(new Date()), TIMECLOCK), '<a href="/admin/timeclock">Review hours</a>', 'staff hours') : '',
-    safe(projectCards(me, roster), { html: '', open: 0 }, 'projects'),
+    owner ? safe(GOOGLE_ADS.overview(), null, 'google ads') : Promise.resolve(undefined),
+    owner ? safe(GOOGLE_ANALYTICS.overview(), null, 'google analytics') : Promise.resolve(undefined),
   ]);
-  /* No studio key here (a local copy) is the studio being off, not a fault. */
-  if (studioFeed.error && studioFeed.error !== 'JT_INTERNAL_KEY not set') failed.push('studio orders');
-
-
-  /* The Leads page's "To answer" (LEADBOARD), longest waiting first. */
-  const waiting = LEADBOARD.toAnswer(leads, isFoundLead);
-  const lastLead = leads[0];
-  const late = jobs.map((q) => ({ q, s: quoteSchedule(q) })).filter((x) => x.s && x.s.risks.length);
-  const ship = await shipP;
-
-  /* Paid and not started: the customer has paid and is waiting for work to
-     begin. Quote jobs in To start with money in, and paid studio orders in
-     the same lane (studioLane), as the Production board shows them. */
-  const toStart = jobs.filter((q) => jobStageIndex(q) === 0 && Number(q.paid_amount || 0) > 0);
-  const studioToStart = (studioFeed.orders || []).filter((o) => studioLane(o) === 0 && !hidden.has(`order:${Number(o.id)}`));
-  const leftCheckouts = (studioFeed.abandoned || []).filter((a) => Number(a.id) > 0 && !hidden.has(`checkout:${Number(a.id)}`));
-  /* Every rush order still to go out, soonest needed first, in red at the
-     top: a paid rush order sat on the board looking like any other (owner,
-     2026-12-01). A studio order counts once it is paid. */
-  const rushNow = [
-    ...jobs.map((q) => ({ r: RUSHFLAG.rushOfQuote(q), name: q.name || 'Customer', ref: 'Production',
-      href: `/admin/production/${encodeURIComponent(q.code)}` })),
-    ...(studioFeed.orders || []).filter((o) => Number(o.paid) > 0 && !hidden.has(`order:${Number(o.id)}`))
-      .map((o) => ({ r: RUSHFLAG.rushOfStudio(o), name: o.name || 'Studio customer', ref: 'Studio',
-        href: `/admin/production#studio-card-${Number(o.id)}` })),
-  ].filter((x) => x.r).sort((a, b) => RUSHFLAG.byRushDate(a.r, b.r));
-
-  /* The one next thing, loudest first. */
-  const attention = [
-    ...rushNow.map((x) => ({ tone: 'red', icon: 'clock', cls: 'row-rush',
-      title: `${RUSHFLAG.rushChip(x.r)} ${escEmail(x.name)}`,
-      sub: `${escEmail(x.ref)} &middot; a rush, so it goes ahead of other work`,
-      href: x.href })),
-    /* A customer wrote and nobody has answered (2026-10-06). */
-    ...replies.map((r) => ({ tone: Date.now() - new Date(r.last_in) > 24 * 3600 * 1000 ? 'red' : 'amber', icon: 'mail',
-      title: `${escEmail(r.name || r.code)} ${r.is_note ? 'left a note on their quote' : 'is waiting for a reply'}`,
-      sub: `${r.body ? `&ldquo;${escEmail(String(r.body).replace(/\s+/g, ' ').slice(0, 90))}&rdquo;` : 'sent a picture'} &middot; ${escEmail(ageInWords(r.last_in))}`,
-      href: `${escEmail(STUDIOJOBS.adminPath(r.code))}#${r.is_note ? 'customer-notes' : 'messages'}` })),
-    ...disputes.map((d) => ({ tone: 'red', icon: 'alert',
-      title: `Chargeback: ${money(d.amount)} ${d.quote_code ? escEmail(d.customer || 'Customer')
-        : d.order_ref ? escEmail((studioFeed.orders || []).find(o => String(o.id) === String(d.order_ref))?.name || 'Studio customer') : ''}`,
-      sub: d.evidence_due ? `respond in Stripe by ${escEmail(dayShort(d.evidence_due))}` : 'respond in Stripe',
-      href: d.quote_code ? `/admin/production/${escEmail(d.quote_code)}` : '/admin/orders' })),
-    ...late.map(({ q, s }) => ({ tone: 'red', icon: 'clock',
-      title: `${escEmail(q.name || 'Customer')} is behind`,
-      sub: `${escEmail(s.risks[0].label)} was due ${escEmail(dayShort(s.risks[0].by))}`,
-      href: `/admin/production/${escEmail(q.code)}` })),
-    /* Paid and not gone: the customer is waiting on this one already. */
-    ...(ship && ship.count ? [{ tone: ship.oldest >= 7 ? 'red' : 'amber', icon: 'truck',
-      title: `${ship.count} paid order${ship.count === 1 ? '' : 's'} waiting to go out`,
-      sub: escEmail(ship.subject.replace(/^\S+\s+/, '')), href: '/admin/shipping' }] : []),
-    ...(toStart.length + studioToStart.length ? [{ tone: 'amber', icon: 'dollar',
-      title: `${toStart.length + studioToStart.length} paid order${toStart.length + studioToStart.length === 1 ? '' : 's'} not started yet`,
-      sub: [toStart.length ? `${toStart.length} quote job${toStart.length === 1 ? '' : 's'}` : '',
-            studioToStart.length ? `${studioToStart.length} studio order${studioToStart.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' &middot; ')
-        + ' &middot; in To start on the board', href: '/admin/production' }] : []),
-    ...(leftCheckouts.length ? [{ tone: 'blue', icon: 'card',
-      title: `${leftCheckouts.length} studio checkout${leftCheckouts.length === 1 ? '' : 's'} left unpaid`,
-      sub: 'they started paying and stopped: worth a message, or remove it from the board', href: '/admin/production#studio-unpaid' }] : []),
-    ...(waiting.length ? [{ tone: 'amber', icon: 'inbox',
-      title: `${waiting.length} enquir${waiting.length === 1 ? 'y' : 'ies'} waiting for a reply`,
-      sub: `oldest ${escEmail(ageInWords(LEADBOARD.waitedFrom(waiting[0])))}`, href: '/admin/leads' }] : []),
-    ...changes.map((c) => ({ tone: 'blue', icon: 'edit',
-      title: `${escEmail(c.name || 'Customer')} asked for a change`,
-      sub: `&ldquo;${escEmail(String(c.change_request).length > 90 ? '…' + String(c.change_request).slice(-89) : String(c.change_request))}&rdquo;`, href: `/admin/production/${escEmail(c.code)}` })),
-    /* Delivered, and the books still say they owe. Either money to collect or
-       a payment taken at pickup that was never recorded — both are fixed on
-       the job's card: Record a payment, or Settle. */
-    ...deliveredOwing.map((q) => ({ tone: 'amber', icon: 'dollar',
-      title: `${escEmail(q.name || 'Customer')} still shows ${money(balanceOf(q))} owed`,
-      sub: `delivered ${escEmail(dayShort(q.delivered_at))} &middot; record what they paid, or settle it`,
-      href: `/admin/production/${escEmail(q.code)}` })),
-    ...unapplied.map((u) => ({ tone: 'amber', icon: 'card',
-      title: `${money(u.amount)} paid in Stripe, not on a quote`,
-      sub: `${escEmail(u.customer_name || u.customer_email || 'no name')} &middot; apply it from Record a payment`,
-      href: '/admin/quotes' })),
-    ...(Number(certsWaiting.n) > 0 ? [{ tone: 'amber', icon: 'cert',
-      title: `${certsWaiting.n} tax certificate${certsWaiting.n === 1 ? '' : 's'} to check`,
-      sub: 'studio orders on one wait for you; a quote can already be paid', href: '/admin/certificates?status=pending' }] : []),
-    ...(Number(reviewsWaiting.n) > 0 ? [{ tone: 'blue', icon: 'star',
-      title: `${reviewsWaiting.n} review${reviewsWaiting.n === 1 ? '' : 's'} waiting for your approval`,
-      sub: 'nothing shows on the site until you approve it', href: '/admin/reviews' }] : []),
-    ...(Number(badTexts.n) > 0 ? [{ tone: 'amber', icon: 'phone',
-      title: `${badTexts.n} text${badTexts.n === 1 ? '' : 's'} not delivered this week`,
-      sub: 'the hourly error digest says which and why', href: '' }] : []),
-    ...(tax && tax.undeterminedPayments > 0 ? [{ tone: 'amber', icon: 'dollar',
-      title: `${tax.undeterminedPayments} payment${tax.undeterminedPayments === 1 ? '' : 's'} with the sales tax still to work out`,
-      sub: 'settle them so the tax figure is complete', href: `${FINANCES_PATH}#settle-tax` }] : []),
-  ];
 
   const hour = Number(new Date().toLocaleString('en-US', { timeZone: SHOP_TZ, hour: '2-digit', hourCycle: 'h23' }));
   const hello = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
   const today = new Date().toLocaleDateString('en-US', { timeZone: SHOP_TZ, weekday: 'long', month: 'long', day: 'numeric' });
-
-  const row = (x) => {
-    const inner = `<span class="ico ico-${x.tone}">${icon(x.icon)}</span>
-      <span class="row-main"><b>${x.title}</b><div class="row-sub">${x.sub}</div></span>`;
-    const cls = `row-i${x.cls ? ` ${x.cls}` : ''}`;
-    return x.href ? `<a class="${cls}" href="${x.href}">${inner}</a>` : `<div class="${cls}">${inner}</div>`;
-  };
-  const [lastSrc] = lastLead ? (LEAD_SOURCES[lastLead.source] || LEAD_SOURCES.form) : [''];
-
-  res.set('Cache-Control', 'no-store');
-  const [addTaskForm, notesPin, mail] = await Promise.all([
-    taskAddForm({ back: '/admin/dashboard#todo', roster, owner })
-    .catch((e) => { console.error('dashboard: task form failed:', e.message); failed.push('task form'); return ''; }),
-    jobNotesPinCard(currentActor() || OWNER_ACTOR, '/admin/dashboard', roster)
-    .catch((e) => { console.error('dashboard: job notes failed:', e.message); failed.push('job notes'); return ''; }),
-    mailDashboard(currentActor() || OWNER_ACTOR, 8, roster)
-    .catch((e) => { console.error('dashboard mailbox failed:', e.message); failed.push('mailbox'); return null; }),
-  ]);
-
-  /* What could not be read, by the names a person knows them by. */
-  const CUSTOMER_PARTS = ['customer replies', 'disputes', 'jobs', 'shipping', 'leads', 'change requests', 'delivered owing',
-    'stripe payments', 'certificates', 'reviews', 'texts', 'tax', 'studio orders', 'approval details'];
-  const customersFailed = failed.filter((f) => CUSTOMER_PARTS.includes(f));
-  const teamFailed = failed.filter((f) => ['team approvals', 'mailbox', 'roster'].includes(f));
-  const couldNot = (list) => `<div class="warn" style="margin:0">Couldn&rsquo;t load ${escEmail(list.join(', '))}, so this may not be everything.</div>`;
   const updatedAt = new Date().toLocaleTimeString('en-US', { timeZone: SHOP_TZ, hour: 'numeric', minute: '2-digit' });
-
-  /* What each request says, read the way /admin/approvals reads it, so a
-     message is never approved from here without its wording on screen. */
-  const apQuoteCodes = approvals.filter((a) => a.kind === 'quote').map((a) => a.subject_id);
-  const apLeadIds = approvals.filter((a) => a.kind === 'lead_email').map((a) => intIn(a.subject_id)).filter(Boolean);
-  const [apQuotes, apLeads] = await Promise.all([
-    apQuoteCodes.length ? many('SELECT * FROM quotes WHERE code = ANY($1)', 'approval details', [apQuoteCodes]) : [],
-    apLeadIds.length ? many('SELECT id, name, email FROM submissions WHERE id = ANY($1)', 'approval details', [apLeadIds]) : [],
-  ]);
-  const apQuoteBy = Object.fromEntries(apQuotes.map((q) => [q.code, q]));
-  const apLeadBy = Object.fromEntries(apLeads.map((l) => [String(l.id), l]));
-  const apFailed = failed.includes('approval details');
-
-  /* From your team: each request its own row, decided right here. */
-  const teamRows = [
-    ...approvals.map((a) => `<div class="row-i" style="flex-wrap:wrap">
-      <span class="ico ico-blue">${icon('check')}</span>
-      <span class="row-main" style="white-space:normal"><b>${escEmail(nameOf(roster, a.requested_by))} asks: ${escEmail(APPROVAL_KIND_WORDS[a.kind] || a.kind)}${
-        a.subject_id ? ` &middot; ${escEmail(a.subject_id)}` : ''}</b>
-        <div class="row-sub">${escEmail(whenShort(a.created_at))}${(a.reasons || []).length ? ` &middot; ${escEmail(String(a.reasons[0]).slice(0, 120))}` : ''}
-          &middot; <a href="/admin/approvals">open Approvals</a></div>
-        ${a.interrupted ? `<div class="warn" style="margin:6px 0 0">This was interrupted by a restart and did not finish. Decide it on the <a href="/admin/approvals">Approvals page</a>, which says what to check first.</div>` : ''}
-        <div style="margin-top:6px">${approvalBody(a, a.kind === 'lead_email' ? apLeadBy[a.subject_id] : apQuoteBy[a.subject_id])}</div>
-        ${a.payload && a.payload.edited_at && a.payload.original_text != null ? `<div class="muted" style="font-size:12px;font-style:italic">edited ${escEmail(whenShort(a.payload.edited_at))} &middot; first wording: <span style="white-space:pre-wrap">${escEmail(a.payload.original_text)}</span></div>` : ''}
-        ${a.interrupted || apFailed ? '' : `<form method="post" action="/admin/approvals/${Number(a.id)}" class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px"
-              onsubmit="Array.prototype.forEach.call(this.querySelectorAll('button'),function(b){b.disabled=true})">
-          <input type="hidden" name="back" value="/admin/dashboard#team">
-          <input type="hidden" name="seen" value="${escEmail((a.payload && a.payload.edited_at) || '')}">
-          <input name="note" placeholder="Note back to them (optional)" maxlength="500" style="flex:1 1 180px">
-          <button type="submit" name="decision" value="approve">${['message', 'lead_email'].includes(a.kind) ? 'Approve and send' : a.kind === 'blog' ? 'Approve and publish' : a.kind === 'review_reply' ? 'Posted on Google' : 'Approve'}</button>
-          <button type="submit" name="decision" value="reject" class="btn-ghost">Send back</button>
-          ${a.kind === 'quote' ? '' : `<button type="submit" name="decision" value="remove" class="btn-ghost" title="Take it off the list. Nothing is sent, and the helper is not told.">Remove</button>`}
-        </form>`}</span></div>`),
-    ...((mail && mail.unreadThreads) || []).map((t) => `<a class="row-i" href="/admin/mailbox/${Number(t.id)}">
-      <span class="ico ico-amber">${icon('mail')}</span>
-      <span class="row-main"><b>${escEmail(t.subject)}</b>
-        <div class="row-sub">Mailbox &middot; ${escEmail(t.with || 'the team')} &middot; ${escEmail(whenShort(t.last_message_at))}</div></span>
-      <span class="row-end">${pill(`${Number(t.unread)} new`, 'red')}</span></a>`),
-  ];
-
-  /* The rest of what needs the owner (owner-alerts.js), each in its section.
-     Customer rows the list above already has are left out, and so are job
-     notes, which the pin card at the top already shows. */
-  const alertGroups = OWNER_ALERTS.byGroup(alerts ? alerts.rows : []);
-  const alertFailed = alerts ? alerts.failed : (owner ? ['team alerts'] : []);
-  const alertRow = (r) => row({ tone: r.tone, icon: r.icon, title: escEmail(r.title), sub: escEmail(r.sub), href: escEmail(r.href) });
-  const NEW_CUSTOMER_REFS = /^(proof-ok|proof-chg|cnote|gooten):/;
-  const custExtra = alertGroups.customers.filter((r) => NEW_CUSTOMER_REFS.test(r.ref)).map(alertRow);
-  const fromTeamExtra = alertGroups.approvals.map(alertRow);
-  const SECTION_SOURCES = { hours: ['hours'], training: ['training'], team: ['agreements', 'tasks', 'job notes', 'team'], books: ['books'] };
-  const alertSection = (g, list) => {
-    const why = alertFailed.filter((f) => SECTION_SOURCES[g].includes(f) || f === 'team alerts');
-    const shown = list.map(alertRow);
-    if (!shown.length && !why.length) return '';
-    return `<h3 class="dgroup" style="margin:14px 0 6px" id="needs-${g}">${escEmail(OWNER_ALERTS.GROUPS[g].label)} <span class="muted">${shown.length || ''}</span></h3>
-      ${why.length ? couldNot(why) : ''}
-      ${shown.length ? `<div class="rows">${shown.slice(0, 8).join('')}</div>${shown.length > 8
-        ? `<details style="margin-top:6px"><summary class="muted">${shown.length - 8} more</summary><div class="rows">${shown.slice(8).join('')}</div></details>` : ''}`
-        : why.length ? '' : emptyState(OWNER_ALERTS.GROUPS[g].empty)}`;
-  };
-  const ownerSections = owner ? [
-    alertSection('hours', alertGroups.hours),
-    alertSection('training', alertGroups.training),
-    alertSection('team', alertGroups.team.filter((r) => !r.ref.startsWith('note:'))),
-    alertSection('books', alertGroups.books),
-  ].join('') : '';
-  const ownerExtraCount = owner ? alertGroups.hours.length + alertGroups.training.length
-    + alertGroups.team.filter((r) => !r.ref.startsWith('note:')).length + alertGroups.books.length : 0;
-  const artFailed = alertFailed.filter((f) => ['art', 'design library', 'held quotes', 'team alerts'].includes(f));
+  const list = waiting ? waiting.rows : [];
+  const missing = waiting ? waiting.failed : ['what is waiting on you'];
 
   /* Money in and out, this month and last, from the same reading as Finances. */
   const moneyCol = (m) => `<div style="flex:1 1 240px;min-width:0">
@@ -33256,172 +33233,95 @@ app.get('/admin/dashboard', requireAdmin, async (req, res) => {
   const pct = (v) => `${Math.round(v * 100)}%`;
 
   /* The Production board in numbers, studio orders in their lanes too. */
-  const laneCounts = JOB_STAGES.slice(0, -1).map((st, i) => ({ label: st.label,
-    n: jobs.filter((q) => jobStageIndex(q) === i).length
-      + (studioFeed.orders || []).filter((o) => studioLane(o) === i && !hidden.has(`order:${Number(o.id)}`)).length }));
+  const jobs = waiting ? waiting.jobs : [];
+  const studioFeed = waiting ? waiting.studio : { orders: [] };
+  const laneCounts = JOBSTEPS.LANES.map((st, i) => ({ label: st.label,
+    n: jobs.filter((q) => JOBSTEPS.laneIndex(q) === i).length
+      + (studioFeed.orders || []).filter((o) => studioLane(o) !== null && STUDIO_LANE_KEYS[studioLane(o)] === st.key && !waiting.hidden.has(`order:${Number(o.id)}`)).length }));
 
-  const TASKS_SHOWN = 5;
-  const taskRow = (t) => {
-    const due = t.due_on ? new Date(t.due_on).toISOString().slice(0, 10) : '';
-    return `<div class="row-i" data-clear-key="task:${Number(t.id)}:${Number(new Date(t.started_at || 0))}:${Number(new Date(t.due_on || 0))}" style="flex-wrap:wrap"><span class="row-main" style="white-space:normal"><b>${escEmail(t.title)}</b>
-      <div class="row-sub">${due ? `due ${escEmail(fmtDate(t.due_on))}` : 'no date'}${
-        t.assigned_to != null ? ` &middot; ${escEmail(nameOf(roster, t.assigned_to))}` : ' &middot; anyone'}${
-        t.started_at ? ` &middot; started ${escEmail(whenShort(t.started_at))}` : t.assigned_to != null ? ' &middot; <b style="color:#b45309">not started</b>' : ''}</div>
-      ${taskDetailsHtml(t, currentActor() || OWNER_ACTOR, roster, { folded: true })}</span>
-      <span class="row-end">${taskActionForm(t, '/admin/dashboard#todo', me != null)}</span></div>`;
-  };
+  /* Every figure once. */
+  const lost = (what) => failed.includes(what);
+  const signed = (v) => (v == null ? '—' : `${v < 0 ? '&minus;' : ''}${money(Math.abs(v))}`);
+  const now2 = money2 ? money2.now : null;
+  const tiles = [
+    { label: 'Money in this month', tone: 'green', href: FINANCES_PATH,
+      value: lost('money in') ? '—' : money(Number(takings.quotes_month || 0) + Number(takings.other_month || 0)),
+      sub: lost('money in') ? 'couldn&rsquo;t load' : `last month ${money(takings.last_month)}` },
+    owner && { label: 'Money out this month', tone: 'blue', href: FINANCES_PATH, value: now2 ? money(now2.out.total) : '—',
+      sub: now2 ? `staff pay ${money(now2.out.staff)}` : 'couldn&rsquo;t load' },
+    owner && { label: 'Kept this month', tone: now2 && now2.kept < 0 ? 'amber' : 'green', href: FINANCES_PATH, value: now2 ? signed(now2.kept) : '—',
+      sub: now2 ? `last month ${signed(money2.last.kept)}` : 'couldn&rsquo;t load' },
+    { label: 'Owed to you', value: lost('owed') ? '—' : money(owed.owed), tone: 'amber', href: '/admin/orders',
+      sub: lost('owed') ? 'couldn&rsquo;t load' : `on ${owed.jobs || 0} job${owed.jobs === 1 ? '' : 's'} in hand` +
+           (owed.delivered ? ` and ${owed.delivered} delivered` : '') },
+    { label: 'Quotes out', value: lost('quotes out') ? '—' : money(out.value), tone: 'blue', href: '/admin/quotes',
+      sub: lost('quotes out') ? 'couldn&rsquo;t load' : `${Number(out.n || 0)} waiting on a yes` },
+    { label: 'Tax to set aside', value: tax ? money(tax.setAside) : '—', tone: 'gold', href: FINANCES_PATH,
+      sub: !tax ? 'couldn&rsquo;t load' : tax.undeterminedPayments ? `${tax.undeterminedPayments} still to work out` : 'sales tax held for the state' },
+    owner && { label: 'Marketing this month', tone: 'blue', href: FINANCES_PATH, value: now2 ? money(now2.marketing) : '—', sub: now2 ? 'counted in money out' : 'couldn&rsquo;t load' },
+    owner && { label: 'Google Ads, 30 days', tone: 'blue', href: '#ads', value: ads && ads.ok ? money(ads.spend) : '—', sub: ads && ads.ok ? 'what Google says you spent' : 'not connected' },
+  ].filter(Boolean);
 
-  const shopTiles = statTiles([
-      { label: 'Money in this month', tone: 'green', href: FINANCES_PATH,
-        value: failed.includes('money in') ? '—' : money(Number(takings.quotes_month || 0) + Number(takings.other_month || 0)),
-        sub: failed.includes('money in') ? 'couldn&rsquo;t load' : Number(takings.other_month || 0)
-          ? `quotes ${money(takings.quotes_month)} &middot; studio &amp; other ${money(takings.other_month)}`
-          : `last month ${money(takings.last_month)}` },
-      { label: 'Owed to you', value: failed.includes('owed') ? '—' : money(owed.owed), tone: 'amber', href: '/admin/orders',
-        sub: failed.includes('owed') ? 'couldn&rsquo;t load' : `on ${owed.jobs || 0} job${owed.jobs === 1 ? '' : 's'} in hand` +
-             (owed.delivered ? ` and ${owed.delivered} delivered` : '') },
-      { label: 'Quotes out', value: failed.includes('quotes out') ? '—' : String(out.n || 0), tone: 'blue', href: '/admin/quotes',
-        sub: failed.includes('quotes out') ? 'couldn&rsquo;t load' : `${money(out.value)} waiting on a yes` },
-      { label: 'Leads to answer', value: failed.includes('leads') ? '—' : String(waiting.length), href: '/admin/leads',
-        tone: waiting.length ? 'amber' : 'green',
-        sub: failed.includes('leads') ? 'couldn&rsquo;t load' : lastLead ? `last one ${escEmail(ageInWords(lastLead.created_at))} (${escEmail(lastSrc)})` : 'none yet' },
-      { label: 'Tax to set aside', value: tax ? money(tax.setAside) : '—', tone: 'gold', href: FINANCES_PATH,
-        sub: !tax ? 'couldn&rsquo;t load' : tax.undeterminedPayments ? `${tax.undeterminedPayments} still to work out` : 'sales tax held for the state' },
-    ]);
-  res.send(adminPage('Dashboard', `
+  res.set('Cache-Control', 'no-store');
+  res.send(adminPage('Dashboard', `${NEEDS_CSS}
     ${pageHeader(hello + ', ' + SHOP_SIGNER, `${escEmail(today)} &middot; <span class="muted">updated ${escEmail(updatedAt)}</span>`,
       '<a class="btn" href="/admin/quote/new">New quote</a><a class="btn btn-ghost" href="/admin/production">Production</a>')}
     ${failed.length ? `<div class="warn"><b>Couldn&rsquo;t load: ${escEmail([...new Set(failed)].join(', '))}.</b>
       Numbers below may be incomplete. Refresh to try again.</div>` : ''}
     ${flash(req.query)}
-    ${owner ? `<section id="financials" aria-label="Financials this month" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:8px">
-    ${[['Collected',money2?.now.in.total],['Recorded costs',money2?.now.out.total],['Kept this month',money2?.now.kept],['Staff pay included',money2?.now.out.staff],['Owed to you',failed.includes('owed') ? null : Number(owed.owed || 0)],['Quotes outstanding',failed.includes('quotes out') ? null : Number(out.value || 0)],['Marketing recorded · month',money2?.now.marketing],['Google Ads · 30 days',ads?.ok ? ads.spend : null]].map(([label,value],i)=>`<a class="card" style="display:block;padding:14px;margin:0;text-decoration:none" href="${i===7?'#ads-summary':i===4?'/admin/orders':i===5?'/admin/quotes':FINANCES_PATH}"><small>${label}</small><b style="display:block;font-size:clamp(19px,2vw,26px);overflow-wrap:anywhere;color:${value<0?'#b91c1c':'inherit'}">${value==null?'—':(value<0?'&minus;':'')+money(Math.abs(value))}</b></a>`).join('')}</section>
-    <div style="display:flex;flex-wrap:wrap;gap:12px;margin:8px 0"><a href="#needs">Jump to customer and team actions ↓</a><a href="#team-support">Requests</a><a href="#todo">Tasks</a></div>
-    <section id="reports"><div class="panels-2" id="ads-summary">
-    ${ads === undefined ? '' : googleAdsCard(ads)}
-    ${traffic === undefined ? '' : googleAnalyticsCard(traffic)}
-    </div><small>Google Ads reports platform spend. Recorded marketing is already included in costs. Meta and TikTok spend are not synced here.</small>
-    ${shopTiles}</section>
-    ` : shopTiles}
-    <div class="panels-2">
-    ${money2 === undefined ? '' : `<div class="card" id="money">
-      <h2 class="card-title">Money <a href="${FINANCES_PATH}">finances &rarr;</a></h2>
-      ${money2 ? `<div style="display:flex;gap:24px;flex-wrap:wrap">${moneyCol(money2.now)}${moneyCol(money2.last)}</div>
-        <p class="muted" style="font-size:12px;margin:8px 0 0">In is money collected. Out is the costs entered on the month&rsquo;s jobs, staff pay and every other cost on Finances. Kept is in less out.</p>`
-        : couldNot(['money in and out'])}</div>`}
-
-    ${doing === undefined ? '' : `<div class="card" id="doing">
-      <h2 class="card-title">How we&rsquo;re doing <span class="muted">last 30 days, against the 30 before</span></h2>
-      ${doing ? `<div class="rows">
-        <div class="row-i"><span class="row-main"><b>Orders</b><div class="row-sub">quotes accepted and studio orders paid</div></span><span class="row-end">${trend(doing.now.orders, doing.before.orders, String)}</span></div>
-        <div class="row-i"><span class="row-main"><b>Average order</b></span><span class="row-end">${trend(doing.now.avg, doing.before.avg, money)}</span></div>
-        <div class="row-i"><span class="row-main"><b>Quotes won</b><div class="row-sub">accepted in these days, against quotes sent in them</div></span><span class="row-end">${trend(doing.now.won, doing.before.won, pct)}</span></div>
-        <div class="row-i"><span class="row-main"><b>Leads answered within a day</b></span><span class="row-end">${trend(doing.now.answered, doing.before.answered, pct)}</span></div>
-      </div>` : couldNot(['how we are doing'])}</div>`}
-
+    <div class="home-top"><div class="card" id="needs">
+      <h2 class="card-title">Waiting for you <span class="muted">${list.length || ''}</span></h2>
+      ${missing.length ? couldNotLoad(missing) : ''}
+      ${list.length ? list.slice(0, NEEDS.SHOWN).map(needRowHtml).join('') : missing.length ? '' : emptyState('All clear. Nobody is waiting on you.')}
+      ${list.length > NEEDS.SHOWN && owner ? `<a class="btn btn-ghost ny-more" href="/admin/approvals">See the rest (${list.length - NEEDS.SHOWN})</a>` : ''}
+      ${list.length > NEEDS.SHOWN && !owner ? `<details style="margin-top:8px"><summary>See the rest (${list.length - NEEDS.SHOWN})</summary>${list.slice(NEEDS.SHOWN).map(needRowHtml).join('')}</details>` : ''}
     </div>
+    <section id="financials" aria-label="Your money this month">${statTiles(tiles).replace('class="tiles"', 'class="fin-tiles"')}</section></div>
+    ${owner ? `<div class="panels-2">
+      <div class="card" id="money">
+        <h2 class="card-title">Money <a href="${FINANCES_PATH}">finances &rarr;</a></h2>
+        ${money2 ? `<div style="display:flex;gap:24px;flex-wrap:wrap">${moneyCol(money2.now)}${moneyCol(money2.last)}</div>
+          <p class="muted" style="font-size:12px;margin:8px 0 0">In is money collected. Out is the costs entered on the month&rsquo;s jobs, staff pay and every other cost on Finances. Kept is in less out.</p>`
+          : couldNotLoad(['money in and out'])}</div>
+      <div class="card" id="doing">
+        <h2 class="card-title">How we&rsquo;re doing <span class="muted">last 30 days, against the 30 before</span></h2>
+        ${doing ? `<div class="rows">
+          <div class="row-i"><span class="row-main"><b>Orders</b><div class="row-sub">quotes accepted and studio orders paid</div></span><span class="row-end">${trend(doing.now.orders, doing.before.orders, String)}</span></div>
+          <div class="row-i"><span class="row-main"><b>Average order</b></span><span class="row-end">${trend(doing.now.avg, doing.before.avg, money)}</span></div>
+          <div class="row-i"><span class="row-main"><b>Quotes won</b><div class="row-sub">accepted in these days, against quotes sent in them</div></span><span class="row-end">${trend(doing.now.won, doing.before.won, pct)}</span></div>
+          <div class="row-i"><span class="row-main"><b>Leads answered within a day</b></span><span class="row-end">${trend(doing.now.answered, doing.before.answered, pct)}</span></div>
+        </div>` : couldNotLoad(['how we are doing'])}</div>
+    </div>` : ''}
     <div class="card" id="production">
       <h2 class="card-title">Production <a href="/admin/production">the board &rarr;</a></h2>
-      ${failed.includes('jobs') ? couldNot(['jobs']) : `<div style="display:flex;gap:10px;flex-wrap:wrap">${laneCounts.map((l) => `
-        <a href="/admin/production" class="row-i" style="flex:1 1 140px;flex-direction:column;align-items:flex-start;text-decoration:none">
+      ${missing.includes('jobs') || !waiting ? couldNotLoad(['jobs']) : `<div style="display:flex;gap:10px;flex-wrap:wrap">${laneCounts.map((l) => `
+        <a href="/admin/production" class="row-i" style="flex:1 1 90px;flex-direction:column;align-items:flex-start;text-decoration:none">
           <span class="muted" style="font-size:12.5px">${escEmail(l.label)}</span><b style="font-size:22px">${l.n}</b></a>`).join('')}</div>
         ${studioFeed.error ? '<p class="muted" style="font-size:12px;margin:6px 0 0">Studio orders could not be loaded, so they may be missing here.</p>' : ''}`}
     </div>
-    ${staffHoursCard}
-    ${supportCard.progress || ''}
-    ${priorityCard}
-    ${owner ? `<section id="dashboard-clean" hidden class="card"><div style="display:flex;flex-wrap:wrap;gap:8px"><button type="button" class="btn btn-ghost">Select all visible</button><button type="button" class="btn">Remove selected</button><button type="button" class="btn btn-ghost">Restore hidden</button></div><small role="status"></small></section>` : ''}
-    ${owner ? `<nav class="card" aria-label="Daily shortcuts" style="display:flex;flex-wrap:wrap;gap:14px;align-items:center">
-      <a href="#needs">Customers</a><a href="#team">Approvals &amp; messages</a>
-      <a href="#team-support">Team requests</a><a href="#todo">To-do</a>
-      <a href="#financials">Back to numbers ↑</a>
-      <details style="flex-basis:100%"><summary style="cursor:pointer">How to run your day</summary>
-        <p><b>Start</b> Check customer deadlines, payments and replies. Read each approval before sending. Send back a draft with instructions when it needs work.</p>
-        <p><b>11–11:30 AM Chicago</b> Resolve team requests, review one inquiry with Myra and agree on Ely’s next delivery. Reply in Mailbox and mark Done once resolved.</p>
-        <p><b>Wrap up</b> Review shift results and choose one priority for tomorrow. On Friday compare team progress and business reports.</p>
-        <p><a href="/admin/tasks">Tasks</a> track work. <a href="/admin/projects">Projects</a> group longer campaigns. <a href="/admin/approvals">Approvals</a> authorize actions. <a href="/admin/playbook">Playbook</a> holds answers and policies.</p>
-      </details></nav>` : ''}
-
-    <div class="card" id="needs">
-      <h2 class="card-title">Needs you now <span class="muted">${attention.length + custExtra.length + teamRows.length + fromTeamExtra.length + ownerExtraCount || ''}</span></h2>
-      <h3 class="dgroup" style="margin:6px 0">Customers <span class="muted">${attention.length + custExtra.length || ''}</span></h3>
-      ${customersFailed.length ? couldNot(customersFailed) : ''}
-      ${attention.length + custExtra.length ? `<div class="rows">${[...attention.map(row), ...custExtra].slice(0, 12).join('')}</div>${attention.length + custExtra.length > 12
-        ? `<details style="margin-top:6px"><summary class="muted">${attention.length + custExtra.length - 12} more</summary><div class="rows">${[...attention.map(row), ...custExtra].slice(12).join('')}</div></details>` : ''}`
-        : customersFailed.length ? '' : emptyState('All clear. No customer is waiting on you.')}
-      <h3 class="dgroup" style="margin:14px 0 6px" id="team">${owner ? 'Approvals and messages from your team' : 'From your team'} <span class="muted">${teamRows.length + fromTeamExtra.length || ''}</span></h3>
-      ${teamFailed.length ? couldNot(teamFailed) : ''}
-      ${owner && artFailed.length ? couldNot(artFailed.map((f) => (f === 'team alerts' ? 'art and library approvals' : f))) : ''}
-      ${teamRows.length + fromTeamExtra.length ? `<div class="rows">${[...teamRows, ...fromTeamExtra].slice(0, 4).join('')}${teamRows.length + fromTeamExtra.length > 4 ? `<details><summary>Show ${teamRows.length + fromTeamExtra.length - 4} more team items</summary>${[...teamRows, ...fromTeamExtra].slice(4).join('')}</details>` : ''}</div>`
-        : teamFailed.length ? '' : emptyState(owner ? 'Nothing from the team is waiting on you.' : 'No new messages from the team.')}
-      ${ownerSections}
-    </div>
-    ${supportCard.requests || supportCard}
-    ${notesPin ? PIN_CSS + notesPin : ''}
-
     <form method="get" action="/admin/find" class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:12px 14px">
       <label for="findq" style="margin:0;white-space:nowrap">Find an order</label>
       <input id="findq" name="q" maxlength="120" placeholder="Quote code, name, phone or email" style="flex:1 1 220px;min-width:0" required>
       <button type="submit">Open</button>
     </form>
-
-    <div class="panels-2">
-      <div class="card" id="todo">
-        <h2 class="card-title">To-do <span class="muted">${tasks.length || ''}</span> <a href="/admin/tasks">all tasks &rarr;</a></h2>
-        ${failed.includes('tasks') ? couldNot(['tasks']) : tasks.length ? `<div class="rows">${tasks.slice(0, TASKS_SHOWN).map(taskRow).join('')}</div>${tasks.length > TASKS_SHOWN
-          ? `<details style="margin-top:8px"><summary><b>${tasks.length - TASKS_SHOWN} more</b></summary><div class="rows">${tasks.slice(TASKS_SHOWN).map(taskRow).join('')}</div></details>` : ''}`
-          : emptyState('Nothing on the list.')}
-        ${tasksDone.length ? `<details style="margin-top:10px">
-          <summary><b>Completed in the last 7 days (${tasksDone.length})</b></summary><div class="rows">${tasksDone.map((t) => `
-          <div class="row-i" style="flex-wrap:wrap"><span class="row-main" style="white-space:normal"><b>${escEmail(t.title)}</b> ${pill('completed', 'green')}
-            <div class="row-sub">${closedByShop(t) ? 'Closed automatically' : t.done_by == null && me == null ? 'You' : escEmail(nameOf(roster, t.done_by))} &middot; ${escEmail(whenShort(t.done_at))}${
-              t.started_at ? ` &middot; started ${escEmail(whenShort(t.started_at))}` : ''}</div>
-            ${taskDetailsHtml(t, currentActor() || OWNER_ACTOR, roster, { folded: true })}</span></div>`).join('')}</div></details>` : ''}
-        <details style="margin-top:10px"><summary><b>Add a task</b> <span class="muted">with the details, files and an order</span></summary>
-          ${addTaskForm}</details>
-      </div>${TASK_CSS}${TASK_UPLOAD_JS}
-
-      ${projectsBoard.open ? `<div class="card" id="projects">${PROJECT_CSS}
-        <details><summary class="card-title" style="cursor:pointer">Projects <span class="muted">${projectsBoard.open}</span> <a href="/admin/projects">all projects &rarr;</a></summary>
-        ${projectsBoard.html}</details></div>` : ''}
-      <details class="card" id="recent-activity"><summary style="cursor:pointer"><b>Recent activity</b> · Open conversations, leads and payments</summary>
-      ${mail ? `<div class="card" id="mailbox">
-        <h2 class="card-title">Mailbox <span class="muted">${mail.unread ? `${mail.unread} with something new, listed under From your team` : mail.open ? `${mail.open} open` : ''}</span> <a href="/admin/mailbox">all conversations &rarr;</a></h2>
-        ${mail.readRows ? `<div class="rows">${mail.readRows}</div>` : mail.unread ? '' : emptyState('No open conversations. Mark one Done and it leaves here.', '<a class="btn btn-ghost" href="/admin/mailbox/new">New conversation</a>')}
-      </div>` : ''}
-      <div class="card">
-        <h2 class="card-title">Latest leads <a href="/admin/leads?status=all">all leads &rarr;</a></h2>
-        ${leads.length ? `<div class="rows">${leads.slice(0, 5).map((l) => {
-          const [label, tone] = LEAD_SOURCES[l.source] || LEAD_SOURCES.form;
-          return `<a class="row-i" href="/admin/leads?status=all&amp;q=${encodeURIComponent(l.email || l.name || '')}">
-            <span class="row-main"><b>${escEmail(l.name || 'No name given')}</b>
-              <div class="row-sub">${escEmail(String(l.description || l.email || '').slice(0, 80))}</div></span>
-            <span class="row-end">${pill(label, tone)}<div class="muted" style="font-size:12px;margin-top:3px">${
-              escEmail(ageInWords(l.created_at))} &middot; ${l.lead_status === 'quoted' ? 'quoted'
-              : l.lead_status === 'dismissed' ? 'let go' : l.lead_status === 'contacted' ? 'contacted'
-              : '<b style="color:#b45309">waiting</b>'}</div></span></a>`;
-        }).join('')}</div>` : failed.includes('leads') ? couldNot(['leads']) : emptyState('No enquiries yet.')}
-      </div>
-      <div class="card">
-        <h2 class="card-title">Recent payments <a href="${FINANCES_PATH}">finances &rarr;</a></h2>
-        ${recent.length ? `<div class="rows">${recent.map((p) => {
-          const what = p.quote_code ? 'Quote'
-            : p.order_ref ? 'Studio order'
-            : escEmail(({ stripe: 'paid in Stripe, not on a quote', clover: 'Clover till',
-                          studio: 'design studio' })[p.how] || 'payment');
-          const href = p.quote_code ? `/admin/production/${escEmail(p.quote_code)}` : '';
-          const inner = `<span class="ico ico-green">${icon('dollar')}</span>
-            <span class="row-main"><b>${money(p.amount)}</b>
-              <div class="row-sub">${escEmail(p.name || 'no name')} &middot; ${what}</div></span>
-            <span class="row-end muted">${escEmail(dayShort(p.created_at))}</span>`;
-          return href ? `<a class="row-i" href="${href}">${inner}</a>` : `<div class="row-i">${inner}</div>`;
-        }).join('')}</div>` : failed.includes('recent payments') ? couldNot(['recent payments']) : emptyState('No payments yet.')}
-      </div>
-      </details>
-
-
-      ${owner ? `<script>(${SHIFT_GUIDE.dashboardCleanup.toString()})()</script>` : ''}
-    </div>`, 'dashboard'));
+    <details class="card" id="payments"${lost('recent payments') ? ' open' : ''}><summary style="cursor:pointer"><b>Last payments</b></summary>
+      ${recent.length ? `<div class="rows">${recent.map((p) => {
+        const what = p.quote_code ? 'Quote'
+          : p.order_ref ? 'Studio order'
+          : escEmail(({ stripe: 'paid in Stripe, not on a quote', clover: 'Clover till',
+                        studio: 'design studio' })[p.how] || 'payment');
+        const href = p.quote_code ? `/admin/production/${escEmail(p.quote_code)}` : '';
+        const inner = `<span class="ico ico-green">${icon('dollar')}</span>
+          <span class="row-main"><b>${money(p.amount)}</b>
+            <div class="row-sub">${escEmail(p.name || 'no name')} &middot; ${what}</div></span>
+          <span class="row-end muted">${escEmail(dayShort(p.created_at))}</span>`;
+        return href ? `<a class="row-i" href="${href}">${inner}</a>` : `<div class="row-i">${inner}</div>`;
+      }).join('')}</div>` : lost('recent payments') ? couldNotLoad(['recent payments']) : emptyState('No payments yet.')}
+    </details>
+    ${ads === undefined ? '' : `<details class="card" id="ads"><summary style="cursor:pointer"><b>Google Ads and website visits</b></summary>
+      <div class="panels-2" style="margin-top:10px">${googleAdsCard(ads)}${googleAnalyticsCard(traffic)}</div>
+      <small>Google Ads reports platform spend. Recorded marketing is already included in costs. Meta and TikTok spend are not synced here.</small></details>
+      <script>(function(){var d=document.getElementById('ads');function f(){if(location.hash==='#ads')d.open=true;}f();addEventListener('hashchange',f);})()</script>`}`, 'dashboard'));
 });
 
 /* Studio orders on their own, for when that is the question being asked. The
@@ -36105,9 +36005,10 @@ const SHIP_CSS = `<style>
    an impatient second tap cannot send a second request. The studio also refuses
    to buy a label for an order that has one. */
 const SHIP_ONCE_JS = `<script>(function(){document.querySelectorAll('form[data-once]').forEach(function(f){
-f.addEventListener('submit',function(){var b=f.querySelector('button[type=submit]');if(!b)return;
-if(!b.hasAttribute('data-label'))b.setAttribute('data-label',b.textContent);
-setTimeout(function(){b.disabled=true;b.textContent=b.getAttribute('data-busy')||'Working…';},0);});});
+f.addEventListener('submit',function(e){var all=Array.prototype.filter.call(f.querySelectorAll('button[type=submit]'),function(x){return !x.disabled;});
+var b=e.submitter&&all.indexOf(e.submitter)>=0?e.submitter:all[0];if(!b)return;
+all.forEach(function(x){if(!x.hasAttribute('data-label'))x.setAttribute('data-label',x.textContent);});
+setTimeout(function(){all.forEach(function(x){x.disabled=true;});b.textContent=b.getAttribute('data-busy')||'Working…';},0);});});
 window.addEventListener('pageshow',function(e){if(!e.persisted)return;document.querySelectorAll('form[data-once] button[data-label]').forEach(function(b){
 b.disabled=false;b.textContent=b.getAttribute('data-label');});});})();</script>`;
 
@@ -37968,6 +37869,11 @@ if (process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_ENVIRONMENT || p
      15 minutes before its email goes. */
   setInterval(() => step('chat alerts', sendChatAlerts),
     Math.max(5000, Number(process.env.JT_CHAT_ALERT_EVERY_MS) || 5 * 60 * 1000));
+  /* The end of day report, at 6 PM shop time: looked at often, so it arrives
+     within minutes of 6 rather than whenever the hourly sweep comes round. */
+  setTimeout(() => step('end of day report', sendEndOfDayReport), 75 * 1000);
+  setTimeout(() => step('old unread', clearOldUnreadOnce), 20 * 1000);
+  setInterval(() => step('end of day report', sendEndOfDayReport), 3 * 60 * 1000);
   /* Designer-lead follow-ups: every 30 minutes, daytime only. */
   setTimeout(() => step('design follow-ups', sendDesignFollowups), 60 * 1000);
   setInterval(() => step('design follow-ups', sendDesignFollowups), 30 * 60 * 1000);
@@ -38871,50 +38777,6 @@ async function approvalsWaiting() {
     also(`SELECT COUNT(*) AS n FROM owner_followups WHERE done_at IS NULL`)]);
   return Number(r.n) + held + followups + (libraryWaitingCache.items || []).length;
 }
-async function teamWaitingCard(roster) {
-  const failed = [];
-  const read = (name, p) => p.catch((e) => { console.error(`approvals (${name}):`, e.message); failed.push(name); return null; });
-  const [held, questions, library] = await Promise.all([
-    read('held quotes', pool.query(ORPHAN_HELD_SQL).then((r) => r.rows)),
-    read('designer questions', pool.query(ART_QUESTIONS_SQL).then((r) => r.rows)),
-    /* The sweep's reading, refreshed behind the page when it is old. Waited on
-       for a moment only when there is none: just after a design was decided
-       here, or a deploy. */
-    read('library designs', (async () => {
-      const studioOff = !process.env.JT_INTERNAL_KEY;
-      if (!studioOff && Date.now() - libraryWaitingCache.at >= 5 * 60 * 1000) {
-        const reading = libraryWaiting().catch(() => {});
-        if (!libraryWaitingCache.at) await Promise.race([reading, new Promise((r) => { setTimeout(r, 2500); })]);
-      }
-      if (libraryWaitingCache.items) return libraryWaitingCache.items;
-      /* Off, or still being read: nothing to show, not a failure. */
-      if (studioOff || !libraryWaitingCache.error) return [];
-      throw new Error(libraryWaitingCache.error);
-    })()),
-  ]);
-  const rows = [
-    ...(held || []).map((q) => `<div class="row-i"><span class="row-main" style="white-space:normal">
-        <b>${q.created_by ? `${escEmail(nameOf(roster, q.created_by))}: quote is held`
-          : q.reorder_of ? `Partner reorder waits for today's prices` : `Quote is held`}</b>
-        <div class="row-sub">${escEmail(q.name || '')}${q.total != null ? ` &middot; ${money(q.total)}` : ''}${q.held_at ? ` &middot; since ${escEmail(whenShort(q.held_at))}` : ''}
-          &middot; the customer cannot see it. Saving it yourself sends it out of held.</div></span>
-        <span class="row-end"><a class="btn btn-ghost" style="padding:6px 14px;font-size:13px" href="/admin/quote/${escEmail(q.code)}/edit">Open it</a></span></div>`),
-    ...(questions || []).map((a) => `<div class="row-i"><span class="row-main" style="white-space:normal">
-        <b>The designer has a question</b>
-        <div class="row-sub">${escEmail(a.name || '')} &middot; ${escEmail(whenShort(a.updated_at))}</div></span>
-        <span class="row-end"><a class="btn btn-ghost" style="padding:6px 14px;font-size:13px" href="/admin/production/${encodeURIComponent(a.quote_code)}#art">Answer it</a></span></div>`),
-    ...(library || []).map((r) => `<div class="row-i"><span class="row-main" style="white-space:normal">
-        <b>Design to approve: ${escEmail(r.name || 'untitled')}</b>
-        <div class="row-sub">${escEmail(r.kind)}${r.submitted_by ? ` &middot; from ${escEmail(r.submitted_by)}` : ''}</div></span>
-        <span class="row-end"><a class="btn btn-ghost" style="padding:6px 14px;font-size:13px" href="/admin/design-library?item=${encodeURIComponent(`${r.kind}-${Number(r.id)}`)}">Review it</a></span></div>`),
-  ];
-  if (!rows.length && !failed.length) return '';
-  return `<div class="card" id="team-waiting"><b>Also waiting on you (${rows.length})</b>
-    <p class="muted" style="margin:2px 0 8px">Held quotes (helpers' and partner reorders), designer questions and library designs: with the requests below, everything waiting on you is on this page.</p>
-    ${failed.length ? `<div class="warn">Could not check: ${escEmail(failed.join(', '))}.</div>` : ''}
-    ${rows.join('')}</div>`;
-}
-
 async function followupsCard() {
   const { rows } = await pool.query(
     `SELECT * FROM owner_followups WHERE done_at IS NULL ORDER BY created_at LIMIT 100`).catch(() => ({ rows: [] }));
@@ -39069,6 +38931,37 @@ async function sendWatchDigest() {
   return `sent, ${list.length} item(s), ${followups} follow-up(s)`;
 }
 
+const APPROVALS_CSS = `<style>
+.ap-box{margin-top:16px;scroll-margin-top:80px}.ap-box h3{font-size:14px;margin:0 0 8px;color:#46505f}
+.ap-ask{border:1px solid #e3e8f2;border-radius:12px;padding:12px 14px;margin:0 0 10px;scroll-margin-top:80px;overflow-wrap:anywhere}
+.ap-ask .row-i{padding-top:0}
+.ap-acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.ap-acts button,.ap-acts .btn,.ap-ask form button{min-height:46px;font-size:15px;flex:1 1 130px;justify-content:center;text-align:center}
+.ap-look{display:inline-block;padding:10px 0 2px;font-size:13.5px}
+.ap-design{display:flex;gap:12px;flex-wrap:wrap}.ap-design img{width:110px;height:110px;object-fit:contain;background:#e8edf2;border-radius:10px}.ap-design>div{flex:1 1 200px;min-width:0}
+</style>`;
+
+/* Runs in the page: approves one design from its card, by the Live switch on
+   the design library, and says what the studio answered. */
+function designApproveClient() {
+  document.querySelectorAll('[data-design]').forEach(function (card) {
+    var b = card.querySelector('[data-live]'), said = card.querySelector('[data-said]');
+    if (!b) return;
+    b.addEventListener('click', function () {
+      var item = card.getAttribute('data-design'), words = b.textContent;
+      b.disabled = true; b.textContent = 'Saving…'; said.textContent = '';
+      fetch('/admin/design-library/live', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'on=1&items=' + encodeURIComponent(JSON.stringify([item])) })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (d && d.done && d.done.indexOf(item) >= 0) { b.textContent = 'Approved'; said.textContent = 'It is in the shop now.'; return; }
+          throw new Error((d && d.failed && d.failed[0] && d.failed[0].error) || (d && d.error) || 'It was not approved. Try again.');
+        })
+        .catch(function (e) { b.disabled = false; b.textContent = words; said.textContent = e && e.message && !/JSON|fetch/i.test(e.message) ? e.message : 'It could not be confirmed. Reload the page to check.'; });
+    });
+  });
+}
+
 app.get('/admin/approvals', requireAdmin, async (req, res) => {
   try {
     const roster = await staffRoster();
@@ -39087,11 +38980,12 @@ app.get('/admin/approvals', requireAdmin, async (req, res) => {
     const { rows: leads } = leadIds.length
       ? await pool.query('SELECT id, name, email FROM submissions WHERE id = ANY($1)', [leadIds]) : { rows: [] };
     const leadBy = Object.fromEntries(leads.map((l) => [String(l.id), l]));
-    const teamCard = await teamWaitingCard(roster);
-    const card = (a) => `<div class="card">
-      <div class="row-i"><span class="row-main"><b>${escEmail(nameOf(roster, a.requested_by))}</b>
-        <div class="row-sub">${escEmail(whenShort(a.created_at))}</div></span>
-        <span class="row-end">${pill(a.kind, 'blue')}</span></div>
+    const waiting = await needsYou();
+    const groups = NEEDS.byGroup(waiting.rows);
+    const BACK = '/admin/approvals';
+    const card = (a) => `<div class="ap-ask" id="ask-${Number(a.id)}">
+      <div class="row-i"><span class="row-main"><b>${escEmail(nameOf(roster, a.requested_by))} ${escEmail((NEEDS.ASKS[a.kind] || [0, 'needs your OK'])[1])}</b>
+        <div class="row-sub">${escEmail(whenShort(a.created_at))}</div></span></div>
       ${a.interrupted ? `<div class="warn">This was being ${['message', 'lead_email'].includes(a.kind) ? 'sent' : 'decided'} when the app restarted, and did not finish.
         ${a.kind === 'message' ? 'Check the job\'s messages before approving again, or it may go twice.' : a.kind === 'lead_email' ? 'Check the lead\'s notes before approving again: an email sent in the last 10 minutes is not sent twice.' : 'Decide it again.'}</div>` : ''}
       ${approvalBody(a, a.kind === 'lead_email' ? leadBy[a.subject_id] : quoteBy[a.subject_id])}
@@ -39099,30 +38993,69 @@ app.get('/admin/approvals', requireAdmin, async (req, res) => {
       ${a.payload && a.payload.edited_at ? `<div class="muted" style="font-size:12px;font-style:italic">edited ${escEmail(whenShort(a.payload.edited_at))}${
         a.payload.original_text != null ? ` &middot; first wording: <span style="white-space:pre-wrap">${escEmail(a.payload.original_text)}</span>` : ''}</div>` : ''}
       ${heldMessageEditForm(a, '/admin/approvals')}
-      <form method="post" action="/admin/approvals/${a.id}" class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px">
+      <form method="post" action="/admin/approvals/${a.id}" data-once style="margin-top:10px">
         <input type="hidden" name="seen" value="${escEmail((a.payload && a.payload.edited_at) || '')}">
-        <input name="note" placeholder="Note back to them (optional)" maxlength="500" style="flex:1 1 220px">
-        <button type="submit" name="decision" value="approve">${['message', 'lead_email'].includes(a.kind) ? 'Approve and send' : a.kind === 'blog' ? 'Approve and publish' : a.kind === 'review_reply' ? 'Posted on Google' : 'Approve'}</button>
+        <input name="note" placeholder="Note back to them (optional)" maxlength="500" style="width:100%;box-sizing:border-box;min-height:44px;font-size:16px">
+        <div class="ap-acts"><button type="submit" name="decision" value="approve">${['message', 'lead_email'].includes(a.kind) ? 'Approve and send' : a.kind === 'blog' ? 'Approve and publish' : a.kind === 'review_reply' ? 'Posted on Google' : 'Approve'}</button>
         <button type="submit" name="decision" value="reject" class="btn-ghost">Send back</button>
-        ${a.kind === 'quote' ? '' : `<button type="submit" name="decision" value="remove" class="btn-ghost" title="Take it off the list. Nothing is sent, and the helper is not told.">Remove</button>`}
+        ${a.kind === 'quote' ? '' : `<button type="submit" name="decision" value="remove" class="btn-ghost" title="Take it off the list. Nothing is sent, and the helper is not told.">Remove</button>`}</div>
       </form></div>`;
-    res.send(adminPage('Approvals', `
-      ${pageHeader('Waiting for you', 'What helpers have asked to send. Nothing here has reached a customer.')}
+    /* Hours, sign-offs and designs are decided right here, each from the same
+       route its own page uses, so the rules there still hold. */
+    const act = (kind) => waiting.rows.filter((r) => r.act && r.ref.startsWith(kind));
+    const hoursCard = (r) => `<div class="ap-ask"><b>${escEmail(r.title)}</b><div class="row-sub">${escEmail(r.sub)}</div>
+      ${r.act.look.length ? `<details style="margin:8px 0"${r.act.look.length < 3 ? ' open' : ''}><summary>${r.act.look.length + r.act.more} thing${r.act.look.length + r.act.more === 1 ? '' : 's'} to look at first</summary>
+        <ul style="margin:6px 0;padding-left:18px">${r.act.look.map((t) => `<li>${escEmail(t)}</li>`).join('')}${r.act.more ? `<li>and ${r.act.more} more</li>` : ''}</ul></details>` : ''}
+      ${r.act.running ? '<div class="warn">A shift is still running. End it first.</div>' : `<form method="post" action="/admin/timeclock/approve" data-once>
+        <input type="hidden" name="staff_id" value="${r.act.staff}"><input type="hidden" name="week_of" value="${escEmail(r.act.week)}"><input type="hidden" name="back" value="${BACK}">
+        ${r.act.business ? `<input type="hidden" name="business" value="${escEmail(r.act.business)}">` : ''}
+        ${r.act.typed == null ? '' : `<label style="display:flex;gap:8px;align-items:center;margin:0 0 8px"><input type="checkbox" name="replace" value="1" style="width:auto" required> Use the clock instead of the ${escEmail(String(r.act.typed))} hours typed on Team</label>`}
+        <div class="ap-acts"><button type="submit">Approve ${escEmail(String(r.act.hours))} hours</button></div></form>`}
+      <a class="ap-look" href="${escEmail(`/admin/timeclock?staff=${r.act.staff}&week=${r.act.week}`)}">See the shifts</a></div>`;
+    const signCard = (r) => `<div class="ap-ask"><b>${escEmail(r.title)}</b><div class="row-sub">${escEmail(r.sub)}</div>
+      <form method="post" action="/admin/training/signoff" data-once><input type="hidden" name="staff_id" value="${r.act.staff}"><input type="hidden" name="key" value="${escEmail(r.act.key)}"><input type="hidden" name="back" value="${BACK}">
+        <div class="ap-acts"><button type="submit">Sign off</button></div></form>
+      <a class="ap-look" href="/admin/training?staff=${r.act.staff}">See their answers</a></div>`;
+    const designCard = (r) => `<div class="ap-ask ap-design" data-design="${escEmail(r.act.item)}">
+      ${r.act.image ? `<img loading="lazy" src="${escEmail(r.act.image)}" alt="${escEmail(r.act.name)}">` : '<div class="warn">No picture yet. Open it to check it.</div>'}
+      <div><b>${escEmail(r.act.name || 'Untitled design')}</b><div class="row-sub">${escEmail(r.sub)}</div>
+      <div class="ap-acts">${r.act.image ? '<button type="button" data-live>Approve, show in the shop</button>' : ''}<a class="btn btn-ghost" href="/admin/design-library?item=${encodeURIComponent(r.act.item)}">Open it</a></div>
+      <div role="status" class="row-sub" data-said></div></div></div>`;
+    const notes = await openJobNotes('owner').catch((e) => { console.error('approvals notes failed:', e.message); return []; });
+    const notesOnList = new Set(waiting.rows.filter((r) => r.ref.startsWith('note:')).map((r) => r.ref.slice(5)));
+    /* What has its own box below; every other row is a line with one button. */
+    const boxed = /^(ask|approve|poll|signoff|note|followup):/;
+    const box = (id, title, html) => (html ? `<div id="${id}" class="ap-box"><h3>${title}</h3>${html}</div>` : '');
+    const group = (g, extra = '') => {
+      const lines = groups[g].filter((r) => !boxed.test(r.ref));
+      return `<section class="card" id="${g}"><h2 class="card-title">${escEmail(NEEDS.GROUPS[g].label)} <span class="muted">${groups[g].length || ''}</span></h2>
+        ${lines.map(needRowHtml).join('')}${extra}${groups[g].length || extra ? '' : `<p class="muted" style="margin:0">${escEmail(waiting.failed.length ? 'Nothing that could be checked.' : NEEDS.GROUPS[g].clear)}</p>`}</section>`;
+    };
+    res.set('Cache-Control', 'no-store');
+    res.send(adminPage('Approvals', `${NEEDS_CSS}${APPROVALS_CSS}
+      ${pageHeader(`Waiting for you${waiting.rows.length ? ` (${waiting.rows.length})` : ''}`, 'Everything that needs you, on one page. It all works from your phone.')}
       ${flash(req.query)}
-      ${await (async () => { const { approve } = await artQueues(OWNER_ACTOR);
-        return approve.length ? `<div class="card"><b>Final art to approve (${approve.length})</b>${artQueueRows(approve)}</div>` : ''; })()}
-      ${await followupsCard()}
-      ${teamCard}
-      ${pending.length ? pending.map(card).join('') : teamCard ? '' : `<div class="card">${emptyState('Nothing is waiting.')}</div>`}
-      ${await (async () => { const w = await watchList();
-        return `<div class="card" id="watch"><b>Watch list</b> <span class="muted">last ${WATCH_DAYS} days</span>
-          <p class="muted" style="margin:4px 0 8px">Changes to quotes customers already had, payments to confirm, refused edits, held messages, dismissed leads and new sign-in places.</p>
-          ${w.length ? watchRows(w) : '<p class="muted">Nothing to look at.</p>'}</div>`; })()}
-      ${decided.length ? `<div class="card"><b>Recently decided</b>${decided.map((a) => `
+      ${waiting.failed.length ? couldNotLoad(waiting.failed) : ''}
+      ${group('customers')}
+      ${group('ok', [
+        box('asks', 'From your team. Nothing here has reached a customer.', pending.map(card).join('')),
+        box('hours', 'Hours', act('approve:').map(hoursCard).join('')),
+        box('designs', 'Designs for the shop', act('poll:').map(designCard).join('')),
+        box('notes', 'Notes from your team', notes.filter((n) => notesOnList.has(String(n.id))).map((n) => `<div class="ap-ask"><b>${escEmail(readerName(roster, n.author))}</b> about
+          <a href="${escEmail(jobPath(n.quote_code))}#team-notes">${escEmail(n.name || 'a customer order')}</a> <span class="muted">&middot; ${escEmail(whenShort(n.created_at))}</span>
+          <div style="white-space:pre-wrap;margin:6px 0">${escEmail(JOBNOTES.splitFiles(n.body).words)}</div>${jobNoteFilesHtml(n)}${addressForm(n, BACK)}</div>`).join('')),
+        box('training', 'Training', act('signoff:').map(signCard).join('')),
+      ].join('') + await followupsCard())}
+      ${group('money')}
+      <details class="card" id="watch"><summary style="cursor:pointer"><b>Watch list</b> <span class="muted">last ${WATCH_DAYS} days</span></summary>
+        <p class="muted" style="margin:4px 0 8px">Changes to quotes customers already had, payments to confirm, refused edits, held messages, dismissed leads and new sign-in places.</p>
+        ${await (async () => { const w = await watchList(); return w.length ? watchRows(w) : '<p class="muted">Nothing to look at.</p>'; })()}</details>
+      ${decided.length ? `<details class="card"><summary style="cursor:pointer"><b>Recently decided</b></summary>${decided.map((a) => `
         <div class="row-i"><span class="row-main">${escEmail(a.kind)} ${escEmail(a.subject_id)} &middot; ${
           escEmail(nameOf(roster, a.requested_by))}${a.decision_note ? ` <span class="muted">— ${escEmail(a.decision_note)}</span>` : ''}</span>
           <span class="row-end">${pill(a.status, a.status === 'approved' ? 'green' : a.status === 'rejected' ? 'amber' : 'neutral')}
-          <span class="muted">${escEmail(whenShort(a.decided_at))}</span></span></div>`).join('')}</div>` : ''}`, 'approvals'));
+          <span class="muted">${escEmail(whenShort(a.decided_at))}</span></span></div>`).join('')}</details>` : ''}
+      ${SHIP_ONCE_JS}<script>(${designApproveClient.toString()})()</script>`, 'approvals'));
   } catch (err) {
     console.error('approvals page failed:', err.message);
     res.status(500).send(adminPage('Approvals', '<div class="card"><div class="warn">Could not load approvals.</div></div>', 'approvals'));
@@ -39804,14 +39737,17 @@ app.get('/admin/clock', requireAdmin, async (req, res) => {
       || (await pool.query('SELECT * FROM staff_shifts WHERE staff_id = $1 AND ended_at IS NULL', [actor.id])).rows[0];
     res.set('Cache-Control', 'no-store');
     res.send(adminPage('My hours', `
-      ${pageHeader('My hours', 'Clock in when you start and out when you stop. June pays the hours she approves each week. Time with nothing happening on the site for 30 minutes is shown to her; if you were working away from the screen, say what in your clock-out note.')}
+      ${pageHeader('My hours', 'Clock in when you start and out when you stop. June approves the hours each week, and they are what you are paid for. June also sees any 30 minutes with nothing happening on the site; if you were working away from the screen, put it in the list of what you did.')}
       ${flash(req.query)}
       ${await myShiftsCard(actor.id, actor.timeZone || SHIFTS.DEFAULT_STAFF_ZONE).catch((e) => { console.error('my hours shifts failed:', e.message); return ''; })}
-      <div class="card">${open ? `<b>On the clock since ${escEmail(clockTime(open.started_at))}</b> (${TRAINING.hm(TIMECLOCK.shiftMinutes(open))})
-        <form method="post" action="/admin/clock/out" data-once style="margin-top:8px">
-          <label style="display:block">What did you work on? (optional, June sees it)
-            <textarea name="note" rows="2" maxlength="500" style="width:100%" placeholder="e.g. leads 9–11, then 40 min of mockups in Photoshop"></textarea></label>
-          <button type="submit" style="margin-top:6px" data-busy="Clocking out…">Clock out</button></form>`
+      <div class="card" id="finish">${open ? `<b>On the clock since ${escEmail(clockTime(open.started_at))}</b> (${TRAINING.hm(TIMECLOCK.shiftMinutes(open))})
+        <div style="margin:10px 0 14px;padding:10px 12px;background:#f5f8ff;border:1px solid #d5e0fb;border-radius:10px">
+          <b>Going on a break?</b> Clock out for the break, then clock in when you are back.
+          <form method="post" action="/admin/clock/out" data-once style="margin:8px 0 0">
+            <button type="submit" class="btn btn-ghost" data-busy="Clocking out…">Clock out for a break</button></form></div>
+        <h2 class="card-title" style="margin:0 0 8px">Done for the day? Finish your shift</h2>
+        ${EOD.CSS}${await endOfShiftForm(actor, open).catch((e) => { console.error('end of shift form failed:', e.message);
+          return '<div class="warn">The end of shift form did not load. Refresh the page.</div>'; })}<script>(${EOD.client.toString()})()</script>`
         : `<b>You are not on the clock.</b>
         <form method="post" action="/admin/clock/in" data-once style="margin-top:8px"><button type="submit">Clock in</button></form>`}</div>
       <div class="card"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><b style="flex:1 1 200px">Week of ${escEmail(weekLabel(week))}: ${TRAINING.hm(w.minutes)}</b>
@@ -39827,64 +39763,15 @@ app.get('/admin/clock', requireAdmin, async (req, res) => {
   }
 });
 
-/** The clock-in note (tools/lib/clockin-note.js): the first clock-in of the
- *  shop's day posts a Mailbox conversation from the helper to the owner with
- *  their open tasks and projects. Once a day: the subject ends with the date and
- *  a second clock-in (back from lunch) finds it under the same lock. Returns
- *  the thread id, or null when today's note already exists. */
-async function sendClockInNote(staffId) {
-  const { rows: [me] } = await pool.query('SELECT id, name FROM staff WHERE id = $1 AND active AND archived_at IS NULL', [staffId]);
-  if (!me) return null;
-  const today = TIMECLOCK.dayOf(new Date(), SHOP_TZ);
-  const author = `staff:${me.id}`;
-  const subject = MB.cleanSubject(CLOCKNOTE.subjectFor(me.name, today));
-  const [{ rows: tasks }, { rows: projects }] = await Promise.all([
-    pool.query(
-      `SELECT title, (SELECT tp.title FROM task_projects tp WHERE tp.id = staff_tasks.project_id) AS project_title
-         FROM staff_tasks
-        WHERE assigned_to = $1 AND done_at IS NULL AND ${TASK_STEP_NOW}
-          AND (starts_on IS NULL OR starts_on <= $2::date)
-        ORDER BY (started_at IS NULL), due_on NULLS LAST, ${TASK_LANE_ORDER}, created_at
-        LIMIT 50`, [me.id, today]),
-    pool.query(
-      `SELECT tp.title FROM task_projects tp
-        WHERE tp.assigned_to = $1 AND tp.archived_at IS NULL
-          AND EXISTS (SELECT 1 FROM staff_tasks s WHERE s.project_id = tp.id AND s.done_at IS NULL)
-        ORDER BY tp.key_date NULLS LAST, tp.id LIMIT 20`, [me.id]),
-  ]);
-  const body = CLOCKNOTE.buildBody({ name: me.name, tasks, projects }).slice(0, TEAM_CHAT_MAX);
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`clockin-note:${me.id}`]);
-    const { rows: [had] } = await client.query(
-      `SELECT id FROM mail_threads WHERE created_by = $1 AND right(subject, length($2::text)) = $2::text LIMIT 1`,
-      [author, CLOCKNOTE.subjectTail(today)]);
-    if (had) { await client.query('ROLLBACK'); return null; }
-    const { rows: [t] } = await client.query(
-      'INSERT INTO mail_threads (subject, created_by) VALUES ($1, $2) RETURNING id', [subject, author]);
-    for (const r of ['owner', author]) {
-      await client.query('INSERT INTO mail_participants (thread_id, reader) VALUES ($1, $2) ON CONFLICT DO NOTHING', [t.id, r]);
-    }
-    const added = await addMailMessage(client, { threadId: t.id, author, body });
-    if (added.error) { await client.query('ROLLBACK'); console.error('clock-in note refused:', added.error); return null; }
-    await client.query('COMMIT');
-    notifyNow();
-    return t.id;
-  } catch (e) {
-    await client.query('ROLLBACK').catch(() => {});
-    throw e;
-  } finally { client.release(); }
-}
-
 app.post('/admin/clock/in', requireAdmin, async (req, res) => {
   const actor = currentActor();
   if (!actor || actor.kind !== 'staff') return res.redirect('/admin/timeclock');
   const to = safeAdminPath((req.body || {}).back, '/admin/clock');
   try {
     await pool.query('INSERT INTO staff_shifts (staff_id, start_ip) VALUES ($1, $2)', [actor.id, String(clientIp(req) || '').slice(0, 64) || null]);
-    /* The note never holds up or undoes the clock-in itself. */
-    sendClockInNote(actor.id).catch((e) => console.error('clock-in note failed:', e.message));
+    /* No Mailbox note to June any more (June, 2027-01-01: "clock in and daily
+       tasks should not be mailboxed to me"). The day arrives once, in the end
+       of day report (tools/lib/end-of-day.js). */
     return back(res, to, 'ok', 'Clocked in.');
   } catch (err) {
     if (err.code === '23505') return back(res, to, 'ok', 'You are already on the clock.');
@@ -39908,6 +39795,189 @@ app.post('/admin/clock/out', requireAdmin, async (req, res) => {
     return back(res, '/admin/clock', 'err', 'Could not clock you out. Try again.');
   }
 });
+
+/** What a helper's numbers are: the fields for their job (EOD.FIELDS). */
+const eodRole = (staff) => SHIFT_GUIDE.role((staff && staff.name) || '') || 'other';
+
+/** The end of shift form, started from what the shop already knows: the tasks
+ *  this helper finished today with their times, or the report already sent. */
+async function endOfShiftForm(actor, shift) {
+  const day = TIMECLOCK.dayOf(new Date(shift.started_at));
+  const zone = SHIFTS.staffZoneOf(actor.timeZone);
+  const [{ rows: [last] }, { rows: done }] = await Promise.all([
+    pool.query(`SELECT detail FROM staff_activity WHERE staff_id = $1 AND subject_type = 'shift_report' AND action = 'Shift results' AND subject_id = $2
+                 ORDER BY id DESC LIMIT 1`, [actor.id, day]),
+    pool.query(`SELECT title, started_at, done_at FROM staff_tasks WHERE done_by = $1 AND done_at >= $2 ORDER BY done_at LIMIT 12`, [actor.id, shift.started_at]),
+  ]);
+  const sent = last && last.detail && Array.isArray(last.detail.tasks) ? last.detail : null;
+  /* A task started before this shift has no start time today: left empty. */
+  const at = (v) => EOD.localMinutes(v, SHOP_TZ);
+  const rows = sent ? sent.tasks : done.map((t) => ({ did: t.title, to: at(t.done_at),
+    from: t.started_at && new Date(t.started_at) >= new Date(shift.started_at) ? at(t.started_at) : null }));
+  return `${sent ? '<p class="ok">You already sent a report today. Sending again replaces it.</p>' : ''}${
+    EOD.formHtml({ role: eodRole(actor), zone, zoneLabel: zone === SHOP_TZ ? 'Chicago' : SHIFTS.staffZoneLabel(zone), key: `${actor.id}:${day}`,
+      rows, numbers: sent && sent.numbers, left: sent && sent.left, need: sent && sent.need })}`;
+}
+
+/** Posts a helper's end of shift message in the channel everyone is in. It
+ *  never counts as unread for June, who gets the whole day in one report. */
+async function postEndOfShift(staffId, body) {
+  const { rows: [ch] } = await pool.query(
+    `SELECT id FROM team_channels WHERE audience = 'all' AND archived_at IS NULL ORDER BY (lower(name) = 'everyone') DESC, id LIMIT 1`);
+  if (!ch) return false;
+  const { rows: [m] } = await pool.query(
+    'INSERT INTO team_channel_messages (channel_id, staff_id, body) VALUES ($1, $2, $3) RETURNING id', [ch.id, staffId, body.slice(0, TEAM_CHAT_MAX)]);
+  await pool.query(
+    `INSERT INTO team_chat_reads (reader, convo, last_read_id)
+     SELECT 'owner', $1::text, $2::bigint WHERE NOT EXISTS (
+       SELECT 1 FROM team_channel_messages WHERE channel_id = $3 AND staff_id IS NOT NULL AND id < $2::bigint
+          AND id > COALESCE((SELECT last_read_id FROM team_chat_reads WHERE reader = 'owner' AND convo = $1::text), 0))
+     ON CONFLICT (reader, convo) DO UPDATE SET last_read_id = GREATEST(team_chat_reads.last_read_id, EXCLUDED.last_read_id)`,
+    [`ch:${ch.id}`, m.id, ch.id]).catch((e) => console.error('end of shift read mark failed:', e.message));
+  return true;
+}
+
+app.post('/admin/clock/finish', requireAdmin, async (req, res) => {
+  const actor = currentActor();
+  if (!actor || actor.kind !== 'staff') return res.redirect('/admin/timeclock');
+  const role = eodRole(actor);
+  const { error, report } = EOD.parse(req.body, { role, zone: SHIFTS.staffZoneOf(actor.timeZone) });
+  if (error) return back(res, '/admin/clock#finish', 'err', `${error} Nothing was sent, and what you typed is still here.`);
+  const client = await pool.connect();
+  let shift, day, again;
+  try {
+    await client.query('BEGIN');
+    /* The open shift is the key: a second press finds none and sends nothing. */
+    ({ rows: [shift] } = await client.query(
+      `UPDATE staff_shifts SET ended_at = NOW(), ended_how = 'staff' WHERE staff_id = $1 AND ended_at IS NULL RETURNING started_at, ended_at`, [actor.id]));
+    if (!shift) { await client.query('ROLLBACK'); return back(res, '/admin/clock', 'err', 'You are not on the clock, so nothing was sent. Clock in first.'); }
+    day = TIMECLOCK.dayOf(new Date(shift.started_at));
+    again = (await client.query(
+      `SELECT 1 FROM staff_activity WHERE staff_id = $1 AND subject_type = 'shift_report' AND action = 'Shift results' AND subject_id = $2 LIMIT 1`, [actor.id, day])).rows.length > 0;
+    await client.query(
+      `INSERT INTO staff_activity (staff_id, action, subject_type, subject_id, detail) VALUES ($1, 'Shift results', 'shift_report', $2, $3::jsonb)`,
+      [actor.id, day, JSON.stringify({ body: EOD.bodyText(report), ...report })]);
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('end of shift failed:', err.message);
+    reportError('end-of-shift', err, `staff ${actor.id}`).catch(() => {});
+    return back(res, '/admin/clock#finish', 'err', 'That did not save, and you are still on the clock. Try again.');
+  } finally { client.release(); }
+  const dayLabel = new Date(`${day}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'long', month: 'long', day: 'numeric' });
+  const posted = await postEndOfShift(actor.id, EOD.chatText(report, { dayLabel, updated: again }))
+    .catch((e) => { console.error('end of shift chat post failed:', e.message); return false; });
+  const worked = TRAINING.hm(TIMECLOCK.shiftMinutes(shift));
+  return back(res, '/admin/clock', 'ok', posted ? `Sent to June and Team chat. You are clocked out after ${worked}.`
+    : `Sent to June. You are clocked out after ${worked}. It could not be posted in Team chat.`);
+});
+
+/** Everyone's day for the end of day report: minutes worked, whether they were
+ *  due in, their report, and their own earlier reports to compare it with. */
+async function endOfDayPeople(day) {
+  const roster = (await staffRoster()).filter((r) => r.active && !r.archived_at);
+  const ids = roster.map((r) => r.id);
+  if (!ids.length) return [];
+  const from = TEAM.localMidnight(day), to = TEAM.localMidnight(day, undefined, 1);
+  const [{ rows: shifts }, { rows: reports }, planned] = await Promise.all([
+    pool.query('SELECT * FROM staff_shifts WHERE staff_id = ANY($1::int[]) AND started_at >= $2 AND started_at < $3', [ids, from, to]),
+    pool.query(
+      `SELECT DISTINCT ON (staff_id, subject_id) staff_id, subject_id AS day, detail, created_at FROM staff_activity
+        WHERE subject_type = 'shift_report' AND action = 'Shift results' AND staff_id = ANY($1::int[])
+          AND subject_id <= $2 AND subject_id >= to_char($2::date - 30, 'YYYY-MM-DD')
+        ORDER BY staff_id, subject_id, id DESC`, [ids, day]),
+    shiftRows(),
+  ]);
+  const due = new Set(SHIFTS.weekOccurrences(planned, TEAM.weekOf(new Date(`${day}T18:00:00Z`)), SHOP_TZ)
+    .filter((o) => TIMECLOCK.dayOf(o.start) === day && o.start <= new Date()).map((o) => Number(o.staff_id)));
+  return roster.map((r) => {
+    const mine = shifts.filter((s) => s.staff_id === r.id), all = reports.filter((x) => x.staff_id === r.id);
+    const today = all.find((x) => x.day === day);
+    return { id: r.id, name: r.name, role: eodRole(r), worked: mine.reduce((n, s) => n + TIMECLOCK.shiftMinutes(s), 0),
+      open: mine.some((s) => !s.ended_at), scheduled: due.has(Number(r.id)),
+      report: today ? { tasks: [], numbers: {}, ...today.detail, at: today.created_at } : null, before: all.filter((x) => x.day !== day).map((x) => x.detail) };
+  });
+}
+
+/* Once, the first time this runs (June, 2027-01-01): unread items older than
+   14 days are marked read, "except customer messages, approvals and money".
+   So: team notifications, Team chat and Mailbox between June and the helpers.
+   Customers, leads, orders, payments, Books, approvals, hours, sign-offs and
+   open requests for help are left exactly as they are. Nothing is deleted, and
+   what was marked is written down. */
+const OLD_UNREAD_DAYS = 14;
+const OLD_UNREAD_KINDS = ['mail', 'chat', 'sendback', 'late', 'task', 'backlog', 'team'];
+async function clearOldUnreadOnce() {
+  const KEY = 'old unread cleared';
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [KEY]);
+    if ((await client.query('SELECT 1 FROM staff_activity WHERE action = $1 LIMIT 1', [KEY])).rows.length) { await client.query('ROLLBACK'); return ''; }
+    const { rows: [{ cut }] } = await client.query('SELECT NOW() - make_interval(days => $1) AS cut', [OLD_UNREAD_DAYS]);
+    const { rows: bell } = await client.query(
+      `UPDATE notifications SET read_at = NOW() WHERE recipient = 'owner' AND read_at IS NULL AND created_at < $1 AND kind = ANY($2::text[]) RETURNING id`, [cut, OLD_UNREAD_KINDS]);
+    const { rows: direct } = await client.query(
+      'UPDATE team_messages SET read_at = NOW() WHERE NOT from_owner AND read_at IS NULL AND created_at < $1 RETURNING id', [cut]);
+    const { rows: mail } = await client.query(
+      `INSERT INTO mail_seen (message_id, reader)
+       SELECT m.id, 'owner' FROM mail_messages m JOIN mail_threads t ON t.id = m.thread_id
+        WHERE m.author <> 'owner' AND m.created_at < $1 AND t.deleted_at IS NULL
+          AND NOT (t.subject = 'Team help request' AND t.status = 'open')
+          AND NOT EXISTS (SELECT 1 FROM mail_seen s WHERE s.message_id = m.id AND s.reader = 'owner')
+       ON CONFLICT DO NOTHING RETURNING message_id AS id`, [cut]);
+    const { rows: channels } = await client.query(
+      `INSERT INTO team_chat_reads (reader, convo, last_read_id)
+       SELECT 'owner', 'ch:' || channel_id, MAX(id) FROM team_channel_messages WHERE created_at < $1 GROUP BY channel_id
+       ON CONFLICT (reader, convo) DO UPDATE SET last_read_id = EXCLUDED.last_read_id WHERE team_chat_reads.last_read_id < EXCLUDED.last_read_id
+       RETURNING convo, last_read_id`, [cut]);
+    const ids = (l) => l.map((r) => Number(r.id));
+    await client.query(`INSERT INTO staff_activity (action, subject_type, detail) VALUES ($1, 'cleanup', $2::jsonb)`,
+      [KEY, JSON.stringify({ older_than: cut, notifications: ids(bell), chat: ids(direct), mailbox: ids(mail), channels: channels.map((c) => [c.convo, Number(c.last_read_id)]) })]);
+    await client.query('COMMIT');
+    return `${bell.length} notifications, ${direct.length} chat messages and ${mail.length} Mailbox messages marked read`;
+  } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
+}
+
+/** One report for everyone at 6 PM Chicago, once a day. A day nobody worked
+ *  or was due in sends nothing. Claimed first; a send that fails gives the
+ *  claim back, so the next pass (five minutes later) tries again. */
+async function sendEndOfDayReport(now = new Date()) {
+  const c = SHOPDAYS.shopClock(now, SHOP_TZ);
+  if (c.min < EOD.REPORT_HOUR * 60 || !NOTIFY_EMAIL) return '';
+  const KEY = 'end of day report sent';
+  if ((await pool.query('SELECT 1 FROM staff_activity WHERE action = $1 AND subject_id = $2 LIMIT 1', [KEY, c.ymd])).rows.length) return '';
+  const people = await endOfDayPeople(c.ymd);
+  /* Whoever sent theirs after the last report went out is at the end of the
+     next one, so nobody's day is missed for finishing after 6. */
+  const { rows: [last] } = await pool.query('SELECT subject_id AS day, created_at FROM staff_activity WHERE action = $1 AND subject_id < $2 ORDER BY subject_id DESC LIMIT 1', [KEY, c.ymd]);
+  const after = last ? (await endOfDayPeople(last.day)).filter((p) => p.report && new Date(p.report.at) > new Date(last.created_at)) : [];
+  const dayWords = (ymd) => new Date(`${ymd}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'long', month: 'long', day: 'numeric' });
+  const html = EOD.reportHtml(people) + (after.length ? `<h3 style="margin:20px 0 8px">Came in after the ${escEmail(dayWords(last.day))} report</h3>${EOD.reportHtml(after)}` : '');
+  const client = await pool.connect();
+  let claim;
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`eod:${c.ymd}`]);
+    ({ rows: [claim] } = await client.query(
+      `INSERT INTO staff_activity (action, subject_type, subject_id) SELECT $1::text, 'digest', $2::text
+        WHERE NOT EXISTS (SELECT 1 FROM staff_activity WHERE action = $1::text AND subject_id = $2::text) RETURNING id`, [KEY, c.ymd]));
+    await client.query('COMMIT');
+  } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
+  if (!claim) return '';
+  if (!html) return 'nobody worked today';
+  const label = dayWords(c.ymd);
+  try {
+    await sendEmail({ to: NOTIFY_EMAIL, promo: false, urgent: true, subject: `End of day report, ${label}: ${EOD.headline(people)}`,
+      html: `<div style="font-family:system-ui,sans-serif;max-width:640px;color:#111827">
+        <h2 style="color:#1848B8;margin:0 0 4px">End of day report</h2><p style="margin:0 0 14px;color:#46505f">${escEmail(label)}. Times are Chicago time. Each person is compared with their own last 30 days.</p>
+        ${html}<p><a href="${PUBLIC_BASE_URL}/admin/shift-reports">Open Team reports</a></p></div>` });
+  } catch (e) {
+    await pool.query('DELETE FROM staff_activity WHERE id = $1', [claim.id]).catch(() => {});
+    throw e;
+  }
+  return `sent, ${EOD.headline(people)}`;
+}
 
 // The page's "someone is here" signal. The sign-in step already noted the
 // minute (every POST is activity), so there is nothing left to do.
@@ -40118,7 +40188,7 @@ app.post('/admin/timeclock/approve', requireAdmin, async (req, res) => {
   const business = BUSINESSES[b.business] ? b.business : 'jtees';
   if (!staffId || !week) return back(res, '/admin/timeclock', 'err', 'Pick a helper and a week.');
   const monday = TEAM.weekOf(new Date(`${week}T12:00:00Z`));
-  const to = `/admin/timeclock?staff=${staffId}&week=${monday}`;
+  const to = safeAdminPath(b.back, `/admin/timeclock?staff=${staffId}&week=${monday}`);
   try {
     // Worked out here from the shifts, never from a figure on the form.
     const w = await clockWeek(staffId, monday);
@@ -40155,6 +40225,7 @@ app.post('/admin/timeclock/approve', requireAdmin, async (req, res) => {
       await client.query('COMMIT');
     } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
     logActivity(currentActor(), 'clock week approved', { type: 'staff', id: staffId }, { week: monday, business, hours });
+    ownerAlertsReset();
     return back(res, to, 'ok', `Approved ${hours} hours for the week of ${weekLabel(monday)}. They are on Team for wages.`);
   } catch (err) {
     console.error('clock approve failed:', err.message);
@@ -45051,7 +45122,7 @@ async function chatSeen({ staffId = null, channelId = null }, roster) {
   const out = {};
   if (channelId) {
     const { rows: mine } = await pool.query(
-      `SELECT id FROM team_channel_messages WHERE channel_id = $1 AND staff_id IS NOT DISTINCT FROM $2
+      `SELECT id, body LIKE 'End of shift%Chicago time.%' AS shift FROM team_channel_messages WHERE channel_id = $1 AND staff_id IS NOT DISTINCT FROM $2
         ORDER BY id DESC LIMIT 50`, [channelId, actor.kind === 'staff' ? actor.id : null]);
     if (!mine.length) return out;
     const me = CHAN.readerKey(actor);
@@ -45065,6 +45136,12 @@ async function chatSeen({ staffId = null, channelId = null }, roster) {
       const at = new Map(seen.filter((x) => Number(x.message_id) === id).map((x) => [x.reader, x.seen_at]));
       const who = reads.filter((r) => r.reader !== me && Number(r.last_read_id) >= id).map((r) => r.reader);
       for (const k of at.keys()) if (k !== me && !who.includes(k)) who.push(k);
+      /* An end of shift post is never unread for June, so a mark with no time
+         on it is not June having looked: it says where June reads it. */
+      if (m.shift && who.includes('owner') && !at.get('owner')) {
+        who.splice(who.indexOf('owner'), 1);
+        if (!who.length) { out[id] = 'In June\u2019s 6 PM report'; continue; }
+      }
       out[id] = who.length
         ? 'Seen by ' + who.sort((a, b) => new Date(at.get(a) || 0) - new Date(at.get(b) || 0))
           .map((k) => nameOfReader(k) + (at.get(k) ? ' ' + whenShort(at.get(k)) : '')).join(' · ')
@@ -45816,7 +45893,7 @@ const MAIL_FOLDER_CASE_SQL = `(CASE WHEN t.deleted_at IS NOT NULL THEN 'deleted'
    the note that names one is. `m` is the message, `n` its conversation. */
 const MAIL_NOTE_SUBJECT_RE = CLOCKNOTE.SUBJECT_PATTERN;
 /** "Conversation `n` is a clock-in note", with the subject pattern as `param`:
- *  the subject AND the shape sendClockInNote makes (a helper's, about no order
+ *  the subject AND the shape those notes had (a helper's, about no order
  *  or task), so one someone starts by hand with a subject like it still counts
  *  its first message as a mention (code review, 2026-11-29). */
 const mailNoteThreadSql = (param) => `(n.subject ~ ${param} AND n.created_by LIKE 'staff:%' AND n.quote_code IS NULL AND n.task_id IS NULL)`;
@@ -46272,23 +46349,14 @@ async function mailDashboard(actor, limit = 8, knownRoster) {
      SELECT * FROM mine WHERE status = 'open' OR unread > 0
       ORDER BY (unread > 0) DESC, last_message_at DESC LIMIT 100`, [reader]);
   const shown = threads.slice(0, limit);
-  /* Every conversation with something new (up to 20), and the open ones as before. */
-  const unreadAll = threads.filter((t) => t.unread).slice(0, 20);
-  const readFirst = threads.filter((t) => !t.unread).slice(0, limit);
-  const ids = [...new Set([...shown, ...unreadAll, ...readFirst].map((t) => t.id))];
+  const ids = shown.map((t) => t.id);
   const [{ parts, msgs, seen }, roster] = await Promise.all([mailDetails(ids), knownRoster || staffRoster()]);
   const rowOf = (t) => `<a class="row-i" href="/admin/mailbox/${t.id}"><span class="row-main"><b>${escEmail(t.subject)}</b>
       <div class="row-sub">with ${escEmail(MB.others(reader, parts.get(t.id)).map((k) => mailNameOf(roster, k)).join(', ') || 'nobody else')}${
         t.quote_code ? ` &middot; ${escEmail(t.customer_name || "Customer order")}` : ''} &middot; ${escEmail(whenShort(t.last_message_at))}</div></span>
       <span class="row-end">${t.folder === 'archive' ? pill('Archived', 'neutral') : t.folder === 'done' ? pill('Done', 'neutral') : ''}${t.unread ? pill(`${t.unread} new`, 'red') : mailStatePills(roster, reader, parts.get(t.id), msgs.get(t.id), seen)}</span></a>`;
   const rows = shown.map(rowOf).join('');
-  /* The ones with nothing new, for a page that lists the new ones itself. */
-  const readRows = readFirst.map(rowOf).join('');
-  /* Each conversation with something new, for the dashboard's "From your
-     team": who it is with, so it reads as a request, not a bell dot. */
-  const unreadThreads = unreadAll.map((t) => ({ id: t.id, subject: t.subject, unread: t.unread,
-    last_message_at: t.last_message_at, with: MB.others(reader, parts.get(t.id)).map((k) => mailNameOf(roster, k)).join(', ') }));
-  return { rows, readRows, unreadThreads, unread: threads.filter((t) => t.unread).length, open: threads.filter((t) => t.status === 'open').length };
+  return { rows, unread: threads.filter((t) => t.unread).length, open: threads.filter((t) => t.status === 'open').length };
 }
 
 /** A day on the shop's clock, for the Deleted folder: "Jan 13". */
@@ -47322,11 +47390,55 @@ async function libraryWaitingRead({ studioOff = false } = {}) {
     .catch((e) => console.error('design library clean-up failed:', e.message));
   const items = data.items.filter((x) => x && x.status === 'submitted' && Number.isSafeInteger(x.id))
     .map((x) => ({ kind: String(x.kind || ''), id: x.id, name: String(x.name || ''),
+      image: /^https:\/\//.test(String(x.image || '')) ? String(x.image).slice(0, 500) : '',
       submitted_by: x.settings && x.settings.submitted_by ? String(x.settings.submitted_by).slice(0, 80) : '' }));
   if (gen !== libraryWaitingGen) return libraryWaiting();   // a design was decided while this read ran
   libraryWaitingCache = { at: Date.now(), items, error: '' };
   return items;
 }
+
+/* The parts of the owner's list that are plain queries: the sweep reads them
+   with the rest, and needsYou() reads them fresh, so something June just dealt
+   with is gone when the page comes back. */
+const ownerAlertReads = {
+  notes: (roster) => Promise.all([
+    pool.query(`SELECT n.id, n.quote_code, n.author, n.body, q.name FROM job_notes n JOIN quotes q ON q.code = n.quote_code
+                 WHERE n.recipient = 'owner' AND n.addressed_at IS NULL AND q.cancelled_at IS NULL ORDER BY n.id DESC LIMIT 50`),
+    pool.query(`SELECT id, title, quote_code FROM owner_followups WHERE done_at IS NULL ORDER BY created_at DESC LIMIT 50`),
+  ]).then(([n, f]) => OWNER_ALERTS.noteAlerts(n.rows, f.rows, roster)),
+  art: () => Promise.all([
+    pool.query(`SELECT a.quote_code, a.updated_at, q.name FROM art_requests a JOIN quotes q ON q.code = a.quote_code
+                 WHERE a.status = 'submitted' AND q.cancelled_at IS NULL`),
+    pool.query(ART_QUESTIONS_SQL),
+  ]).then(([s, q]) => OWNER_ALERTS.artAlerts({ submitted: s.rows, questions: q.rows })),
+  /* Helpers' held quotes with no request open (owner, 2026-11-25). The full
+     roster: a helper made inactive since still has a name. */
+  held: (roster) => Promise.all([pool.query(ORPHAN_HELD_SQL), staffRoster().catch(() => roster)])
+    .then(([{ rows: held }, everyone]) => OWNER_ALERTS.heldAlerts(held, everyone)),
+  customers: () => Promise.all([
+    pool.query(UNANSWERED_REPLIES_SQL),
+    /* A real yes carries the name that gave it. It stays until the job moves
+       on, however many days that takes: it used to drop off after three. */
+    pool.query(`SELECT code, name, proof_ok_at, proof_ok_by FROM quotes
+                 WHERE proof_ok_at IS NOT NULL AND NULLIF(btrim(proof_ok_by), '') IS NOT NULL
+                   AND (proof_sent_at IS NULL OR proof_ok_at >= proof_sent_at)
+                   AND cancelled_at IS NULL AND production_at IS NULL AND shipped_at IS NULL AND delivered_at IS NULL
+                   AND NOT (COALESCE(blanks_ordered_at, 'epoch') > proof_ok_at OR COALESCE(blanks_in_at, 'epoch') > proof_ok_at)`),
+    /* Asked for, and no proof sent since and no yes since: dealt with is gone
+       from the list, whatever day it was. */
+    pool.query(`SELECT n.id, n.quote_code, n.body, q.name FROM lead_notes n JOIN quotes q ON q.code = n.quote_code
+                 WHERE n.kind = 'note' AND n.body LIKE 'Proof changes requested on the quote page:%' AND n.created_at > $1
+                   AND q.cancelled_at IS NULL AND q.shipped_at IS NULL AND q.delivered_at IS NULL
+                   AND n.created_at > COALESCE(q.proof_sent_at, 'epoch') AND n.created_at > COALESCE(q.proof_ok_at, 'epoch')`,
+      [new Date(Date.now() - NOTIFY_LOOKBACK_DAYS * 86400000)]),
+    pool.query(`SELECT code, name, change_request FROM quotes
+                 WHERE NULLIF(btrim(change_request), '') IS NOT NULL AND ${QUOTE_IN_PLAY_SQL} AND COALESCE(paid_amount,0) = 0`),
+    pool.query(`SELECT id, quote_code FROM stripe_disputes WHERE status = ANY($1::text[])`, [[...DISPUTE_OPEN]]),
+  ]).then(([replies, proofOk, proofChanges, changes, disputes]) => OWNER_ALERTS.customerAlerts({
+    replies: replies.rows, proofOk: proofOk.rows, proofChanges: proofChanges.rows,
+    changes: changes.rows, disputes: disputes.rows }))
+    .then(async (list) => [...list, ...await GOOTEN.alerts()]),
+};
 
 async function readOwnerAlerts() {
   const failed = [];
@@ -47340,7 +47452,6 @@ async function readOwnerAlerts() {
   const team = roster.filter((r) => r.active && !r.archived_at);
   const thisWeek = TEAM.weekOf(new Date());
   const lastWeek = weekShift(thisWeek, -7);
-  const since = Date.now() - NOTIFY_LOOKBACK_DAYS * 86400000;
   const rows = [];
 
   /* Hours: the two weeks the owner works on, read the way the Hours page
@@ -47390,17 +47501,8 @@ async function readOwnerAlerts() {
       ORDER BY due_on NULLS LAST, created_at LIMIT 200`, [FLOW.DAILY])
     .then((r) => OWNER_ALERTS.taskAlerts(r.rows, roster, { today: TIMECLOCK.dayOf(new Date()) }));
 
-  const notesP = Promise.all([
-    pool.query(`SELECT n.id, n.quote_code, n.author, n.body, q.name FROM job_notes n JOIN quotes q ON q.code = n.quote_code
-                 WHERE n.recipient = 'owner' AND n.addressed_at IS NULL AND q.cancelled_at IS NULL ORDER BY n.id DESC LIMIT 50`),
-    pool.query(`SELECT id, title, quote_code FROM owner_followups WHERE done_at IS NULL ORDER BY created_at DESC LIMIT 50`),
-  ]).then(([n, f]) => OWNER_ALERTS.noteAlerts(n.rows, f.rows, roster));
-
-  const artP = Promise.all([
-    pool.query(`SELECT a.quote_code, a.updated_at, q.name FROM art_requests a JOIN quotes q ON q.code = a.quote_code
-                 WHERE a.status = 'submitted' AND q.cancelled_at IS NULL`),
-    pool.query(ART_QUESTIONS_SQL),
-  ]).then(([s, q]) => OWNER_ALERTS.artAlerts({ submitted: s.rows, questions: q.rows }));
+  const notesP = ownerAlertReads.notes(roster);
+  const artP = ownerAlertReads.art();
   /* No studio key (a local copy): the studio is off, so its notifications
      are neither made nor cleared, and the page does not call it a failure. */
   /* Asked of the studio feed (read every sweep anyway), which knows whether
@@ -47419,24 +47521,8 @@ async function readOwnerAlerts() {
     return STATEMENTS.alertRows(b.data, { today: today.date, href: `${FINANCES_PATH}#from-the-bank` });
   })();
   const libraryP = libraryWaiting({ studioOff }).then((library) => OWNER_ALERTS.artAlerts({ library }));
-  /* Helpers' held quotes with no request open (owner, 2026-11-25): in the
-     approvals group, so the dashboard, the bell and the badge agree. */
-  /* The full roster: a helper made inactive since still has a name. */
-  const heldP = Promise.all([pool.query(ORPHAN_HELD_SQL), staffRoster().catch(() => roster)])
-    .then(([{ rows: held }, everyone]) => OWNER_ALERTS.heldAlerts(held, everyone));
-
-  const customersP = Promise.all([
-    pool.query(UNANSWERED_REPLIES_SQL),
-    pool.query(`SELECT code, name, proof_ok_at FROM quotes WHERE proof_ok_at > $1 AND cancelled_at IS NULL`, [new Date(since)]),
-    pool.query(`SELECT n.id, n.quote_code, n.body, q.name FROM lead_notes n JOIN quotes q ON q.code = n.quote_code
-                 WHERE n.kind = 'note' AND n.body LIKE 'Proof changes requested on the quote page:%' AND n.created_at > $1`, [new Date(since)]),
-    pool.query(`SELECT code, name, change_request FROM quotes
-                 WHERE NULLIF(btrim(change_request), '') IS NOT NULL AND ${QUOTE_IN_PLAY_SQL} AND COALESCE(paid_amount,0) = 0`),
-    pool.query(`SELECT id, quote_code FROM stripe_disputes WHERE status = ANY($1::text[])`, [[...DISPUTE_OPEN]]),
-  ]).then(([replies, proofOk, proofChanges, changes, disputes]) => OWNER_ALERTS.customerAlerts({
-    replies: replies.rows, proofOk: proofOk.rows, proofChanges: proofChanges.rows,
-    changes: changes.rows, disputes: disputes.rows }))
-    .then(async (list) => [...list, ...await GOOTEN.alerts()]);
+  const heldP = ownerAlertReads.held(roster);
+  const customersP = ownerAlertReads.customers();
 
   /* No roster is no helpers to check, not "no problems": their sections
      say they could not be checked, and the bell clears nothing of theirs. */
@@ -47450,15 +47536,19 @@ async function readOwnerAlerts() {
   return { rows, failed, skipped, at: Date.now() };
 }
 
+let ownerAlertsGen = 0;
+let needsYouCache = null;
 /** What needs the owner now: { rows, failed, at }. The sweep reads it fresh
  *  every 2 minutes; a page takes that reading while it is under 2½ minutes
  *  old. Callers at the same moment share one read. */
 async function ownerAlerts({ fresh = false, stale = false } = {}) {
   const read = () => {
     if (!ownerAlertsRunning) {
-      ownerAlertsRunning = readOwnerAlerts()
-        .then((r) => { ownerAlertsCache = r; return r; })
-        .finally(() => { ownerAlertsRunning = null; });
+      const gen = ownerAlertsGen;
+      /* A reading that began before something was dealt with is not kept. */
+      const run = ownerAlertsRunning = readOwnerAlerts()
+        .then((r) => { if (gen === ownerAlertsGen) ownerAlertsCache = r; return r; })
+        .finally(() => { if (ownerAlertsRunning === run) ownerAlertsRunning = null; });
     }
     return ownerAlertsRunning;
   };
@@ -47467,6 +47557,99 @@ async function ownerAlerts({ fresh = false, stale = false } = {}) {
      behind it, rather than waiting on the studio and every helper's clock. */
   if (stale && ownerAlertsCache) { read().catch(() => {}); return ownerAlertsCache; }
   return read();
+}
+
+/** June just dealt with something on the list: the next look reads it again. */
+function ownerAlertsReset() {
+  ownerAlertsGen++;
+  ownerAlertsCache = null;
+  ownerAlertsRunning = null;
+  needsYouCache = null;
+}
+
+/* Worked out at most every five minutes: it reads two years of payments. */
+let taxToSettleCache = { at: 0, n: 0 };
+async function taxToSettle() {
+  if (Date.now() - taxToSettleCache.at > 5 * 60 * 1000) {
+    const t = await taxPositionByMonth(24);
+    taxToSettleCache = { at: Date.now(), n: Number((t && t.undeterminedPayments) || 0) };
+  }
+  return taxToSettleCache.n;
+}
+
+/** What is waiting on June now (tools/lib/needs-you.js): { rows, failed }.
+ *  The dashboard, the bell and the Approvals page all read this. The bell asks
+ *  every 30 seconds, so it takes an answer up to `maxAge` old; a page always
+ *  reads again. A helper with the dashboard gets the customers and money only. */
+async function needsYou({ maxAge = 0, owner = isOwner() } = {}) {
+  if (owner && maxAge && needsYouCache && Date.now() - needsYouCache.at < maxAge) return needsYouCache;
+  const failed = [];
+  const part = (name, p, fallback) => Promise.resolve(p).catch((e) => {
+    console.error(`waiting on June (${name}):`, e.message);
+    failed.push(name);
+    return fallback;
+  });
+  const many = (name, sql, args) => part(name, pool.query(sql, args).then((r) => r.rows), []);
+  const count = (name, sql) => part(name, pool.query(sql).then(({ rows: [r] }) => Number((r && r.n) || 0)), 0);
+  const mine = (name, p, fallback) => (owner ? part(name, p(), fallback) : Promise.resolve(fallback));
+  const roster = await part('team', staffRoster(), []);
+  const [slow, customers, notes, art, held, leads, jobs, ship, studio, hidden, asks, help, certificates, reviews, disputes, unapplied, owing, tax] = await Promise.all([
+    mine('team alerts', () => ownerAlerts({ stale: true }), null),
+    part('customer messages', ownerAlertReads.customers(), []),
+    mine('job notes', () => ownerAlertReads.notes(roster), []),
+    mine('art', () => ownerAlertReads.art(), []),
+    mine('held quotes', () => ownerAlertReads.held(roster), []),
+    part('leads', unansweredLeads(), []),
+    part('jobs', liveJobs(), []),
+    part('shipping', shippingQueues().then(shippingWaiting), null),
+    part('studio orders', fetchStudioOrders(), { orders: [], abandoned: [], error: null }),
+    hiddenStudio(),
+    mine('approvals', () => pool.query(`SELECT *, (status = 'processing') AS interrupted FROM staff_approvals
+       WHERE ${APPROVAL_OPEN_SQL} ORDER BY created_at LIMIT 100`).then((r) => r.rows), []),
+    mine('help requests', () => pool.query(
+      `SELECT t.id, t.created_by, t.created_at, m.body FROM mail_threads t
+         JOIN LATERAL (SELECT body FROM mail_messages WHERE thread_id = t.id AND author = t.created_by ORDER BY id LIMIT 1) m ON true
+        WHERE t.subject = 'Team help request' AND t.status = 'open' AND t.deleted_at IS NULL AND t.created_by LIKE 'staff:%' ORDER BY t.created_at LIMIT 50`)
+      .then((r) => r.rows), []),
+    count('certificates', CERTS_WAITING_SQL),
+    count('reviews', REVIEWS_WAITING_SQL),
+    many('disputes', `SELECT id, quote_code, order_ref, amount, evidence_due, (SELECT name FROM quotes WHERE code = stripe_disputes.quote_code) AS customer
+       FROM stripe_disputes WHERE status = ANY($1::text[]) ORDER BY evidence_due NULLS LAST`, [[...DISPUTE_OPEN]]),
+    part('stripe payments', unappliedStripePayments(), []),
+    many('delivered jobs', `SELECT code, name, total, paid_amount, written_off, delivered_at FROM quotes
+       WHERE ${OWING_JOBS_WHERE} AND delivered_at IS NOT NULL ORDER BY delivered_at LIMIT 50`),
+    part('sales tax', taxToSettle(), 0),
+  ]);
+  /* No studio key here (a local copy) is the studio being off, not a fault. */
+  if (studio.error && studio.error !== 'JT_INTERNAL_KEY not set') failed.push('studio orders');
+  if (slow) failed.push(...slow.failed.filter((f) => ['hours', 'training', 'design library', 'books'].includes(f)));
+  const studioLive = (studio.orders || []).filter((o) => !hidden.has(`order:${Number(o.id)}`));
+  const jobHref = (code) => `/admin/production/${encodeURIComponent(code)}`;
+  const rows = NEEDS.rows({
+    rush: [
+      ...jobs.map((q) => ({ r: RUSHFLAG.rushOfQuote(q), ref: q.code, code: q.code, name: q.name || 'Customer', href: `${jobHref(q.code)}#steps` })),
+      ...studioLive.filter((o) => Number(o.paid) > 0).map((o) => ({ r: RUSHFLAG.rushOfStudio(o), ref: `studio-${Number(o.id)}`, name: o.name || 'Studio customer', href: `/admin/production#studio-card-${Number(o.id)}` })),
+    ].filter((x) => x.r).sort((a, b) => RUSHFLAG.byRushDate(a.r, b.r)).map((x) => ({ ...x, sub: RUSHFLAG.rushLabel(x.r) })),
+    late: jobs.map((q) => ({ q, s: quoteSchedule(q) })).filter((x) => x.s && x.s.risks.length).map(({ q, s }) => ({ code: q.code, name: q.name || 'Customer',
+      sub: `${s.risks[0].label} was due ${dayShort(s.risks[0].by)}`, href: `${jobHref(q.code)}#steps` })),
+    pastDue: Object.fromEntries(jobs.filter((q) => JOBSTEPS.status(q).key === 'late').map((q) => [q.code, dayShort(q.needed_by || q.target_date)])),
+    /* Hours, training, library and Books from the sweep's reading; the rest just read. */
+    alerts: [...customers.filter((r) => !r.ref.startsWith('dispute:')), ...notes, ...art, ...held,
+      ...(slow ? slow.rows.filter((r) => r.kind === 'hours' || r.kind === 'training' || r.kind === 'library' || r.group === 'books') : [])],
+    leads: { n: leads.length, oldest: leads[0] ? LEADBOARD.waitedFrom(leads[0]) : null },
+    ship: ship && ship.count ? { n: ship.count, oldest: ship.oldest } : null,
+    toStart: jobs.filter((q) => jobStageIndex(q) === 0 && Number(q.paid_amount || 0) > 0).length + studioLive.filter((o) => studioLane(o) === 0).length,
+    leftCheckouts: (studio.abandoned || []).filter((a) => Number(a.id) > 0 && !hidden.has(`checkout:${Number(a.id)}`)).length,
+    asks, help: help.map((h) => ({ id: h.id, created_at: h.created_at, name: readerName(roster, h.created_by), words: String(h.body || '').split('\n')[0] })),
+    certificates, reviews,
+    disputes: disputes.map((d) => ({ ...d, customer: d.customer || (d.order_ref ? ((studio.orders || []).find((o) => String(o.id) === String(d.order_ref)) || {}).name || 'Studio customer' : ''),
+      href: d.quote_code ? jobHref(d.quote_code) : '/admin/orders' })),
+    unapplied, deliveredOwing: owing.map((q) => ({ ...q, owes: balanceOf(q), href: jobHref(q.code) })),
+    taxToSettle: tax, financesPath: FINANCES_PATH,
+  }, { money, age: ageInWords, day: dayShort, nameOf: (id) => nameOf(roster, id) });
+  const out = { rows, failed: [...new Set(failed)], at: Date.now(), alerts: slow ? slow.rows : [], asks, roster, jobs, studio, hidden };
+  if (owner) needsYouCache = out;
+  return out;
 }
 
 /** The owner's notifications from the shop's records, and the ones dealt with
@@ -47659,15 +47842,10 @@ const TASK_NOTICES_SINCE = new Date();
 async function taskNotices(roster) {
   const out = [];
   const active = new Map(roster.filter((r) => r.active && !r.archived_at).map((r) => [r.id, r]));
-  const [waiting, done] = await Promise.all([
+  const [waiting] = await Promise.all([
     notifyPart('tasks waiting', pool.query(
       `SELECT id, title, due_on, assigned_to, created_by, created_at FROM staff_tasks
         WHERE done_at IS NULL AND started_at IS NULL AND ${TASK_STEP_NOW} ORDER BY id DESC`)),
-    notifyPart('tasks done', pool.query(
-      `SELECT id, title, done_by FROM staff_tasks
-        WHERE done_by IS NOT NULL AND lane IS DISTINCT FROM 'daily'
-          AND done_at > GREATEST(NOW() - make_interval(days => $1), $2::timestamptz) ORDER BY id DESC LIMIT 200`,
-      [NOTIFY_LOOKBACK_DAYS, TASK_NOTICES_SINCE])),
   ]);
   if (waiting) {
     const since = Math.max(Date.now() - NOTIFY_LOOKBACK_DAYS * 86400000, TASK_NOTICES_SINCE.getTime());
@@ -47684,10 +47862,6 @@ async function taskNotices(roster) {
       }
     }
     for (const [id, refs] of theirs) await notifyClearResolved(`staff:${id}`, 'task', refs);
-  }
-  for (const t of done ? done.rows : []) {
-    out.push({ recipient: 'owner', kind: 'task', ref: `done:${t.id}`, link: '/admin/tasks',
-      title: `${nameOf(roster, t.done_by)} finished: ${t.title}` });
   }
   return out;
 }
@@ -47958,21 +48132,60 @@ app.post('/admin/weekly-priority',requireAdmin,async(req,res)=>{
   if(!isOwner())return res.sendStatus(403);
   try{
     await SHIFT_GUIDE.setPriority(pool,req.body||{});
-    return back(res,'/admin/dashboard#weekly-priority','ok','Priority updated. Refresh My Day to see the new focus.');
-  }catch{return back(res,'/admin/dashboard#weekly-priority','err','Could not save this week. Refresh and check the priority.');}
+    return back(res,'/admin/shift-reports#weekly-priority','ok','Priority updated. Refresh My Day to see the new focus.');
+  }catch{return back(res,'/admin/shift-reports#weekly-priority','err','Could not save this week. Refresh and check the priority.');}
 });
 const teamChecklist = require('./tools/lib/team-progress').handler(pool,currentActor,isOwner,
   async()=>listedStaff(await staffRoster()),SHIFT_GUIDE);
 app.get('/admin/my-day/checklist.json', requireAdmin, teamChecklist);
 app.post('/admin/my-day/checklist.json', requireAdmin, teamChecklist);
-app.get('/admin/shift-reports', requireAdmin, async (req,res)=>{
-  const actor=currentActor()||OWNER_ACTOR;
-  res.set('Cache-Control','no-store');
-  try{
-    const people=isOwner()?listedStaff(await staffRoster()):[];
-    const html=await SHIFT_GUIDE.history(pool,actor,people);
-    return res.send(adminPage('Shift Reports',pageHeader('Shift Reports','Morning plans and end-of-shift results')+flash(req.query)+html,'shiftreports'));
-  }catch{return res.status(500).send(adminPage('Shift Reports','Could not load reports. Please retry.','shiftreports'));}
+/* Team reports: everything about the team that is not waiting on June (moved
+   off the dashboard, 2027-01-01). First the end of day report, the same one
+   that is emailed at 6 PM, for any day; then what is late; then hours, the
+   week's priority and the 30-day comparison. A helper sees their own history. */
+app.get('/admin/shift-reports', requireAdmin, async (req, res) => {
+  const actor = currentActor() || OWNER_ACTOR;
+  res.set('Cache-Control', 'no-store');
+  try {
+    if (!isOwner()) {
+      return res.send(adminPage('Team reports', `${pageHeader('My shift reports', 'What you planned and what you finished, day by day.')}${flash(req.query)}
+        ${await SHIFT_GUIDE.history(pool, actor, [])}`, 'shiftreports'));
+    }
+    const roster = await staffRoster();
+    const today = TIMECLOCK.dayOf(new Date());
+    const asked = isoDate(req.query.day);
+    const day = asked && asked < today && !Number.isNaN(Date.parse(`${asked}T12:00:00Z`)) ? asked : today;
+    const near = (n) => new Date(Date.parse(`${day}T12:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+    const label = new Date(`${day}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'long', month: 'long', day: 'numeric' });
+    /* Each part on its own: one that cannot be read says so and hides nothing else. */
+    const part = (what, p) => p.catch((e) => { console.error(`team reports (${what}) failed:`, e.message); return `<div class="card">${couldNotLoad([what])}</div>`; });
+    const [report, news, hours, priority, support, history] = await Promise.all([
+      part('the end of day report', endOfDayPeople(day).then((people) => EOD.reportHtml(people))),
+      part('team updates', ownerAlerts({ stale: true }).then((a) => {
+        const list = NEEDS.teamNews(a.rows), lost = a.failed.filter((f) => ['hours', 'training', 'agreements', 'tasks', 'team'].includes(f));
+        return `<section class="card" id="team-updates"><h2 class="card-title">Team updates <span class="muted">${list.length || ''}</span></h2>
+          ${lost.length ? couldNotLoad(lost) : ''}${list.slice(0, 8).map((r) => needRowHtml({ ...r, label: 'Open' })).join('')}${list.length > 8
+            ? `<details><summary>${list.length - 8} more</summary>${list.slice(8).map((r) => needRowHtml({ ...r, label: 'Open' })).join('')}</details>` : ''}${
+            list.length || lost.length ? '' : '<p class="muted" style="margin:0">Nothing is late.</p>'}</section>`;
+      })),
+      part('staff hours', SHIFT_GUIDE.hours(pool, roster, TEAM.weekOf(new Date()), today, TIMECLOCK)),
+      part('the weekly priority', SHIFT_GUIDE.priorityCard(pool)),
+      SHIFT_GUIDE.owner(pool, roster).catch((e) => { console.error('team reports (progress) failed:', e.message); return { progress: `<div class="card">${couldNotLoad(['team progress'])}</div>`, routine: '' }; }),
+      part('earlier reports', SHIFT_GUIDE.history(pool, actor, listedStaff(roster))),
+    ]);
+    return res.send(adminPage('Team reports', `${NEEDS_CSS}
+      ${pageHeader('Team reports', 'One report for everyone, emailed to you at 6 PM. Nothing here is waiting on you.')}
+      ${flash(req.query)}
+      <section class="card" id="day"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 12px"><h2 style="font-size:18px;margin:0;flex:1 1 200px">${day === today ? 'Today' : escEmail(label)}</h2>
+        <a class="btn btn-ghost" href="/admin/shift-reports?day=${near(-1)}">&larr; Day before</a>${day < today ? `<a class="btn btn-ghost" href="/admin/shift-reports?day=${near(1)}">Day after &rarr;</a>` : ''}</div>
+        ${report || `<p class="muted" style="margin:0">${day === today ? 'Nobody has started work yet today.' : 'Nobody worked or was scheduled that day.'}</p>`}</section>
+      ${news}${hours}${priority}${support.progress}${support.routine}
+      <details class="card" id="history"><summary style="cursor:pointer"><b>Every report and plan, last 60 days</b></summary>${history}</details>
+      <script>(function(){function f(){var h=location.hash;if(h==='#history'||/^#report-/.test(h))document.getElementById('history').open=true;}f();addEventListener('hashchange',f);})()</script>`, 'shiftreports'));
+  } catch (err) {
+    console.error('team reports page failed:', err.message);
+    return res.status(500).send(adminPage('Team reports', '<div class="card"><div class="warn">Could not load the reports. Refresh to try again.</div></div>', 'shiftreports'));
+  }
 });
 app.post('/admin/shift-reports', requireAdmin, async (req,res)=>{
   const actor=currentActor();
@@ -47981,10 +48194,8 @@ app.post('/admin/shift-reports', requireAdmin, async (req,res)=>{
   try{report=await SHIFT_GUIDE.saveReport(pool,actor,req.body||{});}
   catch{return back(res,'/admin/my-day','err','Could not confirm this report. Check Shift Reports and reload My Day before trying again.');}
   if(!report)return back(res,'/admin/shift-reports','ok','Already submitted for today.');
-  try{
-    await SHIFT_GUIDE.deliver(sendEmail,emailOfReader([], 'owner'),actor.name,report.subject,report.body);
-    return back(res,'/admin/shift-reports','ok','Saved and submitted for email delivery.');
-  }catch{return back(res,'/admin/shift-reports','err','Report saved. Email could not be confirmed. June can read it here.');}
+  /* No email of its own: June reads everyone's day in one report at 6 PM. */
+  return back(res,'/admin/shift-reports','ok','Saved. June can read it here.');
 });
 
 require('./tools/lib/games').registerGames(app, { pool, requireAdmin, currentActor, clientIp, fromAnotherSite });
@@ -50209,7 +50420,7 @@ app.post('/admin/training/signoff', requireAdmin, async (req, res) => {
   const b = req.body || {};
   const staffId = intIn(b.staff_id);
   const key = String(b.key || '');
-  const to = `/admin/training?staff=${staffId || ''}`;
+  const to = safeAdminPath(b.back, `/admin/training?staff=${staffId || ''}`);
   try {
     const path = staffId ? await pathFor(staffId) : null;
     const s = path && TRAINING.stepByKey(key, undefined, path.track, path.role);
@@ -50257,6 +50468,7 @@ app.post('/admin/training/signoff', requireAdmin, async (req, res) => {
     const { rowCount: added } = await pool.query(`INSERT INTO staff_training (staff_id, step_key, signed_by) VALUES ($1, $2, NULL) ON CONFLICT DO NOTHING`,
       [staffId, key]);
     if (added) log('training signed off');
+    ownerAlertsReset();
     return back(res, to, 'ok', `Signed off: ${s.title}.`);
   } catch (err) {
     console.error('training sign-off failed:', err.message);
@@ -51464,8 +51676,10 @@ const KB_SEED = [
   { kind: 'sop', title: 'What never to promise', tags: 'rules, never, promise, escalate',
     body: `- A delivery date without checking stock and the production board\n- A discount, a free item or a price match\n- Printing a logo the customer does not own\n- An exact color match without a Pantone\n- A refund. Refunds are the owner's` },
   { kind: 'sop', title: 'End-of-day note', tags: 'end of day, eod, report',
-    body: `Before you sign off, add a task or note for the owner with:\n\n- Leads answered, quotes sent, follow-ups done\n- Anything stuck, and what you need\n- The first thing you will do tomorrow` },
+    body: `You write this once, on the form you clock out with:\n\n- Press **Finish my shift** on My Day, or open **My hours**\n- List each task in order, with the time you started it and the time you ended it, and what came of it. Include meetings and breaks\n- Fill in every number. Write 0 if there were none\n- Write what is not finished, and what you need from June\n- Press **Send my day and clock out**\n\nIt posts to **Team chat** for you, clocks you out, and goes into the report June reads at 6 PM Chicago time. You do not need to send it anywhere else. Use customers' first names only.` },
 ];
+/* 2027-01-01 (June): one form at clock-out, in place of a note. */
+KB_SEED[KB_SEED.length - 1].was = [`Before you sign off, add a task or note for the owner with:\n\n- Leads answered, quotes sent, follow-ups done\n- Anything stuck, and what you need\n- The first thing you will do tomorrow`];
 
 /* Articles written after the playbook was first seeded. seedPlaybook() only
    fills an EMPTY playbook, so anything new goes here and is added once, by
@@ -52110,18 +52324,23 @@ const PAY_GUIDE_BODY_WISE = PAY_GUIDE_BODY_EASYPAY
 /* A conversation on the shop's pages is the helper's (owner, 2026-12-26: "If
    myra lists it as a conversation myra gets credit. If they come from facebook
    without an interaction with myra no credit"). */
-const PAY_GUIDE_BODY = PAY_GUIDE_BODY_WISE
+const PAY_GUIDE_BODY_CONVERSATIONS = PAY_GUIDE_BODY_WISE
   .replace("They earn your commission, and so do their reorders for 12 months after your first sale to them\n",
     "They earn your commission, and so do their reorders for 12 months after your first sale to them\n" +
     "- **A conversation you log** (also yours): someone messages or comments on the shop's Facebook, Instagram or TikTok and you are the one answering. Add them on **Leads** and choose **\"A conversation I'm having\"**, with their email, phone or profile link, *before* you quote them. It is a rep lead, just like a customer you found. Ask for their email or phone in the conversation: known only by a profile, it waits for the owner's OK\n")
   .replace("- **Shop lead**: anyone who came to the shop (the website, chat, ads, calls, messages, walk-ins) or that the shop already knew.",
     "- **Shop lead**: anyone who came to the shop on their own, with no conversation with you (the website form or chat, ads, calls, emails, texts, walk-ins, someone who saw a post and filled in the form), or that the shop already knew.")
   .replace("- If the shop has already heard from a customer you \"found\" (a quote", "- If the shop has already heard from a customer you \"found\" or log as a conversation (a quote");
+/* June, 2027-01-01: the day is listed on the clock-out form, task by task. */
+const PAY_GUIDE_BODY = PAY_GUIDE_BODY_CONVERSATIONS
+  .replace("and **clock out** when you stop, with a short note of what you worked on\n",
+    "and **clock out** when you stop. Going on a break: press **Clock out for a break**. Done for the day: fill in **Finish your shift** on My hours with each task, its times and your numbers, and press **Send my day and clock out**\n")
+  .replace("Say so in your clock-out note\n", "Put it in your list of tasks when you finish your shift\n");
 // tests/sales-credit.test.js checks every line replaced above is in the old text.
 KB_ADDED.push({ kind: 'sop', title: PAY_GUIDE_TITLE,
   tags: 'pay, wage, hourly, hours, commission, earnings, my earnings, how pay works, payday, timeproof, clock in, clock out, timeclock, my hours, wise, own lead, shop lead, reorder, platform, menu, getting started, rules',
   body: PAY_GUIDE_BODY,
-  was: [PAY_GUIDE_BODY_10PCT, PAY_GUIDE_BODY_EASYPAY, PAY_GUIDE_BODY_WISE], });
+  was: [PAY_GUIDE_BODY_10PCT, PAY_GUIDE_BODY_EASYPAY, PAY_GUIDE_BODY_WISE, PAY_GUIDE_BODY_CONVERSATIONS], });
 
 /* Every course lesson (tools/lib/courses), added once by title like the rest,
    so the owner's edits are kept. */

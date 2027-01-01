@@ -2,13 +2,12 @@
 // Mailbox threads are the single source for owner support tasks.
 const progressUI=require('./team-progress');
 const shifts=require('./work-shifts');
+const EOD=require('./end-of-day');
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const day = date => new Intl.DateTimeFormat('sv-SE', {timeZone:'America/Chicago'}).format(date);
 const role = name => /^myra\b/i.test(name.trim()) ? 'sales' : /^(ely|eli|ellie|eleazr)\b/i.test(name.trim()) ? 'creative' : '';
-const fields = {
-  sales: ['Meaningful interactions','Inquiries helped','Qualified organic leads','Quote drafts','Posts scheduled','Posts published','Customer comments answered','Inquiries from comments','Orders from comments','Stories published','Social inquiries','Blog drafts','Orders confirmed','Decisions reviewed with June','Correct first decisions'],
-  creative: ['Graphics uploaded','Videos delivered','Profiles improved','Experiments run','Website clicks','Organic inquiries attributed','Profile visits','Blog visuals','Daily reach (sum)']
-};
+// The numbers each job reports when clocking out. One list, used by the form, the report and these totals.
+const fields = EOD.FIELDS;
 const cases = [
  ['Can you embroider my jacket?', 'Information first. Check the customer-supplied garment policy and fabric. Do not promise acceptance.'],
  ['How much for shirts?', 'Clarify quantity, garment, sizes, print locations, artwork, deadline and pickup or shipping. No price yet.'],
@@ -20,14 +19,14 @@ function plan(sales, d,priority=null) {
  const w = (new Date(d+'T12:00Z').getUTCDay()+6)%7;
  const focus = ['Plan this week with Ely. Agree on a topic and request assets.', 'Write or revise one blog section and check product links.', 'Find a local event or vendor application. Record the next legitimate step.', 'Review repeat order opportunities and draft a personal check-in.', 'Check next week’s 21 slots including both weekend days. Report gaps, inbound leads and conversions to Ely.'][w] || 'Review the active campaign with June.';
  if (!sales) return [
- ['8 AM','Email June your plan. Check paid artwork and deadline risks.'],
+ ['8 AM','Save your plan here. Check paid artwork and deadline risks.'],
  ['8:10–11',w===4?'Before 11, compare each network in COS. Bring growth, comments, inquiries, orders and one test for the team to discuss.':'Protected creative time. Check June’s Drive folder before creating. Use ElevenLabs exclusively for new creative from approved visuals. If assets are missing, request them and continue paid artwork.'],
  ['11–11:30','Team meeting. Brief Myra. On Friday lead the performance review and agree on one change.'],
  ['11:30–12:40',priority?priorityWork(false,w,priority):'Flexible block. Manage profiles, review analytics, upload assets to COS and test improvements.'],
  ['12:40–1','Upload approved ElevenLabs assets for Myra. Send June links, results and blockers.']
  ];
  return [
- ['10–10:10','Review JTees and email June your priorities and blockers.'],
+ ['10–10:10','Review JTees and save your plan here, with any blockers.'],
  ['10:10–10:45','Triage inquiries. Use the playbook and draft responses for review.'],
  ['10:45–11','Check Meta and TikTok. Bring one question and results to the meeting.'],
  ['11–11:30','Team meeting. Confirm today’s priorities with June and Ely.'],
@@ -38,7 +37,7 @@ function plan(sales, d,priority=null) {
  ['1–1:45',priority?priorityWork(true,w,priority):focus],
  ['1:45–2:20','Reply to public comments. Log network, post link and customer intent. Track comment → inquiry → quote → paid order. Draft private replies and prices for June.'],
  ['2:20–2:45','Practice one decision below, update COS and flag anything waiting on June.'],
- ['2:45–3','Send June the end-of-shift email and record results.']
+ ['2:45–3','Finish your shift: list your tasks and numbers, then clock out.']
  ];
 }
 const css = '<style>.shiftbox{overflow-wrap:anywhere}.shiftbox details,.shiftbox label{display:block;margin:10px 0}.shiftbox summary{cursor:pointer;font-weight:650}.shiftbox textarea,.shiftbox input:not([type=checkbox]){width:100%;box-sizing:border-box;padding:8px}.shiftbox .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:0 14px}.shiftbox small{display:block;margin:6px 0}.shiftbox pre{white-space:pre-wrap;font:inherit}</style>';
@@ -63,15 +62,7 @@ function client(){
  };
  request.querySelector('button').disabled=false;
  for (const form of root.querySelectorAll('[data-report]')) {
-   const subject = form.elements.namedItem('subject').value;
-   const compose = () => {
-     const results = Array.from(form.querySelectorAll('input[type=number]')).filter(i=>i.value!=='').map(i=>i.dataset.label+': '+Number(i.value));
-     const checks=Array.from(root.querySelectorAll('[data-check]'),c=>c.closest('label'));
-     const activity=checks.map(label=>label.querySelector('input').checked?'Done':label.nextElementSibling.value);
-     const checklist=checks.map((label,i)=>activity[i]+' | '+label.querySelector('span').textContent.trim());
-     const summary=['Done','Blocked','Not needed','Deferred','Unmarked'].map(s=>s+' '+activity.filter(a=>a===s).length).join(', ');
-     return [...results, 'Notes: '+form.querySelector('textarea').value.trim(), ...(subject==='Shift results'?['Daily checklist · '+summary,...checklist]:[])].join('\n');
-   };
+   const compose = () => 'Notes: '+form.querySelector('textarea').value.trim();
    form.querySelector('button').disabled=false;
 
 
@@ -83,14 +74,14 @@ function client(){
 function staff(actor,now=new Date(),context={}){
  const r=role(actor.name||''), sales=r==='sales', d=day(now);
  const [question,answer]=cases[(new Date(d+'T12:00Z').getUTCDay()+6)%7%5];
- const report=end=>context.sent?.has(end?'Shift results':'Shift plan')?'<p>✓ '+(end?'Results':'Plan')+' saved today</p>':`<details><summary>${end?'End of shift • results':'Start of shift • plan'} for June</summary>
+ const plan1=context.sent?.has('Shift plan')?'<p>✓ Plan saved today</p>':`<details><summary>Start of shift • plan for June</summary>
  <form method="post" action="/admin/shift-reports" data-report><input type="hidden" name="day" value="${d}">
- <input type="hidden" name="subject" value="Shift ${end?'results':'plan'}"><input type="hidden" name="body">
- ${end?`<small>Include post links and platform-specific inquiries in notes. Count new scheduled slots once. Enter daily totals only. Leave unknowns blank. Use 0 for none.</small><div class="tiles">${fields[r].map(f=>`<label>${f}<input type="number" min="0" max="999999" data-label="${f}"></label>`).join('')}</div>`:''}
- <label>${end?'Results, evidence links, blockers, help needed and spare capacity or work left over':'Priorities, expected outputs and help needed'}<textarea required maxlength="900" rows="4"></textarea></label>
- <small>One submission saves your shift report and emails June. Checked work is included in results. Leave customer details out.</small>
+ <input type="hidden" name="subject" value="Shift plan"><input type="hidden" name="body">
+ <label>Priorities, expected outputs and help needed<textarea required maxlength="900" rows="4"></textarea></label>
+ <small>June can read it in Team reports. Leave customer details out.</small>
 
- <button class="btn" disabled>Submit to June</button></form></details>`;
+ <button class="btn" disabled>Save my plan</button></form></details>`;
+ const finish='<p><b>Finish your shift</b> · '+(context.sent?.has('Shift results')?'✓ Your report is in for today. <a href="/admin/clock#finish">Change it</a>':'Your tasks, their times and your numbers go in when you clock out. <a class="btn" href="/admin/clock#finish">Finish my shift</a>')+'</p>';
  return css+`<section id="shift-guide" class="card shiftbox" data-person="${Number(actor.id)}" data-day="${d}" data-version="3" data-revision="${Number(context.priority?.revision||0)}">
  <a href="/admin/shift-reports">My shift reports</a> ${requestForm()}
  ${context.off?`<p>${esc(context.off)}</p>`:r?`<h2 class="card-title">${sales?'Community engagement & customer support':'Marketing lead & graphic design'} · ${d}</h2>
@@ -98,7 +89,7 @@ function staff(actor,now=new Date(),context={}){
  ${context.priority?`<p><b>Weekly priority</b> ${esc(context.priority.goal)}</p>`:''}
  <a href="https://coscreatorstudio.com/analytics" target="_blank" rel="noopener">Open COS analytics</a>
  ${context.notice||""}
- ${report(false)}
+ ${plan1}
  <p role="status" data-sync-message>Loading checklist…</p>
  ${plan(sales,d,context.priority).map(([time,task])=>`<label ${time==='1–1:45'||time==='11:30–12:40'?'data-focus':''}><input type="checkbox" data-check> <span><b>${time}</b> ${esc(task)}</span></label><select aria-label="Status for ${time}" style="margin-bottom:6px"><option>Unmarked</option><option>Blocked</option><option>Not needed</option><option>Deferred</option></select>`).join('')}
  ${sales?`<details><summary>Before a quote • practice today’s decision</summary>
@@ -108,7 +99,7 @@ function staff(actor,now=new Date(),context={}){
  <a href="/admin/training">Review sales lessons</a></details>
  <details><summary>30-day goals</summary>150–200 meaningful interactions, 8–12 qualified organic opportunities, 21 scheduled posts per week including weekends, 20 Stories, two blog drafts for June and four weekly reports. Review decisions with June at 11 AM. Aim for 90% correct and zero unauthorized commitments.</details>`:
  `<details><summary>Marketing ownership and deadlines</summary>Lead Meta, TikTok and COS profile planning. Monday set direction. Wednesday review profile improvements. Friday compare reach, clicks and inquiries, then give Myra the next experiment. Use ElevenLabs exclusively for new creative from approved visuals. Deliver one finished video every 14 days with source, cover and captions. Aim for 12–16 graphics and two blog visuals per month. Use spare time for business improvements.</details>`}
- ${report(true)}`:''}</section><script>(${client.toString()})();(${progressUI.watch.toString()})()</script>`;
+ ${finish}`:''}</section><script>(${client.toString()})();(${progressUI.watch.toString()})()</script>`;
 }
 
 function totals(reports,labels){
@@ -118,23 +109,18 @@ function totals(reports,labels){
    return nums.length?nums.reduce((a,b)=>a+b,0):'—';
  });
 }
-async function owner(pool,roster,now=new Date(),split=false){
- const d=day(now), people=roster.filter(s=>s.active&&!s.archived_at&&role(s.name));
+async function owner(pool,roster,now=new Date()){
+ const d=day(now), people=roster.filter(s=>s.active&&!s.archived_at);
  const ids=people.map(p=>p.id);
- const [help,logs,work]=await Promise.allSettled([
- pool.query(`SELECT t.id,t.created_by,(SELECT max(id) FROM mail_messages WHERE thread_id=t.id) AS latest,m.body,t.created_at,t.last_message_at FROM mail_threads t
- JOIN LATERAL (SELECT body FROM mail_messages WHERE thread_id=t.id AND author=t.created_by ORDER BY id LIMIT 1) m ON true
- WHERE t.subject='Team help request' AND t.status='open' AND t.deleted_at IS NULL
- AND t.created_by LIKE 'staff:%' ORDER BY t.created_at`),
+ const [logs,work]=await Promise.allSettled([
  readReports(pool,d,ids),
  pool.query(`SELECT done_by,$1::date-(done_at AT TIME ZONE 'America/Chicago')::date AS age,
  due_on IS NOT NULL AS dated,(done_at AT TIME ZONE 'America/Chicago')::date<=due_on AS timely
  FROM staff_tasks WHERE done_by=ANY($2::int[]) AND done_at >= (($1::date-59)::timestamp AT TIME ZONE 'America/Chicago')`,[d,ids])
  ]);
  const link=(t,label)=>`<a href="${t.subject?'/admin/shift-reports#report-'+Number(t.id):'/admin/mailbox/'+Number(t.id)}">${esc(label)}</a>`;
- const requests=help.value?.rows;
  const scores=people.map(p=>{
- const labels=fields[role(p.name)], mine=(logs.value?.rows||[]).filter(x=>x.created_by==='staff:'+p.id);
+ const kind=role(p.name), labels=fields[kind||'other'], mine=(logs.value?.rows||[]).filter(x=>x.created_by==='staff:'+p.id);
  const recent=mine.filter(x=>x.subject==='Shift results').sort((a,b)=>a.age-b.age);
  const periods=[0,30].map(n=>{
    const within=x=>x.age>=n&&x.age<n+30;
@@ -142,42 +128,34 @@ async function owner(pool,roster,now=new Date(),split=false){
    const dated=tasks.filter(x=>x.dated);
    const reports=recent.filter(within);
    const values=totals(reports,labels);
-   if(role(p.name)==='sales'){
-     const [all,right]=values.slice(-2);
-     values.push(all>0&&right!=='—'&&right<=all?Math.round(100*right/all)+'%':'—');
-   }
    return [work.value?tasks.length:'—',dated.length?Math.round(100*dated.filter(x=>x.timely).length/dated.length)+'%':'—',
    logs.value?reports.length:'—',...values];
  });
- const metrics=['Tasks closed personally','On time among dated completions','Days with results',...labels,...(role(p.name)==='sales'?['Decision accuracy']:[])];
+ const metrics=['Tasks closed personally','On time among dated completions','Days with results',...labels];
  return `<details open><summary>${esc(p.name)} · progress</summary>
- <p data-live-person="${Number(p.id)}">Loading today’s checklist…</p>
- ${progressUI.bars(role(p.name),recent,now,totals)}
+ ${kind?`<p data-live-person="${Number(p.id)}">Loading today’s checklist…</p>${progressUI.bars(kind,recent,now,totals)}`:''}
  <p>Today’s reports · ${mine.filter(x=>x.age===0).map(x=>link(x,x.subject)).join(' · ')|| (logs.value?'None yet':'Unavailable')}</p>
  <p>Last 7 days · ${!logs.value?'Unavailable':recent.filter(x=>x.age<7).length} result reports. ${!logs.value?'—':recent.filter(x=>x.age<7&&/\nBlocked \|/.test(x.body)).length} with blockers.</p>
  <table style="width:100%;text-align:left"><thead><tr><th>Measure</th><th>Last 30 days</th><th>Prior 30</th></tr></thead>
  <tbody>${metrics.map((label,i)=>`<tr><td>${label}</td><td>${periods[0][i]}</td><td>${periods[1][i]}</td></tr>`).join('')}</tbody></table>
  <small>First two measures use task records. Other results are self-reported, latest entry per Chicago day. Missing counts are excluded. A dash means no data. Confirm orders before attributing revenue.</small>
  ${recent.slice(0,5).map(t=>link(t,t.age===0?'Today':t.age+'d ago')).join(' · ')}
- ${role(p.name)==='creative'?`<p>Video check · ${(()=>{const last=recent.find(x=>Number(totals([x],['Videos delivered'])[0])>0);return last?'Last reported '+last.age+' days ago. '+(last.age>=14?'Review the next delivery now.':'Next due in '+(14-last.age)+' days.'):'Confirm first delivery date at 11 AM.'})()}</p>`:
- '<p>Review one inquiry together. Did it need information, clarification, a draft quote or escalation? <a href="/admin/training/attempts">Training attempts</a></p>'}
+ ${kind==='creative'?`<p>Video check · ${(()=>{const last=recent.find(x=>Number(totals([x],['Videos delivered'])[0])>0);return last?'Last reported '+last.age+' days ago. '+(last.age>=14?'Review the next delivery now.':'Next due in '+(14-last.age)+' days.'):'Confirm first delivery date at 11 AM.'})()}</p>`:kind==='sales'?
+ '<p>Review one inquiry together. Did it need information, clarification, a draft quote or escalation? <a href="/admin/training/attempts">Training attempts</a></p>':''}
  </details>`;
  }).join('');
- const requestsHtml=css+`<section class="card shiftbox" id="team-support"><h2 class="card-title">Your team needs you · ${requests?requests.length:'unavailable'}</h2>
- ${requests?requests.map(t=>`<div data-help="help:${Number(t.id)}:${Number(new Date(t.last_message_at))}"><details><summary>${esc(roster.find(p=>'staff:'+p.id===t.created_by)?.name||'Team')} · ${esc(t.body.split('\n')[0])} · ${esc(t.body.match(/^Needed by: (.*)$/m)?.[1]||'Check timing')}</summary><pre>${esc(t.body)}</pre>${link(t,'Read and reply')}</details>
- <form method="post" action="/admin/mailbox/${Number(t.id)}/status"><input type="hidden" name="last" value="${esc(t.latest)}"><input type="hidden" name="status" value="done"><button class="btn btn-ghost">Mark done</button></form></div>`).join('')||'<small>No open help requests.</small>':'<a href="/admin/mailbox">Could not load requests. Check Mailbox.</a>'}
- <details><summary>My flexible list · pick what matters today</summary>
+ /* A help request is waiting on June, so it is on Approvals, not here. */
+ const routine=css+`<details class="card shiftbox" id="my-day-list"><summary>How to run your day</summary>
  <p>Upload approved photos and videos to the shared Google Drive folder before the team starts • Unblock the team • <a href="/admin/approvals">Review approvals</a> • Check paid orders and deadlines • Capture a clip or answer a question • Pick one business priority.</p>
  <p>11–11:30 AM Chicago · Extend if needed. Confirm the priority, review one customer decision, and agree on the next handoff. Friday review results and the next video date.</p>
- <a href="#todo">My to-do list</a></details>
- </section>`;
- const progress=css+`<section class="card shiftbox" id="staff-progress"><h2 class="card-title">Team progress · 30-day comparison <a href="/admin/shift-reports">All shift reports</a></h2><div class="tiles">
+ <a href="/admin/tasks">My to-do list</a></details>`;
+ const progress=css+`<section class="card shiftbox" id="staff-progress"><h2 class="card-title">Team progress <span class="muted">last 30 days, against the 30 before</span></h2><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:0 24px">
  ${!logs.value||!work.value?'Some performance records could not load.':''}
- ${scores||'No matching active Myra or Ely profile. Check staff names.'}</div></section><script>(${progressUI.watch.toString()})()</script>`;
- return split?{progress,requests:requestsHtml}:progress+requestsHtml;
+ ${scores||'Nobody is active on Staff.'}</div></section><script>(${progressUI.watch.toString()})()</script>`;
+ return {progress,routine};
 }
 async function hours(pool,roster,week,today,clock){
- const people=roster.filter(p=>p.active&&!p.archived_at&&role(p.name));
+ const people=roster.filter(p=>p.active&&!p.archived_at);
  if(!people.length)return '<a href="/admin/timeclock">Check staff hours</a>';
  const {rows}=await pool.query(`SELECT staff_id, started_at, ended_at FROM staff_shifts
  WHERE staff_id=ANY($1::int[]) AND started_at >= ($2::date::timestamp AT TIME ZONE 'America/Chicago')
@@ -192,73 +170,6 @@ async function hours(pool,roster,week,today,clock){
    Today <b>${sum(shifts.filter(s=>clock.dayOf(new Date(s.started_at))===today))}</b> · Week <b>${sum(shifts)}</b></div>`;
  }).join('')}</div>
  <details><summary>Weekly closeout and 11 AM follow-up</summary>Review the clock and any missing shifts with each person. Compare the weekly TimeProof total, resolve differences and approve the week once. Approval writes hours to pay. Check Team for existing manual hours before replacing any. At 11–11:30 AM review support requests, one inquiry and the next creative handoff.</details></section>`;
-}
-function dashboardCleanup(){
- const bar=document.getElementById('dashboard-clean');
- if(!bar)return;
- const [all,clear,restore]=bar.querySelectorAll('button');
- const status=bar.querySelector('small');
- const key='jtees.owner.removed.v1';
- const read=k=>{try{const a=JSON.parse(localStorage.getItem(k)||'[]');return new Set(Array.isArray(a)?a:[]);}catch{return new Set();}};
- let removed=read(key);
- const hash=s=>{let n=2166136261;for(const c of s)n=Math.imul(n^c.charCodeAt(0),16777619);return (n>>>0).toString(36);};
- const groups=['#needs .row-i','#todo [data-clear-key]','#pin-notes [data-clear-key]','#team-support [data-help]','#recent-activity .row-i'];
- const items=[];
- for(const row of document.querySelectorAll(groups.join(','))){
-   if(row.parentElement.closest('.row-i'))continue;
-   const title=(row.querySelector('b,summary')||row).textContent.trim().slice(0,85);
-   const id=row.dataset.clearKey||row.dataset.help||'item:'+hash([row.closest('[id]')?.id,row.getAttribute('href'),row.querySelector('form')?.action,row.textContent.trim()].join('|'));
-   const box=document.createElement('input');
-   box.type='checkbox';box.setAttribute('aria-label','Select '+title);
-   box.style.cssText='width:20px;height:20px;flex:none;cursor:pointer;margin:10px 8px 10px 0';
-   const wrap=document.createElement('div');
-   wrap.style.cssText='display:flex;align-items:flex-start;min-width:0';
-   row.before(wrap);wrap.append(box,row);row.style.flex='1 1 0';row.style.minWidth='0';
-   items.push({box,wrap,id,row});box.onchange=render;
-   const remove=document.createElement('button');
-   remove.type='button';remove.textContent='×';remove.title='Remove from this dashboard';
-   remove.setAttribute('aria-label','Remove from this dashboard '+title);
-   remove.style.cssText='cursor:pointer;flex:none;margin:4px 0;padding:4px 10px;background:transparent;border:0;color:inherit;font-size:21px';
-   remove.onclick=()=>save(new Set([...removed,id]));
-   wrap.append(remove);
- }
- if(!items.length)return;
- bar.hidden=false;
- function render(){
-   let count=0,selected=0;
-   for(const x of items){
-     const hide=removed.has(x.id);
-     x.wrap.style.display=hide?'none':'flex';
-     if(hide){x.box.checked=false;count++;}
-     if(x.box.checked)selected++;
-   }
-   for(const [selector,label] of [['#todo .card-title .muted',''],['#pin-notes .pin-title','Job messages for you'],['#team-support .card-title','Your team needs you']]){
-     const node=document.querySelector(selector);
-     if(!node)continue;
-     const rows=items.filter(x=>x.row.closest(selector.split(' ')[0]));
-     if(rows.length)node.textContent=(label?label+' · ':'')+rows.filter(x=>!removed.has(x.id)).length;
-   }
-   bar.style.cssText=selected?'position:sticky;top:64px;z-index:5;background:var(--card,#fff)':'';
-   clear.textContent='Remove selected ('+selected+')';clear.disabled=!selected;
-   restore.textContent='Restore hidden ('+count+')';restore.disabled=!count;
-   status.textContent='This browser only. Removing items leaves records, approvals and assignments unchanged. Alert totals include hidden items.';
- }
- function save(next){
-   try{localStorage.setItem(key,JSON.stringify(Array.from(next).slice(-3000)));}catch{status.textContent='Browser storage unavailable. No changes saved.';return;}
-   removed=next;render();
- }
- all.onclick=()=>{
-   const visible=items.filter(x=>x.wrap.getClientRects().length);
-   const check=visible.some(x=>!x.box.checked);
-   visible.forEach(x=>{x.box.checked=check;});render();
- };
- clear.onclick=()=>save(new Set([...removed,...items.filter(x=>x.box.checked).map(x=>x.id)]));
- restore.onclick=()=>save(new Set());
- render();
-}
-async function deliver(send,to,name,subject,body){
- if(!to||!['Shift plan','Shift results'].includes(subject))throw Error('Report unavailable');
- return send({to,subject:'JTees | '+subject+' | '+String(name).replace(/[\r\n]/g,' '),html:'<p>'+esc(name)+'</p><div style="white-space:pre-wrap">'+esc(body)+'</div>',promo:false,urgent:true});
 }
 async function daily(pool,actor,rows,tasks,now=new Date()){
  const r=role(actor.name||''),d=day(now),zone='America/Chicago';
@@ -275,8 +186,7 @@ async function daily(pool,actor,rows,tasks,now=new Date()){
    const last=results.find(x=>Number(totals([x],['Videos delivered'])[0])>0);
    reminder=last?(last.age>=14?'Video due. Confirm footage or flag a blocker.':'Next video due '+shifts.addDays(d,14-last.age)):'Confirm the next video date with June. Report delivery to start the 14-day cycle.';
  }else{
-   const count=totals(results.filter(x=>shifts.addDays(d,-x.age).slice(0,7)===d.slice(0,7)),['Blog drafts'])[0];
-   reminder='Blog drafts reported this month: '+count+' · Goal 2. Follow the active blog project dates.';
+   reminder='Follow the active blog project dates.';
  }
  const notice='<p>'+reminder+'</p>'+(active.length?'<b>Next assigned deadlines</b>'+active.map(t=>'<div>'+esc(new Date(t.due_on).toISOString().slice(0,10))+' · '+esc(t.title)+'</div>').join(''):'')+
  (shifts.weekdayOfDate(d)===5?'<p>Friday check-in • Include one result and one improvement for next week.</p>':'');
@@ -310,7 +220,7 @@ async function saveReport(pool,actor,input,now=new Date()){
 }
 async function history(pool,actor,people,now=new Date()){
  const own=actor.kind==='owner';
- const allowed=own?people.filter(p=>role(p.name)):[actor];
+ const allowed=own?people:[actor];
  const data=await readReports(pool,day(now),allowed.map(p=>p.id));
  const rows=data.rows.filter(x=>allowed.some(p=>p.id===x.staff_id));
  const dates=[...new Set(rows.map(x=>x.day))].sort().reverse();
@@ -383,4 +293,4 @@ async function priorityCard(pool,now=new Date()){
  }));
  return `<section id="weekly-priority" class="card shiftbox"><h2 class="card-title">Weekly priority</h2><p><b>June first</b> · Friday at 6 PM Chicago time, upload next week’s approved photos and clips to Google Drive. Confirm access for Ely and Myra before they prepare and schedule content.</p>${forms.join('')}<small>Monday–Sunday Chicago. Each filled deliverable creates one task due Friday. Edits and clearing affect untouched tasks only. Review started or finished work separately. Refresh My Day after changes. Customer work keeps priority.</small> <a href="https://coscreatorstudio.com/analytics" target="_blank" rel="noopener">Open COS analytics</a></section>`;
 }
-module.exports={getPriority,setPriority,priorityCard,history,saveReport,daily,deliver,owner,staff,plan,totals,role,hours,dashboardCleanup};
+module.exports={getPriority,setPriority,priorityCard,history,saveReport,daily,owner,staff,plan,totals,role,hours};

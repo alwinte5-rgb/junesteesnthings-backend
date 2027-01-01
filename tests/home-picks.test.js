@@ -309,7 +309,6 @@ test('a turn the sweep closed reads "closed automatically" in the task lists, ne
   assert.strictEqual(closedByShop({ done_by: null, done_note: HP.ENDED_NOTE }), true);
   assert.strictEqual(closedByShop({ done_by: 3, done_note: HP.ENDED_NOTE }), false, 'a helper who closed it themselves');
   assert.strictEqual(closedByShop({ done_by: null, done_note: 'did it' }), false, "the owner's own Done");
-  assert.match(src, /closedByShop\(t\) \? 'Closed automatically' : t\.done_by == null && me == null \? 'You'/);
   assert.match(src, /closedByShop\(t\) \? 'the shop \(automatically\)' : t\.done_by == null \? 'you'/);
 });
 

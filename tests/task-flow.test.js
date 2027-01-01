@@ -172,8 +172,8 @@ test('a disabled helper\'s unstarted backlog work goes back to the backlog', () 
   assert.match(sweep, /UPDATE task_templates SET used_at = NULL, used_by = NULL WHERE id IN \(SELECT template_id FROM gone\) AND repeat = 'none'/);
 });
 
-test('the owner is not told of every routine task finished; a cleared role stops nagging', () => {
-  assert.match(fn('async function taskNotices('), /lane IS DISTINCT FROM 'daily'/);
+test('the owner is not told of every task finished; a cleared role stops nagging', () => {
+  assert.doesNotMatch(fn('async function taskNotices('), /recipient: 'owner'/, 'not of any: the end of day report lists them');
   assert.match(fn('async function backlogNotices('), /SELECT DISTINCT track FROM task_templates WHERE active AND track = ANY/);
   assert.match(fn('async function backlogNotices('), /notifyAdd\(out, \{ refresh: true \}\)/, 'one insert path for every notification');
 });

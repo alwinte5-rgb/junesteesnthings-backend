@@ -223,7 +223,7 @@ test('uploads get a larger JSON limit on their own paths only, mounted first', (
 test('the menu, its badge and the dashboard all see what is waiting', () => {
   assert.match(src, /\{ key: 'certificates', href: '\/admin\/certificates', label: 'Certificates', icon: 'cert', badge: 'certificates' \}/);
   assert.match(route("app.get('/admin/nav-counts', requireAdmin"), /CERTS_WAITING_SQL\).then\(\(\{ rows \}\) => \{ out\.certificates = rows\[0\]\.n; \}\)/);
-  assert.match(route("app.get('/admin/dashboard', requireAdmin"), /one\(CERTS_WAITING_SQL, 'certificates'\)/);
+  assert.match(src, /count\('certificates', CERTS_WAITING_SQL\)/, 'and the list on the dashboard');
 });
 
 test('the builder asks why, and only an untaxed quote keeps the answer', () => {

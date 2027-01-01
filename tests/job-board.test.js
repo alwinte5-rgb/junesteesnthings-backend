@@ -75,10 +75,11 @@ function extractConst(anchor) {
  * revert is picked up and judged on what it does. `const live =` appears three
  * times, so that one has to carry enough of the line to disambiguate. */
 const JOB_STAGES_SRC = extractConst('const JOB_STAGES = [');
-const ACT_SRC = extractConst('const act =');
+const ACT_SRC = extractConst('const act = JOB_STAGES.find(');
 const SETS_SRC = extractConst('const sets =');
 const LIVE_SRC = extractConst('const live = rows.filter(q => !q.delivered_at');
-const COLS_SRC = extractConst('const cols =');
+const COLS_SRC = extractConst('const cols = JOBSTEPS.LANES');
+globalThis.__JT_JOBSTEPS = require('../tools/lib/job-steps');
 
 /* Run in THIS realm, not a fresh context. The unsubscribe tests next door use
    vm.createContext because they have to hand the code a fabricated
@@ -92,10 +93,12 @@ function load() {
   return vm.runInThisContext(`(function () {
     ${JOB_STAGES_SRC}
     ${extractFn('jobStageIndex')}
+    const JOBSTEPS = globalThis.__JT_JOBSTEPS;
     /* The button the card shows, from the real expression. */
-    function nextAction(q, c) { ${ACT_SRC} return act; }
+    function nextAction(q) { const step = JOBSTEPS.nextStep(q); ${ACT_SRC} return { label: step.label, move: act ? act.key : null }; }
     /* The columns the board renders, from the real expression. */
     const STUDIO_SHIPPED_DAYS = 14;
+    ${extractConst('const STUDIO_LANE_KEYS = [')}
     ${extractFn('studioFullyRefunded')}
     ${extractFn('studioLane')}
     const round2 = (n) => Math.round(Number(n) * 100) / 100;
@@ -139,28 +142,24 @@ function tap(q, stageKey, keepLater = false) {
 /** Where a card is, and what its button says — the two things the board shows. */
 function cardIn(q) {
   const col = board([q]).find(c => c.jobs.length);
-  return col ? { column: col.label, button: nextAction(q, col).label } : null;
+  return col ? { column: col.label, button: nextAction(q).label } : null;
 }
 
-/* ── Three moves (2026-09-28) ───────────────────────────────────────────── */
+/* ── Five columns, eight steps (2027-01-01) ─────────────────────────────── */
 
-/* Every date In production stands for: the press and everything before it. */
-const PRODUCTION = { artwork_at: 'x', proof_sent_at: 'x', proof_ok_at: 'x',
-                     blanks_ordered_at: 'x', blanks_in_at: 'x', production_at: 'x' };
+/* Every date the In production move stands for: the press and everything the
+   shop does before it. The proof's dates are the customer's, never the move's. */
+const PRODUCTION = { artwork_at: 'x', blanks_ordered_at: 'x', blanks_in_at: 'x', production_at: 'x' };
 
-test('the board is three columns and Delivered is not one of them', () => {
-  const cols = board([]);
-  assert.deepStrictEqual(cols.map(c => c.label), ['To start', 'In production', 'Ready / Shipped']);
+test('the board is five columns and Delivered is not one of them', () => {
+  assert.deepStrictEqual(board([]).map(c => c.label), ['To start', 'Artwork & proof', 'Blanks', 'Printing', 'Ready / Shipped']);
 });
 
-test('a new job takes three taps to leave the board', () => {
-  let q = job();
-  assert.deepStrictEqual(cardIn(q), { column: 'To start', button: 'In production' });
-  q = tap(q, 'production');
-  assert.deepStrictEqual(cardIn(q), { column: 'Ready / Shipped', button: 'Ready / Shipped' },
-    'once started, the card sits where the next thing is');
+test('a job can still go straight to printing and out in three moves', () => {
+  let q = tap(job(), 'production');
+  assert.deepStrictEqual(cardIn(q), { column: 'Printing', button: 'Ready' }, 'the card sits where the work is');
   q = tap(q, 'out');
-  assert.ok(q.qc_at && q.shipped_at, 'tap two stamps checked and shipped');
+  assert.ok(q.qc_at && q.shipped_at, 'the second move stamps checked and shipped');
   assert.ok(!q.delivered_at, 'and not delivered');
   assert.deepStrictEqual(cardIn(q), { column: 'Ready / Shipped', button: 'Delivered' });
   q = tap(q, 'done');
@@ -168,20 +167,33 @@ test('a new job takes three taps to leave the board', () => {
   assert.strictEqual(cardIn(q), null, 'a delivered job leaves the board');
 });
 
-test('In production stamps every date it stands for', () => {
+test('In production stamps what the shop did, and never the customer\'s approval', () => {
   /* The daily digest, the schedule and the old checklist keys read these dates;
      one move has to leave all of them looking done, or "order blanks by" nags a
      job that is already printing. */
   const q = tap(job(), 'production');
   for (const col of Object.keys(PRODUCTION)) assert.ok(q[col], `${col} is stamped`);
+  assert.ok(!q.proof_ok_at && !q.proof_sent_at, 'nobody approved anything');
   assert.ok(!q.qc_at && !q.shipped_at && !q.delivered_at, 'and nothing after it');
 });
 
-test('a job part-way through the old columns finishes its column, not the next', () => {
-  /* Jobs moved before the change carry some of the production dates. They sit
-     in In production and are offered In production, which stamps the rest. */
-  for (const q of [job({ artwork_at: 'x' }), job({ artwork_at: 'x', proof_ok_at: 'x', blanks_in_at: 'x' })]) {
-    assert.deepStrictEqual(cardIn(q), { column: 'In production', button: 'In production' });
+test('moving a card back keeps a real approval', () => {
+  const q = tap(job({ ...PRODUCTION, proof_sent_at: '2026-05-01', proof_ok_at: '2026-05-02', proof_ok_by: 'Maria' }), 'production');
+  assert.strictEqual(q.proof_ok_at, '2026-05-02');
+  const sets = setsFor(0);
+  assert.doesNotMatch(sets, /proof_/, 'not even all the way back to To start');
+  assert.match(sets, /production_at = NULL/);
+});
+
+test('each step of the work has its own button, and only the last three are moves', () => {
+  const walk = [[{}, 'Artwork', null], [{ artwork_at: '2026-05-01' }, 'Proof sent', null],
+    [{ proof_sent_at: '2026-05-02' }, 'Proof approved', null], [{ proof_ok_at: '2026-05-03', proof_ok_by: 'Maria' }, 'Blanks ordered', null],
+    [{ blanks_ordered_at: '2026-05-03' }, 'Blanks in', null], [{ blanks_in_at: '2026-05-04' }, 'Printing', 'production'],
+    [{ production_at: '2026-05-05' }, 'Ready', 'out'], [{ shipped_at: '2026-05-06' }, 'Delivered', 'done']];
+  let q = job();
+  for (const [set, label, move] of walk) {
+    q = { ...q, ...set };
+    assert.deepStrictEqual(nextAction(q), { label, move });
   }
 });
 
@@ -213,9 +225,7 @@ test('moving a card back clears the dates after its new stage', () => {
   assert.ok(back.production_at, 'the target stage stays stamped');
   assert.strictEqual(back.qc_at, null, 'later dates are cleared');
   assert.strictEqual(back.shipped_at, null);
-  assert.deepStrictEqual(cardIn(back), { column: 'Ready / Shipped', button: 'Ready / Shipped' });
-  const start = tap(done, 'production');
-  assert.ok(start);
+  assert.deepStrictEqual(cardIn(back), { column: 'Printing', button: 'Ready' });
 });
 
 /* Codex #7: blanks recorded in while the proof was still out. The board's

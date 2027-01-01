@@ -1041,7 +1041,7 @@ ChatGPT and the image tools make you faster, but never put a customer's name, em
 
 **Your end-of-day note**
 
-Before you sign off, post it in Team chat, as in Team basics: leads answered, quotes sent, follow-ups done, anything stuck and what you need, and the first thing you will do tomorrow.
+Fill in **Finish your shift** on My hours before you clock out, as in Team basics: each task with its times, your numbers (leads answered, follow-ups sent, quote drafts), what is not finished and what you need. It posts to Team chat for you.
 
 **How you are paid**
 

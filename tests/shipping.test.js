@@ -403,9 +403,9 @@ test('an order going abroad is not offered a domestic label', () => {
 test('the menu, the dashboard and the morning email all say what is waiting', () => {
   assert.match(src, /\{ key: 'shipping', +href: '\/admin\/shipping', +label: 'Shipping', +icon: 'truck', +badge: 'shipping' \}/);
   assert.match(src, /shippingQueues\(\)\.then\(\(d\) => \{ const w = shippingWaiting\(d\); out\.shipping = w \? w\.count : 0; \}\)/);
-  const dash = route("app.get('/admin/dashboard', requireAdmin");
-  assert.match(dash, /title: `\$\{ship\.count\} paid order\$\{ship\.count === 1 \? '' : 's'\} waiting to go out`/);
-  assert.match(dash, /href: '\/admin\/shipping' \}\] : \[\]\),/);
+  assert.match(src, /part\('shipping', shippingQueues\(\)\.then\(shippingWaiting\), null\)/);
+  const [row] = require('../tools/lib/needs-you').rows({ ship: { n: 2, oldest: 9 } });
+  assert.deepStrictEqual([row.title, row.href, row.tone], ['2 paid orders waiting to go out', '/admin/shipping', 'red'], 'on the dashboard list, red after a week');
   const digest = lift('sendDailyDigest');
   assert.match(digest, /if \(!rows\.length && !ship( && !healthHtml)?\) return;/, 'a day with only studio orders waiting still sends');
   assert.match(digest, /if \(!live\.length && !ship( && !healthHtml)?( && !teamFirst)?\) return;/);

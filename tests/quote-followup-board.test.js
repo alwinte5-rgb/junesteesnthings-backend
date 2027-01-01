@@ -104,7 +104,7 @@ test('a helper\'s held or draft quote keeps its lead on the board until the owne
   const waiting = after('async function approvalsWaiting(', 1200);
   assert.ok(waiting.includes('ORPHAN_HELD_SQL') && waiting.includes('owner_followups'), 'one count');
   assert.strictEqual((src.match(/await approvalsWaiting\(\)/g) || []).length, 2, 'morning email and Team page');
-  assert.match(src, /approvalsWaiting\(\)\.then/, 'the badge');
+  assert.match(after("app.get('/admin/nav-counts'", 2400), /needsYou\(\{ maxAge: 25000 \}\)\.then\(\(w\) => w\.rows\.length\)/, 'the badge is the list itself');
   assert.match(after('async function libraryWaitingRead(', 2600), /gen !== libraryWaitingGen\) return libraryWaiting\(\)/, 'a read begun before a decision is thrown away');
   /* Neither automatic let-go takes a lead whose quote waits. */
   const sweep = after('async function sendLeadFollowUps(', 6000);
@@ -137,9 +137,10 @@ test('one Approvals page: held quotes with no request, designer questions and li
   assert.match(orphan, /q\.status = 'held' AND q\.cancelled_at IS NULL/);
   assert.match(orphan, /a\.status IN \('pending', 'processing'\)/);
   const page = after("app.get('/admin/approvals'", 6000);
-  assert.ok(page.includes("const teamCard = await teamWaitingCard(roster);"));
-  const card = after('async function teamWaitingCard(', 3500);
-  for (const what of ['held quotes', 'designer questions', 'library designs']) assert.ok(card.includes(`read('${what}'`), what);
+  assert.ok(page.includes('const waiting = await needsYou();'));
+  const NEEDS = require('../tools/lib/needs-you');
+  const refs = NEEDS.rows({ alerts: ['held:ABCDEF1234:0', 'art-q:ABCDEF1234:1', 'poll:library:template-4'].map((ref) => ({ ref, group: 'approvals', title: ref, sub: '', href: '/admin' })) });
+  assert.deepStrictEqual(refs.map((r) => r.group), ['ok', 'ok', 'ok'], 'held quotes, designer questions and library designs are on the list');
   assert.ok(src.includes('SELECT COUNT(*) AS n FROM (${ORPHAN_HELD_SQL}) h'), 'the badge counts held quotes, apart');
   assert.ok(orphan.includes("last.status = 'rejected' AND last.decided_at > NOW() - INTERVAL '7 days'"), 'sent back: the helper\'s for a week, then back to the owner');
   /* One list: the alert list carries them to the dashboard and the bell. */

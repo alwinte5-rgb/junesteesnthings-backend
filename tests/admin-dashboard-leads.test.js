@@ -148,8 +148,8 @@ test('the dashboard, the Leads page and the menu counts are admin only', () => {
 
 test('each count fails on its own, to zero', () => {
   const r = route("app.get('/admin/nav-counts', requireAdmin");
-  assert.strictEqual((r.match(/\.catch\(\(\) => \{\}\)/g) || []).length, 13,
-    'notifications, the newest notification, the ding and pop-up switches, leads, reviews, late jobs, certificates, approvals waiting, unread team chat, unread mailbox, orders to ship, art not yet Got it and job messages not yet addressed');
+  assert.strictEqual((r.match(/\.catch\(\(\) => \{\}\)/g) || []).length, 12,
+    'the bell (and Approvals, the same number), the newest notification, the ding and pop-up switches, leads, reviews, late jobs, certificates, unread team chat, unread mailbox, orders to ship, art not yet Got it and job messages not yet addressed');
 });
 
 test('/admin lands the owner on the dashboard and a helper on My Day', () => {
