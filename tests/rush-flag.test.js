@@ -97,7 +97,7 @@ test('the board, the studio list, the job page and the dashboard all use the one
   /* The job page banner. */
   assert.match(src, /RUSHFLAG\.rushOfQuote\(q\) \? `<div class="card row-rush"/);
   /* The list June works from: rush rows lead the customers, in red. */
-  const list = src.slice(src.indexOf('async function needsYou('), src.indexOf('async function ownerNotices('));
+  const list = src.slice(src.indexOf('async function readNeedsYou('), src.indexOf('async function ownerNotices('));
   assert.match(list, /rush: \[[\s\S]{0,700}\.filter\(\(x\) => x\.r\)\.sort\(\(a, b\) => RUSHFLAG\.byRushDate\(a\.r, b\.r\)\)/);
   const rows = require('../tools/lib/needs-you').rows({ late: [{ code: 'B', name: 'Lee', sub: 'late', href: '/b' }], rush: [{ ref: 'A', code: 'A', name: 'Ann', sub: 'Rush', href: '/a' }] });
   assert.deepStrictEqual([rows[0].title, rows[0].tone], ['Rush: Ann', 'red']);

@@ -80,7 +80,7 @@ test('jobs in hand are the undelivered ones; delivered ones are counted apart', 
 });
 
 test('each delivered job still showing a balance is named, and links to its card', () => {
-  const list = src.slice(src.indexOf('async function needsYou('), src.indexOf('async function ownerNotices('));
+  const list = src.slice(src.indexOf('async function readNeedsYou('), src.indexOf('async function ownerNotices('));
   assert.match(list, /WHERE \$\{OWING_JOBS_WHERE\} AND delivered_at IS NOT NULL/);
   /* Opens the job page, where the payment is recorded (2026-10-06; it was the Quotes board card). */
   assert.match(list, /deliveredOwing: owing\.map\(\(q\) => \(\{ \.\.\.q, owes: balanceOf\(q\), href: jobHref\(q\.code\) \}\)\)/);

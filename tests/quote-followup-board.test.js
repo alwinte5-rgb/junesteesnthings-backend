@@ -104,7 +104,7 @@ test('a helper\'s held or draft quote keeps its lead on the board until the owne
   const waiting = after('async function approvalsWaiting(', 1200);
   assert.ok(waiting.includes('ORPHAN_HELD_SQL') && waiting.includes('owner_followups'), 'one count');
   assert.strictEqual((src.match(/await approvalsWaiting\(\)/g) || []).length, 2, 'morning email and Team page');
-  assert.match(after("app.get('/admin/nav-counts'", 2400), /needsYou\(\{ maxAge: 25000 \}\)\.then\(\(w\) => w\.rows\.length\)/, 'the badge is the list itself');
+  assert.match(after("app.get('/admin/nav-counts'", 2400), /needsYou\(\{ maxAge: 60000 \}\)\.then\(\(w\) => w\.rows\.length\)/, 'the badge is the list itself');
   assert.match(after('async function libraryWaitingRead(', 2600), /gen !== libraryWaitingGen\) return libraryWaiting\(\)/, 'a read begun before a decision is thrown away');
   /* Neither automatic let-go takes a lead whose quote waits. */
   const sweep = after('async function sendLeadFollowUps(', 6000);

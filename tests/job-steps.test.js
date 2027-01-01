@@ -156,3 +156,19 @@ test('only June accepts a new ready date; helpers who move jobs cannot', () => {
   assert.strictEqual(STAFF.permForRoute('POST', '/admin/quote/:code/ready-date'), 'owner');
   assert.match(src, /const ask = !late \|\| decided \|\| !mayDate \? ''/);
 });
+
+test('a job with a proof out or a yes is not "not started", even with no artwork tick', () => {
+  assert.strictEqual(J.laneIndex(job()), 0);
+  assert.notStrictEqual(J.laneIndex(job({ proof_sent_at: '2027-01-03T16:00:00Z' })), 0);
+  assert.notStrictEqual(J.laneIndex(job({ proof_ok_at: '2027-01-04T16:00:00Z', proof_ok_by: 'Maria' })), 0);
+  assert.match(src, /toStart: jobs\.filter\(\(q\) => JOBSTEPS\.laneIndex\(q\) === 0/, 'the list counts the board\'s own first column');
+});
+
+test('ticking Proof sent never cancels a yes, and a proof that went out is not "undone"', () => {
+  const yes = { proof_ok_at: '2027-01-04T16:00:00Z', proof_ok_by: 'Maria' };
+  assert.ok(J.approved(job({ ...yes, proof_sent_at: yes.proof_ok_at })), 'dated to the yes, it is still a yes');
+  assert.ok(!J.approved(job({ ...yes, proof_sent_at: '2027-01-05T16:00:00Z' })), 'dated later, it would ask them again');
+  const route = src.slice(src.indexOf("app.post('/admin/quote/:code/mark'"), src.indexOf("app.post('/admin/quote/:code/ready-date'"));
+  assert.match(route, /COALESCE\(proof_sent_at, LEAST\(NOW\(\), proof_ok_at\)\)/);
+  assert.match(route, /AND NOT EXISTS \(SELECT 1 FROM job_proofs WHERE quote_code = \$1 AND sent_at IS NOT NULL\)/);
+});

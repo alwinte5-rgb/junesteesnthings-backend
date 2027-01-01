@@ -92,7 +92,6 @@ globalThis.__JT_JOBSTEPS = require('../tools/lib/job-steps');
 function load() {
   return vm.runInThisContext(`(function () {
     ${JOB_STAGES_SRC}
-    ${extractFn('jobStageIndex')}
     const JOBSTEPS = globalThis.__JT_JOBSTEPS;
     /* The button the card shows, from the real expression. */
     function nextAction(q) { const step = JOBSTEPS.nextStep(q); ${ACT_SRC} return { label: step.label, move: act ? act.key : null }; }
@@ -105,11 +104,11 @@ function load() {
     function board(rows, studio = { orders: [] }) { ${LIVE_SRC} ${COLS_SRC} return cols; }
     /* The SET clause the stage POST builds for a given target index. */
     function setsFor(target, keepLater = false) { ${SETS_SRC} return sets; }
-    return { JOB_STAGES, jobStageIndex, nextAction, board, setsFor };
+    return { JOB_STAGES, nextAction, board, setsFor };
   })`)();
 }
 
-const { JOB_STAGES, jobStageIndex, nextAction, board, setsFor } = load();
+const { JOB_STAGES, nextAction, board, setsFor } = load();
 
 /** A job that has been accepted — an unaccepted quote never reaches the board. */
 function job(milestones = {}) {
@@ -199,8 +198,6 @@ test('each step of the work has its own button, and only the last three are move
 
 test('a shipped job does not jump to Delivered on its own', () => {
   const shipped = job({ ...PRODUCTION, qc_at: 'x', shipped_at: 'x' });
-  assert.strictEqual(jobStageIndex(shipped), JOB_STAGES.length - 2,
-    'a shipped-but-undelivered job is held in the last working column');
   assert.deepStrictEqual(cardIn(shipped), { column: 'Ready / Shipped', button: 'Delivered' });
 });
 

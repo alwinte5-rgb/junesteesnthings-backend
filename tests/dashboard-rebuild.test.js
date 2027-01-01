@@ -68,7 +68,7 @@ test('a failed part is named, and never reads "All clear" or $0', () => {
   assert.match(DASH, /Couldn&rsquo;t load: \$\{escEmail\(\[\.\.\.new Set\(failed\)\]\.join\(', '\)\)\}\.<\/b>\s*Numbers below may be incomplete/);
   assert.match(DASH, /: missing\.length \? '' : emptyState\('All clear\. Nobody is waiting on you\.'\)/);
   assert.match(DASH, /value: lost\('money in'\) \? '—'/, 'a tile that could not load reads a dash, not $0');
-  assert.match(block('async function needsYou('), /studio\.error !== 'JT_INTERNAL_KEY not set'\) failed\.push\('studio orders'\)/,
+  assert.match(block('async function readNeedsYou('), /studio\.error !== 'JT_INTERNAL_KEY not set'\) failed\.push\('studio orders'\)/,
     'a studio feed error shows the same way; a copy with no studio key is not an alarm');
   assert.match(DASH, /updated \$\{escEmail\(updatedAt\)\}/, 'the time it was read is shown');
 });

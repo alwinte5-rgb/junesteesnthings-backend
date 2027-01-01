@@ -138,7 +138,7 @@ test('the board, the Leads page, the dashboard and the menu badge share one defi
   assert.match(counts.slice(0, 2500), /unansweredLeads\(\)\.then\(\(l\) => \{ out\.leads = l\.length; \}\)/, 'the menu badge');
   assert.match(src, /async function unansweredLeads\(\) \{\n\s+return LEADBOARD\.toAnswer\(await leadsWithStatus\(\), isFoundLead\);/, 'unansweredLeads is To answer');
   assert.match(leadsPage.slice(0, 6000), /const waiting = LEADBOARD\.toAnswer\(all, isFoundLead\)/, 'the Leads page tile counts To answer');
-  const list = src.slice(src.indexOf('async function needsYou('));
+  const list = src.slice(src.indexOf('async function readNeedsYou('));
   assert.match(list.slice(0, 8000), /part\('leads', unansweredLeads\(\), \[\]\)/, 'the dashboard, the bell and Approvals count To answer');
   /* Other reads of submissions (a returning-customer lookup, a rep's counts)
      decide nothing about waiting; the linked-quote test that does is one copy. */

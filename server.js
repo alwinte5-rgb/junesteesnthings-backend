@@ -26223,24 +26223,6 @@ const JOB_STAGES = [
 /* Stage keys from the five-column board, still in a page opened before it changed. */
 const OLD_STAGE_KEYS = { design: 'production', blanks: 'production', press: 'production' };
 
-/** The stage a job is sitting in: the last one it has completed. */
-function jobStageIndex(q) {
-  /* A kanban column means "the work in hand", not "the last thing finished" —
-     a job with artwork done and the proof still out belongs in Artwork & proof,
-     not back in To start. So the column is the first stage still unfinished,
-     with two edges: nothing started at all sits in To start, and everything
-     short of delivery is held in the last working column so a shipped job does
-     not jump into Delivered (which leaves the board) before it has arrived. */
-  if (q.delivered_at) return JOB_STAGES.length - 1;
-  const lastWorking = JOB_STAGES.length - 2;
-  const started = JOB_STAGES.slice(1).some(st => st.cols.some(c => q[c]));
-  if (!started) return 0;
-  for (let n = 1; n < JOB_STAGES.length; n++) {
-    if (!JOB_STAGES[n].cols.every(c => q[c])) return Math.min(n, lastWorking);
-  }
-  return lastWorking;
-}
-
 /* What moving a job to `target` would tell the customer, as the question put
    to the owner first; null when the move tells them nothing. Mirrors
    notifyQuoteMilestone: only the furthest milestone the move newly reaches,
@@ -26446,6 +26428,7 @@ app.post('/admin/quote/:code/stage', requireAdmin, async (req, res) => {
        at once, so a mis-tap told a customer their order was ready. */
     const job = await moveJobToStage(code, target, { notify: String((req.body && req.body.notify) || '') === '1',
                                                      keepLater: String((req.body && req.body.keep_later) || '') === '1' });
+    needsYouReset();
     if (asJson) {
       if (!job) return res.status(404).json({ ok: false });
       const cl = quoteChecklist(job);
@@ -26502,7 +26485,14 @@ app.post('/admin/quote/:code/mark', requireAdmin, async (req, res) => {
         [code, `${APPROVAL_BY_HAND}"${name}" approved the proof ${{ text: 'by text', email: 'by email', phone: 'by phone', person: 'in person' }[how]}.`]);
     } else if (step === 'proof_sent' && off) {
       done = await pool.query(
-        `UPDATE quotes SET proof_sent_at = (SELECT MAX(sent_at) FROM job_proofs WHERE quote_code = $1) WHERE code = $1 AND ${live}`, [code]);
+        `UPDATE quotes SET proof_sent_at = NULL WHERE code = $1 AND ${live}
+            AND NOT EXISTS (SELECT 1 FROM job_proofs WHERE quote_code = $1 AND sent_at IS NOT NULL)`, [code]);
+      if (!done.rowCount) return answer('err', 'This proof already went to the customer, so it cannot be undone. Send a new proof to replace it.');
+    } else if (step === 'proof_sent') {
+      /* Ticked after the yes was recorded: dated to the yes, because a proof
+         sent later than it asks the customer all over again. */
+      done = await pool.query(
+        `UPDATE quotes SET proof_sent_at = COALESCE(proof_sent_at, LEAST(NOW(), proof_ok_at)) WHERE code = $1 AND ${live}`, [code]);
     } else if (Object.hasOwn(UNDO_SQL, step)) {
       done = await pool.query(`UPDATE quotes SET ${UNDO_SQL[step]} WHERE code = $1 AND ${live}${step === 'printing' ? ' AND shipped_at IS NULL' : ''}`, [code]);
     } else {
@@ -26510,6 +26500,7 @@ app.post('/admin/quote/:code/mark', requireAdmin, async (req, res) => {
       done = await pool.query(`UPDATE quotes SET ${col} = ${off ? 'NULL' : `COALESCE(${col}, NOW())`} WHERE code = $1 AND ${live}`, [code]);
     }
     if (!done.rowCount) return answer('err', 'That job is cancelled, delivered or gone, so nothing was changed.');
+    needsYouReset();
     logActivity(currentActor() || OWNER_ACTOR, off ? 'job step undone' : 'job step done', { type: 'quote', id: code }, { step, ...(skip ? { skipped: true } : {}) });
     const label = (JOBSTEPS.STEPS.find((x) => x.key === step) || {}).label;
     return answer('ok', off ? `${label}: undone.` : skip ? 'Marked as needing no proof.' : `${label}: done.`);
@@ -28499,10 +28490,11 @@ function jobOrderCard(q, catalog, { money: showMoney = true } = {}) {
 async function jobStepsHtml(q, { sched, sent, mayMark, mayStage, mayDate = false, moved = false, mayMessage = false }) {
   const list = JOBSTEPS.steps(q);
   const next = list.find((x) => !x.done && !x.passed);
-  let changes = new Map(), decided = false;
+  let changes = new Map(), decided = false, wentOut = false;
   const late = jobLateApproval(q);
   try {
     changes = await proofChangesAt([q.code]);
+    wentOut = (await pool.query('SELECT 1 FROM job_proofs WHERE quote_code = $1 AND sent_at IS NOT NULL LIMIT 1', [q.code])).rows.length > 0;
     if (late) {
       decided = (await pool.query(`SELECT 1 FROM lead_notes WHERE quote_code = $1 AND created_at >= $2 AND body LIKE '%' || $3::text || '.' LIMIT 1`,
         [q.code, q.proof_ok_at, READY_NOTE])).rows.length > 0;
@@ -28530,9 +28522,10 @@ async function jobStepsHtml(q, { sched, sent, mayMark, mayStage, mayDate = false
         <input type="hidden" name="notify" value=""><button type="submit" class="kbtn js-do${on}">${escEmail(x.do)}</button></form>`;
     }
     if (!mayMark || q.delivered_at) return '';
+    if (x.key === 'proof_sent' && x.done && wentOut) return '';
     if (x.done || (x.key === 'proof_ok' && x.passed && q.proof_ok_at)) return form(x.key, '<button type="submit" class="js-undo">Undo</button>', '<input type="hidden" name="off" value="1">');
     if (x.key === 'proof_sent') {
-      return `<a class="kbtn js-do${on}" href="#proofs">Send it</a>${form(x.key, `<button type="submit" class="js-undo">${escEmail(x.do)}</button>`)}${
+      return `<a class="kbtn js-do${on}" href="#proofs">Send it</a>${x.passed ? '' : form(x.key, `<button type="submit" class="js-undo">${escEmail(x.do)}</button>`)}${
         q.proof_ok_at ? '' : form('proof_ok', '<button type="submit" class="js-undo">No proof needed</button>', '<input type="hidden" name="skip" value="1">')}`;
     }
     if (x.key === 'proof_ok') {
@@ -32881,7 +32874,7 @@ app.get('/admin/nav-counts', requireAdmin, async (req, res) => {
   const alerts = () => Promise.all([
     /* June's bell is the list itself (needsYou), so it always says the same
        number as the dashboard; a helper's is their unread notifications. */
-    (isOwner() ? needsYou({ maxAge: 25000 }).then((w) => w.rows.length) : notifyUnread(me))
+    (isOwner() ? needsYou({ maxAge: 60000 }).then((w) => w.rows.length) : notifyUnread(me))
       .then((n) => { out.notify = n; if (isOwner()) out.approvals = n; }).catch(() => {}),
     teamChatUnread().then((n) => { out.chat = n; }).catch(() => {}),
     mailUnreadCount(me).then((n) => { out.mail = n; }).catch(() => {}),
@@ -47539,7 +47532,7 @@ async function readOwnerAlerts() {
 }
 
 let ownerAlertsGen = 0;
-let needsYouCache = null;
+let needsYouCache = null, needsYouRunning = null, needsYouGen = 0;
 /** What needs the owner now: { rows, failed, at }. The sweep reads it fresh
  *  every 2 minutes; a page takes that reading while it is under 2½ minutes
  *  old. Callers at the same moment share one read. */
@@ -47566,7 +47559,14 @@ function ownerAlertsReset() {
   ownerAlertsGen++;
   ownerAlertsCache = null;
   ownerAlertsRunning = null;
+  needsYouReset();
+}
+
+/** A job moved or a step was marked: the bell counts again on its next look. */
+function needsYouReset() {
+  needsYouGen++;
   needsYouCache = null;
+  needsYouRunning = null;
 }
 
 /* Worked out at most every five minutes: it reads two years of payments. */
@@ -47581,10 +47581,19 @@ async function taxToSettle() {
 
 /** What is waiting on June now (tools/lib/needs-you.js): { rows, failed }.
  *  The dashboard, the bell and the Approvals page all read this. The bell asks
- *  every 30 seconds, so it takes an answer up to `maxAge` old; a page always
- *  reads again. A helper with the dashboard gets the customers and money only. */
+ *  every 30 seconds from every open tab, so it takes an answer up to `maxAge`
+ *  old and the tabs share one reading; a page always reads again. A helper with
+ *  the dashboard gets the customers and money only. */
 async function needsYou({ maxAge = 0, owner = isOwner() } = {}) {
-  if (owner && maxAge && needsYouCache && Date.now() - needsYouCache.at < maxAge) return needsYouCache;
+  if (!owner || !maxAge) return readNeedsYou(owner);
+  if (needsYouCache && Date.now() - needsYouCache.at < maxAge) return needsYouCache;
+  if (!needsYouRunning) {
+    const run = needsYouRunning = readNeedsYou(owner).finally(() => { if (needsYouRunning === run) needsYouRunning = null; });
+  }
+  return needsYouRunning;
+}
+async function readNeedsYou(owner) {
+  const gen = needsYouGen;
   const failed = [];
   const part = (name, p, fallback) => Promise.resolve(p).catch((e) => {
     console.error(`waiting on June (${name}):`, e.message);
@@ -47641,7 +47650,7 @@ async function needsYou({ maxAge = 0, owner = isOwner() } = {}) {
       ...(slow ? slow.rows.filter((r) => r.kind === 'hours' || r.kind === 'training' || r.kind === 'library' || r.group === 'books') : [])],
     leads: { n: leads.length, oldest: leads[0] ? LEADBOARD.waitedFrom(leads[0]) : null },
     ship: ship && ship.count ? { n: ship.count, oldest: ship.oldest } : null,
-    toStart: jobs.filter((q) => jobStageIndex(q) === 0 && Number(q.paid_amount || 0) > 0).length + studioLive.filter((o) => studioLane(o) === 0).length,
+    toStart: jobs.filter((q) => JOBSTEPS.laneIndex(q) === 0 && Number(q.paid_amount || 0) > 0).length + studioLive.filter((o) => studioLane(o) === 0).length,
     leftCheckouts: (studio.abandoned || []).filter((a) => Number(a.id) > 0 && !hidden.has(`checkout:${Number(a.id)}`)).length,
     asks, help: help.map((h) => ({ id: h.id, created_at: h.created_at, name: readerName(roster, h.created_by), words: String(h.body || '').split('\n')[0] })),
     certificates, reviews, sentBack: sentBack.filter((b) => b.status === 'june'),
@@ -47651,7 +47660,8 @@ async function needsYou({ maxAge = 0, owner = isOwner() } = {}) {
     taxToSettle: tax, financesPath: FINANCES_PATH,
   }, { money, age: ageInWords, day: dayShort, nameOf: (id) => nameOf(roster, id) });
   const out = { rows, failed: [...new Set(failed)], at: Date.now(), alerts: slow ? slow.rows : [], asks, roster, jobs, studio, hidden };
-  if (owner) needsYouCache = out;
+  /* A reading that began before something was dealt with is not kept. */
+  if (owner && gen === needsYouGen) needsYouCache = out;
   return out;
 }
 

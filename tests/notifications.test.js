@@ -122,7 +122,7 @@ test('the sweep runs on a timer and, at most every 30 seconds, from a page load,
   assert.match(sweep, /if \(notifyAgain\) \{ notifyAgain = false; notifyNow\(\); \}/);
   const counts = route("app.get('/admin/nav-counts', requireAdmin");
   /* June's bell is the list; a helper's is their unread notifications. */
-  assert.match(counts, /isOwner\(\) \? needsYou\(\{ maxAge: 25000 \}\)\.then\(\(w\) => w\.rows\.length\) : notifyUnread\(me\)/);
+  assert.match(counts, /isOwner\(\) \? needsYou\(\{ maxAge: 60000 \}\)\.then\(\(w\) => w\.rows\.length\) : notifyUnread\(me\)/);
   /* Both ask for a (throttled) sweep; the live poll is answered before the heavy counts. */
   assert.ok(counts.indexOf('notifySoon();') < counts.indexOf('if (live)'), 'the live poll also keeps the bell fresh');
   assert.ok(counts.indexOf('return res.json(out);') < counts.indexOf('liveJobs()'), 'live poll skips the heavy counts');
