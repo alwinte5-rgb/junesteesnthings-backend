@@ -21,6 +21,7 @@
  */
 
 const { feedCache: makeFeedCache } = require('./feed-cache');
+const seasonal = require('../../public/assets/js/seasonal-designs');
 
 const SPOTS_URL = 'https://design.jtees.net/jt-product-spots.php';
 const SPOTS_TTL = 10 * 60 * 1000;
@@ -123,6 +124,38 @@ function within(p, ms) {
   return Promise.race([Promise.resolve(p).catch(() => null), late]).finally(() => clearTimeout(timer));
 }
 
+/* Not for the front page, where the strip also puts a design on a kids' tee.
+   A name does not always say what is printed, so the designs live on
+   2027-01-01 are listed by number: #119, #179 and #180 print a swear word,
+   #186 stars it out, #121 is an adult joke. They stay on sale. */
+const NOT_FOR_HOME = new Set([119, 121, 179, 180, 186]);
+const SWEAR_RE = /\b(?:bull)?shit|\bs\*+t\b|\bf[u*][c*]k|\bbitch|\bass(?:hole)?\b/i;
+
+/**
+ * The designs the strip may use, each as its artwork alone. The shop feed's
+ * own picture is the design printed on a shirt, and laid on a mug it showed
+ * a photo of a shirt stuck to the mug (the homepage, 2027-01-01), so the
+ * clear-background artwork comes from the design library (library: its
+ * publicRead). Left out: a design the library does not have, one still
+ * showing the gray photo box, one whose holiday has passed, and
+ * NOT_FOR_HOME. No library, no designs: the strip is better missing than wrong.
+ */
+function stripDesigns(readymades, library, now) {
+  if (!Array.isArray(readymades) || !Array.isArray(library)) return [];
+  const art = new Map(library.filter((r) => r && r.kind === 'readymade').map((r) => [r.id, r]));
+  const isPast = seasonal.past(new Date(now));
+  const out = [];
+  for (const r of readymades) {
+    const m = READYMADE_RE.exec(r && r.link);
+    const lib = m && art.get(Number(m[1]));
+    if (!lib || !lib.image || lib.stand_in === true || NOT_FOR_HOME.has(lib.id)) continue;
+    const name = `${r.name} ${lib.name}`;
+    if (SWEAR_RE.test(name) || isPast({ name, collection: lib.collection })) continue;
+    out.push({ ...r, image: lib.image });
+  }
+  return out;
+}
+
 /**
  * The homepage's "One design, every product" strip: one live ready-made
  * design (a different one each Chicago day, from the shop feed's list) laid on one
@@ -133,7 +166,7 @@ function within(p, ms) {
  * page's own hand-off; it is charged the regular price, as every design is).
  * null when there is no design or too few products to make a strip.
  *
- * readymades: the cleaned shop feed's (tools/lib/shop-feed.js); spots:
+ * readymades: stripDesigns' answer; spots:
  * cleanSpots' answer; now: ms, picks the day.
  */
 function showcase(readymades, spots, now) {
@@ -177,4 +210,4 @@ function showcase(readymades, spots, now) {
   return { name: d.name, link: d.link, art: d.art, tiles };
 }
 
-module.exports = { SPOTS_URL, SHOWCASE_MAX, SHOWCASE_MIN, cleanSpots, spotsCache, spotFor, showcase, within, photoUrl, box };
+module.exports = { SPOTS_URL, SHOWCASE_MAX, SHOWCASE_MIN, cleanSpots, spotsCache, spotFor, stripDesigns, showcase, within, photoUrl, box };
