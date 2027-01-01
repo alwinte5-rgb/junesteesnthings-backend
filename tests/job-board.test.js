@@ -80,6 +80,7 @@ const SETS_SRC = extractConst('const sets =');
 const LIVE_SRC = extractConst('const live = rows.filter(q => !q.delivered_at');
 const COLS_SRC = extractConst('const cols = JOBSTEPS.LANES');
 globalThis.__JT_JOBSTEPS = require('../tools/lib/job-steps');
+globalThis.__JT_RUSHFLAG = require('../tools/lib/rush-flag');
 
 /* Run in THIS realm, not a fresh context. The unsubscribe tests next door use
    vm.createContext because they have to hand the code a fabricated
@@ -101,6 +102,8 @@ function load() {
     ${extractFn('studioFullyRefunded')}
     ${extractFn('studioLane')}
     const round2 = (n) => Math.round(Number(n) * 100) / 100;
+    const RUSHFLAG = globalThis.__JT_RUSHFLAG;
+    ${extractConst('const quoteDue = (q)')} ${extractConst('const studioDue = (o)')} ${extractConst('const soonest = (due)')}
     function board(rows, studio = { orders: [] }) { ${LIVE_SRC} ${COLS_SRC} return cols; }
     /* The SET clause the stage POST builds for a given target index. */
     function setsFor(target, keepLater = false) { ${SETS_SRC} return sets; }
@@ -206,6 +209,15 @@ test('only accepted, undelivered work reaches the board', () => {
   const delivered = job({ ...PRODUCTION, qc_at: 'x', shipped_at: 'x', delivered_at: 'x' });
   const shown = board([unaccepted, delivered, job()]).flatMap(c => c.jobs);
   assert.deepStrictEqual(shown.map(q => q.code), ['JT-TEST']);
+});
+
+test('each column is soonest due first, whatever is behind (June, 2027-01-01)', () => {
+  const q = (code, over) => job({ code, paid_at: '2026-12-01', ...over });
+  const o = (id, over) => ({ id, status: 'processing', paid: 20, created: '2026-12-0' + id, ...over });
+  const [start] = board([q('later', { needed_by: '2027-01-20' }), q('none'), q('ours', { target_date: '2027-01-06' }), q('first', { needed_by: '2027-01-02', target_date: '2027-02-01' })],
+    { orders: [o(1), o(2, { needed_by: '2027-01-09' }), o(3, { needed_by: '2027-01-03' })] });
+  assert.deepStrictEqual(start.jobs.map((x) => x.code), ['first', 'ours', 'later', 'none']);
+  assert.deepStrictEqual(start.studio.map((x) => x.id), [3, 2, 1]);
 });
 
 test('every card on the board has a button', () => {

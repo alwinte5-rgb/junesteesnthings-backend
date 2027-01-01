@@ -13,8 +13,11 @@
 
    Pure: server.js reads the tables and hands over what it read.
 
-   A row: { group, rank, at, ref, tone, icon, title, sub, href, label }
+   A row: { group, rank, at, ref, tone, icon, title, sub, href, label, of }
      rank   lower is more urgent; the longest waiting goes first within one
+     at     when it began to wait, if that is known
+     of     what the row stands for, when that can grow under one ref: a row June
+            cleared comes back when something new is in it (needs-clear.js)
      title, sub  plain text; the page escapes them
      label  what the row's one button says */
 
@@ -93,7 +96,7 @@ function rows(d, o = {}) {
   for (const x of d.rush || []) {
     const behind = late.get(x.code), yes = !!x.code && approved.has(x.code);
     if (x.code) { onRush.add(x.code); late.delete(x.code); }
-    add('customers', 10, { ref: `rush:${x.ref}`, tone: 'red', icon: 'clock', title: `Rush: ${x.name}`,
+    add('customers', 10, { ref: `rush:${x.ref}`, of: yes ? ['yes'] : [], tone: 'red', icon: 'clock', title: `Rush: ${x.name}`,
       sub: [yes ? YES : '', x.sub, behind ? behind.sub : past(x.code)].filter(Boolean).join(' · '), href: x.href, label: yes ? 'Start job' : 'Open the job' });
   }
   for (const x of late.values()) {
@@ -101,7 +104,7 @@ function rows(d, o = {}) {
     add('customers', 20, { ref: `late:${x.code}`, tone: 'red', icon: 'clock', title: `${x.name} is behind`, sub: x.sub, href: x.href, label: 'Open the job' });
   }
   for (const r of d.alerts || []) {
-    const base = { ref: r.ref, tone: r.tone, icon: r.icon, title: r.title, sub: r.sub, href: r.href, act: r.act };
+    const base = { ref: r.ref, tone: r.tone, icon: r.icon, title: r.title, sub: r.sub, href: r.href, act: r.act, at: r.at || 0 };
     if (r.ref.startsWith('reply:')) {
       const at = refTime(r.ref), old = now - at > DAY;
       add('customers', old ? 15 : 28, { ...base, tone: old ? 'red' : 'amber', sub: [r.sub, age(at)].filter(Boolean).join(' · '), at, label: 'Answer' });
@@ -120,24 +123,28 @@ function rows(d, o = {}) {
       add('customers', gone ? 19 : rule[2], { ...base, tone: 'green', sub: gone ? `${YES} ${gone}` : YES, at: refTime(r.ref), label: rule[3] });
       continue;
     }
-    add(rule[1], rule[2], { ...base, label: rule[3], ...(rule[4] ? { href: rule[4] } : {}) });
+    add(rule[1], rule[2], { ...base, label: rule[3], ...(rule[4] ? { href: rule[4] } : {}),
+      /* One ref for every change a customer asks for on a quote: a second ask is news. */
+      ...(rule[0] === 'change:' ? { of: [r.sub] } : {}),
+      /* The week's hours have waited since the week ended. */
+      ...(rule[0] === 'approve:' ? { at: ms(`${r.ref.split(':')[2]}T12:00:00Z`) + 7 * DAY } : rule[0] === 'held:' || rule[0] === 'art:' || rule[0] === 'art-q:' ? { at: refTime(r.ref) } : {}) });
   }
   if (d.leads && d.leads.n) {
     add('customers', 29, { ref: 'leads', icon: 'inbox', title: `${many(d.leads.n, 'lead')} waiting for a reply`,
-      sub: d.leads.oldest ? `The first one wrote ${age(d.leads.oldest)}` : '', href: '/admin/leads', at: ms(d.leads.oldest), label: 'Answer' });
+      sub: d.leads.oldest ? `The first one wrote ${age(d.leads.oldest)}` : '', href: '/admin/leads', at: ms(d.leads.oldest), of: d.leads.of, label: 'Answer' });
   }
   if (d.ship && d.ship.n) {
     const old = d.ship.oldest >= 7;
     add('customers', old ? 21 : 35, { ref: 'ship', tone: old ? 'red' : 'amber', icon: 'truck', title: `${many(d.ship.n, 'paid order')} waiting to go out`,
-      sub: d.ship.oldest ? `The oldest has waited ${many(d.ship.oldest, 'day')}` : '', href: '/admin/shipping', label: 'Ship' });
+      sub: d.ship.oldest ? `The oldest has waited ${many(d.ship.oldest, 'day')}` : '', href: '/admin/shipping', at: d.ship.oldest ? now - d.ship.oldest * DAY : 0, of: d.ship.of, label: 'Ship' });
   }
-  if (d.toStart) {
-    add('customers', 36, { ref: 'start', icon: 'dollar', title: `${many(d.toStart, 'paid order')} not started`,
-      sub: 'They paid and are waiting for work to begin', href: '/admin/production', label: 'Open the board' });
+  if (d.toStart && d.toStart.n) {
+    add('customers', 36, { ref: 'start', icon: 'dollar', title: `${many(d.toStart.n, 'paid order')} not started`,
+      sub: 'They paid and are waiting for work to begin', href: '/admin/production', at: ms(d.toStart.oldest), of: d.toStart.of, label: 'Open the board' });
   }
-  if (d.leftCheckouts) {
-    add('customers', 80, { ref: 'checkouts', tone: 'blue', icon: 'card', title: `${many(d.leftCheckouts, 'studio checkout')} left unpaid`,
-      sub: 'They started paying and stopped', href: '/admin/production#studio-unpaid', label: 'See them' });
+  if (d.leftCheckouts && d.leftCheckouts.n) {
+    add('customers', 80, { ref: 'checkouts', tone: 'blue', icon: 'card', title: `${many(d.leftCheckouts.n, 'studio checkout')} left unpaid`,
+      sub: 'They started paying and stopped', href: '/admin/production#studio-unpaid', at: ms(d.leftCheckouts.oldest), of: d.leftCheckouts.of, label: 'See them' });
   }
 
   for (const a of d.asks || []) {
@@ -157,13 +164,13 @@ function rows(d, o = {}) {
     add('ok', 43, { ref: `sentback:${Number(b.id)}`, icon: 'edit', title: `Needs your decision: ${b.name || 'something sent back'}`,
       sub: clip(b.outcome || b.note), href: '/admin/send-backs', at: ms(b.created_at), label: 'Answer' });
   }
-  if (d.certificates) {
-    add('ok', 47, { ref: 'certificates', icon: 'cert', title: `${many(d.certificates, 'tax certificate')} to check`,
-      sub: 'An order can be waiting on it', href: '/admin/certificates?status=pending', label: 'Check' });
+  if (d.certificates && d.certificates.n) {
+    add('ok', 47, { ref: 'certificates', icon: 'cert', title: `${many(d.certificates.n, 'tax certificate')} to check`,
+      sub: 'An order can be waiting on it', href: '/admin/certificates?status=pending', at: ms(d.certificates.oldest), of: d.certificates.of, label: 'Check' });
   }
-  if (d.reviews) {
-    add('ok', 60, { ref: 'reviews', tone: 'blue', icon: 'star', title: `${many(d.reviews, 'review')} to approve`,
-      sub: 'Nothing shows on the site until you do', href: '/admin/reviews', label: 'Read' });
+  if (d.reviews && d.reviews.n) {
+    add('ok', 60, { ref: 'reviews', tone: 'blue', icon: 'star', title: `${many(d.reviews.n, 'review')} to approve`,
+      sub: 'Nothing shows on the site until you do', href: '/admin/reviews', at: ms(d.reviews.oldest), of: d.reviews.of, label: 'Read' });
   }
 
   for (const x of d.disputes || []) {
@@ -180,7 +187,7 @@ function rows(d, o = {}) {
   }
   if (d.taxToSettle) {
     add('money', 70, { ref: 'tax', icon: 'dollar', title: `${many(d.taxToSettle, 'payment')} with the sales tax still to work out`,
-      sub: 'Settle them so the tax figure is complete', href: `${d.financesPath || '/admin/finances'}#settle-tax`, label: 'Settle' });
+      sub: 'Settle them so the tax figure is complete', href: `${d.financesPath || '/admin/finances'}#settle-tax`, of: Array.from({ length: Math.min(300, d.taxToSettle) }, (_, i) => i + 1), label: 'Settle' });
   }
   return out.sort((a, b) => a.rank - b.rank || (a.at || Infinity) - (b.at || Infinity));
 }

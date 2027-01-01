@@ -109,10 +109,12 @@ test('a studio card turns red with its rush, and links to the customer', () => {
   globalThis.__rushFlagLib = R;
   globalThis.__rushFlagSTAFF = require('../tools/lib/staff');
   globalThis.__rushFlagJOBS = require('../tools/lib/studio-jobs');
+  globalThis.__rushFlagSTEPS = require('../tools/lib/job-steps');
   const lib = vm.runInThisContext(`(function () {
     const RUSHFLAG = globalThis.__rushFlagLib;
     const STAFF = globalThis.__rushFlagSTAFF;
     const STUDIOJOBS = globalThis.__rushFlagJOBS;
+    const JOBSTEPS = globalThis.__rushFlagSTEPS;
     const OWNER_ACTOR = { kind: 'owner', id: null, perms: null };
     const currentActor = () => null;
     const STUDIO_BASE = 'https://design.example';

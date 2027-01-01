@@ -141,7 +141,7 @@ test('one Approvals page: held quotes with no request, designer questions and li
   const NEEDS = require('../tools/lib/needs-you');
   const refs = NEEDS.rows({ alerts: ['held:ABCDEF1234:0', 'art-q:ABCDEF1234:1', 'poll:library:template-4'].map((ref) => ({ ref, group: 'approvals', title: ref, sub: '', href: '/admin' })) });
   assert.deepStrictEqual(refs.map((r) => r.group), ['ok', 'ok', 'ok'], 'held quotes, designer questions and library designs are on the list');
-  assert.ok(src.includes('SELECT COUNT(*) AS n FROM (${ORPHAN_HELD_SQL}) h'), 'the badge counts held quotes, apart');
+  assert.ok(after('async function approvalsWaiting(', 1200).includes('also(pool.query(ORPHAN_HELD_SQL)'), 'the badge counts held quotes, apart');
   assert.ok(orphan.includes("last.status = 'rejected' AND last.decided_at > NOW() - INTERVAL '7 days'"), 'sent back: the helper\'s for a week, then back to the owner');
   /* One list: the alert list carries them to the dashboard and the bell. */
   assert.ok(src.includes("part('held quotes', heldP, null)"));
