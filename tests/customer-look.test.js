@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
-const OLD = /#(?:1848B8|0B1F4B|F0275A|1a2e5a|1a3fa8)/i;
+const OLD = /#(?:1848B8|0B1F4B|F0275A|1a2e5a|1a3fa8|24457f)/i;
 const fn = (name) => { const m = new RegExp(`^(?:async )?function ${name}\\(`, 'm').exec(src); assert.ok(m, name); return src.slice(m.index, src.indexOf('\n}\n', m.index) + 2); };
 const route = (start) => { const at = src.indexOf(start); assert.ok(at > 0, start); return src.slice(at, src.indexOf('\n});\n', at)); };
 
