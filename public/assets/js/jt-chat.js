@@ -1,8 +1,13 @@
-/* June's Tees — Quick Answers: a static chat-style FAQ tool.
+/* June's Tees — Quick Answers: a chat-style FAQ tool.
    A persistent "Quick answers" pill sits above the Tawk bubble on every page.
    Tapping a question shows the answer INSTANTLY (canned, same answers as the
    Tawk agent shortcuts), chat-bubble style. "Chat with a real person" opens
    the live Tawk chat and tags the last question for the agent.
+
+   A question typed in the box is answered by /api/ask with the page for what
+   they named and the quote form (owner, 2027-01-01: "I want real responses. to
+   go to the quote form or to the product they are asking about"). A visitor in
+   a live chat gets the same answer as a card beside it, until an agent writes.
 
    The name and email form is the first thing in the panel when it opens
    (owner, 2026-10-15), above the quick answers, which still work without it.
@@ -137,6 +142,68 @@
 
   var lastQ = '';
 
+  /* The answer to a typed question: { kind, text, links, person }. The words
+     come back as text and are written as text; only our own pages are linked. */
+  var ON_DESIGNER = false;
+  try { ON_DESIGNER = window.location.hostname === 'design.jtees.net'; } catch (e) {}
+  var ASK_URL = (ON_DESIGNER ? 'https://www.jtees.net' : '') + '/api/ask';
+  var NO_ANSWER = { kind: 'none', person: true, links: [{ label: 'Get a quote', href: 'https://www.jtees.net/contact' }],
+    text: 'I could not look that up just now. The quote form is the quickest way to a price, or chat with a real person below.' };
+  function ask(text, done) {
+    var settled = false;
+    var end = function (a) { if (!settled) { settled = true; done(a && typeof a.text === 'string' && a.text ? a : NO_ANSWER); } };
+    setTimeout(function () { end(null); }, 12000);
+    try {
+      window.fetch(ASK_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: String(text).slice(0, 500) }) })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(end, function () { end(null); });
+    } catch (e) { end(null); }
+  }
+  function linkRow(links) {
+    var row = el('div', 'display:flex;flex-wrap:wrap;gap:6px;margin-top:9px;');
+    (Array.isArray(links) ? links : []).slice(0, 4).forEach(function (l) {
+      if (!l || !/^https:\/\/(www|design)\.jtees\.net\//.test(String(l.href))) return;
+      var a = el('a', 'display:inline-block;padding:8px 13px;border-radius:100px;background:#E0107A;color:#fff;font-size:12.5px;font-weight:700;text-decoration:none;');
+      a.href = l.href;
+      a.textContent = String(l.label || 'Open').slice(0, 60);
+      row.appendChild(a);
+    });
+    return row;
+  }
+
+  /* In a live chat the same answer shows as a card: Tawk lets a page listen,
+     not write in the chat. Never over an agent, never the same one twice, and
+     three at most on a page. */
+  var tips = { count: 0, said: {}, box: null };
+  function showTip(a) {
+    if (agentSpoke || !a || ['buying', 'info', 'greeting'].indexOf(a.kind) < 0 || tips.count >= 3 || tips.said[a.text]) return;
+    tips.count++; tips.said[a.text] = true;
+    hideTip();
+    var wide = (window.innerWidth || 1024) >= 820;
+    var box = el('div', 'position:fixed;z-index:2147483647;box-sizing:border-box;background:#fff;border:1px solid #CFE8F6;border-top:4px solid #E0107A;' +
+      'border-radius:14px;padding:13px 38px 14px 15px;box-shadow:0 16px 44px rgba(15,23,42,.28);font-size:13.5px;line-height:1.5;color:#1f2937;' +
+      'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;' + (wide ? 'right:420px;bottom:24px;width:300px;' : 'top:72px;left:12px;right:12px;'));
+    box.setAttribute('role', 'status');
+    var words = el('div'); words.textContent = a.text;
+    var x = el('button', 'position:absolute;top:6px;right:8px;border:0;background:none;font-size:20px;line-height:1;color:#6b7280;cursor:pointer;padding:6px;', '×');
+    x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.onclick = hideTip;
+    box.appendChild(x); box.appendChild(words); box.appendChild(linkRow(a.links));
+    tips.box = box;
+    document.body.appendChild(box);
+  }
+  function hideTip() {
+    if (tips.box && tips.box.parentNode) tips.box.parentNode.removeChild(tips.box);
+    tips.box = null;
+  }
+  chain('onChatMessageVisitor', function (m) {
+    var text = typeof m === 'string' ? m : m && typeof m.message === 'string' ? m.message : m && typeof m.text === 'string' ? m.text : '';
+    if (!text.trim() || agentSpoke || tips.count >= 3) return;
+    ask(text, showTip);
+  });
+  chain('onChatMessageAgent', hideTip);
+  chain('onChatMinimized', hideTip);
+  chain('onChatEnded', hideTip);
+
   function openTawk(nudge) {
     if (!detailsGiven() && !chatOngoing() && gate) { gate(nudge); return; }
     try {
@@ -255,6 +322,35 @@
       if (needsForm() && !checkDetails(nameIn.value, emailIn.value)) { form.onsubmit({ preventDefault: function () {} }); return; }
       toggle(false); openTawk(true);
     };
+
+    /* Their own question, answered in the conversation above. */
+    var askForm = el('form', 'flex:0 0 auto;display:flex;gap:8px;margin:8px 12px 0;');
+    askForm.setAttribute('novalidate', '');
+    var askIn = el('input', 'flex:1 1 auto;min-width:0;box-sizing:border-box;padding:10px 14px;border:1px solid #cbd5e1;border-radius:100px;font-size:16px;font-family:inherit;');
+    askIn.type = 'text'; askIn.maxLength = 500; askIn.autocomplete = 'off'; askIn.placeholder = 'Ask about a product or price';
+    askIn.setAttribute('aria-label', 'Type your question');
+    var askB = el('button', 'flex:0 0 auto;padding:0 16px;border:0;border-radius:100px;background:#E0107A;color:#fff;font-size:13px;font-weight:800;cursor:pointer;font-family:inherit;');
+    askB.type = 'submit'; askB.textContent = 'Ask';
+    askForm.appendChild(askIn); askForm.appendChild(askB);
+    askForm.onsubmit = function (e) {
+      e.preventDefault();
+      var q = askIn.value.trim();
+      if (!q || askB.disabled) return;
+      askB.disabled = true;
+      askIn.value = '';
+      lastQ = q.slice(0, 200);
+      feed.appendChild(visitorBubble(q));
+      var b = agentBubble('…');
+      feed.appendChild(b);
+      feed.scrollTop = feed.scrollHeight;
+      ask(q, function (a) {
+        askB.disabled = false;
+        b.textContent = a.text;
+        b.appendChild(linkRow(a.links));
+        feed.scrollTop = feed.scrollHeight;
+      });
+    };
+    panel.appendChild(askForm);
     panel.appendChild(human);
 
     /* The name/email form: a card at the top of the conversation, there from
@@ -280,7 +376,7 @@
     go.textContent = 'Start chat 💬';
     [intro, nameIn, emailIn, err, go].forEach(function (n) { form.appendChild(n); });
     feed.appendChild(form);
-    feed.appendChild(agentBubble('Tap a question below for an instant answer — or chat with a real person anytime.'));
+    feed.appendChild(agentBubble('Type a question or tap one below for an instant answer — or chat with a real person anytime.'));
 
     /* The questions take less room while the form is up, so Start chat is
        on screen without scrolling, phones included. */

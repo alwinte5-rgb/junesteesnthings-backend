@@ -91,6 +91,7 @@ const { verifyTwilioSignature, classifyInbound } = require('./tools/lib/twilio-w
 const GRADKW = require('./tools/lib/grad-keyword');
 const QLINK = require('./tools/lib/quote-link');
 const AUTOREPLY = require('./tools/lib/auto-reply');
+const ANSWER = require('./tools/lib/instant-answer');
 const BLOG = require('./tools/lib/blog');
 const BLOGPAGE = require('./tools/lib/blog-html');
 const BLOGQ = require('./tools/lib/blog-quality');
@@ -364,16 +365,18 @@ app.use(BLOG_UPLOAD_PATHS, (err, _req, res, next) => {
 });
 /* The occasion toolkit's prices take a short list of picks (tools/lib/kit.js). */
 app.use(['/api/kit', '/admin/api/kit'], express.json({ limit: '32kb' }));
+/* A question typed in the website chat is one short line. */
+app.use('/api/ask', express.json({ limit: '4kb' }));
 /* A body it refused (too large, not JSON) is the caller's mistake: a 400 or
    413 in the toolkit's own shape, never a 500 in the error digest (the
    wholesale API's rule above). */
-app.use(['/api/kit', '/admin/api/kit'], (err, _req, res, next) => {
+app.use(['/api/kit', '/admin/api/kit', '/api/ask'], (err, req, res, next) => {
   /* Only the parser's own 4xx answers (body-parser sets type + status);
      anything else is ours to report, so it goes on to the error handler. */
   const status = err && err.type ? Number(err.status || err.statusCode) || 0 : 0;
   if (!(status >= 400 && status < 500)) return next(err);
   res.set('Cache-Control', 'no-store');
-  res.status(status).json({ error: status === 413 ? 'Too many picks in one request.'
+  res.status(status).json({ error: req.baseUrl === '/api/ask' ? 'Send one short question.' : status === 413 ? 'Too many picks in one request.'
     : err.type === 'entity.parse.failed' ? 'Send the picks as JSON.' : 'That request could not be read.' });
 });
 app.use(express.json({
@@ -411,6 +414,10 @@ app.get('/p/:id', (req, res) => {
   const id = /^\d{1,7}$/.test(req.params.id) ? Number(req.params.id) : 0;
   return res.redirect(302, id ? `https://design.jtees.net/editor.php?product_base=${id}` : 'https://design.jtees.net/products.php');
 });
+/* The short addresses the automatic answers send by text (tools/lib/instant-answer.js):
+   /go/hoodies, /go/12 for a product, anything else the shop. Fixed destinations,
+   never taken from the request. */
+app.get('/go/:key', (req, res) => res.redirect(302, ANSWER.goTo(req.params.key)));
 /* Printed-product pages switched off for now (owner, 2026-10-20): calendars
    until there is a way to design one, pouches until a smaller-run source.
    302, not 301: they are coming back, and the quote form still takes
@@ -5645,9 +5652,9 @@ async function sendGradKeywordReplies({ phone = null, leadId = null } = {}) {
    STOP stops it. Noted on their lead as "You texted:" (auto), so their answer
    comes back onto it and the lead still waits for a person. dryRun: only
    whether one would go (the webhook's at-night check). */
-async function sendQuoteLinkReplies({ phone = null, dryRun = false } = {}) {
+async function sendQuoteLinkReplies({ phone = null, dryRun = false, read = null } = {}) {
   const { rows } = await pool.query(
-    `SELECT DISTINCT ON (m.phone) m.phone, s.id AS lead_id FROM sms_messages m
+    `SELECT DISTINCT ON (m.phone) m.phone, m.body AS said, s.id AS lead_id FROM sms_messages m
        JOIN submissions s ON s.dedupe_key = 'sms:' || m.twilio_sid AND s.source = 'text' AND s.dismissed_at IS NULL
       WHERE m.kind = 'inbound' AND m.template = 'reply' AND m.created_at > NOW() - INTERVAL '1 day'
         AND upper(regexp_replace(m.body, '[^A-Za-z]', '', 'g')) <> ALL($1::text[])
@@ -5676,8 +5683,8 @@ async function sendQuoteLinkReplies({ phone = null, dryRun = false } = {}) {
     [GRADKW.WORDS, phone, [...GRADKW.ANSWERED_BY, QLINK.TEMPLATE], QLINK.TEMPLATE, QLINK.REPEAT_DAYS, QLINK.MAX_TRIES]);
   if (dryRun) return rows.length > 0;
   let sent = 0;
-  for (const { phone: to, lead_id: leadId } of rows) {
-    const body = QLINK.reply();
+  for (const { phone: to, lead_id: leadId, said } of rows) {
+    const { body } = await (read ? read(true) : readText({ phone: to, text: said, fresh: true }));
     const status = await sendCustomerSms({ phone: to, kind: 'transactional', staffSent: true,
       ref: QLINK.ref(), msg: { template: QLINK.TEMPLATE, body } });
     if (status !== 'sent') {
@@ -5702,23 +5709,65 @@ async function sendQuoteLinkReplies({ phone = null, dryRun = false } = {}) {
   return sent ? `${sent} sent` : '';
 }
 
-/** "We got your text" to a customer who wrote and was sent nothing else
- *  (tools/lib/auto-reply.js). `lead` is textToLead's answer: the note goes on
- *  the lead, as an automatic one, so the lead still waits for a person; on a
- *  job the text itself is in the job's messages. Returns the send's status,
- *  or '' when none is due. */
-async function sendAutoReply({ phone, text, lead = {} }) {
+/** What a text is about, and the answer to it (tools/lib/instant-answer.js):
+ *  { answer, body }. fresh: the first text from a new number, which gets the
+ *  quote form when nobody can tell what it is about; for anyone else that is a
+ *  person's to answer. `lead` is textToLead's answer. */
+async function readText({ phone, text, lead = {}, pictures = 0, fresh = false }) {
+  /* What a person here last said to them, so an answer to it is left to them. */
+  const { rows: [last] } = fresh ? { rows: [] } : await pool.query(
+    `SELECT body FROM sms_messages WHERE phone = $1 AND kind <> 'inbound' AND status <> 'failed' AND template = ANY($2::text[])
+        AND created_at > NOW() - INTERVAL '14 days' ORDER BY created_at DESC LIMIT 1`,
+    [phone, AUTOREPLY.PERSON]);
+  let answer = await ANSWER.understand(text, { lastFromUs: last ? last.body : '',
+    onError: (e) => { reportError('instant-answer', e).catch(() => {}); } });
+  /* A picture with a word of thanks, or none: someone has to look at it. */
+  if (pictures && !fresh && (!answer || answer.kind !== 'buying')) answer = null;
+  if (!answer) answer = ANSWER.clean({ kind: fresh ? 'buying' : 'person' });
+  /* Their own page, sent only to the phone that is on the order. */
+  const studio = lead.quote ? STUDIOJOBS.idOf(lead.quote) : 0;
+  const { rows: [job] } = lead.quote && !studio
+    ? await pool.query(`SELECT code FROM quotes WHERE code = $1 AND status NOT IN ('held', 'draft')`, [lead.quote]) : { rows: [] };
+  return { answer, body: ANSWER.sms(answer, { open: VOICE.isOpen() && !AUTOREPLY.closedToday(),
+    orderUrl: job ? `jtees.net/q/${job.code}` : '', known: !!lead.quote, grad: fresh && QLINK.inGradSeason(),
+    style: answer.kind === 'buying' ? await styleNamed(text) : null }) };
+}
+
+/** Whether this number has ever had a quote or an order here, however long ago. */
+async function hadQuote(phone) {
+  const { rows } = await pool.query(`SELECT 1 FROM quotes WHERE ${SAME_PHONE_SQL} LIMIT 1`, [String(phone).replace(/\D/g, '').slice(-10)]);
+  return rows.length > 0;
+}
+
+/** The exact product a message names ("Gildan 5000"), if the shop sells it now. */
+async function styleNamed(text) {
+  if (!/\d{3}/.test(text)) return null;
+  const [catalog, feed] = await Promise.all([SPOTS.within(getCatalog(), 4000), SPOTS.within(getShopFeed(), 4000)]);
+  const style = ANSWER.styleIn(text, catalog && catalog.products);
+  const sold = style && feed && (feed.products || []).some((p) => p.link.endsWith(`product_id=${style.id}`));
+  return sold ? style : null;
+}
+
+/** The answer to a text from someone the quote link above is not for
+ *  (tools/lib/auto-reply.js says when one goes). `lead` is textToLead's answer:
+ *  the note goes on the lead, as an automatic one, so the lead still waits for
+ *  a person; on a job the text itself is in the job's messages. Returns the
+ *  send's status, or '' when none is due. */
+async function sendAutoReply({ phone, text, lead = {}, read }) {
   if (AUTOREPLY.isTapback(text) || !VOICE.callable(phone)) return '';
   const { rows } = await pool.query(
-    `SELECT 1 FROM sms_messages
+    `SELECT template, body FROM sms_messages
       WHERE phone = $1 AND kind <> 'inbound' AND status <> 'failed' AND template = ANY($2::text[])
         AND created_at > NOW() - make_interval(hours => $3::int)
-      UNION ALL SELECT 1 FROM blocked_callers WHERE phone = $1 LIMIT 1`,
+      UNION ALL SELECT 'blocked', '' FROM blocked_callers WHERE phone = $1`,
     [phone, [...GRADKW.ANSWERED_BY, QLINK.TEMPLATE, AUTOREPLY.TEMPLATE], AUTOREPLY.QUIET_HOURS]);
-  if (rows.length) return '';
-  const body = AUTOREPLY.body({ open: VOICE.isOpen() && !AUTOREPLY.closedToday(), customer: !!lead.quote });
+  /* A person here is talking to them, or they are blocked. */
+  if (rows.some((r) => r.template === 'blocked' || AUTOREPLY.PERSON.includes(r.template))) return '';
+  if (rows.length >= AUTOREPLY.MAX_ANSWERS) return '';
+  const { answer, body } = await read();
+  if (rows.length && (!AUTOREPLY.AGAIN.includes(answer.kind) || rows.some((r) => r.body === body))) return '';
   const status = await sendCustomerSms({ phone, kind: 'transactional', staffSent: true, quote: lead.quote || null,
-    ref: AUTOREPLY.ref(), msg: { template: AUTOREPLY.TEMPLATE, body } });
+    ref: AUTOREPLY.ref(new Date(), body), msg: { template: AUTOREPLY.TEMPLATE, body } });
   if (status === 'failed') reportError('auto-reply', new Error('the automatic reply was not accepted by Twilio'), phone).catch(() => {});
   if (status === 'sent' && lead.lead && !lead.quote) {
     await pool.query(`INSERT INTO lead_notes (submission_id, kind, body, auto) VALUES ($1, 'text', $2::text, TRUE)`,
@@ -6119,31 +6168,40 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
       const gradLater = !gradSent && GRADKW.isKeyword(text) && !inTextingHours()
         && await pool.query(`SELECT 1 FROM sms_messages WHERE phone = $1 AND ref = $2 AND template = 'grad-keyword' AND status <> 'failed' LIMIT 1`,
           [from, GRADKW.ref()]).then((r) => !r.rows.length, () => false);
-      /* A brand-new enquiry gets the quote form's address back (tools/lib/quote-link.js):
-         at once, at any hour; what could not go at night, from 9am by the sweep. */
+      /* A brand-new enquiry gets its answer back (tools/lib/quote-link.js): the page
+         for what they named and the quote form, at once, at any hour; what could not go at night, from 9am by the sweep. */
       const newEnquiry = lead.created && !GRADKW.isKeyword(text);
+      /* Read once, and only when an answer is due. fresh: a number the shop has
+         never dealt with, which is who the quote link above goes to. */
+      let reading = null;
+      const read = (fresh = false) => (reading = reading || readText({ phone: from, text, lead, pictures: media.length, fresh }));
       const linkSent = newEnquiry
-        ? await sendQuoteLinkReplies({ phone: from })
+        ? await sendQuoteLinkReplies({ phone: from, read })
           .catch((e) => { reportError('quote-link', e, from).catch(() => {}); return ''; })
         : '';
       /* A number that texted STOP never gets it: their text reaches the owner now. */
       const linkLater = !linkSent && newEnquiry && !inTextingHours()
         && !(await saidStop(from).catch(() => true))
         && await sendQuoteLinkReplies({ phone: from, dryRun: true }).catch(() => false);
-      /* Everyone else who wrote: "we got it", once per conversation. Not for a
-         text Twilio delivers a second time. */
-      if (!linkSent && !gradSent && (kept || !sid)) {
-        await sendAutoReply({ phone: from, text, lead }).catch((e) => { reportError('auto-reply', e, from).catch(() => {}); });
-      }
+      /* Everyone else who wrote, unless a person is already talking to them. Not
+         for a text Twilio delivers a second time. */
+      const autoSent = !linkSent && !gradSent && (kept || !sid)
+        ? await sendAutoReply({ phone: from, text, lead, read }).catch((e) => { reportError('auto-reply', e, from).catch(() => {}); return ''; })
+        : '';
+      /* Settled by the answer: a vague or price question, or one everybody asks
+         (owner, 2027-01-01: "I can't answer each 'I need a price' or vague
+         questions"). It stays on Leads and in the email below. Her phone still
+         gets an order, a visit, a request with enough in it to price, a picture,
+         anyone who has ever had an order or a quote, and anything nobody answered. */
+      const { answer: about = null, body: answered = '' } = reading ? await reading.catch(() => ({})) : {};
+      const settled = !!about && !lead.quote && (linkSent || !media.length)
+        && (about.kind === 'thanks' || ((linkSent || autoSent === 'sent') && ANSWER.settles(about) && !(await hadQuote(from).catch(() => true))));
       /* And to the owner's phone as a text (owner, 2026-10-06), with who it is
          and a link to their job or lead. Not when the owner's own phone wrote,
          or every test would loop back. A failed forward is reported; the
          email below still goes. */
       const owner = String(process.env.TWILIO_TO_NUMBER || '').replace(/\D/g, '').slice(-10);
-      /* Not when the quote link answered them (owner, 2026-12-26: "I dont have to
-         answer 30 text messages"): it is on Leads and in the email below, and
-         their next text comes to her as usual. */
-      if (owner && from.replace(/\D/g, '').slice(-10) !== owner && !linkSent && !linkLater) {
+      if (owner && from.replace(/\D/g, '').slice(-10) !== owner && !settled && !linkLater) {
         const who = lead.quote ? await (STUDIOJOBS.idOf(lead.quote)
           ? pool.query('SELECT name FROM studio_jobs WHERE order_id = $1', [STUDIOJOBS.idOf(lead.quote)])
           : pool.query('SELECT name FROM quotes WHERE code = $1', [lead.quote]))
@@ -6175,7 +6233,7 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
           ${media.length && lead.quote && !STUDIOJOBS.idOf(lead.quote) ? '<p>It is saved with their files on the job.</p>' : ''}
           ${lead.quote ? `<p><a href="${PUBLIC_BASE_URL}${STUDIOJOBS.adminPath(lead.quote)}">Open their job</a></p>`
             : lead.lead ? `<p><a href="${PUBLIC_BASE_URL}/admin/leads#lead-${Number(lead.lead)}">It is in Leads</a>, ready to quote.</p>` : ''}
-          ${linkSent ? '<p>We texted them the quote form link.</p>' : linkLater ? '<p>The quote form link goes to them after 9am unless you text them first.</p>' : ''}
+          ${linkSent || autoSent === 'sent' ? `<p>Our automatic answer: ${escEmail(answered)}</p>` : linkLater ? '<p>The quote form link goes to them after 9am unless you text them first.</p>' : ''}
           <p style="color:#6b7280">Call or text them back at this number. Replies to this email do not reach them.</p>`,
       });
     }
@@ -33992,6 +34050,39 @@ async function requestReview({ token, name, email, phone, product, order_ref, qu
   });
   return token;
 }
+
+/* A question typed in the website chat, answered at once (owner, 2027-01-01: "I
+   want real responses"): the page for what they named and the quote form, or a
+   common question's answer (tools/lib/instant-answer.js). Nothing is kept and
+   nobody is told: a visitor who wants a person starts the live chat. The words
+   are read first; Claude only when they do not say, at most ASK_CLAUDE_A_DAY
+   times a day for the whole site, since anyone can post here. */
+const ASK_MAX = 500;
+const ASK_CLAUDE_A_DAY = 300;
+const askRateLimit = makeRateLimit(30, 60 * 60 * 1000);
+let askClaude = { day: '', used: 0 };
+app.post('/api/ask', askRateLimit, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const ua = req.headers['user-agent'] || '';
+  if (!ua || BOT_UA_PATTERNS.some((p) => p.test(ua))) return res.status(400).json({ error: 'Bad request' });
+  const text = req.body && typeof req.body.text === 'string' ? req.body.text.trim() : '';
+  if (!text || text.length > ASK_MAX) return res.status(400).json({ error: 'Send one short question.' });
+  try {
+    let answer = ANSWER.rules(text);
+    if (!answer) {
+      const day = new Date().toISOString().slice(0, 10);
+      if (askClaude.day !== day) askClaude = { day, used: 0 };
+      if (askClaude.used < ASK_CLAUDE_A_DAY) {
+        askClaude.used++;
+        answer = await ANSWER.understand(text, { timeoutMs: 8000, retries: 0, onError: (e) => { reportError('instant-answer', e).catch(() => {}); } });
+      }
+    }
+    return res.json(ANSWER.chat(answer, { style: answer && answer.kind === 'buying' ? await styleNamed(text) : null }));
+  } catch (err) {
+    reportError('api-ask', err).catch(() => {});
+    return res.status(500).json({ error: 'That did not work. Please try again.' });
+  }
+});
 
 /* The homepage's Shop cards. Public fields only; 204 when there is nothing
    yet, and the page keeps its built-in cards. */
