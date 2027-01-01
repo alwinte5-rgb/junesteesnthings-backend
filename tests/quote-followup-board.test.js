@@ -51,7 +51,7 @@ function load(over = {}) {
     SMS: { quoteFollowup: () => ({ template: 'quote-followup', body: 'hi' }) },
     quoteLink: (c) => 'https://www.jtees.net/q/' + c,
     quoteMessages: () => ({ followup: 'Hi — just checking in' }), quoteTotals: () => ({ total: 100 }),
-    money: (n) => '$' + n, escEmail: String, SHOP_PHONE: 'x', SHOP_NAME: 'x', SHOP_SIGNER: 'x',
+    money: (n) => '$' + n, escEmail: String, emailBand: () => '', SHOP_PHONE: 'x', SHOP_NAME: 'x', SHOP_SIGNER: 'x',
   };
   vm.createContext(ctx);
   vm.runInContext(body + '\nthis.f = sendQuoteFollowUp;', ctx);

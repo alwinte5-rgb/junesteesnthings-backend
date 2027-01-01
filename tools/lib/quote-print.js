@@ -80,13 +80,13 @@ function renderQuotePrint(m) {
   body{margin:0;background:#eef1f6;color:#111827;font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
   .sheet{max-width:8.5in;margin:24px auto;background:#fff;padding:0.6in;box-shadow:0 2px 14px rgba(0,0,0,.08);position:relative}
   .bar{max-width:8.5in;margin:16px auto 0;display:flex;gap:10px;flex-wrap:wrap;padding:0 16px}
-  .bar button,.bar a{font:600 15px system-ui,sans-serif;padding:10px 20px;border-radius:100px;border:1px solid #0B1F4B;cursor:pointer;text-decoration:none}
-  .bar button{background:#0B1F4B;color:#fff}.bar a{background:#fff;color:#0B1F4B}
+  .bar button,.bar a{font:600 15px system-ui,sans-serif;padding:10px 20px;border-radius:100px;border:1px solid #0D0D12;cursor:pointer;text-decoration:none}
+  .bar button{background:#0D0D12;color:#fff}.bar a{background:#fff;color:#0D0D12}
   .top{display:flex;justify-content:space-between;gap:24px;align-items:flex-start;flex-wrap:wrap}
   .shop img{width:170px;height:auto;display:block;margin-bottom:6px}
   .shop div{font-size:13px;color:#374151}
   .doc{text-align:right}
-  .doc h1{margin:0;font-size:34px;letter-spacing:.06em;text-transform:uppercase;color:#0B1F4B}
+  .doc h1{margin:0;font-size:34px;letter-spacing:.06em;text-transform:uppercase;color:#0D0D12}
   .doc .no{font-size:15px;font-weight:700;margin-top:2px}
   .doc table{margin:8px 0 0 auto;border-collapse:collapse;font-size:13px}
   .doc td{padding:1px 0 1px 12px}.doc td:first-child{color:#6b7280}
@@ -98,20 +98,20 @@ function renderQuotePrint(m) {
   .bill div{font-size:14px}
   table.items{width:100%;border-collapse:collapse}
   table.items th{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#6b7280;text-align:left;
-                 border-bottom:2px solid #0B1F4B;padding:6px 6px}
+                 border-bottom:2px solid #0D0D12;padding:6px 6px}
   table.items td{padding:8px 6px;vertical-align:top;border-bottom:1px solid #e5e7eb}
   table.items .num{text-align:right;white-space:nowrap}
   tr.addon td{padding-top:2px;padding-bottom:6px;font-size:13px;color:#4b5563;border-bottom:1px solid #e5e7eb}
   tr.line + tr.addon td{border-top:0}
   .item{font-weight:600}.sub{font-size:12.5px;color:#4b5563;margin-top:2px}
-  .opt{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:#1848B8;margin-bottom:2px}
+  .opt{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:#0E78B8;margin-bottom:2px}
   tr.optional td{color:#6b7280}
   .muted{color:#6b7280}
   tbody.totals td{border-bottom:0;padding:4px 6px}
   tbody.totals tr:first-child td{padding-top:12px}
   tr.t-minus td{color:#166534}
-  tr.t-total td{font-size:17px;font-weight:800;border-top:2px solid #0B1F4B;padding-top:8px}
-  tr.t-due td{font-size:16px;font-weight:800;color:#0B1F4B}
+  tr.t-total td{font-size:17px;font-weight:800;border-top:2px solid #0D0D12;padding-top:8px}
+  tr.t-due td{font-size:16px;font-weight:800;color:#0D0D12}
   tr.t-note td{color:#6b7280;font-size:12.5px}
   .notes{margin-top:18px;font-size:13px;color:#374151;white-space:pre-wrap}
   .warn{margin-top:14px;padding:8px 12px;border:1px solid #f59e0b;border-radius:8px;background:#fffbeb;font-size:13px}

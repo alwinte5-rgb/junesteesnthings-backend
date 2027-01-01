@@ -32,7 +32,7 @@ test('note endpoint rejects private quotes and invalid input, and never claims s
   let fail = false, exists = true, writes = 0;
   vm.runInNewContext(body, {
     app: { post: (path, limit, fn) => { route = fn; } }, quoteToolRateLimit: () => {},
-    QUOTE_CODE_RE: /^[A-Z0-9]{10}$/, quotePage: (title, body) => body,
+    QUOTE_CODE_RE: /^[A-Z0-9]{10}$/, customerPage: (title, body) => body,
     pool: { query: async () => { if (fail) throw Error('offline'); return { rows: exists ? [{ code: 'AB12CD34EF' }] : [] }; } },
     saveCustomerQuoteNote: async () => { writes++; }, console: { error: () => {} }
   });
@@ -70,7 +70,7 @@ test('same-count size swaps are detected; estimate includes delivery and postage
 test('failed changes return an error and a payment arriving during the request cannot be overwritten', () => {
   const change = src.slice(src.indexOf("app.post('/q/:code/changes'"), src.indexOf("app.post('/admin/quote/:code/mark-paid'"));
   assert.match(change, /WHERE code=\$1 AND cancelled_at IS NULL AND COALESCE\(paid_amount, 0\) = 0/);
-  assert.match(change, /return res.status\(500\).send\(quotePage\('Changes not saved'/);
+  assert.match(change, /return res.status\(500\).send\(customerPage\('Changes not saved'/);
 });
 test('a digit in an email cannot match unrelated phone numbers in previous quotes', async () => {
   const routeText = src.slice(src.indexOf("app.get('/admin/api/quotes/prior'"), src.indexOf("app.post(['/admin/api/quotes'"));

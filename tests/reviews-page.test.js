@@ -301,7 +301,7 @@ function asker() {
     pool: { query: async () => ({ rows: [] }) },
   };
   vm.createContext(sandbox);
-  vm.runInContext(lift('escEmail') + '\n' + lift('requestReview'), sandbox);
+  vm.runInContext(lift('escEmail') + '\n' + lift('emailBand') + '\n' + lift('requestReview'), sandbox);
   return { ask: (a) => sandbox.requestReview(a), mails };
 }
 

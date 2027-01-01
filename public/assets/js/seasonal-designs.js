@@ -21,8 +21,11 @@
   }return out.sort(function(a,b){return a.days-b.days||a.id.localeCompare(b.id);});
  }
  function hash(s){var n=2166136261;for(var i=0;i<s.length;i++){n^=s.charCodeAt(i);n=Math.imul(n,16777619);}return n>>>0;}
+ /* The adult jokes have their own section (owner, 2027-01-01): never mixed in with the rest, nor featured for a holiday. */
+ var ADULT='Adult Jokes';
+ function adult(r){return String(r&&r.collection||'').trim().toLowerCase()===ADULT.toLowerCase();}
  function groups(items,now){var events=holidays(now),stamp=day(now),buckets=events.map(function(e){return{holiday:e,items:[]};});
-  var seen=new Set();items.forEach(function(r){var key=r.kind+'|'+String(r.name||'').toLowerCase();if(seen.has(key))return;seen.add(key);if(/^(?:artwork|asset)\s*\d|^\d[\d\s—-]*$/i.test(r.name||''))return;var s=text(r);for(var i=0;i<buckets.length;i++){if(buckets[i].holiday.match.test(s)){buckets[i].items.push(r);break;}}});
+  var seen=new Set();items.forEach(function(r){if(adult(r))return;var key=r.kind+'|'+String(r.name||'').toLowerCase();if(seen.has(key))return;seen.add(key);if(/^(?:artwork|asset)\s*\d|^\d[\d\s—-]*$/i.test(r.name||''))return;var s=text(r);for(var i=0;i<buckets.length;i++){if(buckets[i].holiday.match.test(s)){buckets[i].items.push(r);break;}}});
   return buckets.filter(function(b){return b.items.length;}).map(function(b){b.items.sort(function(a,c){return hash(stamp+a.kind+a.id)-hash(stamp+c.kind+c.id)||a.id-c.id;});return b;});
  }
  function mixed(items,now){var b=groups(items,now),out=[],at=0,more=true;while(more){more=false;b.forEach(function(g){if(g.items[at]){out.push(g.items[at]);more=true;}});at++;}return out;}
@@ -35,5 +38,5 @@
   return function(r){var s=text(r);return days.some(hit(s))&&!soon.some(hit(s));};
  }
  function order(items,now){var first=mixed(items,now),used=new Set(first.map(function(r){return r.kind+'-'+r.id;})),isPast=past(now),rest=items.filter(function(r){return !used.has(r.kind+'-'+r.id);}),late=new Map(rest.map(function(r){return[r,Number(isPast(r))];}));return first.concat(rest.sort(function(a,b){return late.get(a)-late.get(b)||Number(b.featured)-Number(a.featured)||a.name.localeCompare(b.name,'en',{numeric:true})||a.id-b.id;}));}
- return{day:day,holidays:holidays,groups:groups,mixed:mixed,past:past,order:order};
+ return{ADULT:ADULT,adult:adult,day:day,holidays:holidays,groups:groups,mixed:mixed,past:past,order:order};
 });

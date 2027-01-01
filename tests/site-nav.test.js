@@ -45,7 +45,7 @@ test('every menu link goes somewhere real', () => {
   const nav = JSON.parse(read('assets/data/site-nav.json'));
   const flat = (list) => list.flatMap((i) => (i.items ? flat(i.items) : [i]));
   const links = flat(nav.menu).map((i) => i.href);
-  for (const href of links) {
+  for (let href of links) {
     if (href.startsWith('https://design.jtees.net/')) {
       assert.match(href, /^https:\/\/design\.jtees\.net\/(products\.php(\?category_id=\d+)?|collection\.php\?c=[a-z-]+|editor\.php\?product_base=\d+|ready-made\.php)$/, href);
     } else if (href.startsWith('/#')) {
@@ -55,6 +55,7 @@ test('every menu link goes somewhere real', () => {
         const gallery=require('../tools/lib/public-design-gallery');const registered=new Map();gallery.registerPublicGallery({get(route,handler){registered.set(route,handler);}},{read:async()=>[]});assert.ok(registered.has(href),'public gallery route exists: '+href);continue;
       }
       // An extensionless page (/contact) is a file plus its own route in server.js.
+      href = href.split('?')[0];   // a section of a page (?collection=)
       const bare = !href.endsWith('/') && !path.extname(href);
       const file = href.endsWith('/') ? href + 'index.html' : bare ? href + '.html' : href;
       assert.ok(fs.existsSync(path.join(PUBLIC, file)), 'page exists: ' + href);

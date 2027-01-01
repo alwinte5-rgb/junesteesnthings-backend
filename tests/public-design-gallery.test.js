@@ -22,3 +22,16 @@ test('a design in a kit has its button, the server card and the script card alik
   assert.match(s,/<a class="dg-kit" data-from="design_kit" href="\/kit\?o=graduation&amp;d=1">Build a kit with this design<\/a>/);
   assert.doesNotMatch(s,/d=3"/);
 });
+
+test('the adult jokes are one section, opened only by choosing it: never in the full list, a search or a holiday',()=>{
+  const adult={...item(1,"You Ain't Gettin' It — Rude Santa (Adult)"),collection:'Adult Jokes'},rest=item(2,'Family Christmas'),all=[adult,rest];
+  for(const [route,q] of [['/shop-designs',{}],['/shop-designs',{q:'santa'}],['/seasonal-designs',{}],['/shop-designs',{collection:'Christmas'}]])
+    assert.doesNotMatch(renderGallery(shell,all,route,q,now),/Rude Santa/,route+JSON.stringify(q));
+  const s=renderGallery(shell,all,'/shop-designs',{collection:'Adult Jokes'},now);
+  assert.match(s,/<h1>Adult jokes\.<\/h1>/);assert.match(s,/Rude Santa/);
+  assert.doesNotMatch(s,/Family Christmas|dg-featured-grid/,'nothing else on that page');
+  const js=fs.readFileSync(path.join(__dirname,'../public/assets/js/design-gallery.js'),'utf8');
+  assert.match(js,/\(c\?r\.collection===c:!window\.JteesSeasonal\.adult\(r\)\)/,'the browser lists them the same way');
+  const nav=JSON.parse(fs.readFileSync(path.join(__dirname,'../public/assets/data/site-nav.json'),'utf8'));
+  assert.ok(nav.menu.find(m=>m.label==='Designs').items.some(i=>i.label==='Adult Jokes'&&i.href==='/shop-designs?collection=Adult%20Jokes'));
+});
