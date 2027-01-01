@@ -551,7 +551,7 @@ s0.parentNode.insertBefore(s1,s0);
 })();
 </script>
 <!--End of Tawk.to Script-->
-<script src="/assets/js/jt-chat.js?v=20270101a" defer></script>
+<script src="/assets/js/jt-chat.js?v=20270101b" defer></script>
 </body>
 </html>
 `;

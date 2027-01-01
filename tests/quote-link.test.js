@@ -19,7 +19,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const Q = require('../tools/lib/quote-link');
 const G = require('../tools/lib/grad-keyword');
-const { isGsm7 } = require('../tools/lib/sms-templates');
+const ANSWER = require('../tools/lib/instant-answer');
 
 const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
 
@@ -42,19 +42,10 @@ function lift(name) {
 
 const JAN = new Date('2027-01-15T18:00:00Z');
 const OCT = new Date('2026-10-15T18:00:00Z');
+const BODY = ANSWER.sms(ANSWER.clean({ kind: 'buying' }), { grad: true });
 
-test('the reply sends them to the quote form in plain words, with the grad page only Jan to June', () => {
-  for (const now of [JAN, OCT]) {
-    const r = Q.reply(now);
-    assert.ok(isGsm7(r), r);
-    assert.ok(r.length <= 306, `${r.length} chars: two segments at most`);
-    assert.match(r, /^June's Tees: /);
-    assert.match(r, /Reply STOP to opt out\.$/);
-    assert.match(r, /jtees\.net\/contact /, 'the quote form, followed by a space so the link ends there');
-    assert.doesNotMatch(r, /\$|\d+ ?%|free|guarantee|same[- ]day|business days|https?:|www\./i, 'no prices, dates or promises; jtees.net only');
-  }
-  assert.match(Q.reply(JAN), /Planning a graduation\? jtees\.net\/graduation /);
-  assert.doesNotMatch(Q.reply(OCT), /graduation/);
+test('the grad page is named only January to June', () => {
+  assert.ok(Q.inGradSeason(JAN) && !Q.inGradSeason(OCT));
   assert.ok(Q.inGradSeason(new Date('2027-07-01T04:30:00Z')), 'still June 30 in Chicago');
   assert.ok(!Q.inGradSeason(new Date('2027-07-01T18:00:00Z')));
 });
@@ -64,12 +55,14 @@ test('one a day per phone at most, in Chicago\'s day', () => {
   assert.strictEqual(Q.ref(new Date('2027-01-16T04:30:00Z')), 'quote-link:2027-01-15', '10:30pm in Chicago');
 });
 
-function run({ inbound = [{ phone: '+13125550199', lead_id: 42 }], status = 'sent', noteFails = false } = {}) {
+function run({ inbound = [{ phone: '+13125550199', lead_id: 42, said: 'I need a price' }], status = 'sent', noteFails = false } = {}) {
   const sql = [];
   const sends = [];
   const errors = [];
   const held = [];
+  const reads = [];
   const sandbox = {
+    readText: async (o) => { reads.push(o); return { answer: { kind: 'buying' }, body: BODY }; },
     GRADKW: G, QLINK: Q, forwardHeldText: async (...a) => { held.push(a); return true; },
     pool: { query: async (q, args) => {
       sql.push([q, args]);
@@ -83,7 +76,7 @@ function run({ inbound = [{ phone: '+13125550199', lead_id: 42 }], status = 'sen
   };
   vm.createContext(sandbox);
   vm.runInContext(lift('sendQuoteLinkReplies') + ';this.f = sendQuoteLinkReplies;', sandbox);
-  return { f: sandbox.f, sql, sends, errors, held };
+  return { f: sandbox.f, sql, sends, errors, held, reads };
 }
 
 test('the link goes under the lead rule and is noted on the lead without answering it', async () => {
@@ -95,10 +88,20 @@ test('the link goes under the lead rule and is noted on the lead without answeri
   assert.strictEqual(o.staffSent, true, 'a phone given is consent, only a STOP stops it');
   assert.strictEqual(o.ref, Q.ref());
   assert.strictEqual(o.msg.template, Q.TEMPLATE);
-  assert.strictEqual(o.msg.body, Q.reply());
+  assert.strictEqual(o.msg.body, BODY);
+  assert.deepStrictEqual({ ...r.reads[0] }, { phone: '+13125550199', text: 'I need a price', fresh: true }, 'the sweep reads what they wrote');
   const note = r.sql.find(([q]) => /INSERT INTO lead_notes/.test(q));
   assert.match(note[0], /VALUES \(\$1, 'text', \$2::text, TRUE\)/, 'auto: the lead still waits for a person, no follow-ups start');
-  assert.deepStrictEqual([...note[1]], [42, 'You texted: ' + Q.reply()], 'their answer comes back onto this lead');
+  assert.deepStrictEqual([...note[1]], [42, 'You texted: ' + BODY], 'their answer comes back onto this lead');
+});
+
+test('the webhook hands over what it already read, so a text is read once', async () => {
+  const r = run();
+  let n = 0;
+  await r.f({ phone: '+13125550199', read: async (fresh) => { n++; assert.strictEqual(fresh, true); return { answer: { kind: 'order' }, body: 'hello' }; } });
+  assert.strictEqual(n, 1);
+  assert.strictEqual(r.reads.length, 0);
+  assert.strictEqual(r.sends[0].msg.body, 'hello');
 });
 
 test('who gets it: only the text that made a new lead, from a number new to the shop', async () => {
@@ -219,10 +222,10 @@ test('the webhook: a new enquiry gets the link at once at any hour, the sweep re
   const hook = src.slice(src.indexOf("app.post('/webhooks/twilio/sms'"));
   const body = hook.slice(0, hook.indexOf('\napp.', 10));
   assert.match(body, /const newEnquiry = lead\.created && !GRADKW\.isKeyword\(text\);/);
-  assert.match(body, /const linkSent = newEnquiry\s+\? await sendQuoteLinkReplies\(\{ phone: from \}\)/);
+  assert.match(body, /const linkSent = newEnquiry\s+\? await sendQuoteLinkReplies\(\{ phone: from, read \}\)/);
   assert.match(body, /!linkSent && newEnquiry && !inTextingHours\(\)\s+&& !\(await saidStop\(from\)\.catch\(\(\) => true\)\)\s+&& await sendQuoteLinkReplies\(\{ phone: from, dryRun: true \}\)/,
     'a STOP number\'s night text is forwarded at once, not held for a link that cannot go');
-  assert.match(body, /owner && from\.replace\(\/\\D\/g, ''\)\.slice\(-10\) !== owner && !linkSent && !linkLater/);
+  assert.match(body, /owner && from\.replace\(\/\\D\/g, ''\)\.slice\(-10\) !== owner && !settled && !linkLater/);
   assert.match(lift('textToLead'), /return rows\.length \? \{ lead: rows\[0\]\.id, created: true \} : \{\};/, 'only a brand-new lead is a new enquiry');
   const sweep = src.slice(src.indexOf('const runSweep = async () => {'), src.indexOf('setTimeout(runSweep, 60 * 60 * 1000);'));
   const hours = sweep.indexOf('if (inTextingHours()) {');

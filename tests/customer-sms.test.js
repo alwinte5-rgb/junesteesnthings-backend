@@ -104,7 +104,7 @@ function loadMilestones({ already = [], due = 0 } = {}) {
     money: (n) => '$' + Number(n).toFixed(2), quoteSchedule: () => null, dayShort: (d) => String(d),
     quoteLink: (c) => 'https://www.jtees.net/q/' + c,
   });
-  vm.runInContext([liftFn('htmlToText'), liftFn('customerEmailHtml'), liftFn('pickupHowHtml'), liftFn('notifyQuoteMilestone')].join('\n')
+  vm.runInContext([liftFn('htmlToText'), liftFn('emailBand'), liftFn('customerEmailHtml'), liftFn('pickupHowHtml'), liftFn('notifyQuoteMilestone')].join('\n')
     + ';this.f = notifyQuoteMilestone;', ctx);
   return { f: ctx.f, sent, emails };
 }
@@ -123,7 +123,7 @@ test('a newly reached pickup is told once: a text and an email, "ready for picku
   assert.equal(emails.length, 1);
   assert.equal(emails[0].to, 'ada@example.com');
   assert.match(emails[0].subject, /ready for pickup — ABC123/);
-  assert.match(emails[0].html, /3047 N Lincoln Ave, Chicago, IL 60657 &middot; Mon-Fri 10:30am-6pm/, 'the same place and hours the text gives');
+  assert.match(emails[0].html, /3047 N Lincoln Ave #435, Chicago, IL 60657 &middot; Mon-Fri 10:30am-6pm/, 'the same place and hours the text gives');
   assert.equal(emails[0].kind, 'milestone:ready');
   assert.match(emails[0].preview, /^Hi Ada,\s+Your order \(24 tees\) is ready to pick up/,
     'the job page shows the message, not the heading and the button');
@@ -157,7 +157,7 @@ test('no ship method yet means pickup, with the address and how to get in', asyn
   await f({ ...base, ship_method: null }, { ...base, ship_method: null, shipped_at: new Date() });
   assert.match(sent[0].msg.body, /is ready! Pickup: 3047 N Lincoln Ave/);
   assert.match(emails[0].subject, /ready for pickup — ABC123/);
-  for (const re of [/3047 N Lincoln Ave, Chicago, IL 60657/, /an hour before/, /intercom for June/, /4th floor/, /lobby/]) {
+  for (const re of [/3047 N Lincoln Ave #435, Chicago, IL 60657/, /an hour before/, /intercom for June/, /4th floor/, /lobby/]) {
     assert.match(emails[0].html, re);
   }
 });

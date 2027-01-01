@@ -97,7 +97,7 @@ test('the public toolkit is off, and the owner preview is owner-only', () => {
 });
 
 test('a body the parser refuses is a 400 or 413 in the toolkit\'s shape, anything else goes on to be reported', () => {
-  const at = SERVER.indexOf("'/admin/api/kit'], (err");
+  const at = SERVER.indexOf("'/admin/api/kit', '/api/ask'], (err");
   assert.ok(at > 0 && at < SERVER.indexOf('app.use(express.json({'), 'the toolkit has its own body-error handler, before the general parser');
   const from = SERVER.indexOf('(err', at);
   const handler = vm.runInThisContext('(' + SERVER.slice(from, SERVER.indexOf('\n});', from)) + '\n})');

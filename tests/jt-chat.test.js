@@ -13,7 +13,8 @@ function fakeDom() {
   const make = (tag) => ({
     tagName: tag.toUpperCase(), style: {}, children: [], attrs: {}, textContent: '', value: '',
     setAttribute(k, v) { this.attrs[k] = v; },
-    appendChild(c) { this.children.push(c); return c; },
+    appendChild(c) { this.children.push(c); c.parentNode = this; return c; },
+    removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parentNode = null; return c; },
     focus() {},
   });
   const body = make('body');
@@ -34,8 +35,8 @@ function all(node, out = []) {
 const text = (n) => (n.textContent || '') + (n.children || []).map(text).join('');
 
 /* A page with the panel built and a fake Tawk. */
-function page({ tawk = {}, storage = {}, ongoing = false } = {}) {
-  const calls = { minimize: 0, maximize: 0, hide: 0, show: 0, attrs: [] };
+function page({ tawk = {}, storage = {}, ongoing = false, answer = null, host = 'www.jtees.net' } = {}) {
+  const calls = { minimize: 0, maximize: 0, hide: 0, show: 0, attrs: [], asked: [] };
   const T = Object.assign({
     minimize() { calls.minimize++; },
     maximize() { calls.maximize++; },
@@ -47,11 +48,12 @@ function page({ tawk = {}, storage = {}, ongoing = false } = {}) {
   }, tawk);
   const { document, body } = fakeDom();
   const window = {
-    Tawk_API: T,
+    Tawk_API: T, location: { hostname: host }, innerWidth: 1200,
+    fetch: async (url, o) => { calls.asked.push([url, o]); if (answer instanceof Error) throw answer; return { ok: !!answer, json: async () => answer }; },
     matchMedia: () => ({ matches: false }),
     localStorage: { getItem: (k) => (k in storage ? storage[k] : null), setItem: (k, v) => { storage[k] = String(v); } },
   };
-  vm.runInNewContext(SRC, { window, document, console: { warn() {}, log() {} }, setTimeout, Tawk_API: T });
+  vm.runInNewContext(SRC, { window, document, console: { warn() {}, log() {} }, setTimeout: (f, ms) => setTimeout(f, ms).unref(), Tawk_API: T });
   const nodes = all(body);
   const form = nodes.find((n) => n.tagName === 'FORM');
   const inputs = form.children.filter((n) => n.tagName === 'INPUT');
@@ -61,7 +63,7 @@ function page({ tawk = {}, storage = {}, ongoing = false } = {}) {
     form.onsubmit({ preventDefault() {} });
   };
   const button = (label) => nodes.find((n) => n.tagName === 'BUTTON' && ((n.textContent || '') + (n.innerHTML || '')).includes(label));
-  return { window, T, calls, form, err, submit, storage, inputs, button, nodes };
+  return { window, T, calls, form, err, submit, storage, inputs, button, nodes, body, all: () => all(body) };
 }
 
 test('name and email are checked before a chat starts', () => {
@@ -220,4 +222,80 @@ test('the shop hours the form goes by: Mon-Fri 10:30-6 in Chicago, as the phone 
     assert.strictEqual(shopOpen(new Date(t)), isOpen(new Date(t)), t);
   }
   assert.match(SRC, /We’re closed right now, but leave us a message\./);
+});
+
+const ANSWER = { kind: 'buying', text: 'We do custom hoodies!', person: false, links: [
+  { label: 'Hoodies', href: 'https://design.jtees.net/products.php?category_id=53' }, { label: 'Get a quote', href: 'https://www.jtees.net/contact?pick=apparel' },
+  { label: 'bad', href: 'https://evil.example/' }, { label: 'bad', href: 'javascript:alert(1)' }] };
+const settle = () => new Promise((r) => setTimeout(r, 5));
+function typed(p, q) {
+  const box = p.nodes.filter((n) => n.tagName === 'FORM')[1];
+  box.children[0].value = q;
+  box.onsubmit({ preventDefault() {} });
+  return box;
+}
+
+test('a typed question is answered in the panel with our own links, and goes to the agent with the chat (2027-01-01)', async () => {
+  const p = page({ answer: ANSWER, storage: { 'jt-chat-details': '1' } });
+  const box = typed(p, 'how much are <b>hoodies</b>');
+  assert.equal(box.children[1].disabled, true, 'not sent twice while it waits');
+  typed(p, 'again');
+  await settle();
+  assert.equal(p.calls.asked.length, 1);
+  assert.equal(p.calls.asked[0][0], '/api/ask');
+  assert.deepEqual(JSON.parse(p.calls.asked[0][1].body), { text: 'how much are <b>hoodies</b>' });
+  const links = p.all().filter((n) => n.tagName === 'A' && n.href);
+  assert.deepEqual(links.map((a) => a.href), [ANSWER.links[0].href, ANSWER.links[1].href], 'nothing but our pages');
+  assert.ok(p.all().some((n) => n.textContent === ANSWER.text));
+  assert.ok(p.all().some((n) => n.textContent === 'how much are <b>hoodies</b>'), 'written as text');
+  assert.ok(!p.all().some((n) => String(n.innerHTML || '').includes('<b>hoodies')));
+  assert.equal(box.children[1].disabled, false);
+  p.window.jtOpenChat();
+  assert.equal(p.calls.attrs[0]['quick-question'], 'how much are <b>hoodies</b>');
+});
+
+test('no answer to be had: the quote form and a person, never a dead end', async () => {
+  for (const answer of [null, new Error('offline')]) {
+    const p = page({ answer });
+    typed(p, 'hoodies?');
+    await settle();
+    assert.ok(p.all().some((n) => /could not look that up[\s\S]*real person/.test(n.textContent || '')));
+    assert.ok(p.all().some((n) => n.href === 'https://www.jtees.net/contact'));
+  }
+});
+
+test('on design.jtees.net the question goes to www.jtees.net', async () => {
+  const p = page({ answer: ANSWER, host: 'design.jtees.net' });
+  typed(p, 'hoodies?');
+  await settle();
+  assert.equal(p.calls.asked[0][0], 'https://www.jtees.net/api/ask');
+});
+
+const cards = (p) => p.body.children.filter((n) => n.attrs.role === 'status');
+test('in a live chat the answer shows as a card, once, until an agent writes', async () => {
+  const p = page({ answer: ANSWER, ongoing: true });
+  p.T.onChatMessageVisitor('how much are hoodies');
+  await settle();
+  assert.equal(cards(p).length, 1);
+  p.T.onChatMessageVisitor({ message: 'hoodies??' });
+  await settle();
+  assert.equal(p.calls.asked.length, 2);
+  assert.equal(cards(p).length, 1, 'the same answer is not shown again');
+  p.T.onChatMessageAgent();
+  assert.equal(cards(p).length, 0);
+  p.T.onChatMessageVisitor('and mugs?');
+  await settle();
+  assert.equal(p.calls.asked.length, 2, 'an agent is there: nothing is looked up');
+});
+
+test('a message for a person gets no card, nor does an agent who wrote while it was looked up', async () => {
+  const p = page({ answer: { kind: 'order', text: 'x', links: [], person: true }, ongoing: true });
+  p.T.onChatMessageVisitor('where is my order');
+  await settle();
+  assert.equal(cards(p).length, 0);
+  const q = page({ answer: ANSWER, ongoing: true });
+  q.T.onChatMessageVisitor('hoodies?');
+  q.T.onChatMessageAgent();
+  await settle();
+  assert.equal(cards(q).length, 0);
 });

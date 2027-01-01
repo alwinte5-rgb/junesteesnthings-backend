@@ -15,8 +15,10 @@
    (sendQuoteLinkReplies) from the webhook at any hour, since they wrote first
    (owner, 2027-01-01); what could not go at night, the hourly sweep retries
    from 9am, and a night text it then cannot answer goes to the owner's phone
-   at that point (forwardHeldText). Anyone this is not for gets the plain "we
-   got it" (auto-reply.js).
+   at that point (forwardHeldText). Since 2027-01-01 it answers what they asked:
+   the page for the product they named beside the quote form, an answer to a
+   common question, or "a real person will answer you" when it is not for the
+   form (instant-answer.js). Anyone this is not for: auto-reply.js.
 
    It is an automatic note on their lead, as the GRAD reply is: the lead still
    waits on Leads for a person, and the lead follow-ups (which ask them to
@@ -27,8 +29,6 @@
 const TEMPLATE = 'quote-link';
 const REPEAT_DAYS = 30;
 const MAX_TRIES = 3;
-const FORM = 'jtees.net/contact';
-const GRAD_PAGE = 'jtees.net/graduation';
 /* How long after the link a quote form from the same phone closes the text lead. */
 const CLOSE_WITHIN_DAYS = 30;
 const CLOSED_REASON = 'They sent the quote form';
@@ -44,15 +44,6 @@ function inGradSeason(now = new Date()) {
   return chicago(now).m <= 6;
 }
 
-/* Plain GSM-7 characters, at most two segments (153 each); no prices, dates
-   or promises; jtees.net only. */
-function reply(now = new Date()) {
-  return "June's Tees: Thanks for your text! The fastest way to your price is our quote form: " + FORM +
-    " Tell us what you need and we'll email your quote." +
-    (inGradSeason(now) ? ' Planning a graduation? ' + GRAD_PAGE : '') +
-    ' Reply STOP to opt out.';
-}
-
 /* The dedupe key (sms_messages_once): at most one a day per phone, so the
    webhook and the sweep can never both send it. The REPEAT_DAYS rule is the
    sender's own check. */
@@ -61,4 +52,4 @@ function ref(now = new Date()) {
   return `${TEMPLATE}:${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 }
 
-module.exports = { TEMPLATE, REPEAT_DAYS, MAX_TRIES, FORM, GRAD_PAGE, CLOSE_WITHIN_DAYS, CLOSED_REASON, inGradSeason, reply, ref };
+module.exports = { TEMPLATE, REPEAT_DAYS, MAX_TRIES, CLOSE_WITHIN_DAYS, CLOSED_REASON, inGradSeason, ref };
