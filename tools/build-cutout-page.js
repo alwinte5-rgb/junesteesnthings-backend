@@ -526,11 +526,12 @@ const PRINT_HTML = `<!DOCTYPE html>
   @page{size:letter;margin:12mm 15mm;}
   *{box-sizing:border-box;margin:0;padding:0;}
   body{font:13px/1.55 -apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif;color:#374151;}
-  .head{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:3px solid #0D0D12;padding-bottom:10px;}
-  .head h1{font-size:23px;font-weight:900;color:#0D0D12;letter-spacing:-.01em;}
-  .head .who{text-align:right;font-size:11px;color:#6B7280;line-height:1.5;}
-  .head .who b{color:#0D0D12;font-size:12.5px;display:block;}
-  .intro{margin:14px 0 4px;font-size:12.5px;color:#374151;max-width:76%;}
+  .head{display:flex;justify-content:space-between;align-items:center;background:#0D0D12;border-bottom:3px solid #E0107A;padding:9px 16px;-webkit-print-color-adjust:exact;print-color-adjust:exact;}
+  .head img{height:58px;width:auto;display:block;}
+  h1{font-size:23px;font-weight:900;color:#0D0D12;letter-spacing:-.01em;margin-top:14px;}
+  .head .who{text-align:right;font-size:11px;color:#fff;line-height:1.5;}
+  .head .who b{color:#fff;font-size:12.5px;display:block;}
+  .intro{margin:6px 0 4px;font-size:12.5px;color:#374151;max-width:76%;}
   h2{font-size:12px;font-weight:800;color:#0D0D12;text-transform:uppercase;letter-spacing:.09em;margin:20px 0 2px;}
   /* Capped so the whole sheet stays ONE page — it is a handout, and a
      second page that holds only a footer gets thrown away or, worse, printed. */
@@ -547,9 +548,10 @@ const PRINT_HTML = `<!DOCTYPE html>
   .foot{margin-top:18px;padding-top:9px;border-top:1px solid #E5E7EB;font-size:10.5px;color:#6B7280;display:flex;justify-content:space-between;}
 </style></head><body>
   <div class="head">
-    <h1>Big Head Cutouts</h1>
+    <img src="../assets/images/brand/logo-2026-900.png" alt="June&rsquo;s Tees &amp; Things" />
     <div class="who"><b>June&rsquo;s Tees &amp; Things</b>3047 N Lincoln Ave #435, Chicago IL 60657<br />(773) 900-4592 &middot; jtees.net</div>
   </div>
+  <h1>Big Head Cutouts</h1>
   <p class="intro">Printed and cut around the outline on rigid board, in ${SIZES.map((s) => s + '&Prime;').join(', ')}.
      Send us the photo and the size. The measurement is the height of the finished cutout.</p>
   <div class="scale">${scaleDrawing(SIZES)}</div>
