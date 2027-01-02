@@ -55,12 +55,12 @@ const SERVICES = [
       'folded, shipping included. Printed by SinaLite. Price is for a 3,000 run only.' },
   /* Owner, 2026-10-20: customers took the garment research and spec sheets
      and bought elsewhere ("I've made at least 10 of these"). Paid up front
-     (under $100, so the quote page asks for it in full) and taken off their
-     order with the quote's discount fields if they order within 30 days. */
+     (under $100, so the quote page asks for it in full). June, 2027-01-01:
+     non-refundable, and never taken off their order. */
   { name: 'Garment Sourcing — options + spec sheet', price: '25.00',
     description: 'We research garments for your project: options that fit your budget, ' +
       'fabric and fit details, colors, size charts and supplier pricing, on a spec sheet ' +
-      'with photos. The $25 comes off your order if you order with us within 30 days.' },
+      'with photos. The $25 fee is non-refundable.' },
 ];
 
 /* retired: off the quote form (owner, 2026-10-21: "you can remove the sticker
