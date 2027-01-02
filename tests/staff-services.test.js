@@ -79,11 +79,23 @@ test('a service line is costed as a service, not as half-price blanks', () => {
   assert.strictEqual(est.lines[0].basis, 'service: no supplier cost');
 });
 
-test('the garment sourcing fee is $25, says it is credited, and --only can add it alone (owner, 2026-10-20)', () => {
+test('the garment sourcing fee is $25, is non-refundable, and --only can add it alone (June, 2027-01-01)', () => {
   const tool = fs.readFileSync(path.join(__dirname, '..', 'tools', 'add-services.js'), 'utf8');
   // The list itself lives in tools/lib/services.js (shared with the print pages).
   const fee = require('../tools/lib/services').service('Garment Sourcing — options + spec sheet');
   assert.strictEqual(fee.price, '25.00');
-  assert.match(fee.description, /comes off your order if you order with us within 30 days/);
+  assert.match(fee.description, /The \$25 fee is non-refundable\./);
+  assert.ok(!/comes? off|credit/i.test(fee.description));
   assert.match(tool, /--only matched no service/);
+});
+
+test('the sales lesson says the sourcing fee is non-refundable, and saved copies of the old wording update', () => {
+  const lesson = require('../tools/lib/courses').lessonArticles().find((l) => /garment sourcing fee/.test(l.body));
+  const now = 'it is non-refundable. It does not come off their order.';
+  const then = 'it comes off their order if they order within 30 days.';
+  assert.ok(lesson.body.includes(now) && !lesson.body.includes(then));
+  // `was` lists every older wording a live lesson may still have.
+  assert.ok(lesson.was.includes(lesson.body.replace(now, then)), 'the lesson as it was until today');
+  assert.ok(lesson.was.some((w) => !/garment sourcing fee/.test(w)), 'and the older copies from before the fee');
+  for (const c of Object.values(require('../tools/lib/courses').COURSES)) assert.ok(!JSON.stringify(c.modules.map((m) => [m.lessons.map((l) => l.body), m.quiz])).includes('comes off their order'));
 });
