@@ -1,6 +1,7 @@
 'use strict';
 /* What a customer opens or gets by email is in the new look (rebrand 2026;
-   owner, 2027-01-01); the back office keeps its own colors. */
+   owner, 2027-01-01), and so is the back office (owner, 2027-01-01:
+   "continue the rebranding"). */
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -41,4 +42,12 @@ test('the quote page and every page a customer opens use the customer frame; the
   assert.match(src, /customerPage\(`Delivery for/);
   assert.match(src, /quotePage\('New quote'/, 'the quote editor is the shop\'s');
   assert.match(fn('customerPage'), /css: CUSTOMER_CSS/);
+});
+
+test('the back office and the shop\'s own emails have none of the old colors', () => {
+  const dir = path.join(__dirname, '..', 'tools', 'lib');
+  const files = [dir, path.join(dir, 'courses')].flatMap((d) => fs.readdirSync(d).filter((f) => f.endsWith('.js')).map((f) => path.join(d, f)));
+  for (const f of [path.join(__dirname, '..', 'server.js'), ...files]) {
+    assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /#(?:1848B8|0B1F4B|F0275A)\b|rgba\(11, ?31, ?75|rgba\(24, ?72, ?184/i, path.basename(f));
+  }
 });

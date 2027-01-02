@@ -17,7 +17,7 @@ const cents = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; }
  * "November 2026"). Helpers: esc (HTML), money (dollars -> "$1.00").
  */
 function financeCard(read, { from, to, name, booksUrl, esc, money, now = Date.now() }) {
-  const open = (path, text) => `<a href="${booksUrl}${path}" style="color:#1848B8">${esc(text)}</a>`;
+  const open = (path, text) => `<a href="${booksUrl}${path}" style="color:#0E78B8">${esc(text)}</a>`;
   const head = `<div class="card" style="margin-top:14px" id="from-the-bank">
     <h2 style="margin:0 0 4px;font-size:16px">From the bank</h2>
     <p class="muted" style="font-size:12.5px;margin:0 0 10px">What really went through the accounts in ${esc(name)},

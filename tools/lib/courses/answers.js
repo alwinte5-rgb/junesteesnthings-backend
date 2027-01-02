@@ -77,7 +77,7 @@ module.exports = {
   '[owner to fill in: which editing and AI tools the shop pays for, and whose account you use]':
     'CapCut Pro, paid for by the shop on the shop\'s account; June sets up your sign-in. Descript may be added later for transcripts.',
   '[owner to fill in: our caption font and colors]':
-    'Inter Bold, white text with a navy (#0B1F4B) outline, and our pink (#F0275A) for the one key word',
+    'Inter Bold, white text with a black (#0D0D12) outline, and our pink (#E0107A) for the one key word',
   '[owner to fill in: our TikTok, Instagram, YouTube and Facebook account names, and how the content person signs in to each]':
     'jtees228 on Facebook, Instagram, TikTok and YouTube. June adds you through Meta Business Suite and each app\'s team access, so you never need her password.',
   '[owner to fill in: whether videos are scheduled in COS Creator Studio or posted in each app]':

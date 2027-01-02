@@ -442,7 +442,7 @@ function mount(app, deps) {
             <div style="font-size:12.5px">${((r.payload || {}).lines || []).map((l) => `${l.qty} &times; ${esc(l.product)}${l.colour ? ` (${esc(l.colour)})` : ''}`).join('<br>')}</div></td>
           <td style="padding:8px 6px;font-size:13px">${pieces} pcs<div class="muted">${fmtDate(r.created_at)}</div></td>
           <td style="padding:8px 6px;font-size:13px"><b>${esc(r.status_cache)}</b>${r.authorized_revision ? `<div class="muted">authorized rev ${r.authorized_revision}</div>` : ''}</td>
-          <td style="padding:8px 6px;font-size:13px">${r.quote_code ? `<a href="/admin/quote/${encodeURIComponent(r.quote_code)}" style="color:#1848B8">${esc(r.quote_code)}</a>` : open ? `
+          <td style="padding:8px 6px;font-size:13px">${r.quote_code ? `<a href="/admin/quote/${encodeURIComponent(r.quote_code)}" style="color:#0E78B8">${esc(r.quote_code)}</a>` : open ? `
             <form method="POST" action="/admin/wholesale/link" style="display:flex;gap:4px"><input type="hidden" name="id" value="${esc(r.public_id)}">
               <input name="code" placeholder="Quote code" maxlength="10" style="width:110px"><button class="btn" style="padding:4px 10px;font-size:12.5px">Link</button></form>
             <form method="POST" action="/admin/wholesale/decline" style="margin-top:4px" onsubmit="var n=prompt('Why? (the business sees this)');if(n===null)return false;this.reason.value=n;return true;">
@@ -503,7 +503,7 @@ function mount(app, deps) {
           <pre style="user-select:all;white-space:pre-wrap;word-break:break-all">${esc(key)}</pre>
           ${hookSecret ? `<b>Webhook signing secret</b> (their system checks each update with it):
           <pre style="user-select:all;white-space:pre-wrap;word-break:break-all">${esc(hookSecret)}</pre>` : ''}
-          <p><a href="/admin/wholesale" style="color:#1848B8">Back to Wholesale</a></p></div>`, 'wholesale'));
+          <p><a href="/admin/wholesale" style="color:#0E78B8">Back to Wholesale</a></p></div>`, 'wholesale'));
       }
       const id = parseInt(b.id, 10);
       if (!Number.isInteger(id) || !['suspend', 'activate'].includes(b.action)) return back(res, 'err', 'That did not work. Please try again.');

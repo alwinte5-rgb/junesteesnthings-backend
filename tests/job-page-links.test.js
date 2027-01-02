@@ -10,7 +10,7 @@ const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
 test('a Quotes board card opens the job page from its name and an Open job button', () => {
   const card = src.slice(src.indexOf('return `<div class="card" id="q-${q.code}">'));
   const top = card.slice(0, 900);
-  assert.match(top, /<a href="\/admin\/production\/\$\{q\.code\}"\s+style="color:#0B1F4B;text-decoration:none"><b>/);
+  assert.match(top, /<a href="\/admin\/production\/\$\{q\.code\}"\s+style="color:#0D0D12;text-decoration:none"><b>/);
   assert.match(card.slice(0, card.indexOf('>View as customer</a>')), /href="\/admin\/production\/\$\{q\.code\}">Open job<\/a>/);
 });
 

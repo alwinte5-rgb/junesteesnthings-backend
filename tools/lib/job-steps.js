@@ -236,20 +236,20 @@ const CSS = `
 .js-gray{background:#eef1f6;color:#46505f;border-color:#dbe1ec}
 .js-yellow{background:#fff3cd;color:#7a5200;border-color:#f0d78a}
 .js-green{background:#dcf5e5;color:#11603a;border-color:#a9dfbf}
-.js-blue{background:#e0eaff;color:#1848B8;border-color:#b9cdfb}
+.js-blue{background:#e0eaff;color:#0E78B8;border-color:#b9cdfb}
 .js-red{background:#fde4e1;color:#a11c14;border-color:#f3b6af}
 .js-sub{font-size:12px;color:#46505f;margin-top:3px;overflow-wrap:anywhere}
 .js-strip{display:flex;gap:3px;margin-top:8px}
 .js-strip i{flex:1 1 0;height:7px;border-radius:4px;background:#dfe5ef}
 .js-strip i.d{background:#2f9e63}.js-strip i.p{background:#b9c4d6}
 .js-strip i.n-gray{background:#8a97ad}.js-strip i.n-yellow{background:#e3a008}.js-strip i.n-green{background:#2f9e63;opacity:.45}
-.js-strip i.n-blue{background:#1848B8}.js-strip i.n-red{background:#d92d20}
+.js-strip i.n-blue{background:#0E78B8}.js-strip i.n-red{background:#d92d20}
 .js-list{list-style:none;margin:10px 0 0;padding:0}
 .js-list li{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-top:1px solid #eef1f6;flex-wrap:wrap}
 .js-dot{flex:none;width:24px;height:24px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:12.5px;font-weight:700;background:#eef1f6;color:#6b7280}
 .js-dot.d{background:#2f9e63;color:#fff}
 .js-dot.n-gray{background:#8a97ad;color:#fff}.js-dot.n-yellow{background:#e3a008;color:#fff}.js-dot.n-green{background:#11603a;color:#fff}
-.js-dot.n-blue{background:#1848B8;color:#fff}.js-dot.n-red{background:#d92d20;color:#fff}
+.js-dot.n-blue{background:#0E78B8;color:#fff}.js-dot.n-red{background:#d92d20;color:#fff}
 .js-what{flex:1 1 170px;min-width:0}.js-what small{display:block;color:#5a6a86;overflow-wrap:anywhere}
 .js-list form{margin:0}.js-do{min-height:40px}
 .js-undo{background:none;border:0;color:#5a6a86;text-decoration:underline;font:inherit;font-size:12.5px;cursor:pointer;padding:8px 4px}

@@ -94,7 +94,7 @@ test('quote requests and embroidery requests save it; the owner sees it, escaped
   assert.match(server, /first_touch: parseFirstTouch\(req\.headers\.cookie\) \}/);
   assert.match(server, /INSERT INTO submissions \(name, phone, email, description, photo_url, dedupe_key, first_touch[,)]/);
   assert.match(server, /dedupe_key, source, first_touch\)\s+VALUES \(\$1,\$2,\$3,\$4,\$5,\$6,'embroidery',\$7\)/);
-  assert.match(server, /Came from: <b style="color:#0B1F4B">\$\{\s*escEmail\(firstTouchLabel\(l\.first_touch\)\)\}/);
+  assert.match(server, /Came from: <b style="color:#0D0D12">\$\{\s*escEmail\(firstTouchLabel\(l\.first_touch\)\)\}/);
   assert.match(server, /landed on \$\{escEmail\(l\.first_touch\.land\)\}/);
   assert.match(server, /Came from<\/td><td style="padding:8px;">\$\{escEmail\(firstTouchLabel\(s\.first_touch\)\)\}/);
   assert.match(server, /came from \$\{escEmail\(firstTouchLabel\(parseFirstTouch\(/, 'studio orders: re-cleaned, escaped');

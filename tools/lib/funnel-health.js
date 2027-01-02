@@ -71,7 +71,7 @@ function funnelHealthHtml({ ga, db, esc }) {
       <td style="${cell};text-align:right;${drop ? 'color:#b91c1c;font-weight:700' : p > 0 ? 'color:#166534' : 'color:#6b7280'}">${drop ? '⚠ ' : ''}${change}</td></tr>`;
   }).join('');
   const gaNote = ga && !ga.ok ? `<p style="color:#6b7280;font-size:12px;margin:4px 0">Website numbers missing: ${esc(ga.reason || 'Google Analytics did not answer')}</p>` : '';
-  return `<h3 style="color:#1848B8;margin:20px 0 6px">Funnel health: last week vs the week before</h3>
+  return `<h3 style="color:#0E78B8;margin:20px 0 6px">Funnel health: last week vs the week before</h3>
     <table style="width:100%;border-collapse:collapse"><tr>
       <th style="text-align:left;font-size:12px;color:#6b7280;padding:4px 8px">Step</th>
       <th style="text-align:right;font-size:12px;color:#6b7280;padding:4px 8px">Last week</th>

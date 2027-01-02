@@ -115,7 +115,7 @@ function reminderAction(feed, local) {
  * `feed` is books-feed's read(): { data, error, off }.
  */
 function reminderEmail(feed, { today, booksUrl, esc }) {
-  const link = (path, text) => `<a href="${booksUrl}${path}" style="color:#1848B8">${esc(text)}</a>`;
+  const link = (path, text) => `<a href="${booksUrl}${path}" style="color:#0E78B8">${esc(text)}</a>`;
   if (!feed || feed.off) return null;
   if (!feed.data || feed.stale) {
     return {
