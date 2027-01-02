@@ -7,7 +7,8 @@
  * written back and has no quote:
  *
  *   day 2 after our last word    follow-up 1: a text and an email
- *   3 days after follow-up 1     follow-up 2: "we'll close it for now"
+ *   3 days after follow-up 1     follow-up 2: "we'll close it for now", or "it
+ *                                is still open" to a lead that texted us
  *   3 days after follow-up 2     let go, as "No reply after two follow-ups";
  *                                never a lead that texted us (`l.texted`), which
  *                                stays until it is quoted (owner, 2027-01-01)
@@ -124,6 +125,23 @@ function messages(step, l, { signer = 'June', shop = "June's Tees" } = {}) {
       /* Without the description: on a lead added by hand or a logged call it
          is the shop's own note, and this email goes out unread. */
       email: LEADMAIL.followUp({ ...l, name, description: '' }, { signer, shop }),
+    };
+  }
+  /* A lead that texted us is not closed (decide()), so it is not told it will
+     be (owner, 2027-01-01). */
+  if (l && l.texted) {
+    return {
+      text: `${hi}, your request is still open. Whenever you're ready, reply here and we'll put your quote together.`,
+      email: {
+        subject: `Your request with ${shop} is still open`,
+        body: `${hi},
+
+Your request is still open. Whenever you're ready, just reply to this email and I'll put your quote together.
+
+Thank you,
+${signer}
+${shop}`,
+      },
     };
   }
   return {

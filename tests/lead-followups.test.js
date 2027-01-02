@@ -74,6 +74,23 @@ test('the messages: first name, no prices, texts fit, the second says it closes'
   assert.ok(sms.length <= 300);
 });
 
+test('a lead that texted us stays open, so the second message never says it closes', () => {
+  const two = F.messages('second', { name: 'myla jones', texted: true });
+  assert.match(two.text, /^Hi Myla, your request is still open\./);
+  assert.match(two.email.subject, /is still open$/);
+  assert.match(two.email.body, /^Hi Myla,\n\nYour request is still open\./);
+  assert.ok(!/clos(e|ing)/i.test([two.text, two.email.subject, two.email.body].join(' ')));
+  assert.ok(F.smsBody(two.text).length <= 160, 'one text, not two');
+  assert.match(F.messages('second', { name: 'caller', texted: true }).text, /^Hi, your request is still open/);
+  const one = { name: 'Myla', description: 'Shirts' };
+  assert.deepStrictEqual(F.messages('first', { ...one, texted: true }), F.messages('first', one), 'the first is the same for everyone');
+  assert.match(F.messages('second', { name: 'Myla', texted: false }).text, /we'll close your request/, 'a lead that never texted is let go, and told so');
+  /* The job has to pass it on, or every lead is told it closes. */
+  const job = src.slice(src.indexOf('async function sendLeadFollowUps('), src.indexOf('/** The leads nobody has answered'));
+  assert.match(job, /\$\{LEAD_TEXTED\} AS texted/);
+  assert.match(job, /LEADFU\.messages\(due\.step, l,/);
+});
+
 test('the card line says what went and what is next, and not what will not happen', () => {
   const fmt = (t) => new Date(t).toISOString().slice(5, 10);
   assert.strictEqual(F.cardLine(lead(), null, fmt), '');
