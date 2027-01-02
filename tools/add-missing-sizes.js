@@ -21,6 +21,7 @@ const path = require('path');
 const { urlFromStdinJson, mysql, dejson, enjson, sq } = require('./lib/db');
 const { makeClient } = require('./lib/ssa-client');
 const { pieceCost, costBySize, baseCostOf, readSizes, sizeOptions } = require('./lib/ssa-costs');
+const { fullList } = require('./lib/own-stock');
 
 /** { missing: [size], order: [size] } — the priced S&S sizes this product
  *  does not offer, and every priced S&S size in S&S's order. */
@@ -29,7 +30,8 @@ function missingSizes(attrs, rows) {
   for (const r of rows) if (r.sizeName && pieceCost(r) > 0 && order[r.sizeName] === undefined) order[r.sizeName] = Number(r.sizeOrder || 999);
   const theirs = Object.keys(order).sort((a, b) => order[a] - order[b]);
   const s = readSizes(attrs);
-  const ours = new Set(((s && s.values && s.values.multiple_options) || []).map((o) => String(o.value || o.title)));
+  /* One that is hidden while sold out (lib/own-stock) is offered, not missing. */
+  const ours = new Set(fullList(s && s.values, 'multiple_options').map((o) => String(o.value || o.title)));
   return { missing: theirs.filter((t) => !ours.has(t)), order: theirs };
 }
 

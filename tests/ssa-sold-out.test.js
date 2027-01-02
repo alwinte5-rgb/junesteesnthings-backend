@@ -13,7 +13,8 @@ test('stock is counted at every warehouse, dropship and Canada included', () => 
 });
 
 test('a live S&S product with no stock is switched off the same run; staged rows and Bella+Canvas are not', () => {
-  assert.match(src, /if \(!bySize\.allQty && p\.supplier === 'ssa' && !atSanMar\(p\.name\)\) soldOut\.push\(p\);/);
+  assert.match(src, /const liveSsa = p\.supplier === 'ssa' && !atSanMar\(p\.name\);/);
+  assert.match(src, /const gone = liveSsa && \(!bySize\.allQty \|\| \(own && !own\.total\)\);\n    if \(gone\) soldOut\.push\(p\);/);
   assert.match(src, /for \(const p of soldOut\) stmts\.push\(`UPDATE lumise_products SET active=0, ssa_auto_off=NOW\(\) WHERE id=\$\{p\.id\};`\);/,
     'ssa_auto_off marks it as the sync\'s own, so revival can bring it back');
 });

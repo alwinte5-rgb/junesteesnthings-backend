@@ -1,17 +1,8 @@
 'use strict';
-const {mysql,mysqlUrlFrom}=require('./db');
+const {mysql,mysqlUrlFrom,dejson}=require('./db');
 const {atSanMar}=require('./ssa-costs');
+const {stockTotal,ownStock}=require('./own-stock');
 
-/** A missing inventory field is unknown, never a zero. Prices play no part. */
-function stockTotal(rows){
- if(!Array.isArray(rows)||!rows.length)return null;
- let total=0;
- for(const row of rows){
-  if(!row||typeof row.colorName!=='string'||typeof row.sizeName!=='string'||!Array.isArray(row.warehouses)||!row.warehouses.length)return null;
-  for(const w of row.warehouses){if(!w||!['number','string'].includes(typeof w.qty)||String(w.qty).trim()===''||!Number.isSafeInteger(Number(w.qty))||Number(w.qty)<0)return null;total+=Number(w.qty);}
- }
- return total;
-}
 async function refreshStock({read,fetchStyle,hide,onProgress=()=>{},maxHide=10}){
  const products=await read(),report={checked:0,available:0,hidden:[],sold_out:[],unknown:[],other_supplier:[],held:false};
  const byStyle=new Map();
@@ -19,8 +10,9 @@ async function refreshStock({read,fetchStyle,hide,onProgress=()=>{},maxHide=10})
   if(!Number.isSafeInteger(Number(p.sid))||Number(p.sid)<1){report.unknown.push({id:p.id,name:p.name,reason:'Supplier style is not linked'});continue;}
   const style=Number(p.sid);if(!byStyle.has(style))byStyle.set(style,[]);byStyle.get(style).push(p);
  }
- for(const [style,products]of byStyle){let qty=null;try{qty=stockTotal(await fetchStyle(style));}catch{/* No confirmed answer: retain visibility. */}
-  for(const p of products){report.checked++;if(qty===null)report.unknown.push({id:p.id,name:p.name,reason:'Supplier stock could not be confirmed'});else if(qty===0)report.sold_out.push({id:p.id,name:p.name});else report.available++;}onProgress({...report});
+ for(const [style,products]of byStyle){let rows=null;try{rows=await fetchStyle(style);}catch{/* No confirmed answer: retain visibility. */}
+  /* Counted over the colors and sizes the product sells, as the daily sync counts them. */
+  for(const p of products){report.checked++;const own=p.attributes?ownStock(dejson(p.attributes),rows):null,qty=own?own.total:stockTotal(rows);if(qty===null)report.unknown.push({id:p.id,name:p.name,reason:'Supplier stock could not be confirmed'});else if(qty===0)report.sold_out.push({id:p.id,name:p.name});else report.available++;}onProgress({...report});
  }
  // Match the existing supplier sync's protection against a mass-zero feed.
  report.held=report.sold_out.length>maxHide;
@@ -36,7 +28,7 @@ function stockController({invalidate=()=>{},env=process.env,db=mysql,fetcher=fet
   running=(async()=>{try{
    let lastCall=0;
    const report=await refreshStock({
-    read:async()=>db(url,"SELECT id,name,supplier_style_id sid FROM lumise_products WHERE active=1 AND supplier='ssa' ORDER BY id;",{rows:true}).map(p=>({...p,id:Number(p.id)})),
+    read:async()=>db(url,"SELECT id,name,supplier_style_id sid,IFNULL(attributes,'') attributes FROM lumise_products WHERE active=1 AND supplier='ssa' ORDER BY id;",{rows:true}).map(p=>({...p,id:Number(p.id)})),
     fetchStyle:async id=>{const wait=350-(Date.now()-lastCall);if(wait>0)await new Promise(r=>setTimeout(r,wait));lastCall=Date.now();
      const r=await fetcher('https://api.ssactivewear.com/v2/products/?styleid='+id,{headers:{Authorization:'Basic '+Buffer.from(env.SSA_ACCOUNT+':'+env.SSA_API_KEY).toString('base64'),Accept:'application/json'},signal:AbortSignal.timeout(12000)});if(!r.ok)throw Error('Supplier unavailable');return r.json();},
     hide:async id=>{if(!Number.isSafeInteger(id)||id<1)throw Error('Invalid product');db(url,'UPDATE lumise_products SET active=0,ssa_auto_off=NOW() WHERE id='+id+" AND active=1 AND supplier='ssa';");const rows=db(url,'SELECT active FROM lumise_products WHERE id='+id+';',{rows:true});if(rows.length!==1||Number(rows[0].active)!==0)throw Error('Stock change could not be verified');},

@@ -32,6 +32,7 @@
  */
 const fs = require('fs');
 const { mysql, dejson, enjson, sq } = require('./lib/db');
+const { fullList } = require('./lib/own-stock');
 
 const argv = process.argv.slice(2);
 const APPLY = argv.includes('--apply');
@@ -106,7 +107,8 @@ async function ssaColours(styleId) {
 
     const attrs = dejson(p.attributes) || {};
     const colKey = Object.keys(attrs).find((k) => attrs[k] && attrs[k].type === 'product_color');
-    const cur = (colKey && attrs[colKey].values && attrs[colKey].values.options) || [];
+    /* Hidden ones too (sold out, lib/own-stock): still this product's colors, hex and all. */
+    const cur = colKey ? fullList(attrs[colKey].values, 'options') : [];
     const curByTitle = new Map(cur.map((o) => [o.title, o]));
 
     const added = [...ssa.keys()].filter((t) => !curByTitle.has(t));

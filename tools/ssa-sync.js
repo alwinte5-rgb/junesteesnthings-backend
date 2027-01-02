@@ -16,8 +16,9 @@
  * the day this was written, several of which are ordinary tank tops and polos
  * that will restock. So availability is REMEMBERED rather than acted on:
  * `ssa_seen_at` records the last time a product had live pricing, and only a
- * sustained absence deactivates. A product that comes back is reactivated on
- * its own. The designer's own size-sync tooling reasons the same way about
+ * sustained absence of prices deactivates. A style S&S stops listing, or has
+ * none of in the colors and sizes the product sells, goes the same day (owner,
+ * 2027-01-01). A product that comes back is reactivated on its own. The designer's own size-sync tooling reasons the same way about
  * core sizes vanishing from the feed.
  *
  * Two guards on the money, because this writes storefront prices unattended:
@@ -35,6 +36,7 @@ const { mysql, sq, mysqlUrlFrom, dejson, enjson } = require('./lib/db');
 const { pieceCost, costBySize, baseCostOf, jumpHeld, readSizes, sizeOptions, colourStock, closedColours, CLOSEOUT_MIN, atSanMar } = require('./lib/ssa-costs');
 const { sellPrice } = require('./lib/markup');
 const { CORE_SIZES } = require('./lib/garments');
+const { ownStock, hiddenList } = require('./lib/own-stock');
 
 const APPLY = process.argv.includes('--apply');
 /* --accept-jumps=<id,id,…>: write these products' cost moves even over the
@@ -84,11 +86,21 @@ const LOCAL_STOCK_WARN = 500;
    run is held for a person. */
 const SOLD_OUT_MAX = 10;
 
+/* A color or size S&S has none of is hidden until it returns (owner,
+   2027-01-01: "make sure only garments that are in stock are on the website";
+   lib/own-stock). More than this share of the shop's colors going in one run
+   reads as a feed problem: none are hidden and the run is held for a person,
+   who reviews a dry run and passes --accept-hides. What came back still does. */
+const HIDE_MAX_SHARE = 0.10;
+const ACCEPT_HIDES = process.argv.includes('--accept-hides');
+
 /* ── S&S API ─────────────────────────────────────────────────────────────── */
 
 /* S&S throttles a sustained bulk sweep: 60 back-to-back calls measured 10x 503.
    Pace the requests rather than relying on retries to absorb it. */
 const CALL_SPACING_MS = 350;
+/* Before asking again, at the end of the run, for one S&S was too busy for. */
+const RETRY_PAUSE_MS = 2500;
 let lastCall = 0;
 
 function makeClient(acct, key) {
@@ -169,7 +181,9 @@ async function sizeCosts(ssa, styleId) {
      locally unstocked. The full record is bigger but it is the only shape that
      carries the stock levels. */
   const rows = await ssa('products/?styleid=' + styleId);
-  if (!Array.isArray(rows) || !rows.length) return null;
+  if (rows === null) return null;                              // a 404: S&S no longer lists the style
+  /* An empty list, or a body that is not one, is not that. */
+  if (!Array.isArray(rows) || !rows.length) return { unpriced: true };
   /* WHICH PRICE. Every S&S garment is priced from piecePrice, S&S's regular
    * (list) price (owner, 2026-10-28: "regular price for everything"; a sale
    * is the shop's margin, never passed on unlabelled). customerPrice is what
@@ -199,8 +213,9 @@ async function sizeCosts(ssa, styleId) {
     }
   }
   const bySize = costBySize(rows);
-  if (!Object.keys(bySize).length) return null;
-  return { bySize, homeQty, farQty, allQty, colours: colourStock(rows) };
+  /* Listed but with no price on it: not evidence that it is gone. */
+  if (!Object.keys(bySize).length) return { unpriced: true };
+  return { bySize, homeQty, farQty, allQty, colours: colourStock(rows), rows };
 }
 
 /* The base cost the markup applies to — cheapest CORE size, else cheapest size —
@@ -287,28 +302,44 @@ process.stdin.on('end', async () => {
      CLOSEOUT_MIN (lib/ssa-costs closedColours); and the products left with
      none, retired for good. */
   const droppedColours = [], retired = [];
-  /* Live products with no core-size stock anywhere (SOLD_OUT_MAX above). */
+  /* Of `missing`, those S&S no longer lists at all. */
+  const delisted = new Set();
+  /* Live products with no core-size stock anywhere, or none in the colors and
+     sizes they sell (SOLD_OUT_MAX above). */
   const soldOut = [];
+  /* Colors and sizes that went out of stock or came back, each with its own
+     statement: held together when there are too many (HIDE_MAX_SHARE). */
+  const stockViews = []; let colorsSeen = 0;
 
-  for (const p of products) {
+  /* One S&S was too busy for is asked once more after all the others. #137
+     fell on the same throttled spot every night and went unpriced from
+     2026-10-26 to 2027-01-01, though S&S answers for it in a third of a
+     second. */
+  const queue = [...products], again = new Set();
+  for (const p of queue) {
     let style, bySize;
     /* Supplies bought at retail (supplier 'shop': Michaels mugs) are the
        shop's own too: no S&S style to look up (tools/add-shop-mugs.js). */
     if ((!p.supplier || p.supplier === 'shop') && !Number(p.sid)) { ownProducts.push(p); continue; }
     try {
+      if (again.has(p)) await new Promise((r) => setTimeout(r, RETRY_PAUSE_MS));
       style = await resolveStyle(ssa, p);
       if (!style) { unresolved.push(p); continue; }
       bySize = await sizeCosts(ssa, style.id);
     } catch (e) {
+      if (!again.has(p)) { again.add(p); queue.push(p); continue; }
       unreachable.push({ p, why: e.message });
       continue;
     }
-    if (!bySize) { missing.push(p); continue; }
+    if (!bySize || bySize.unpriced) { missing.push(p); if (!bySize) delisted.add(p); continue; }
 
     /* Only a live 'ssa' row is switched off: a staged row is already off the
        storefront, and revival reads 'ssa' rows only. Bella+Canvas is bought
        at SanMar when S&S has none (lib/ssa-costs atSanMar). */
-    if (!bySize.allQty && p.supplier === 'ssa' && !atSanMar(p.name)) soldOut.push(p);
+    const liveSsa = p.supplier === 'ssa' && !atSanMar(p.name);
+    const own = liveSsa ? ownStock(dejson(p.attributes), bySize.rows) : null;
+    const gone = liveSsa && (!bySize.allQty || (own && !own.total));
+    if (gone) soldOut.push(p);
     if (bySize.homeQty < LOCAL_STOCK_WARN) {
       lowLocal.push({ p, home: bySize.homeQty, far: bySize.farQty });
     }
@@ -342,6 +373,23 @@ process.stdin.on('end', async () => {
     }
     /* Written only if the field is still what this run read (see below). */
     const attrsSet = () => 'attributes=IF(attributes=' + sq(p.attributes) + ', ' + sq(enjson(attrs)) + ', attributes)';
+    /* After everything else this run did to the field, and only if that is
+       still what it holds. Bella+Canvas is left alone (bought at SanMar too). */
+    const viewStock = () => {
+      if (!liveSsa || gone) return;
+      /* A hidden color S&S is clearing out stays hidden on a few stray pieces:
+         the closeout rule would only drop it again tomorrow. */
+      const col = Object.values(attrs || {}).find((a) => a && a.type === 'product_color');
+      const shut = new Set(closedColours(hiddenList(col && col.values), bySize.colours || {}));
+      const rows = shut.size ? bySize.rows.map((r) => (shut.has(r.colorName) ? { ...r, warehouses: [{ qty: 0 }] } : r)) : bySize.rows;
+      const v = ownStock(attrs, rows, (x) => sizeOptions(x, bySize.bySize, cost));
+      if (!v || !v.total) return;
+      colorsSeen += v.colors;
+      if (!v.changed) return;
+      const now = attrsChanged ? enjson(attrs) : p.attributes;
+      stockViews.push({ p, v, sql: 'UPDATE lumise_products SET attributes=IF(attributes=' + sq(now) + ', ' +
+        sq(enjson(v.attrs)) + `, attributes) WHERE id=${p.id};` });
+    };
 
     /* A move over the guard is held for a person — unless its id was passed in
        --accept-jumps after a reviewed dry run. The daily run passes none. */
@@ -349,6 +397,7 @@ process.stdin.on('end', async () => {
       suspicious.push({ p, cost, price, move });
       if (attrsChanged) sets.push(attrsSet());
       stmts.push(`UPDATE lumise_products SET ${sets.join(', ')} WHERE id=${p.id};`);
+      viewStock();
       continue;                                    // tag it and fix its sizes, but never reprice it
     }
 
@@ -362,7 +411,12 @@ process.stdin.on('end', async () => {
       const drop = cv && Array.isArray(cv.options) && !atSanMar(p.name) ? closedColours(cv.options, bySize.colours || {}) : [];
       if (drop.length) {
         const keep = cv.options.filter((o) => !drop.includes(o.title));
-        if (!keep.length) {
+        /* Hidden colors may still return, so the product is not finished: the
+           last ones on show stay until they sell out (lib/own-stock). */
+        const waiting = (cv.jt_soldout || []).some((o) => !closedColours([o], bySize.colours || {}).length);
+        if (!keep.length && waiting) {
+          /* nothing to drop this run */
+        } else if (!keep.length) {
           retire = true;                             // nothing left to sell: the product goes, the field stays
         } else {
           /* The default went: White, then Black, then the first left, rather
@@ -377,7 +431,7 @@ process.stdin.on('end', async () => {
           attrs[ck] = { ...attrs[ck], values: cvStr ? JSON.stringify(next) : next };
           attrsChanged = true;
         }
-        droppedColours.push({ p, colours: drop, left: keep.length });
+        if (keep.length || !waiting) droppedColours.push({ p, colours: drop, left: keep.length });
       }
     }
     if (attrsChanged) {
@@ -386,12 +440,12 @@ process.stdin.on('end', async () => {
          must not be overwritten with this run's older copy. */
       sets.push(attrsSet());
     }
-    if (retire) retired.push(p);
+    if (retire) retired.push(p); else viewStock();
 
     if (Math.abs(cost - was) >= 0.01) {
       repriced.push({ p, cost, price });
       sets.push(`supplier_cost=${cost}`, `price=${price}`, 'cost_updated=NOW()');
-    } else if (!resized.length || resized[resized.length - 1].p !== p) {
+    } else if ((!resized.length || resized[resized.length - 1].p !== p) && (!stockViews.length || stockViews[stockViews.length - 1].p !== p)) {
       unchanged.push(p);                         // a rebuilt size field is not "already correct"
     }
     stmts.push(`UPDATE lumise_products SET ${sets.join(', ')} WHERE id=${p.id};`);
@@ -412,10 +466,17 @@ process.stdin.on('end', async () => {
   for (const p of stale) {
     stmts.push(`UPDATE lumise_products SET active=0, ssa_auto_off=NOW() WHERE id=${p.id};`);
   }
+  /* S&S answered and has nothing to sell for it: sold out today, like a style
+     at 0 stock, and back on the day S&S has it again. Two Adams caps S&S had
+     dropped stayed on the shop for ten days waiting out STALE_DAYS. */
+  for (const p of delisted) if (p.seen && p.supplier === 'ssa' && !atSanMar(p.name) && !stale.includes(p)) soldOut.push(p);
   const soldOutHeld = soldOut.length > SOLD_OUT_MAX;
   if (!soldOutHeld) {
     for (const p of soldOut) stmts.push(`UPDATE lumise_products SET active=0, ssa_auto_off=NOW() WHERE id=${p.id};`);
   }
+  const goneColors = stockViews.reduce((n, x) => n + x.v.hid.colors.length, 0);
+  const viewsHeld = !ACCEPT_HIDES && goneColors > colorsSeen * HIDE_MAX_SHARE;
+  for (const x of stockViews) if (!viewsHeld || !(x.v.hid.colors.length + x.v.hid.sizes.length)) stmts.push(x.sql);
 
   /* Bring back only what THIS TOOL switched off.
    *
@@ -428,7 +489,7 @@ process.stdin.on('end', async () => {
    * own deactivation marker are eligible, and never one a person is holding:
    * `held_for_review` outranks the marker in both directions. */
   const returned = mysql(dbUrl,
-    "SELECT id, name, IFNULL(thumbnail_url,'') thumb FROM lumise_products " +
+    "SELECT id, name, IFNULL(thumbnail_url,'') thumb, IFNULL(attributes,'') attributes FROM lumise_products " +
     "WHERE active=0 AND supplier='ssa' AND ssa_auto_off IS NOT NULL " +
     "AND held_for_review IS NULL;", { rows: true });
   const revived = [];
@@ -439,10 +500,15 @@ process.stdin.on('end', async () => {
       const bySize = await sizeCosts(ssa, style.id);
       if (!bySize || !bySize.allQty) continue;     // priced but still sold out: stays off
       const cost = money(baseCost(bySize.bySize));
+      /* Back only with something it sells, and showing only that. */
+      const sanmar = atSanMar(p.name);
+      const v = sanmar ? null : ownStock(dejson(p.attributes), bySize.rows, (x) => sizeOptions(x, bySize.bySize, cost));
+      if (!sanmar && (!v || !v.total)) continue;
       revived.push({ p, cost });
       stmts.push(`UPDATE lumise_products SET active=1, ssa_auto_off=NULL, ` +
         `supplier_cost=${cost}, price=${sellPrice(cost)}, ssa_seen_at=NOW(), ` +
-        `cost_updated=NOW() WHERE id=${p.id};`);
+        'cost_updated=NOW()' + (v && v.changed ? ', attributes=IF(attributes=' + sq(p.attributes) + ', ' + sq(enjson(v.attrs)) + ', attributes)' : '') +
+        ` WHERE id=${p.id};`);
     } catch { /* unreachable: leave it deactivated, try again tomorrow */ }
   }
 
@@ -541,6 +607,20 @@ process.stdin.on('end', async () => {
     for (const p of soldOut) console.log('  #' + String(p.id).padStart(3) + '  ' + p.name);
     console.log();
   }
+  if (stockViews.length) {
+    /* Worded so a normal day sends no email: colors come and go every week. */
+    console.log(viewsHeld
+      ? 'SKIPPED — ' + goneColors + ' of ' + colorsSeen + ' colors read as out of stock in one run: looks like a feed problem, none hidden. Check S&S, then run with --accept-hides if it is right.'
+      : 'COLORS AND SIZES S&S HAS NONE OF (' + stockViews.length + ' products changed) — hidden until they return');
+    for (const { p, v } of stockViews) {
+      const part = [['hide', v.hid], ['back', v.back]].map(([w, x]) => {
+        const l = x.colors.concat(x.sizes.map((z) => 'size ' + z));
+        return l.length ? w + ': ' + l.join(', ') : '';
+      }).filter(Boolean).join('   ');
+      console.log('  #' + String(p.id).padStart(3) + '  ' + p.name.slice(0, 44).padEnd(46) + (part || 'sizes by color'));
+    }
+    console.log();
+  }
   if (revived.length) {
     console.log('BACK IN STOCK — reactivating (' + revived.length + ')');
     for (const r of revived) console.log('  #' + String(r.p.id).padStart(3) + '  ' + r.p.name);
@@ -549,7 +629,8 @@ process.stdin.on('end', async () => {
 
   console.log(unchanged.length + ' already correct · ' + repriced.length + ' repriced · ' + resized.length + ' sizes rebuilt · ' +
     stale.length + ' deactivating · ' + (soldOutHeld ? 0 : soldOut.length) + ' sold out · ' + revived.length + ' reactivating · ' +
-    droppedColours.length + ' with colours dropped · ' + retired.length + ' retired');
+    droppedColours.length + ' with colours dropped · ' + retired.length + ' retired · ' +
+    (viewsHeld ? 0 : goneColors) + ' colors hidden · ' + (viewsHeld ? 0 : stockViews.reduce((n, x) => n + x.v.back.colors.length, 0)) + ' colors back');
   console.log('\n' + stmts.length + ' statements' + (APPLY ? ' — APPLYING' : ' — dry run, pass --apply to write'));
 
   if (JSON_OUT) {
@@ -560,7 +641,8 @@ process.stdin.on('end', async () => {
       unreadable: unreadable.map(row),
       suspicious: suspicious.map((s) => ({ ...row(s.p), newCost: s.cost, newPrice: s.price, move: s.move })),
       droppedColours: droppedColours.map((d) => ({ ...row(d.p), colours: d.colours, left: d.left })),
-      soldOut: soldOut.map(row), soldOutHeld,
+      soldOut: soldOut.map(row), soldOutHeld, viewsHeld, colorsSeen,
+      stockViews: stockViews.map(({ p, v }) => ({ ...row(p), hid: v.hid, back: v.back, hidden: v.hidden })),
     }, null, 1));
   }
   if (!APPLY || !stmts.length) process.exit(0);
