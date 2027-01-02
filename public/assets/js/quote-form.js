@@ -564,20 +564,20 @@
     '.jtqf label.l{display:block;font-size:.78rem;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:#4B5563;margin-bottom:.4rem}' +
     '.jtqf input[type=text],.jtqf input[type=tel],.jtqf input[type=email],.jtqf select,.jtqf textarea{width:100%;box-sizing:border-box;border:1px solid #D1D5DB;border-radius:8px;padding:.7rem .9rem;font:inherit;font-size:.95rem;background:#fff;color:#111827}' +
     '.jtqf textarea{min-height:110px;resize:vertical}' +
-    '.jtqf input:focus,.jtqf select:focus,.jtqf textarea:focus{outline:2px solid #F4A623;border-color:#F4A623}' +
+    '.jtqf input:focus,.jtqf select:focus,.jtqf textarea:focus{outline:2px solid #0E78B8;border-color:#0E78B8}' +
     '.jtqf .opt{font-weight:400;text-transform:none;letter-spacing:0}' +
     '.jtqf .sms{font-size:12.5px;line-height:1.45;margin:0 0 14px}' +
     '.jtqf .sms label{display:flex;gap:8px;align-items:flex-start;margin:6px 0}' +
     '.jtqf .sms input{width:auto;margin-top:3px;flex:none}' +
     '.jtqf .sms p{font-size:11.5px;margin:4px 0 0;opacity:.85}' +
     '.jtqf .upload-area{border:2px dashed #D1D5DB;border-radius:8px;padding:1.1rem;text-align:center;cursor:pointer}' +
-    '.jtqf .upload-area:hover{border-color:#F4A623;background:#fff8ec}' +
+    '.jtqf .upload-area:hover{border-color:#E0107A;background:#FFF0F7}' +
     '.jtqf .upload-area p{font-size:.82rem;color:#6B7280;margin:.3rem 0 0}' +
     '.jtqf .upload-preview{display:none;margin-top:.8rem;position:relative}' +
     '.jtqf .upload-preview img{width:100%;max-height:160px;object-fit:contain;border-radius:8px;background:#f3f4f6}' +
     '.jtqf .remove-upload{position:absolute;top:6px;right:6px;background:rgba(0,0,0,.7);border:0;color:#fff;border-radius:50%;width:26px;height:26px;cursor:pointer}' +
     '.jtqf .row-end{display:flex;align-items:center;gap:1rem;flex-wrap:wrap;margin-top:.4rem}' +
-    '.jtqf button[type=submit]{background:#F4A623;color:#0D0D12;font-weight:800;border:0;border-radius:10px;padding:.85rem 1.8rem;font-size:1rem;cursor:pointer}' +
+    '.jtqf button[type=submit]{background:#0E78B8;color:#fff;font-weight:800;border:0;border-radius:10px;padding:.85rem 1.8rem;font-size:1rem;cursor:pointer}' +
     '.jtqf button[type=submit]:disabled{opacity:.6;cursor:wait}' +
     '.jtqf .form-status{font-size:.9rem;font-weight:600}' +
     '.jtqf .form-status.success{color:#15803d}.jtqf .form-status.error{color:#b91c1c}' +

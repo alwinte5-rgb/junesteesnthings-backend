@@ -135,7 +135,7 @@ html{overflow-x:clip;}
 .jtf-logo{display:flex;align-items:center;gap:.6rem;margin-bottom:.9rem;color:#fff!important;font:800 1.05rem Inter,system-ui,sans-serif;text-decoration:none!important;}
 .jtf-logo img{width:214px;height:84px;object-fit:contain;object-position:left center;display:block;}
 .jtf-logo small{display:block;font:600 .68rem Inter,system-ui,sans-serif;letter-spacing:.14em;text-transform:uppercase;color:rgba(255,255,255,.6);}
-.jtf-texts{color:#F4A623!important;font-weight:700;}
+.jtf-texts{color:#FF6DB5!important;font-weight:700;}
 .jtf-social{display:flex;flex-wrap:wrap;gap:.6rem;margin-top:.4rem;}
 .jtf-social a{display:inline-flex;align-items:center;gap:.45rem;background:rgba(255,255,255,.1);padding:.5rem .85rem;border-radius:999px;font-weight:600;font-size:.88rem;color:#fff!important;}
 .jtf-social a:hover{background:rgba(255,255,255,.18);text-decoration:none;}
