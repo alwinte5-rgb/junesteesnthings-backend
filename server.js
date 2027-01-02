@@ -8318,7 +8318,7 @@ body{margin:0;background:#f7f6f3;font-family:Inter,system-ui,-apple-system,Segoe
 .tx-card label{display:block;font-size:13px;font-weight:700;color:#0D0D12;margin:12px 0 4px;text-transform:none;letter-spacing:0}
 .tx-card input[type=text],.tx-card input[type=email],.tx-card input[type=tel],.tx-card input:not([type]){width:100%;box-sizing:border-box;
   padding:13px 14px;font-size:16px;border:1.5px solid #E5E7EB;border-radius:10px;font-family:inherit;background:#fff}
-.tx-card input:focus{outline:none;border-color:#E0107A;box-shadow:0 0 0 3px rgba(240,39,90,.15)}
+.tx-card input:focus{outline:none;border-color:#E0107A;box-shadow:0 0 0 3px rgba(224,16,122,.15)}
 .tx-btn{display:block;width:100%;border:0;border-radius:100px;background:#E0107A;color:#fff;font-weight:800;font-size:17px;
   padding:15px;margin-top:16px;cursor:pointer;font-family:inherit;text-align:center;text-decoration:none}
 .tx-btn:hover{background:#C41E47}
