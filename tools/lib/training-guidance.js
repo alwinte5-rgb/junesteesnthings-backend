@@ -2,7 +2,7 @@
 
 // Teaching copy shared by the overview, lesson pages and quote practice.
 // No completion, pricing or permission decisions live here.
-const START = `<div class="card" style="border-left:4px solid #1848B8"><h2>How to use your training</h2>
+const START = `<div class="card" style="border-left:4px solid #0E78B8"><h2>How to use your training</h2>
 <p>Start with the first unfinished lesson in an open module. The course is a learning path; the time beside a lesson is an estimate, not a deadline.</p>
 <ol><li><b>Learn:</b> open the lesson title, read every page using Next page, and try its Check yourself questions. These practice questions explain your answer and do not record a quiz score.</li>
 <li><b>Practise:</b> use the example and practice task before the module quiz. Keep practice work in a draft or the designated practice form. Do not send it to a customer or publish it.</li>
@@ -95,7 +95,7 @@ function moduleHtml(step, esc) {
  const practice = moduleCopy(step.module);
  return `${step.moduleGoal ? `<p style="margin:10px 0"><b>What you will learn:</b> ${esc(step.moduleGoal)}</p>` : ''}${practice ? `<details style="margin:10px 0"><summary><b>Practice before the quiz</b></summary><p>${esc(practice)}</p><p><b>Ready when:</b> you can explain your choices and show the draft, file or notes. This practice does not automatically tick a lesson, pass a quiz or replace June’s sign-off. Ask for help on anything you cannot complete.</p></details>` : ''}`;
 }
-const EXAM = `<div class="card" style="border-left:4px solid #1848B8"><h2>How to enter an exam quote</h2>
+const EXAM = `<div class="card" style="border-left:4px solid #0E78B8"><h2>How to enter an exam quote</h2>
 <p>This is a form exercise, not a place to type a written answer or calculate a price by hand. Start with the Building quotes lessons if you have not used the form.</p>
 <ol><li>Read one customer request. Press <b>Build this quote</b> (the owner sees <b>Try it yourself</b>). The new page must say <b>Quote exam</b> and <b>Check my quote</b>. If it says Finish or Save as draft, return to this exam and open the scenario from here.</li>
 <li>Leave name, email and phone empty. In Item 1, enter a short description, then use <b>1 What are we making</b>: select a category to narrow the Product list, then choose the requested garment. For a cutout choose its exact size and pack or singles option. A pack is counted in packs, not individual heads.</li>

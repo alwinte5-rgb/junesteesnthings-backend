@@ -1459,6 +1459,13 @@ async function initDB() {
     console.error('grad funnel sync failed:', e.message);
     reportError('grad-funnel-sync', e).catch(() => {});
   });
+  /* What June asked for in a session, once each (tools/lib/owner-tasks.js). */
+  await require('./tools/lib/owner-tasks').addOwnerTasks(pool, { shapeBrief: FLOW.shapeBrief })
+    .then((n) => { if (n) console.log(`owner tasks: ${n} added`); })
+    .catch((e) => {
+      console.error('owner tasks failed:', e.message);
+      reportError('owner-tasks', e).catch(() => {});
+    });
   /* The blog written in the back office (tools/lib/blog.js; owner approved
      the table 2026-11-30). A post's live words are its columns; pending holds
      a helper's changes to a published post until the owner approves them, so
@@ -4489,7 +4496,7 @@ async function raiseFollowup({ kind, code = null, title, detail = {}, alert = tr
   if (NOTIFY_EMAIL) {
     sendEmail({ to: NOTIFY_EMAIL, subject: title,
       html: `<div style="font-family:system-ui,sans-serif;max-width:560px">
-        <h2 style="color:#1848B8;margin:0 0 10px">${escEmail(title)}</h2>
+        <h2 style="color:#0E78B8;margin:0 0 10px">${escEmail(title)}</h2>
         <p>By ${escEmail(actor.name || 'a helper')}.</p>${lines}
         ${code ? `<p><a href="https://www.jtees.net/admin/production/${encodeURIComponent(code)}">Open ${escEmail(code)}</a></p>` : ''}
         <p style="color:#6b7280">It is on your Approvals page under Follow up until you close it.</p></div>` })
@@ -6248,7 +6255,7 @@ app.post('/webhooks/twilio/sms', async (req, res) => {
         to: NOTIFY_EMAIL, urgent: true,   // a customer wrote: never held for the daily summary (owner, 2026-10-19)
         subject: `Text from ${from}: ${said.slice(0, 60)}`,
         html: `<p><b>${escEmail(from)}</b> ${lead.quote ? 'replied by text' : 'texted the shop'}:</p>
-          <blockquote style="border-left:3px solid #1848B8;margin:0;padding:6px 12px">${escEmail(said)}</blockquote>
+          <blockquote style="border-left:3px solid #0E78B8;margin:0;padding:6px 12px">${escEmail(said)}</blockquote>
           ${pictures.map((u) => `<p style="margin:10px 0"><img src="${escEmail(u)}" alt="" style="max-width:100%;height:auto;border-radius:8px"></p>`).join('')}
           ${media.filter((m) => !TMEDIA.smallUrl(m.url)).map((m) => `<p><a href="${escEmail(m.url)}">${escEmail(m.name)}</a></p>`).join('')}
           ${media.length && lead.quote && !STUDIOJOBS.idOf(lead.quote) ? '<p>It is saved with their files on the job.</p>' : ''}
@@ -6462,7 +6469,7 @@ async function keepInboundEmail(m) {
     urgent: true,   // a customer wrote: never held for the daily summary (owner, 2026-10-19)
     subject: `${STUDIOJOBS.idOf(quote) ? `Reply on studio order ${STUDIOJOBS.labelOf(quote)}` : quote ? `Reply on ${quote}` : lead ? 'Lead reply' : 'Email'} from ${m.fromName || m.from}: ${m.subject}`.slice(0, 200),
     html: `<p><b>${escEmail(who)}</b> ${quote ? 'replied about their order' : lead ? 'replied to the shop about their enquiry' : 'wrote to the shop'}:</p>
-      <blockquote style="border-left:3px solid #1848B8;margin:0;padding:6px 12px;white-space:pre-wrap">${escEmail(m.text || '(no text)')}</blockquote>
+      <blockquote style="border-left:3px solid #0E78B8;margin:0;padding:6px 12px;white-space:pre-wrap">${escEmail(m.text || '(no text)')}</blockquote>
       ${m.files.length ? `<p>&#128206; ${m.files.map((f) => escEmail(f.name)).join(', ')}${quote ? ' (on the job page)' : ''}</p>` : ''}
       ${quote ? `<p><a href="${PUBLIC_BASE_URL}${jobPath(quote)}#messages">Open their job</a>. It is in the Messages list there, with Ask Claude for a suggested reply.</p>`
         : lead ? `<p><a href="${PUBLIC_BASE_URL}/admin/leads?status=all#lead-${lead}">Open their lead</a>. ${
@@ -7821,7 +7828,7 @@ app.post('/api/embroidery-quote', countFormFailures('embroidery'), orderRateLimi
       subject: `New EMBROIDERY request — ${name} (${size})`,
       html: `
         <div style="font-family:sans-serif;max-width:600px;margin:0 auto;">
-          <h2 style="color:#1848B8;">New Embroidery Request</h2>
+          <h2 style="color:#0E78B8;">New Embroidery Request</h2>
           <table style="width:100%;border-collapse:collapse;">
             <tr><td style="padding:8px;font-weight:bold;width:140px;">Name</td><td style="padding:8px;">${escEmail(name)}</td></tr>
             <tr style="background:#f9f9f9;"><td style="padding:8px;font-weight:bold;">Phone</td><td style="padding:8px;">${escEmail(phone) || '—'}</td></tr>
@@ -8051,7 +8058,7 @@ app.post('/api/design-lead', requireInternalKey, capPerRecipient('design-lead', 
         replyTo: email || NOTIFY_EMAIL,
         subject: `${savedId ? '' : 'NOT SAVED: '}${saved ? 'Design saved in the designer' : 'New design from the designer'} — ${name}${total ? ` ($${total.toFixed(2)})` : ''}`,
         html: `<div style="font-family:sans-serif;max-width:600px;margin:0 auto;">
-          <h2 style="color:#1848B8;">${saved ? 'A customer saved their design (not a quote request)' : 'A customer sent their design'}</h2>
+          <h2 style="color:#0E78B8;">${saved ? 'A customer saved their design (not a quote request)' : 'A customer sent their design'}</h2>
           ${savedId ? '' : `<p style="background:#fef3c7;border:1px solid #fcd34d;padding:8px 10px;border-radius:6px">
             <b>This lead did not save</b>, so it is not on the leads page and nothing will follow it up.
             This email is the only record: add it as a lead by hand.</p>`}
@@ -8307,7 +8314,7 @@ body{margin:0;background:#f7f6f3;font-family:Inter,system-ui,-apple-system,Segoe
 .tx-hero h1 span{color:#E0107A}
 .tx-hero p{margin:0 auto;max-width:440px;font-size:16px;line-height:1.5;color:#dbe2f1}
 .tx-wrap{max-width:480px;margin:-52px auto 0;padding:0 16px 28px}
-.tx-card{background:#fff;border-radius:16px;box-shadow:0 10px 30px rgba(11,31,75,.12);padding:22px 20px}
+.tx-card{background:#fff;border-radius:16px;box-shadow:0 10px 30px rgba(13,13,18,.12);padding:22px 20px}
 .tx-card label{display:block;font-size:13px;font-weight:700;color:#0D0D12;margin:12px 0 4px;text-transform:none;letter-spacing:0}
 .tx-card input[type=text],.tx-card input[type=email],.tx-card input[type=tel],.tx-card input:not([type]){width:100%;box-sizing:border-box;
   padding:13px 14px;font-size:16px;border:1.5px solid #E5E7EB;border-radius:10px;font-family:inherit;background:#fff}
@@ -8633,7 +8640,7 @@ async function partnersInviteCard(contacts, brevoErr, cap) {
     ${bizErr ? `<div class="warn">Could not read who has already joined (${escEmail(bizErr)}), so it cannot be started right now.</div>` : ''}
     <form method="POST" action="/admin/campaign/partners/test" style="margin:0 0 10px" onsubmit="this.querySelector('button').disabled=true">
       <button type="submit" class="btn btn-ghost">Send me a test</button>
-      <a href="/partners?src=invite" target="_blank" style="color:#1848B8;margin-left:10px">See the /partners page</a></form>
+      <a href="/partners?src=invite" target="_blank" style="color:#0E78B8;margin-left:10px">See the /partners page</a></form>
     <p><b>Subject:</b> ${escEmail(mail.subject)}</p>
     <div style="border:1px solid #e3e8f2;border-radius:10px;padding:12px">${mail.html}</div>
     <p>Emailed: <b>${n(['sent'])}</b>${n(['failed']) ? ` · failed: ${n(['failed'])}` : ''}</p>
@@ -8668,10 +8675,10 @@ app.get('/admin/campaign', requireAdmin, async (req, res) => {
     const msg = String(req.query.msg || ''), err = String(req.query.err || '');
     res.send(adminPage('Campaign', `
       <h1>Reintroduction campaign</h1>
-      <div class="sub">Say hello to everyone, the safe way. <a href="/admin/discounts" style="color:#1848B8">Discounts</a></div>
+      <div class="sub">Say hello to everyone, the safe way. <a href="/admin/discounts" style="color:#0E78B8">Discounts</a></div>
       <form method="POST" action="/admin/campaign/test" style="margin:10px 0 0" onsubmit="this.querySelector('button').disabled=true">
         <button type="submit" class="btn btn-ghost">Send me a test (the email to my inbox, the text to the shop phone)</button>
-        <a href="${REINTRO.SIGNUP_PATH}" target="_blank" style="color:#1848B8;margin-left:10px">See the sign-up page</a></form>
+        <a href="${REINTRO.SIGNUP_PATH}" target="_blank" style="color:#0E78B8;margin-left:10px">See the sign-up page</a></form>
       ${msg ? `<div class="ok">${escEmail(msg)}</div>` : ''}${err ? `<div class="warn">${escEmail(err)}</div>` : ''}
       <div class="card" style="margin-top:12px">
         <h2 class="card-title">1. The hello text</h2>
@@ -8709,8 +8716,8 @@ app.get('/admin/campaign', requireAdmin, async (req, res) => {
             (su.find((r) => r.source === k) || { n: 0 }).n}</b></td></tr>`).join('')}
           <tr><td style="padding:6px 4px"><b>Total sign-ups</b></td><td style="text-align:right;padding:6px 4px"><b>${su.reduce((a, r) => a + r.n, 0)}</b></td></tr></table>
         <ul style="line-height:1.8;margin:12px 0 0 18px;padding:0">
-          <li><a href="/admin/campaign/sign" target="_blank" style="color:#1848B8">Print the shop sign</a>: a QR code plus "text JOIN to ${escEmail(twilioNumberPretty())}"</li>
-          <li>The sign-up page: <a href="${REINTRO.SIGNUP_PATH}?src=site" target="_blank" style="color:#1848B8">${escEmail(PUBLIC_BASE_URL + REINTRO.SIGNUP_PATH)}</a>, linked from the website's footer</li>
+          <li><a href="/admin/campaign/sign" target="_blank" style="color:#0E78B8">Print the shop sign</a>: a QR code plus "text JOIN to ${escEmail(twilioNumberPretty())}"</li>
+          <li>The sign-up page: <a href="${REINTRO.SIGNUP_PATH}?src=site" target="_blank" style="color:#0E78B8">${escEmail(PUBLIC_BASE_URL + REINTRO.SIGNUP_PATH)}</a>, linked from the website's footer</li>
           <li>Already asking: the website quote form, accepting a quote, and checkout and "save your design" in the Design Lab</li>
         </ul>
       </div>
@@ -10192,7 +10199,7 @@ function jobCostForm(q, costBook, open) {
   const good = mg.pct !== null && mg.pct >= 50;
   const thin = mg.pct !== null && mg.pct < 30;
   return `<details style="margin-top:8px"${open ? ' open' : ''}>
-    <summary style="cursor:pointer;color:#1848B8;font-size:12.5px">
+    <summary style="cursor:pointer;color:#0E78B8;font-size:12.5px">
       ${mg.entered
         ? `Margin <b style="color:${thin ? '#b91c1c' : good ? '#047857' : '#b45309'}">${money(mg.profit)} (${mg.pct}%)</b>${
             costIsEstimate(q.items) ? ' <span class="muted" title="Worked out from the price lists. Type the invoice figures over it.">estimated</span>' : ''}`
@@ -10221,7 +10228,7 @@ function jobCostForm(q, costBook, open) {
             return `<tr>
               <td style="padding:5px 0">${escEmail(String(it.description || '').slice(0, 46))}
                 ${isService ? '<span class="muted" style="font-size:10.5px">service</span>' : ''}
-                ${it.cost_estimated ? `<span style="font-size:10.5px;color:#1848B8" title="${escEmail(String(it.cost_basis || 'price lists'))}">estimated</span>` : ''}</td>
+                ${it.cost_estimated ? `<span style="font-size:10.5px;color:#0E78B8" title="${escEmail(String(it.cost_basis || 'price lists'))}">estimated</span>` : ''}</td>
               <td style="padding:5px 6px;text-align:right;color:#6b7280"
                   data-qty="${Number(it.qty || 0)}">${Number(it.qty || 0)}</td>
               <td style="padding:5px 6px;text-align:right">
@@ -10261,9 +10268,9 @@ function jobCostForm(q, costBook, open) {
           const unseen = list.filter(it => !costBook[costKey(it.description)] &&
                                            !COST_SERVICE_WORDS.test(String(it.description || '')));
           const seen = list.length - unseen.length;
-          return seen > 0 ? `<div style="margin-top:6px;font-size:11.5px;color:#1848B8">
+          return seen > 0 ? `<div style="margin-top:6px;font-size:11.5px;color:#0E78B8">
             Greyed-in figures are what these cost last time — type over anything that changed.
-            <button type="button" data-fillsuggested style="margin-left:6px;border:1px solid #1848B8;background:#fff;color:#1848B8;border-radius:6px;padding:2px 9px;font-size:11.5px;cursor:pointer">Use all</button>
+            <button type="button" data-fillsuggested style="margin-left:6px;border:1px solid #0E78B8;background:#fff;color:#0E78B8;border-radius:6px;padding:2px 9px;font-size:11.5px;cursor:pointer">Use all</button>
           </div>` : '';
         })()}`;
       })()}
@@ -13067,23 +13074,23 @@ const QUOTE_CSS = `
 *{box-sizing:border-box;margin:0;padding:0}
 body{font:16px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;background:#f4f6fb;color:#12203c;padding:16px}
 .wrap{max-width:640px;margin:0 auto}
-h1{font-size:21px;margin-bottom:2px;color:#0B1F4B}
+h1{font-size:21px;margin-bottom:2px;color:#0D0D12}
 .sub{color:#6b7280;font-size:13px;margin-bottom:16px}
 .card{background:#fff;border:1px solid #e3e8f2;border-radius:14px;padding:18px;margin-bottom:14px;box-shadow:0 1px 3px rgba(12,28,60,.05)}
 .lead-msg[open] .lead-prev{display:none}
 label{display:block;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#6b7280;margin:12px 0 5px}
 input,select,textarea{width:100%;padding:12px;border:1px solid #cfd8e8;border-radius:9px;font-size:16px;font-family:inherit;background:#fff}
-input:focus,select:focus,textarea:focus{outline:2px solid #1848B8;outline-offset:-1px;border-color:#1848B8}
+input:focus,select:focus,textarea:focus{outline:2px solid #0E78B8;outline-offset:-1px;border-color:#0E78B8}
 .row{display:flex;gap:10px}.row>*{flex:1}
-button,.btn{display:inline-block;text-align:center;background:#1848B8;color:#fff;border:0;border-radius:100px;padding:14px 26px;font-size:16px;font-weight:700;cursor:pointer;text-decoration:none;font-family:inherit}
+button,.btn{display:inline-block;text-align:center;background:#0E78B8;color:#fff;border:0;border-radius:100px;padding:14px 26px;font-size:16px;font-weight:700;cursor:pointer;text-decoration:none;font-family:inherit}
 button:active{transform:translateY(1px)}
 .btn-ghost{background:#eef1f8;color:#33415c}
 .items th{text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:#8b95a5;padding:6px 4px;border-bottom:1px solid #e3e8f2}
 .items td{padding:9px 4px;border-bottom:1px solid #f0f3f9;vertical-align:top}
 .items{width:100%;border-collapse:collapse}
 .num{text-align:right;white-space:nowrap}
-.tot{font-size:19px;font-weight:800;color:#0B1F4B}
-.msg{background:#0B1F4B;color:#e8eefc;border-radius:12px;padding:14px;white-space:pre-wrap;font-size:14px;line-height:1.55;margin:12px 0}
+.tot{font-size:19px;font-weight:800;color:#0D0D12}
+.msg{background:#0D0D12;color:#e8eefc;border-radius:12px;padding:14px;white-space:pre-wrap;font-size:14px;line-height:1.55;margin:12px 0}
 .ok{background:#e7f6ec;border:1px solid #b7e0c4;color:#166534;padding:12px 14px;border-radius:10px;margin-bottom:12px}
 .warn{background:#fdecea;border:1px solid #f5c6cb;color:#b71c1c;padding:12px 14px;border-radius:10px;margin-bottom:12px}
 .chip{display:inline-block;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;padding:3px 10px;border-radius:20px}
@@ -13099,7 +13106,7 @@ button:active{transform:translateY(1px)}
 .line{border:1px solid #e6eaf3;border-radius:12px;padding:12px;margin-bottom:10px;background:#fcfdff}
 .line-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
 .line-no{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#8b96ad}
-.line-dup{background:#eef2fb;border:1px solid #d9e1f2;color:#1848B8;font-size:12.5px;font-weight:600;
+.line-dup{background:#eef2fb;border:1px solid #d9e1f2;color:#0E78B8;font-size:12.5px;font-weight:600;
   border-radius:6px;padding:4px 10px;cursor:pointer}
 .line-dup:hover{background:#e0e8fa}
 .line-x{background:none;border:0;color:#b6bfd0;font-size:22px;line-height:1;padding:0 4px;
@@ -13112,19 +13119,19 @@ button:active{transform:translateY(1px)}
 .row-tight{display:flex;gap:8px;align-items:center}
 .row-tight .q{flex:0 0 78px}
 .row-tight .u{flex:1 1 auto;min-width:0}
-.row-tight .lt{flex:0 0 88px;text-align:right;font-size:15px;color:#0B1F4B;white-space:nowrap}
+.row-tight .lt{flex:0 0 88px;text-align:right;font-size:15px;color:#0D0D12;white-space:nowrap}
 .more{background:none;border:0;color:#5a6a86;font-size:13px;padding:8px 0 0;width:auto;
   cursor:pointer;font-weight:600}
-.more:hover{color:#1848B8}
+.more:hover{color:#0E78B8}
 .more .caret{font-size:10px;display:inline-block;width:12px}
 .extra{padding-top:8px}
 /* The three groups inside an item: Garment, Printing, Quantity & price. */
 .lsec{border-top:1px solid #eef1f7;margin-top:10px;padding-top:8px}
-.lsec-h{font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#1848B8;margin-bottom:6px}
+.lsec-h{font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#0E78B8;margin-bottom:6px}
 .lsec select,.lsec input:not([type=checkbox]){font-size:13.5px}
 .lcheck{display:flex;align-items:center;gap:6px;margin:0;font-size:13px;text-transform:none;letter-spacing:0;font-weight:400}
 .lsec-n{display:inline-block;width:16px;height:16px;line-height:16px;text-align:center;border-radius:50%;
-  background:#1848B8;color:#fff;font-size:10px;margin-right:4px}
+  background:#0E78B8;color:#fff;font-size:10px;margin-right:4px}
 .lsec-sub{text-transform:none;letter-spacing:0;font-weight:400;color:#8b96ad;margin-left:4px}
 /* Print locations: one row per place, the same three columns on every row. */
 .ploc{display:grid;grid-template-columns:118px minmax(0,1fr) 128px;gap:8px;align-items:center;
@@ -13132,7 +13139,7 @@ button:active{transform:translateY(1px)}
 .ploc.on{background:#f3f6fd}
 .ploc-head{padding:0 6px 2px;font-size:10.5px;color:#8b96ad;text-transform:uppercase;letter-spacing:.05em}
 .ploc-name{display:flex;align-items:center;gap:7px;margin:0;font-size:13.5px;text-transform:none;
-  letter-spacing:0;font-weight:600;color:#0B1F4B;cursor:pointer}
+  letter-spacing:0;font-weight:600;color:#0D0D12;cursor:pointer}
 .ploc-name input{width:auto;margin:0}
 .backcheck{margin:2px 6px 4px;font-size:12px;color:#b45309}
 /* On a phone each place is a line of its own, with its pickers full width
@@ -13191,7 +13198,7 @@ form:has(>.step-row){display:block}
 @media (max-width:1180px){.kanban-5{grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr))}}
 @media (max-width:640px){.kanban-5{grid-template-columns:minmax(0,1fr)}.kcol-empty{padding:6px 9px}.kcol-empty .kempty,.kcol-empty .kcol-hint{display:none}}
 .js-key{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 12px}
-.kcol-head{display:flex;justify-content:space-between;align-items:center;font-weight:700;font-size:13px;color:#0B1F4B}
+.kcol-head{display:flex;justify-content:space-between;align-items:center;font-weight:700;font-size:13px;color:#0D0D12}
 .kcount{background:#e3e8f2;border-radius:100px;padding:1px 8px;font-size:11.5px;color:#5a6a86}
 .kcol-hint{color:#8a97ad;font-size:10.5px;margin:2px 0 8px}
 .kcard{background:#fff;border:1px solid #e3e8f2;border-radius:10px;padding:9px;margin-bottom:8px;
@@ -13200,8 +13207,8 @@ form:has(>.step-row){display:block}
 ${RUSHFLAG.RUSH_CSS}
 ${JOBSTEPS.CSS}
 .kcard-top{display:flex;justify-content:space-between;gap:6px;align-items:baseline}
-.kcard-name{font-weight:700;font-size:13px;color:#0B1F4B;text-decoration:none}
-.kcard-name:hover{color:#1848B8;text-decoration:underline}
+.kcard-name{font-weight:700;font-size:13px;color:#0D0D12;text-decoration:none}
+.kcard-name:hover{color:#0E78B8;text-decoration:underline}
 .kcard-due{font-size:11px;color:#6b7280;white-space:nowrap}
 .kcard-sub{font-size:11.5px;color:#6b7280;margin-top:2px}
 .kcard-risk-note{font-size:11px;color:#b91c1c;margin-top:4px}
@@ -13212,12 +13219,12 @@ ${JOBSTEPS.CSS}
 .kbtn{background:#eef2f9;color:#33415c;border:0;border-radius:8px;padding:5px 11px;font-size:13px;
   font-weight:700;cursor:pointer;line-height:1.2;min-height:30px;display:inline-flex;align-items:center}
 .kbtn:hover{background:#dde5f3}
-.kbtn-go{background:#1848B8;color:#fff}
+.kbtn-go{background:#0E78B8;color:#fff}
 .kbtn-go:hover{background:#123a95}
 .kbtn-link{font-size:11px;font-weight:600;text-decoration:none;color:#5a6a86;background:none;padding:5px 4px}
-.kbtn-link:hover{color:#1848B8;background:none}
+.kbtn-link:hover{color:#0E78B8;background:none}
 .knext{margin:8px 0 0}
-.kbtn-next{width:100%;justify-content:center;background:#1848B8;color:#fff;font-size:12.5px;padding:8px 10px}
+.kbtn-next{width:100%;justify-content:center;background:#0E78B8;color:#fff;font-size:12.5px;padding:8px 10px}
 .kbtn-next:hover{background:#123a95}
 .kbtn-sm{padding:4px 9px;font-size:12px;min-height:26px}
 .kempty{color:#c2cbdb;text-align:center;font-size:13px;padding:8px 0}
@@ -13244,7 +13251,7 @@ ${JOBSTEPS.CSS}
    section — which is worse than no headings at all, because it reads as fact. */
 .quote-grid-head{grid-column:1/-1;display:flex;align-items:baseline;gap:10px;margin:22px 0 -2px}
 .quote-grid-head:first-child{margin-top:0}
-.quote-grid-head h2{font-size:16px;margin:0;color:#0B1F4B}
+.quote-grid-head h2{font-size:16px;margin:0;color:#0D0D12}
 /* Two lanes: what might become money on the left, what already is on the right.
    Stacked into one column below 1100px — side-by-side lanes on a phone give two
    columns of nothing. The lanes are independent, so a long list of enquiries no
@@ -13414,15 +13421,15 @@ function icon(name) {
 }
 
 const ADMIN_CSS = `
-.tip{border-bottom:1px dotted #1848B8;cursor:pointer;position:relative;outline:none}
+.tip{border-bottom:1px dotted #0E78B8;cursor:pointer;position:relative;outline:none}
 .tip:hover::after,.tip:focus::after{content:attr(data-tip);position:absolute;left:0;top:calc(100% + 6px);z-index:40;
-  width:max-content;max-width:min(280px,70vw);background:#0f1b3d;color:#fff;font-size:12.5px;font-weight:500;line-height:1.4;
+  width:max-content;max-width:min(280px,70vw);background:#0D0D12;color:#fff;font-size:12.5px;font-weight:500;line-height:1.4;
   padding:8px 10px;border-radius:8px;white-space:normal;box-shadow:0 6px 18px rgba(0,0,0,.18)}
 .lesson p,.lesson li{line-height:1.6;font-size:15px}
 .lesson ul{margin:4px 0 12px 20px}
-.lesson-hero{position:relative;border-radius:16px;overflow:hidden;background:linear-gradient(135deg,#1848B8,#0f1b3d);color:#fff;margin:0 0 14px;min-height:120px}
+.lesson-hero{position:relative;border-radius:16px;overflow:hidden;background:linear-gradient(135deg,#0E78B8,#0D0D12);color:#fff;margin:0 0 14px;min-height:120px}
 .lesson-hero img{display:block;width:100%;height:220px;object-fit:cover;opacity:.55}
-.lesson-hero-text{position:absolute;left:0;right:0;bottom:0;padding:16px 18px;background:linear-gradient(transparent,rgba(10,20,50,.85))}
+.lesson-hero-text{position:absolute;left:0;right:0;bottom:0;padding:16px 18px;background:linear-gradient(transparent,rgba(13,13,18,.85))}
 .lesson-hero:not(:has(img)) .lesson-hero-text{position:static}
 .lesson-hero h1{color:#fff;font-size:24px;line-height:1.2}
 .lesson-chips{display:flex;gap:6px;flex-wrap:wrap}
@@ -13436,7 +13443,7 @@ const ADMIN_CSS = `
 .mc-why{margin-top:6px;font-size:14px}
 .page-dots{display:flex;gap:6px;justify-content:center;margin:-4px 0 12px}
 .page-dots a{width:10px;height:10px;border-radius:50%;background:#d6deef}
-.page-dots a.on{background:#1848B8;width:26px;border-radius:6px}
+.page-dots a.on{background:#0E78B8;width:26px;border-radius:6px}
 .mod-icon{font-size:20px;margin-right:4px}
 details.md-sec>summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:8px}
 details.md-sec>summary::-webkit-details-marker{display:none}
@@ -13447,7 +13454,7 @@ details.md-sec:not([open])>summary::before{transform:rotate(-90deg)}
 .adm-toggle{position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none}
 .adm{display:flex;min-height:100vh}
 .adm-side{position:sticky;top:0;align-self:flex-start;height:100vh;width:236px;flex:0 0 236px;
-  background:#0B1F4B;color:#c7d2e8;display:flex;flex-direction:column;padding:18px 12px 16px;overflow-y:auto;z-index:50}
+  background:#0D0D12;color:#c7d2e8;display:flex;flex-direction:column;padding:18px 12px 16px;overflow-y:auto;z-index:50}
 .adm-brand{display:flex;align-items:center;gap:10px;color:#fff;text-decoration:none;font-weight:800;
   font-size:15.5px;padding:2px 8px 20px;line-height:1.15}
 .adm-brand small{display:block;font-size:10.5px;font-weight:700;color:#8e9fc5;letter-spacing:.07em;
@@ -13458,11 +13465,11 @@ details.md-sec:not([open])>summary::before{transform:rotate(-90deg)}
 .adm-bell:hover{background:rgba(255,255,255,.07);color:#fff}
 .adm-bell svg{width:19px;height:19px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .adm-bell .adm-badge{position:absolute;top:-2px;right:-4px;margin:0;min-width:18px;padding:0 5px;line-height:17px;font-size:10.5px}
-.adm-top .adm-bell{color:#0B1F4B;background:#eef1f8;width:38px;height:38px;flex:0 0 38px}
-.adm-top .adm-bell:hover{background:#e3e8f2;color:#0B1F4B}
+.adm-top .adm-bell{color:#0D0D12;background:#eef1f8;width:38px;height:38px;flex:0 0 38px}
+.adm-top .adm-bell:hover{background:#e3e8f2;color:#0D0D12}
 .adm-top .adm-bell{margin-left:auto}
 .adm-top .adm-bell ~ .adm-top-new,.adm-top a.adm-clock ~ .adm-bell,.adm-top .adm-clock-form ~ .adm-bell{margin-left:0}
-.adm-mark{width:34px;height:34px;border-radius:10px;background:#A52429;color:#fff;display:grid;place-items:center;
+.adm-mark{width:34px;height:34px;border-radius:10px;background:#E0107A;color:#fff;display:grid;place-items:center;
   font-size:13px;font-weight:800;flex:0 0 34px}
 .adm-nav{display:flex;flex-direction:column;gap:2px}
 .adm-signout{background:none;border:0;width:100%;font:inherit;cursor:pointer;text-align:left}
@@ -13471,8 +13478,8 @@ details.md-sec:not([open])>summary::before{transform:rotate(-90deg)}
 .adm-link svg,.adm-new svg,.adm-burger svg,.adm-top-new svg{width:18px;height:18px;flex:0 0 18px;
   stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .adm-link:hover{background:rgba(255,255,255,.07);color:#fff}
-.adm-link.is-active{background:#1848B8;color:#fff;box-shadow:inset 3px 0 0 #F4A623}
-.adm-badge{margin-left:auto;background:#F4A623;color:#0B1F4B;border-radius:100px;font-size:11px;font-weight:800;
+.adm-link.is-active{background:#0E78B8;color:#fff;box-shadow:inset 3px 0 0 #E0107A}
+.adm-badge{margin-left:auto;background:#E0107A;color:#fff;border-radius:100px;font-size:11px;font-weight:800;
   padding:0 7px;min-width:21px;text-align:center;line-height:19px}
 .adm-badge[hidden]{display:none}
 .adm-sec{margin:0}
@@ -13487,7 +13494,7 @@ details.md-sec:not([open])>summary::before{transform:rotate(-90deg)}
 .adm-subs{display:flex;flex-direction:column;gap:1px;margin:2px 0 6px 21px;padding-left:10px;border-left:1px solid rgba(199,210,232,.18)}
 .adm-sub{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;color:#aebbd6;text-decoration:none;font-size:13.5px;font-weight:600}
 .adm-sub:hover{background:rgba(255,255,255,.07);color:#fff}
-.adm-sub.is-active{background:#1848B8;color:#fff;box-shadow:inset 3px 0 0 #F4A623}
+.adm-sub.is-active{background:#0E78B8;color:#fff;box-shadow:inset 3px 0 0 #E0107A}
 .adm-go{margin:0 2px 14px}
 .adm-go input{width:100%;box-sizing:border-box;background:rgba(255,255,255,.08);border:1px solid rgba(199,210,232,.22);color:#fff;
   border-radius:10px;padding:9px 11px;font-size:13.5px}
@@ -13495,8 +13502,8 @@ details.md-sec:not([open])>summary::before{transform:rotate(-90deg)}
 .sec-tabs{display:flex;gap:6px;margin:0 0 18px;padding:0 0 2px;overflow-x:auto;scrollbar-width:thin;border-bottom:1px solid #e3e8f2}
 .sec-tab{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;padding:9px 14px 10px;font-size:14px;font-weight:700;
   color:#46505f;text-decoration:none;border-bottom:3px solid transparent;margin-bottom:-1px}
-.sec-tab:hover{color:#0B1F4B;border-bottom-color:#c6d3ee}
-.sec-tab.is-active{color:#1848B8;border-bottom-color:#1848B8}
+.sec-tab:hover{color:#0D0D12;border-bottom-color:#c6d3ee}
+.sec-tab.is-active{color:#0E78B8;border-bottom-color:#0E78B8}
 .sec-tab .adm-badge{margin-left:0}
 @media (max-width:900px){
   /* Tabs that run off a phone screen fade at the edge, so it is plain there are more. */
@@ -13505,9 +13512,9 @@ details.md-sec:not([open])>summary::before{transform:rotate(-90deg)}
   .sec-tab{padding:9px 12px 10px;font-size:13.5px}
 }
 .adm-foot{margin-top:auto;padding-top:16px;display:flex;flex-direction:column;gap:4px}
-.adm-new{display:flex;align-items:center;justify-content:center;gap:8px;background:#F4A623;color:#0B1F4B;
+.adm-new{display:flex;align-items:center;justify-content:center;gap:8px;background:#E0107A;color:#fff;
   border-radius:10px;padding:10px 12px;font-weight:800;font-size:14px;text-decoration:none;margin-bottom:6px}
-.adm-new:hover{background:#ffb83d}
+.adm-new:hover{background:#C20D69}
 .adm-main{flex:1 1 auto;min-width:0}
 /* Message boxes start roomy and grow with what is typed (owner, 2026-10-14:
    "make the message box appear bigger across the whole website"). */
@@ -13520,30 +13527,30 @@ details.md-sec:not([open])>summary::before{transform:rotate(-90deg)}
      the left edge falls across the page, and its links could still be tabbed to. */
   .adm-side{position:fixed;left:0;top:0;bottom:0;height:auto;transform:translateX(-102%);visibility:hidden;
     transition:transform .2s ease,visibility .2s}
-  .adm-toggle:checked ~ .adm .adm-side{transform:none;visibility:visible;box-shadow:8px 0 40px rgba(11,31,75,.3)}
-  .adm-toggle:checked ~ .adm .adm-scrim{display:block;position:fixed;inset:0;background:rgba(11,31,75,.35);z-index:40}
+  .adm-toggle:checked ~ .adm .adm-side{transform:none;visibility:visible;box-shadow:8px 0 40px rgba(13,13,18,.3)}
+  .adm-toggle:checked ~ .adm .adm-scrim{display:block;position:fixed;inset:0;background:rgba(13,13,18,.35);z-index:40}
   .adm-top{display:flex;align-items:center;gap:12px;position:sticky;top:0;z-index:30;background:#fff;
     border-bottom:1px solid #e3e8f2;padding:10px 14px;padding-top:max(10px,env(safe-area-inset-top))}
   .adm-burger,.adm-top-new{display:grid;place-items:center;width:38px;height:38px;border-radius:10px;
-    color:#0B1F4B;cursor:pointer;flex:0 0 38px}
+    color:#0D0D12;cursor:pointer;flex:0 0 38px}
   .adm-burger{background:#eef1f8}
-  .adm-top-new{margin-left:auto;background:#F4A623;text-decoration:none}
-  .adm-top-title{font-weight:800;color:#0B1F4B;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .adm-top-new{margin-left:auto;background:#E0107A;color:#fff;text-decoration:none}
+  .adm-top-title{font-weight:800;color:#0D0D12;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .adm-page{padding:16px 14px 56px}
 }
 /* ── building blocks ── */
 .ph{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:18px}
-.ph h1{font-size:25px;margin:0;color:#0B1F4B;letter-spacing:-.01em}
+.ph h1{font-size:25px;margin:0;color:#0D0D12;letter-spacing:-.01em}
 .ph-sub{color:#6b7280;font-size:13.5px;margin-top:4px}
 .ph-actions{display:flex;gap:8px;flex-wrap:wrap}
 .ph-actions .btn{padding:10px 18px;font-size:14px}
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px;margin-bottom:18px}
 .tile{position:relative;display:block;background:#fff;border:1px solid #e3e8f2;border-radius:14px;
   padding:14px 16px 14px 19px;box-shadow:0 1px 3px rgba(12,28,60,.05);text-decoration:none;color:inherit;overflow:hidden}
-.tile::before{content:'';position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--tone,#1848B8)}
+.tile::before{content:'';position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--tone,#0E78B8)}
 a.tile:hover{border-color:#c6d3ee;box-shadow:0 4px 14px rgba(12,28,60,.08)}
 .tile-label{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#6b7280}
-.tile-value{font-size:26px;font-weight:800;color:#0B1F4B;margin-top:4px;font-variant-numeric:tabular-nums;line-height:1.15}
+.tile-value{font-size:26px;font-weight:800;color:#0D0D12;margin-top:4px;font-variant-numeric:tabular-nums;line-height:1.15}
 .tile-sub{font-size:12.5px;color:#6b7280;margin-top:3px}
 .pill{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:700;padding:3px 10px;
   border-radius:100px;white-space:nowrap;line-height:1.4}
@@ -13554,10 +13561,10 @@ a.tile:hover{border-color:#c6d3ee;box-shadow:0 4px 14px rgba(12,28,60,.08)}
 .adm-clock{font:inherit;font-size:13px;font-weight:700;border-radius:100px;padding:6px 12px;border:1px solid #f0c27a;
   background:#fff4e0;color:#8a5a00;cursor:pointer;text-decoration:none;white-space:nowrap}
 .adm-clock.is-on{border-color:#a7dbb7;background:#e7f6ec;color:#166534}
-.adm-clock-ask{position:fixed;left:16px;right:16px;bottom:16px;z-index:50;max-width:520px;margin:0 auto;background:#0B1F4B;color:#fff;
+.adm-clock-ask{position:fixed;left:16px;right:16px;bottom:16px;z-index:50;max-width:520px;margin:0 auto;background:#0D0D12;color:#fff;
   border-radius:12px;padding:12px 14px;box-shadow:0 8px 24px rgba(0,0,0,.25);font-size:14px}
 .adm-clock-ask button{margin-left:6px}.adm-clock-ask a{color:#fff;margin-left:6px}
-.pill-blue{background:#e8efff;color:#1848B8}
+.pill-blue{background:#e8efff;color:#0E78B8}
 .pill-green{background:#e7f6ec;color:#166534}
 .pill-amber{background:#fff4e0;color:#8a5a00}
 .pill-red{background:#fdecea;color:#b91c1c}
@@ -13565,27 +13572,27 @@ a.tile:hover{border-color:#c6d3ee;box-shadow:0 4px 14px rgba(12,28,60,.08)}
 .chip-f{display:inline-flex;align-items:center;gap:7px;padding:6px 13px;border-radius:100px;background:#fff;
   border:1px solid #dde4f0;color:#33415c;font-size:13px;font-weight:600;text-decoration:none}
 .chip-f:hover{border-color:#b9c7e3}
-.chip-f.is-on{background:#0B1F4B;border-color:#0B1F4B;color:#fff}
+.chip-f.is-on{background:#0D0D12;border-color:#0D0D12;color:#fff}
 .chip-f .n{font-size:11px;font-weight:700;opacity:.7}
 .empty{text-align:center;padding:26px 16px;color:#6b7280;font-size:14px}
 .panels-2{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));align-items:start}
-.card-title{font-size:15px;margin:0 0 8px;color:#0B1F4B;display:flex;align-items:center;gap:8px}
+.card-title{font-size:15px;margin:0 0 8px;color:#0D0D12;display:flex;align-items:center;gap:8px}
 .card-title .muted{font-weight:500;margin-left:auto}
-.card-title a{font-size:12.5px;font-weight:600;color:#1848B8;text-decoration:none;margin-left:auto}
+.card-title a{font-size:12.5px;font-weight:600;color:#0E78B8;text-decoration:none;margin-left:auto}
 .rows{display:flex;flex-direction:column}
 .row-i{display:flex;align-items:center;gap:12px;padding:10px 4px;border-top:1px solid #eef1f8;
   text-decoration:none;color:inherit;border-radius:8px}
 .row-i:first-child{border-top:0}
 a.row-i:hover{background:#f7f9ff}
 .row-main{flex:1 1 auto;min-width:0}
-.row-main b{color:#0B1F4B}
+.row-main b{color:#0D0D12}
 .row-sub{color:#6b7280;font-size:12.5px;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .row-end{text-align:right;white-space:nowrap;font-size:13px}
 .ico{width:34px;height:34px;flex:0 0 34px;border-radius:10px;display:grid;place-items:center}
 .ico svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .ico-red{background:#fdecea;color:#b91c1c}
 .ico-amber{background:#fff4e0;color:#b45309}
-.ico-blue{background:#e8efff;color:#1848B8}
+.ico-blue{background:#e8efff;color:#0E78B8}
 .ico-green{background:#e7f6ec;color:#166534}
 .dt{width:100%;border-collapse:collapse;font-size:14px}
 .dt th{text-align:left;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#8b95a5;
@@ -13601,10 +13608,10 @@ a.row-i:hover{background:#f7f9ff}
 .grid-cards > .card{margin:0}
 .msg-row{align-items:flex-start}
 .msg-when{display:block;font-size:11.5px;margin-top:3px}
-.sec-h{font-size:16px;font-weight:800;color:#0B1F4B;margin:24px 0 10px;display:flex;align-items:center;gap:8px}
+.sec-h{font-size:16px;font-weight:800;color:#0D0D12;margin:24px 0 10px;display:flex;align-items:center;gap:8px}
 .sec-h .n,.fold summary .n{background:#e3e8f2;color:#5a6a86;border-radius:100px;padding:1px 9px;font-size:12px;font-weight:700}
 details.fold{background:#fff;border:1px solid #e3e8f2;border-radius:14px;margin-bottom:14px;box-shadow:0 1px 3px rgba(12,28,60,.05)}
-details.fold > summary{cursor:pointer;list-style:none;padding:15px 18px;font-weight:800;color:#0B1F4B;
+details.fold > summary{cursor:pointer;list-style:none;padding:15px 18px;font-weight:800;color:#0D0D12;
   display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 details.fold > summary::-webkit-details-marker{display:none}
 details.fold > summary::after{content:'';margin-left:auto;width:8px;height:8px;border-right:2px solid #94a3b8;
@@ -13615,7 +13622,7 @@ details.fold[open] > summary::after{transform:rotate(-135deg)}
 .rv-card{display:flex;flex-direction:column;gap:8px}
 .rv-top{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .rv-stars{color:#F4A623;font-size:18px;letter-spacing:1px;line-height:1}
-.rv-title{color:#0B1F4B;font-size:15px}
+.rv-title{color:#0D0D12;font-size:15px}
 .rv-body{margin:0;color:#46505f;line-height:1.55;white-space:pre-line}
 .rv-imgs{display:flex;flex-wrap:wrap;gap:8px}
 .rv-imgs img{width:84px;height:84px;object-fit:cover;border-radius:8px;border:1px solid #e3e8f2}
@@ -13924,8 +13931,8 @@ function customerPage(title, body) {
    Text arguments are escaped here. A tile's `value` and `sub`, and a header's
    `sub`, are HTML because they carry money() and links, so the caller escapes
    anything in them that came from a customer. */
-const TONE = { blue: '#1848B8', green: '#16a34a', amber: '#d97706', red: '#dc2626',
-               navy: '#0B1F4B', gray: '#94a3b8', gold: '#F4A623' };
+const TONE = { blue: '#0E78B8', green: '#16a34a', amber: '#d97706', red: '#dc2626',
+               navy: '#0D0D12', gray: '#94a3b8', gold: '#F4A623' };
 
 function statTiles(tiles) {
   return `<div class="tiles">${tiles.filter(Boolean).map((t) => {
@@ -13986,12 +13993,12 @@ function quoteReferenceCard({ lead, quote }) {
   const tile = (href, thumb, label) => `
     <a href="${escEmail(href)}" target="_blank" rel="noopener" title="${escEmail(label)}" style="text-decoration:none">${thumb
       ? `<img src="${escEmail(thumb)}" alt="${escEmail(label)}" loading="lazy" style="width:120px;height:120px;object-fit:contain;background:#fff;border-radius:8px;border:1px solid #e3e8f2;display:block">`
-      : `<div style="width:120px;height:120px;border-radius:8px;border:1px solid #e3e8f2;background:#eef3ff;display:flex;align-items:center;justify-content:center;font-weight:700;color:#1848B8;text-align:center;padding:6px;font-size:12px;word-break:break-all">${escEmail(label)}</div>`}</a>`;
+      : `<div style="width:120px;height:120px;border-radius:8px;border:1px solid #e3e8f2;background:#eef3ff;display:flex;align-items:center;justify-content:center;font-weight:700;color:#0E78B8;text-align:center;padding:6px;font-size:12px;word-break:break-all">${escEmail(label)}</div>`}</a>`;
   const tiles = [
     ...(leadPhoto ? [tile(leadPhoto.href, leadPhoto.thumb, leadPhoto.thumb ? leadPhoto.label : leadPhoto.ext.toUpperCase())] : []),
     ...files.map((p) => tile(p.view, p.kind === 'image' ? p.thumb : '', p.kind === 'image' ? p.name : p.ext.toUpperCase()))];
   return `
-    <div class="card" id="what-they-sent" style="border-left:4px solid #1848B8">
+    <div class="card" id="what-they-sent" style="border-left:4px solid #0E78B8">
       <b>What they sent</b>${lead ? ` <span class="muted" style="font-size:13px">&middot; enquiry of ${fmtDate(lead.created_at)}</span>` : ''}
       ${text ? `<div style="margin-top:6px;white-space:pre-wrap;font-size:14px">&ldquo;${escEmail(text)}&rdquo;</div>` : ''}
       ${tiles.length ? `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px">${tiles.join('')}</div>
@@ -14365,7 +14372,7 @@ function productGroupOf(name) {
            the total until they do; Accept keeps the ticked ones and sets the
            rest aside (applyOptionChoice). -->
       <div class="optbox" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 8px">
-        <label style="display:flex;align-items:center;gap:6px;margin:0;font-size:13px;text-transform:none;letter-spacing:0;font-weight:600;color:#1848B8">
+        <label style="display:flex;align-items:center;gap:6px;margin:0;font-size:13px;text-transform:none;letter-spacing:0;font-weight:600;color:#0E78B8">
           <input type="checkbox" name="optional${n}" class="opt" value="1"
                  ${it && it.optional ? 'checked' : ''} style="width:auto;margin:0">
           Optional — the customer chooses</label>
@@ -14553,7 +14560,7 @@ function productGroupOf(name) {
       if (!existing.change_request && !edits.length) return '';
       const rows = edits.map((e) => `
         <div style="padding:8px 0;border-top:1px solid #f0d9a8">
-          <div style="font-weight:600;color:#0B1F4B">${escEmail(e.description)}</div>
+          <div style="font-weight:600;color:#0D0D12">${escEmail(e.description)}</div>
           <div style="margin-top:4px;font-size:13.5px;color:#374151">
             ${e.sizes.map((s) => `<span style="display:inline-block;margin-right:12px">
                 ${escEmail(s.size)}
@@ -14586,7 +14593,7 @@ function productGroupOf(name) {
       ${reorderOf ? `<input type="hidden" name="reorder_of" value="${escEmail(reorderOf.code)}">` : ''}
       ${!isEdit && !exam ? `<input type="hidden" name="form_key" value="${crypto.randomUUID()}">` : ''}
       ${exam ? `<input type="hidden" name="exam_scenario" value="${escEmail(exam.id)}">
-      <div class="card" style="border-left:4px solid #1848B8;background:#f7faff">
+      <div class="card" style="border-left:4px solid #0E78B8;background:#f7faff">
         <b>Quote exam: ${escEmail(exam.title)}</b> <span class="muted">&middot; practice. Nothing is saved as a quote or sent to anyone.</span>
         <blockquote style="margin:10px 0;padding:10px 14px;background:#fff;border-radius:8px;border:1px solid #e3e8f2">${escEmail(exam.brief)}</blockquote>
         <p style="margin:0">They need it by <b>${escEmail(fmtDate(examDate))}</b> (${escEmail(examDate)}). Leave the name, email and phone empty.
@@ -14724,7 +14731,7 @@ function productGroupOf(name) {
           <tr class="optrow" style="display:none"><td class="muted" style="padding-top:8px">Optional, <span id="optcount"></span>
               <span style="font-size:12px;display:block">Not in the total above. The customer's total rises by
               what they tick, plus its tax.</span></td>
-            <td class="num" id="optsub" style="padding-top:8px;color:#1848B8">$0.00</td></tr>
+            <td class="num" id="optsub" style="padding-top:8px;color:#0E78B8">$0.00</td></tr>
         </table>
       </div>
 
@@ -15323,7 +15330,7 @@ ${quotePricingSource()}
               '</select></label>';
           };
           var html = '<div style="padding:10px;background:#f6f8fd;border:1px solid #e3e8f2;border-radius:8px">' +
-            '<div style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:#1848B8;font-weight:700">' + esc(o.label) + ' size &amp; options' +
+            '<div style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:#0E78B8;font-weight:700">' + esc(o.label) + ' size &amp; options' +
             /* The minimum, before anyone types a quantity (owner, 2026-10-15). */
             (o.min > 1 ? ' <span style="color:#b45309;text-transform:none;letter-spacing:0">· minimum ' + o.min + '</span>' : '') + '</div>' +
             /* SinaLite: the runs it sells, and that its shipping to the shop is
@@ -20771,7 +20778,7 @@ async function alertUnbankedPayment(session, reason) {
 
     const dash = pi ? `https://dashboard.stripe.com/payments/${encodeURIComponent(pi)}` : '';
     await alertShop(`💳 Stripe payment received — ${money(gross)}${orderId ? ` (order #${orderId})` : ref ? ` (ref ${ref})` : ''}`,
-      `<h2 style="color:#1848B8">A payment came in outside the quote flow</h2>
+      `<h2 style="color:#0E78B8">A payment came in outside the quote flow</h2>
        <p><b>${money(gross)}</b>${name ? ` from ${escEmail(name)}` : ''}${email ? ` &lt;${escEmail(email)}&gt;` : ''}.</p>
        <p style="color:#6b7280">This is <b>${escEmail(label)}</b> — not banked against a quote
           (${escEmail(reason)}). Design studio orders keep their own ledger on design.jtees.net;
@@ -20859,7 +20866,7 @@ async function bankStripeSession(session) {
     subject: `💳 ${isBalance ? 'Balance' : 'Deposit'} paid — quote ${code}, ${money(gross)}` +
              (overNote ? overNote.suffix : '') + (taxIn > 0 ? ` (set aside ${money(taxIn)})` : ''),
     event: `paid:${code}`,
-    html: `<div style="font-family:system-ui,sans-serif"><h2 style="color:#1848B8">Payment received</h2>
+    html: `<div style="font-family:system-ui,sans-serif"><h2 style="color:#0E78B8">Payment received</h2>
       <p>${escEmail(q.name || '')} paid <b>${money(gross)}</b> by card for quote ${code}
          (${isBalance ? 'remaining balance' : 'deposit'}).</p>
       ${overNote ? overNote.html : ''}
@@ -20881,7 +20888,7 @@ async function bankStripeSession(session) {
       to,
       subject: `Payment received — quote ${code}`,
       html: `<div style="font-family:system-ui,sans-serif;max-width:520px;margin:0 auto">
-        <h2 style="color:#1848B8">Thank you!</h2>
+        <h2 style="color:#0E78B8">Thank you!</h2>
         <p style="color:#374151;line-height:1.6">We've received <b>${money(gross)}</b> for quote ${code}.
           ${stillDue > 0 ? `A balance of <b>${money(stillDue)}</b> remains, due ${BALANCE_WHEN}.`
                          : 'That settles it in full — nothing further to pay.'}</p>
@@ -21689,7 +21696,7 @@ async function landStripePaymentOnQuote(q, { gross, pi, extRef, createdAt, how, 
       subject: `💳 Paid in Stripe — quote ${code}, ${money(gross)}` +
                (overNote ? overNote.suffix : '') + (taxIn > 0 ? ` (set aside ${money(taxIn)})` : ''),
       event: `paid:${code}`,
-      html: `<div style="font-family:system-ui,sans-serif"><h2 style="color:#1848B8">Payment received</h2>
+      html: `<div style="font-family:system-ui,sans-serif"><h2 style="color:#0E78B8">Payment received</h2>
         ${overNote ? overNote.html : ''}
         <p>${escEmail(q.name || 'A customer')} paid <b>${money(gross)}</b> for quote ${code}, taken in
            Stripe (${escEmail(how)}) rather than through the quote's checkout. It named this quote, so it
@@ -21712,7 +21719,7 @@ async function landStripePaymentOnQuote(q, { gross, pi, extRef, createdAt, how, 
       to,
       subject: `Payment received — quote ${code}`,
       html: `<div style="font-family:system-ui,sans-serif;max-width:520px;margin:0 auto">
-        <h2 style="color:#1848B8">Thank you!</h2>
+        <h2 style="color:#0E78B8">Thank you!</h2>
         <p style="color:#374151;line-height:1.6">We've received <b>${money(gross)}</b> for quote ${code}.
           ${stillDue > 0 ? `A balance of <b>${money(stillDue)}</b> remains, due ${BALANCE_WHEN}.`
                          : 'That settles it in full — nothing further to pay.'}</p>
@@ -21828,7 +21835,7 @@ async function bookChargeNow(charge, via = 'webhook') {
             does not bring a cancelled job back. Refund it in Stripe, or restore the quote and apply it there.</p>`
       : '';
   await alertShop(`💳 Paid in Stripe, not on a quote yet: ${money(gross)}${name ? ` from ${name}` : ''}`,
-    `<h2 style="color:#1848B8">A payment came in through Stripe, not through a quote's checkout</h2>
+    `<h2 style="color:#0E78B8">A payment came in through Stripe, not through a quote's checkout</h2>
      <p><b>${money(gross)}</b>${name ? ` from ${escEmail(name)}` : ''}${email ? ` &lt;${escEmail(email)}&gt;` : ''}
         (${escEmail(how)}${charge.description ? `: &ldquo;${escEmail(String(charge.description).slice(0, 120))}&rdquo;` : ''}).</p>
      ${why}
@@ -22485,7 +22492,7 @@ app.post('/q/:code/accept', orderRateLimit, async (req, res) => {
         subject: `✅ Quote ${q.code} accepted — ${escEmail(q.name || q.phone)} ${money(tt.total)}`,
         event: `accepted:${q.code}`,
         html: `<div style="font-family:system-ui,sans-serif;max-width:560px;margin:0 auto">
-          <h2 style="color:#1848B8">Quote accepted</h2>
+          <h2 style="color:#0E78B8">Quote accepted</h2>
           <p style="color:#374151"><b>${escEmail(q.name || '')}</b><br>${escEmail(q.phone || '')}<br>${escEmail(q.email || '')}</p>
           ${table}${q.notes ? `<p style="color:#6b7280">${escEmail(q.notes)}</p>` : ''}</div>`,
       }).catch(e => console.error('accept alert failed:', e.message));
@@ -22615,12 +22622,12 @@ async function emailCustomerNote(code, note) {
     await sendEmail({ to: SHOP_EMAIL, urgent: true, replyTo: isValidEmail(q.email || '') ? q.email : undefined,
       subject: `📝 Customer note — quote ${code} (${who})`,
       html: `<div style="font-family:system-ui,sans-serif;max-width:560px;margin:0 auto">
-        <h2 style="color:#1848B8">They left you a note</h2>
+        <h2 style="color:#0E78B8">They left you a note</h2>
         <p style="color:#374151"><b>${escEmail(q.name || '')}</b> ${escEmail(q.phone || '')} ${escEmail(q.email || '')}</p>
         ${q.accepted_at ? '<p style="color:#b45309"><b>They have already accepted this quote.</b></p>' : ''}
-        <blockquote style="border-left:3px solid #1848B8;padding-left:12px;color:#374151;white-space:pre-wrap">${escEmail(String(note).trim().slice(0, 2000))}</blockquote>
+        <blockquote style="border-left:3px solid #0E78B8;padding-left:12px;color:#374151;white-space:pre-wrap">${escEmail(String(note).trim().slice(0, 2000))}</blockquote>
         <p style="margin-top:16px"><a href="${PUBLIC_BASE_URL}/admin/production/${code}#customer-notes"
-           style="background:#1848B8;color:#fff;padding:12px 24px;border-radius:100px;text-decoration:none;font-weight:700">Open the job →</a></p></div>` });
+           style="background:#0E78B8;color:#fff;padding:12px 24px;border-radius:100px;text-decoration:none;font-weight:700">Open the job →</a></p></div>` });
   } catch (e) { console.error(`customer note email ${code} failed:`, e.message); }
 }
 
@@ -22786,12 +22793,12 @@ app.post('/q/:code/changes', orderRateLimit, async (req, res) => {
       replyTo: saved.email || undefined,
       subject: `✏️ Change requested — quote ${saved.code} (${saved.name || saved.phone || 'customer'})`,
       html: `<div style="font-family:system-ui,sans-serif;max-width:560px;margin:0 auto">
-        <h2 style="color:#1848B8">They'd like a change</h2>
+        <h2 style="color:#0E78B8">They'd like a change</h2>
         <p style="color:#374151"><b>${escEmail(saved.name || '')}</b> ${escEmail(saved.phone || '')} ${escEmail(saved.email || '')}</p>
-        ${msg ? `<blockquote style="border-left:3px solid #1848B8;padding-left:12px;color:#374151">${escEmail(msg)}</blockquote>` : ''}
+        ${msg ? `<blockquote style="border-left:3px solid #0E78B8;padding-left:12px;color:#374151">${escEmail(msg)}</blockquote>` : ''}
         ${editHtml}
         <p style="margin-top:16px"><a href="${PUBLIC_BASE_URL}/admin/quote/${saved.code}/edit"
-           style="background:#1848B8;color:#fff;padding:12px 24px;border-radius:100px;text-decoration:none;font-weight:700">Edit this quote →</a></p>
+           style="background:#0E78B8;color:#fff;padding:12px 24px;border-radius:100px;text-decoration:none;font-weight:700">Edit this quote →</a></p>
         <p style="color:#6b7280;font-size:13px">Their link stays the same — it updates when you save.</p></div>`,
     }).catch(e => console.error('change alert failed:', e.message));
   } catch (err) {
@@ -22884,7 +22891,7 @@ app.post('/admin/quote/:code/mark-paid', requireAdmin, async (req, res) => {
         to: nq.email,
         subject: `Payment received — quote ${nq.code}`,
         html: `<div style="font-family:system-ui,sans-serif;max-width:520px;margin:0 auto">
-          <h2 style="color:#1848B8">Thank you!</h2>
+          <h2 style="color:#0E78B8">Thank you!</h2>
           <p style="color:#374151;line-height:1.6">We've received <b>${money(amount)}</b> by
             ${escEmail(method)} for quote ${nq.code}.
             ${stillDue > 0 ? `A balance of <b>${money(stillDue)}</b> remains, due ${BALANCE_WHEN}.`
@@ -23301,8 +23308,8 @@ app.get(FINANCES_PATH, requireAdmin, async (req, res) => {
           <noscript><button type="submit" class="btn" style="padding:5px 12px;font-size:13px">Show</button></noscript>
         </form>
         <span>${years.map(y => y.y === year
-        ? `<b>${y.y}</b>` : `<a href="${FINANCES_PATH}?year=${y.y}&amp;month=all" style="color:#1848B8">${y.y}</a>`).join(' &middot; ')}
-        &middot; <a href="/admin/quotes" style="color:#1848B8">back to jobs</a></span></div>
+        ? `<b>${y.y}</b>` : `<a href="${FINANCES_PATH}?year=${y.y}&amp;month=all" style="color:#0E78B8">${y.y}</a>`).join(' &middot; ')}
+        &middot; <a href="/admin/quotes" style="color:#0E78B8">back to jobs</a></span></div>
       <nav class="chips" data-jump aria-label="Jump to" style="display:none;margin:12px 0 0"><span class="muted" style="align-self:center;font-size:13px">Jump to:</span></nav>
       <script>
       /* The page's own headings as a Jump to row (owner, 2026-10-18: nine
@@ -23337,7 +23344,7 @@ app.get(FINANCES_PATH, requireAdmin, async (req, res) => {
       ${month ? `<div class="muted" style="font-size:12px;margin:-4px 0 12px">
         ${viewName}: sales tax collected <b>${money(S.tax)}</b>${S.taxUnknown > 0 ? '<span style="color:#b45309">*</span>' : ''}
         &middot; card fees <b>${money(S.fees)}</b>
-        &middot; <a href="${FINANCES_PATH}?year=${year}&amp;month=all" style="color:#1848B8">see every month of ${year}</a>
+        &middot; <a href="${FINANCES_PATH}?year=${year}&amp;month=all" style="color:#0E78B8">see every month of ${year}</a>
         ${S.taxUnknown > 0 ? `<br><b style="color:#b45309">* ${S.taxUnknown} payment${S.taxUnknown === 1 ? '' : 's'} this month ${S.taxUnknown === 1 ? 'has' : 'have'} no sales tax worked out yet (<a href="#settle-tax" style="color:#b45309">settle</a>).</b>` : ''}
       </div>` : ''}
 
@@ -23454,7 +23461,7 @@ app.get(FINANCES_PATH, requireAdmin, async (req, res) => {
               const h = Math.max(0, ih + PT - y(d.sales));
               return `
               <rect x="${x}" y="${y(d.sales)}" width="${bw}" height="${h}" rx="4"
-                    fill="${below ? '#d03b3b' : '#1848B8'}">
+                    fill="${below ? '#d03b3b' : '#0E78B8'}">
                 <title>${periodLabel(d.period)}: ${money(d.sales)}${be ? (below ? ` — ${money(round2(be-d.sales))} below break-even` : ` — ${money(round2(d.sales-be))} above`) : ''}</title>
               </rect>
               <text x="${x + bw/2}" y="${y(d.sales) - 6}" text-anchor="middle" font-size="11" font-weight="700"
@@ -23466,7 +23473,7 @@ app.get(FINANCES_PATH, requireAdmin, async (req, res) => {
               <text x="${W-PR}" y="${beY-6}" text-anchor="end" font-size="10.5" font-weight="700" fill="#5a6a86">break-even ${money(be).replace('.00','')}</text>` : ''}
           </svg></div>
           <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;font-size:11.5px;color:#5a6a86">
-            <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#1848B8;margin-right:5px"></span>covers fixed costs</span>
+            <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#0E78B8;margin-right:5px"></span>covers fixed costs</span>
             <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:#d03b3b;margin-right:5px"></span>short of break-even</span>
             <span>${monthsWithSales < 3 ? 'One or two months of trading — the shape gets meaningful from about three.' : ''}</span>
           </div>
@@ -23511,7 +23518,7 @@ app.get(FINANCES_PATH, requireAdmin, async (req, res) => {
             ${gap > 0 ? `<span class="muted"> Worked out from the ${T.costed} of ${T.jobs} jobs with costs entered — enter costs on the rest to make it the whole picture.</span>` : ''}
           </div>` : `<div style="padding:9px 0;border-bottom:1px solid #f1f4f9">
             <b>No job costs entered yet.</b> Until they are, this page can show what came in but not what you kept.
-            <a href="/admin/quotes" style="color:#1848B8">Add costs to a job</a> and every figure here fills in.</div>`}
+            <a href="/admin/quotes" style="color:#0E78B8">Add costs to a job</a> and every figure here fills in.</div>`}
 
           ${T.tax > 0 ? `<div style="padding:9px 0;border-bottom:1px solid #f1f4f9">
             <b>${money(pos.setAside)} of your balance is not yours.</b>
@@ -23541,7 +23548,7 @@ app.get(FINANCES_PATH, requireAdmin, async (req, res) => {
           <b>${jobCostRun.unfinished.length} job${jobCostRun.unfinished.length === 1 ? '' : 's'} need${jobCostRun.unfinished.length === 1 ? 's' : ''}
           costs typed in</b>: some lines are not on a price list, so the job is left blank rather than half costed.</p>
         <ul style="margin:0;padding-left:18px;font-size:12.5px">
-          ${jobCostRun.unfinished.slice(0, 30).map((u) => `<li><a href="/admin/production/${escEmail(String(u.code))}#costs" style="color:#1848B8">${escEmail(String(u.code))}</a>
+          ${jobCostRun.unfinished.slice(0, 30).map((u) => `<li><a href="/admin/production/${escEmail(String(u.code))}#costs" style="color:#0E78B8">${escEmail(String(u.code))}</a>
             ${u.name ? `<span class="muted">${escEmail(String(u.name))}</span>` : ''} &middot; ${u.missing.map((m) => escEmail(String(m).slice(0, 60))).join(', ')}</li>`).join('')}
         </ul>` : ''}
       </div>` : ''}
@@ -23639,7 +23646,7 @@ app.get(FINANCES_PATH, requireAdmin, async (req, res) => {
                missing-number warning, so the normal case never showed it (Codex #108). */
             const ex = round2(pos.months.filter((p) => (month ? p.period === month : String(p.period).startsWith(`${year}-`)))
               .reduce((t, p) => t + p.exemptGross, 0));
-            return ex > 0 ? tile('Exempt sales in ' + viewName, money(ex), '#1848B8', 'deducted on the return') : '';
+            return ex > 0 ? tile('Exempt sales in ' + viewName, money(ex), '#0E78B8', 'deducted on the return') : '';
           })()}
         </div>
         ${(pos.undeterminedPayments > 0 || pos.exemptUndocumented > 0) ? `
@@ -23656,10 +23663,10 @@ app.get(FINANCES_PATH, requireAdmin, async (req, res) => {
         </div>` : ''}
         <div class="muted" style="font-size:11px;margin-top:10px">
           Held right now spans every period, not just ${viewName} — it is what should be in the bank today.
-          <a href="/admin/tax.csv" style="color:#1848B8">Download the payment-level detail</a>,
-          or ${canEdit ? `<a href="/admin/exports" style="color:#1848B8">keep a month's records</a>`
+          <a href="/admin/tax.csv" style="color:#0E78B8">Download the payment-level detail</a>,
+          or ${canEdit ? `<a href="/admin/exports" style="color:#0E78B8">keep a month's records</a>`
             /* The month on screen, not every month ever (Codex #230). */
-            : `download ${month ? `${viewName}'s` : 'all'} <a href="/admin/exports/payments.csv${month ? `?month=${month}` : ''}" style="color:#1848B8">payments</a>, <a href="/admin/exports/expenses.csv${month ? `?month=${month}` : ''}" style="color:#1848B8">expenses</a> and <a href="/admin/exports/unlinked.csv${month ? `?month=${month}` : ''}" style="color:#1848B8">payments with no order</a>`}.
+            : `download ${month ? `${viewName}'s` : 'all'} <a href="/admin/exports/payments.csv${month ? `?month=${month}` : ''}" style="color:#0E78B8">payments</a>, <a href="/admin/exports/expenses.csv${month ? `?month=${month}` : ''}" style="color:#0E78B8">expenses</a> and <a href="/admin/exports/unlinked.csv${month ? `?month=${month}` : ''}" style="color:#0E78B8">payments with no order</a>`}.
         </div>
       </div>
 
@@ -23757,7 +23764,7 @@ app.get(FINANCES_PATH, requireAdmin, async (req, res) => {
           ${undocumented.map((q) => `
           <tr style="border-top:1px solid #e5e7eb">
             <td style="padding:7px 4px;white-space:nowrap">
-              <a href="/q/${escEmail(String(q.code))}?staff=1" target="_blank" rel="noopener" style="color:#1848B8">${escEmail(String(q.code))}</a>
+              <a href="/q/${escEmail(String(q.code))}?staff=1" target="_blank" rel="noopener" style="color:#0E78B8">${escEmail(String(q.code))}</a>
               <div class="muted" style="font-size:11px">${new Date(q.created_at).toISOString().slice(0, 10)}</div>
             </td>
             <td style="padding:7px 4px">${escEmail(String(q.name || ''))}</td>
@@ -23767,7 +23774,7 @@ app.get(FINANCES_PATH, requireAdmin, async (req, res) => {
               ${!canEdit ? '<span class="muted">Needs a certificate or June&rsquo;s answer</span>'
                 : TAXCERT.EXEMPT_REASONS[q.tax_exempt_reason] && TAXCERT.EXEMPT_REASONS[q.tax_exempt_reason].certificate
                 /* A note cannot document these: only the certificate does. */
-                ? `<a href="/admin/production/${escEmail(String(q.code))}#certificate" style="color:#1848B8">Attach the certificate</a>`
+                ? `<a href="/admin/production/${escEmail(String(q.code))}#certificate" style="color:#0E78B8">Attach the certificate</a>`
                 : `<form method="post" action="/admin/quotes/${escEmail(String(q.code))}/exemption"
                     style="display:flex;gap:6px;margin:0">
                 <input type="hidden" name="back" value="${FINANCES_PATH}${viewQS}#exemptions">
@@ -24079,7 +24086,7 @@ app.get('/admin/exports', requireAdmin, async (_req, res) => {
       <div class="sub">Your records as spreadsheets: download a month, keep it somewhere that is not this app</div>
 
       <div class="card" style="margin-bottom:14px">
-        <b style="color:#0B1F4B">Why bother downloading</b>
+        <b style="color:#0D0D12">Why bother downloading</b>
         <p class="muted" style="margin:6px 0 0">Everything here lives in one database on Railway.
           That is fine to run from and poor to keep records in — one account, one card on file, one
           bad afternoon away from being the only copy. These are plain CSV: they open in Excel,
@@ -24586,7 +24593,7 @@ function quoteTextControl(q, way, look) {
   const asLink = look === 'link';
   if (way === 'shop') {
     return `<form method="POST" action="/admin/quote/${code}/text" style="${asLink ? 'display:inline;' : ''}margin:0" onsubmit="this.querySelector('button').disabled=true">
-      <button type="submit"${asLink ? ' style="background:none;border:0;padding:0;color:#1848B8;font:inherit;cursor:pointer;text-decoration:underline"' : ''}>${
+      <button type="submit"${asLink ? ' style="background:none;border:0;padding:0;color:#0E78B8;font:inherit;cursor:pointer;text-decoration:underline"' : ''}>${
         asLink ? 'text the quote to them' : 'Text it to ' + escEmail(q.phone)}</button></form>`;
   }
   return '';
@@ -25263,7 +25270,7 @@ app.get('/admin/discounts', requireAdmin, async (req, res) => {
   const row = (c) => `
     <tr style="border-top:1px solid #eef1f8${live(c) ? '' : ';opacity:.55'}">
       <td style="padding:9px 6px"><b style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace">${escEmail(c.code)}</b>
-        ${c.assigned_to ? `<div style="font-size:12.5px;color:#1848B8">for ${escEmail(c.assigned_to)}${
+        ${c.assigned_to ? `<div style="font-size:12.5px;color:#0E78B8">for ${escEmail(c.assigned_to)}${
           c.sent_at ? ` <span class="muted">&middot; sent ${fmtDate(c.sent_at)}${
             c.send_count > 1 ? ` (${c.send_count}&times;)` : ''}</span>`
                     : ' <span style="color:#b45309">&middot; not sent yet</span>'}</div>` : ''}
@@ -25371,7 +25378,7 @@ app.get('/admin/discounts', requireAdmin, async (req, res) => {
     </tr>`;
 
   res.send(adminPage('Discounts', `<h1>Discounts</h1>${isOwner() ? `
-    <p style="margin:-4px 0 12px"><a href="/admin/campaign" style="color:#1848B8;font-weight:600">Reintroduction campaign: hello text + ${REINTRO.OFFER.short} for signing up to texts &rarr;</a></p>` : ''}
+    <p style="margin:-4px 0 12px"><a href="/admin/campaign" style="color:#0E78B8;font-weight:600">Reintroduction campaign: hello text + ${REINTRO.OFFER.short} for signing up to texts &rarr;</a></p>` : ''}
     ${customerList}
     <div class="sub">${liveCount} live &middot; ${codes.length} total &middot;
       <span class="muted" style="font-size:12px">codes you issue by hand, for design.jtees.net checkout</span></div>
@@ -25383,7 +25390,7 @@ app.get('/admin/discounts', requireAdmin, async (req, res) => {
       <span class="muted">(${escEmail(error)})</span></div>` : ''}
 
     <div class="card" style="margin-bottom:16px">
-      <b style="color:#0B1F4B" id="jt-code-title">New code</b>
+      <b style="color:#0D0D12" id="jt-code-title">New code</b>
       <form method="POST" action="/admin/discounts" style="margin-top:10px" id="jt-code-form">
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
           <div style="flex:1 1 150px">
@@ -25538,7 +25545,7 @@ app.get('/admin/discounts', requireAdmin, async (req, res) => {
     </div>
 
     <div style="display:flex;align-items:baseline;gap:10px;margin:22px 0 10px">
-      <h2 style="font-size:16px;margin:0;color:#0B1F4B">Also accepted right now</h2>
+      <h2 style="font-size:16px;margin:0;color:#0D0D12">Also accepted right now</h2>
       <span class="muted" style="font-size:12.5px">${system.length} automatic${
         poolSize ? ` &middot; a pool of ${poolSize}, one live each week` : ''}</span>
     </div>
@@ -25887,7 +25894,7 @@ app.get('/admin/partners', requireAdmin, async (req, res) => {
   const active = businesses.filter((b) => b.status === 'active').length;
   res.send(adminPage('Partners', `<h1>Business Partners</h1>
     <div class="sub">${error ? '<b style="color:#b91c1c">Could not reach the designer, so this list is unavailable right now. Nothing has been lost; reload in a minute.</b>'
-      : `${active} active &middot; joining is instant; switch off any that are not real. Codes are on <a href="/admin/discounts" style="color:#1848B8">Discounts</a>.`}</div>
+      : `${active} active &middot; joining is instant; switch off any that are not real. Codes are on <a href="/admin/discounts" style="color:#0E78B8">Discounts</a>.`}</div>
     ${msg ? `<div class="card" style="color:#166534">${escEmail(msg)}</div>` : ''}
     ${err ? `<div class="card"><div class="warn">${escEmail(err)}</div></div>` : ''}
     ${error ? '' : businesses.length ? `<div class="card" style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:14px">
@@ -26017,7 +26024,7 @@ require('./tools/lib/gooten-print-size').registerPrintSize(app, {
 app.get('/admin/customers', requireAdmin, async (_req, res) => {
   try {
     const { people, studio } = await allCustomers();
-    const chip = { quotes: ['Quotes', '#eef2fd', '#1848B8'],
+    const chip = { quotes: ['Quotes', '#eef2fd', '#0E78B8'],
                    studio: ['Studio', '#eef1f8', '#46505f'],
                    both:   ['Both',   '#e7f6ec', '#166534'] };
 
@@ -26025,7 +26032,7 @@ app.get('/admin/customers', requireAdmin, async (_req, res) => {
       const [label, bg, fg] = chip[c.source];
       return `<tr>
         <td style="padding:9px 6px;border-bottom:1px solid #eef1f8">
-          <a href="/admin/customer?q=${encodeURIComponent(c.email)}" style="color:#1848B8;font-weight:600;text-decoration:none">${
+          <a href="/admin/customer?q=${encodeURIComponent(c.email)}" style="color:#0E78B8;font-weight:600;text-decoration:none">${
             escEmail(c.name || c.email)}</a>
           <div class="muted" style="font-size:12.5px">${escEmail(c.email)}</div></td>
         <td style="padding:9px 6px;border-bottom:1px solid #eef1f8">
@@ -26274,12 +26281,12 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
 
       ${years.length > 1 ? `
       <div class="card">
-        <b style="color:#0B1F4B">By year</b>
+        <b style="color:#0D0D12">By year</b>
         <table style="width:100%;margin-top:10px">
           ${years.map(y => {
             const v = h.byYear[y];
             return `<tr>
-              <td style="width:52px;font-weight:700;color:#0B1F4B">${y}</td>
+              <td style="width:52px;font-weight:700;color:#0D0D12">${y}</td>
               <td style="padding:6px 0">
                 <div style="background:#eef1f8;border-radius:4px;height:9px;position:relative">
                   <div style="background:#c3cbd8;height:9px;border-radius:4px;width:${Math.round(v.quoted / maxY * 100)}%"></div>
@@ -26296,14 +26303,14 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
 
       ${priceRows ? `
       <div class="card">
-        <b style="color:#0B1F4B">What they've been charged</b>
+        <b style="color:#0D0D12">What they've been charged</b>
         <div class="muted" style="font-size:12px;margin-bottom:6px">Quote the same price again so it never drifts.</div>
         <table class="items">${priceRows}</table>
       </div>` : ''}
 
       ${payHistory.length ? `
       <div class="card">
-        <b style="color:#0B1F4B">Payment history</b>
+        <b style="color:#0D0D12">Payment history</b>
         <div class="muted" style="font-size:12px;margin-bottom:8px">
           Every payment across all their jobs — ${money(payTotal)} received in ${payHistory.length} entr${payHistory.length === 1 ? 'y' : 'ies'}.
           Corrections and refunds stay on the record rather than being edited away.</div>
@@ -26311,7 +26318,7 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
           <thead><tr><th>Date</th><th>Quote</th><th>How</th><th class="num">Amount</th></tr></thead>
           <tbody>${payHistory.map(pmt => `<tr>
             <td class="muted" style="white-space:nowrap">${dayShort(pmt.created_at)}</td>
-            <td><a href="/admin/production/${escEmail(pmt.quote_code)}" style="color:#1848B8">${escEmail(pmt.name || 'Open job')}</a></td>
+            <td><a href="/admin/production/${escEmail(pmt.quote_code)}" style="color:#0E78B8">${escEmail(pmt.name || 'Open job')}</a></td>
             <td class="muted">${escEmail(pmt.method)}${pmt.kind !== 'payment' ? ` · <i>${escEmail(pmt.kind)}</i>` : ''}${
               Number(pmt.fee) > 0 ? ` · fee ${money(pmt.fee)}` : ''}</td>
             <td class="num" style="color:${Number(pmt.amount) < 0 ? '#b91c1c' : '#111827'}">${money(pmt.amount)}</td>
@@ -26322,7 +26329,7 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
       ${studioWarn ? `<div class="warn" style="margin-bottom:10px">Their studio orders could not be loaded right now, so some may be missing here. (${escEmail(studio.error)})</div>` : ''}
       ${sOrders.length ? `
       <div class="card" id="studio-orders">
-        <b style="color:#0B1F4B">Studio orders</b>
+        <b style="color:#0D0D12">Studio orders</b>
         <div class="muted" style="font-size:12px;margin-bottom:6px">Placed online at design.jtees.net. Each opens in the studio.${
           recentOnly ? ' Found by phone among recent orders: search their email to see every order.' : ''}</div>
         <table class="items" style="margin-top:8px">
@@ -26333,7 +26340,7 @@ app.get('/admin/customer', requireAdmin, async (req, res) => {
 
       ${h.count ? `
       <div class="card">
-        <b style="color:#0B1F4B">Quote history</b>
+        <b style="color:#0D0D12">Quote history</b>
         <table class="items" style="margin-top:8px">
           <thead><tr><th>Quote</th><th class="num">Date</th><th class="num">Total</th><th class="num">Status</th></tr></thead>
           <tbody>${rows}</tbody>
@@ -26853,7 +26860,7 @@ function studioStage(status, paid = null) {
   /* Money received wins over the status: a payment booked by hand can leave
      an order at `pending`, and it is work, not an open checkout. */
   if (paid === null ? st === 'pending' : !(Number(paid) > 0)) return { label: 'Not paid yet', color: '#6b7280', bg: '#f3f4f6' };
-  return { label: 'In production', color: '#1848B8', bg: '#eef2fd' };
+  return { label: 'In production', color: '#0E78B8', bg: '#eef2fd' };
 }
 
 /** Is a studio order's money all gone back? Then it is not work. */
@@ -27316,7 +27323,7 @@ async function renderBoard(VIEW, req, res) {
     const quotedByLabel = Object.fromEntries(quotedAgg.map(r => [r.label, r]));
     const colour = {
       held: '#f5f3ff|#6d28d9', draft: '#f1f5f9|#475569', sent: '#eef1f8|#33415c', viewed: '#fff4e0|#8a5a00', changes: '#fdecea|#b45309',
-      accepted: '#e7f6ec|#166534', paid: '#1848B8|#ffffff', expired: '#f3f4f6|#6b7280',
+      accepted: '#e7f6ec|#166534', paid: '#0E78B8|#ffffff', expired: '#f3f4f6|#6b7280',
     };
     /* Every message to or from each unanswered quote's customer, newest per
        direction, for the card's contact line (owner, 2026-11-24: "who has
@@ -27426,10 +27433,10 @@ async function renderBoard(VIEW, req, res) {
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
           <div>
             <a href="/admin/production/${q.code}"
-               style="color:#0B1F4B;text-decoration:none"><b>${escEmail(q.name || q.phone || q.email || '—')}</b></a>
+               style="color:#0D0D12;text-decoration:none"><b>${escEmail(q.name || q.phone || q.email || '—')}</b></a>
             <div class="muted">${escEmail(quoteSummary(q.items))} &middot; ${fmtDate(q.created_at)} &middot;
-              <a href="/admin/production/${q.code}" style="color:#1848B8">Open job</a>${q.email || q.phone ? ` &middot;
-              <a href="/admin/customer?q=${encodeURIComponent(q.email || q.phone || '')}" style="color:#1848B8">customer</a>` : ''}</div>
+              <a href="/admin/production/${q.code}" style="color:#0E78B8">Open job</a>${q.email || q.phone ? ` &middot;
+              <a href="/admin/customer?q=${encodeURIComponent(q.email || q.phone || '')}" style="color:#0E78B8">customer</a>` : ''}</div>
             <div style="margin-top:4px">${saleTypePill(q.sale_type || 'shop')}</div>
             ${contactLine(q)}
           </div>
@@ -27457,7 +27464,7 @@ async function renderBoard(VIEW, req, res) {
           customer cannot see it until you approve it. <a href="/admin/approvals">Review and send it</a></div>` : ''}
         ${wantsChange ? `
           <div style="margin-top:10px;background:#eef4ff;border:1px solid #c3d4f8;border-radius:10px;padding:10px 12px">
-            <div style="font-weight:700;color:#1848B8;font-size:13px">✏️ Change requested</div>
+            <div style="font-weight:700;color:#0E78B8;font-size:13px">✏️ Change requested</div>
             <div class="muted" style="font-size:12.5px;margin-top:3px;white-space:pre-wrap">"${escEmail(q.change_request)}"</div>
             <a class="btn" style="padding:8px 18px;font-size:13px;margin-top:8px;display:inline-block"
                href="/admin/quote/${q.code}/edit">Edit the quote →</a>
@@ -27586,17 +27593,17 @@ async function renderBoard(VIEW, req, res) {
             <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px">
               <div style="font-size:13px" data-next>
                 ${cl.next
-                  ? `<b style="color:#1848B8">Next: ${escEmail(cl.next.label)}</b>
+                  ? `<b style="color:#0E78B8">Next: ${escEmail(cl.next.label)}</b>
                      <span class="muted" style="font-size:12px"> — ${escEmail(cl.next.hint)}</span>`
                   : '<b style="color:#047857">Complete — nothing outstanding</b>'}
               </div>
               <span class="muted" style="font-size:11.5px;white-space:nowrap" data-progress>${cl.done}/${cl.of}</span>
             </div>
             <div style="height:4px;background:#e3e8f2;border-radius:3px;margin:7px 0 2px;overflow:hidden">
-              <div data-bar style="height:100%;width:${pct}%;background:${pct === 100 ? '#047857' : '#1848B8'};transition:width .2s"></div>
+              <div data-bar style="height:100%;width:${pct}%;background:${pct === 100 ? '#047857' : '#0E78B8'};transition:width .2s"></div>
             </div>
             <details style="margin-top:6px">
-              <summary style="cursor:pointer;color:#1848B8;font-size:12.5px">Checklist</summary>
+              <summary style="cursor:pointer;color:#0E78B8;font-size:12.5px">Checklist</summary>
               <div style="margin-top:6px;font-size:12.5px">${rows}</div>
               <form method="POST" action="/admin/quote/${q.code}/shipping"
                     style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px;border-top:1px solid #e3e8f2;padding-top:8px">
@@ -27637,7 +27644,7 @@ async function renderBoard(VIEW, req, res) {
           }).join('');
           const corrections = ps.filter(p => p.kind !== 'payment').length;
           return `<details style="margin-top:10px">
-            <summary style="cursor:pointer;color:#1848B8;font-size:12.5px">${ps.length} payment${ps.length===1?'':'s'}${corrections?` · ${corrections} correction${corrections===1?'':'s'}`:''} · <a href="/admin/customer?q=${encodeURIComponent(q.email || q.phone || '')}" style="color:#1848B8">full history</a></summary>
+            <summary style="cursor:pointer;color:#0E78B8;font-size:12.5px">${ps.length} payment${ps.length===1?'':'s'}${corrections?` · ${corrections} correction${corrections===1?'':'s'}`:''} · <a href="/admin/customer?q=${encodeURIComponent(q.email || q.phone || '')}" style="color:#0E78B8">full history</a></summary>
             <div style="background:#f7f9fc;border:1px solid #e3e8f2;border-radius:10px;padding:10px;margin-top:6px;font-size:12.5px">
               ${lines}
               ${isOwner() ? `<form method="POST" action="/admin/quote/${q.code}/correct-payment"
@@ -27748,9 +27755,9 @@ async function renderBoard(VIEW, req, res) {
         : Math.round(mins / 1440) + ' days ago';
       const sent = Number(c.emails_sent) || 0;
       return `
-      <div class="card" style="border-left:4px solid #1848B8">
+      <div class="card" style="border-left:4px solid #0E78B8">
         <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
-          <b style="color:#0B1F4B">${escEmail(c.email || 'no email')}</b>
+          <b style="color:#0D0D12">${escEmail(c.email || 'no email')}</b>
           <span class="muted" style="font-size:12.5px">${escEmail(age)}</span>
         </div>
         <div style="margin-top:6px;font-size:13.5px">
@@ -27861,7 +27868,7 @@ async function renderBoard(VIEW, req, res) {
       group('New enquiries', 'from the website — no quote raised yet', leads, leadCard,
             { accent: '#b45309', action: clearOld }) +
       group('Unfinished carts', 'started a design, never checked out', carts, cartCard,
-            { accent: '#1848B8' }) +
+            { accent: '#0E78B8' }) +
       group('Accepted, waiting on deposit', 'they said yes — nothing paid yet', gAccepted, null, { accent: '#8a5a00' }) +
       group('Not sent yet', 'held = waiting for your approval before the customer can see it; draft = not finished', gNotSent,
             null, { accent: '#6d28d9' }) +
@@ -27951,7 +27958,7 @@ async function renderBoard(VIEW, req, res) {
       `<h1>${VIEW === 'work' ? 'Production' : 'Quotes'}</h1>
       <div class="sub">${leads.length ? `<b style="color:#b45309">${leads.length} enquir${
         leads.length === 1 ? 'y' : 'ies'}</b> &middot; ` : ''}${
-        carts.length ? `<b style="color:#1848B8">${carts.length} unfinished cart${
+        carts.length ? `<b style="color:#0E78B8">${carts.length} unfinished cart${
         carts.length === 1 ? '' : 's'}</b> &middot; ` : ''}${
         /* Drafts sit in this group to be found, but nobody is waiting on a
            quote they never got (Codex #129). */
@@ -27967,7 +27974,7 @@ async function renderBoard(VIEW, req, res) {
           return n ? ` &middot; <b style="color:#8a5a00">${n} awaiting deposit</b>` : '';
         })()}${
         atRiskCount ? ` &middot; <b style="color:#b91c1c">${atRiskCount} behind schedule</b>` : ''}${
-        changeCount ? ` &middot; <b style="color:#1848B8">${changeCount} awaiting your edit</b>` : ''}${
+        changeCount ? ` &middot; <b style="color:#0E78B8">${changeCount} awaiting your edit</b>` : ''}${
         needCount ? ` &middot; <b style="color:#8a5a00">${needCount} need a text</b>` : ''}
         &middot; <span class="muted" style="font-size:12px">${VIEW === 'work' ? 'each column is in order of the day it is due, soonest first' : 'sorted by what needs attention'}</span></div>
       ${(() => {
@@ -28016,7 +28023,7 @@ async function renderBoard(VIEW, req, res) {
           </div>
         </div>
         <details style="margin-top:10px">
-          <summary style="cursor:pointer;color:#1848B8;font-size:13px">Monthly totals</summary>
+          <summary style="cursor:pointer;color:#0E78B8;font-size:13px">Monthly totals</summary>
           <table style="width:100%;border-collapse:collapse;margin-top:8px;font-size:13px">
             <tr style="color:#6b7280;font-size:11px;letter-spacing:.05em;text-transform:uppercase">
               <td style="padding:4px 0;border-bottom:1px solid #e5e7eb">Month</td>
@@ -28052,7 +28059,7 @@ async function renderBoard(VIEW, req, res) {
         </details>
 
         <details style="margin-top:8px" ${taxPos.setAside > 0 ? 'open' : ''}>
-          <summary style="cursor:pointer;color:#1848B8;font-size:13px">
+          <summary style="cursor:pointer;color:#0E78B8;font-size:13px">
             Sales tax &middot; <b style="color:${taxPos.setAside > 0 ? '#b45309' : '#047857'}">${money(taxPos.setAside)}</b> to set aside</summary>
 
           <div style="background:#fff8ed;border:1px solid #fde3c0;border-radius:10px;padding:12px;margin-top:8px">
@@ -28092,7 +28099,7 @@ async function renderBoard(VIEW, req, res) {
             Corrections and refunds take their tax back out automatically.
             You are emailed on the 1st, and again on the 15th and 19th if a period is still open.
             Every sale runs through this system, so this is the complete figure for the period.
-            <a href="/admin/tax.csv" style="color:#1848B8">Download CSV</a>.</div>
+            <a href="/admin/tax.csv" style="color:#0E78B8">Download CSV</a>.</div>
         </details>
       </div>`}
 
@@ -28338,11 +28345,11 @@ async function renderBoard(VIEW, req, res) {
                 if (bar) {
                   var pctv = Math.round(d.progress.done / d.progress.of * 100);
                   bar.style.width = pctv + '%';
-                  bar.style.background = pctv === 100 ? '#047857' : '#1848B8';
+                  bar.style.background = pctv === 100 ? '#047857' : '#0E78B8';
                 }
                 var nx = card.querySelector('[data-next]');
                 if (nx) nx.innerHTML = d.next
-                  ? '<b style="color:#1848B8">Next: ' + d.next.label + '</b>' +
+                  ? '<b style="color:#0E78B8">Next: ' + d.next.label + '</b>' +
                     '<span class="muted" style="font-size:12px"> — ' + d.next.hint + '</span>'
                   : '<b style="color:#047857">Complete — nothing outstanding</b>';
               }
@@ -28468,12 +28475,12 @@ app.get('/admin/production/:code', requireAdmin, async (req, res) => {
     res.send(adminPage(`${q.name || 'Customer'} — production`, `
       <h1>${escEmail(q.name || 'Customer')}</h1>
       <div class="sub">${escEmail(fmtDate(q.created_at))}${showMoney ? ` · ${money(q.total)}` : ''} ·
-        ${boards ? `<a href="/admin/production" style="color:#1848B8">back to the board</a> ·
-        <a href="/admin/customer?q=${encodeURIComponent(q.email || q.phone || '')}" style="color:#1848B8">customer</a>${!q.cancelled_at && (q.accepted_at || Number(q.paid_amount || 0) > 0) ? ` · <a href="/admin/quote/new?reorder=${escEmail(q.code)}" style="color:#1848B8">reorder</a>` : ''}`
-          : '<a href="/admin/team-chat" style="color:#1848B8">back to Team chat</a>'}${
+        ${boards ? `<a href="/admin/production" style="color:#0E78B8">back to the board</a> ·
+        <a href="/admin/customer?q=${encodeURIComponent(q.email || q.phone || '')}" style="color:#0E78B8">customer</a>${!q.cancelled_at && (q.accepted_at || Number(q.paid_amount || 0) > 0) ? ` · <a href="/admin/quote/new?reorder=${escEmail(q.code)}" style="color:#0E78B8">reorder</a>` : ''}`
+          : '<a href="/admin/team-chat" style="color:#0E78B8">back to Team chat</a>'}${
           q.email && mayEmail && !quoteSendRefusal(q) ? ` ·
         <form method="POST" action="/admin/quote/${escEmail(q.code)}/email" style="display:inline;margin:0">
-          <button type="submit" style="background:none;border:0;padding:0;color:#1848B8;font:inherit;cursor:pointer;text-decoration:underline">email the quote to them</button></form>${
+          <button type="submit" style="background:none;border:0;padding:0;color:#0E78B8;font:inherit;cursor:pointer;text-decoration:underline">email the quote to them</button></form>${
             q.emailed_at ? ` <span class="muted">(last emailed ${escEmail(new Date(q.emailed_at).toLocaleString('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))})</span>` : ''}` : ''}${
           textLink ? ` · ${textLink}` : ''}</div>
       ${flash(req.query)}
@@ -28599,7 +28606,7 @@ function jobOrderCard(q, catalog, { money: showMoney = true } = {}) {
     return `
       <tr style="vertical-align:top${notTaken ? ';opacity:.55' : ''}">
         <td style="vertical-align:top">
-          ${i.optional ? `<div style="font-size:11px;font-weight:700;color:#1848B8;letter-spacing:.04em">${
+          ${i.optional ? `<div style="font-size:11px;font-weight:700;color:#0E78B8;letter-spacing:.04em">${
             notTaken ? 'OPTIONAL — NOT TAKEN' : 'OPTIONAL — CUSTOMER CHOOSES'}</div>` : ''}
           <b${notTaken ? ' style="text-decoration:line-through"' : ''}>${escEmail(oneSizeList(i.description))}</b>
           ${i.colour ? `<div style="display:flex;align-items:center;gap:6px;margin-top:3px;font-size:13px">
@@ -28629,8 +28636,8 @@ function jobOrderCard(q, catalog, { money: showMoney = true } = {}) {
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
         <h2 class="card-title" style="margin:0">What was ordered</h2>
         <span style="display:flex;gap:14px;flex-wrap:wrap">
-          ${showMoney ? `<a href="/q/${encodeURIComponent(q.code)}/print?staff=1" target="_blank" rel="noopener" style="font-size:13px;color:#1848B8">&#128424; Print ${q.accepted_at ? 'invoice' : 'quote'}</a>` : ''}
-          <a href="/q/${encodeURIComponent(q.code)}?staff=1" target="_blank" rel="noopener" style="font-size:13px;color:#1848B8">the customer's quote page &rarr;</a>
+          ${showMoney ? `<a href="/q/${encodeURIComponent(q.code)}/print?staff=1" target="_blank" rel="noopener" style="font-size:13px;color:#0E78B8">&#128424; Print ${q.accepted_at ? 'invoice' : 'quote'}</a>` : ''}
+          <a href="/q/${encodeURIComponent(q.code)}?staff=1" target="_blank" rel="noopener" style="font-size:13px;color:#0E78B8">the customer's quote page &rarr;</a>
         </span>
       </div>
       <div style="overflow-x:auto;margin-top:8px">
@@ -28961,7 +28968,7 @@ function jobPhotosCard(q, base = `/admin/production/${q.code}`) {
         <div style="width:96px" title="${escEmail(p.at ? new Date(p.at).toLocaleString('en-US', { timeZone: 'America/Chicago' }) : '')}">
           <a href="${escEmail(p.kind === 'file' || p.view === p.url ? `${base}/artwork/${n}?view=1` : p.view)}" target="_blank" rel="noopener" style="text-decoration:none">${p.kind === 'image'
             ? `<img src="${escEmail(p.thumb)}" alt="" loading="lazy" style="width:96px;height:96px;object-fit:cover;border-radius:8px;border:1px solid #e3e8f2;display:block">`
-            : `<div style="width:96px;height:96px;border-radius:8px;border:1px solid #e3e8f2;background:#eef3ff;display:flex;align-items:center;justify-content:center;font-weight:700;color:#1848B8">${escEmail(p.ext.toUpperCase())}</div>`}</a>
+            : `<div style="width:96px;height:96px;border-radius:8px;border:1px solid #e3e8f2;background:#eef3ff;display:flex;align-items:center;justify-content:center;font-weight:700;color:#0E78B8">${escEmail(p.ext.toUpperCase())}</div>`}</a>
           <div style="font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px">${escEmail(p.name)}</div>
           <a href="${escEmail(base)}/artwork/${n}" style="font-size:11.5px">download</a>
         </div>`).join('')}
@@ -30700,10 +30707,10 @@ app.get('/admin/design/:code', requireAdmin, async (req, res) => {
     const mail = await mailOrderCard(code, currentActor() || OWNER_ACTOR)
       .catch((e) => mailCardFailed(e, 'design page'));
     const back = actorLevel('jobs.design') === 'on'
-      ? '<a href="/admin/design" style="color:#1848B8">your design jobs</a>' : '';
+      ? '<a href="/admin/design" style="color:#0E78B8">your design jobs</a>' : '';
     const toSchedule = actorLevel('quotes.view') === 'on'
-      ? `<a href="/admin/production/${escEmail(code)}" style="color:#1848B8">the full job page</a>`
-      : actorLevel('jobs.schedule') === 'on' ? '<a href="/admin/schedule" style="color:#1848B8">the schedule</a>' : '';
+      ? `<a href="/admin/production/${escEmail(code)}" style="color:#0E78B8">the full job page</a>`
+      : actorLevel('jobs.schedule') === 'on' ? '<a href="/admin/schedule" style="color:#0E78B8">the schedule</a>' : '';
     const sched = quoteSchedule(q);
     res.send(adminPage(`${firstNameOf(q.name)} — design`, `
       <h1>${escEmail(firstNameOf(q.name))}</h1>
@@ -31107,7 +31114,7 @@ async function jobMessagesCard(q, query, { design = false, readOnly = false } = 
         <div class="row-sub" style="white-space:normal">${escEmail(body.length > 220 ? body.slice(0, 219).trimEnd() + '…' : body)}</div>${
         /* The rest of it, one tap away. Emails sent before 2026-10-15 were
            kept as their first 600 characters only. */
-        body.length > 220 ? `<details class="msg-full"><summary style="font-size:12.5px;color:#1848B8;cursor:pointer">Show full message</summary>
+        body.length > 220 ? `<details class="msg-full"><summary style="font-size:12.5px;color:#0E78B8;cursor:pointer">Show full message</summary>
           <div style="white-space:pre-wrap;font-size:13.5px;line-height:1.5;color:#1f2937;margin-top:6px;padding:10px;background:#f8fafc;border:1px solid #e3e8f2;border-radius:8px">${escEmail(body)}</div></details>` : ''}${
         Array.isArray(m.attachments) && m.attachments.length && m.channel === 'text' ? `<div class="row-sub" style="white-space:normal;display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">${
           /* Pictures sent by text: shown, and open full size. Our Cloudinary only. */
@@ -32286,7 +32293,7 @@ async function nudgeUnansweredLeads(now = Date.now()) {
   if (!sent) {
     await alertShop(`⏰ ${got.size} lead${got.size === 1 ? '' : 's'} still waiting for a reply`,
       `<p style="font-size:15px">${escEmail(body)}</p>
-       <p><a href="${PUBLIC_BASE_URL}/admin/leads" style="background:#1848B8;color:#fff;padding:10px 20px;border-radius:8px;text-decoration:none;display:inline-block">Open Leads</a></p>`);
+       <p><a href="${PUBLIC_BASE_URL}/admin/leads" style="background:#0E78B8;color:#fff;padding:10px 20px;border-radius:8px;text-decoration:none;display:inline-block">Open Leads</a></p>`);
   }
   return `${got.size} waiting lead${got.size === 1 ? '' : 's'} ${sent ? 'texted' : 'emailed'} to the owner`;
 }
@@ -32566,7 +32573,7 @@ function leadTextsHtml(l) {
   return `<div class="lead-texts" style="margin-top:10px;border:1px solid #e3e8f2;border-radius:10px;padding:8px 12px;background:#fafbfd">${
     t.more ? `<div class="muted" style="font-size:12px;margin:2px 0 6px">${t.more} older text${t.more === 1 ? '' : 's'} not shown</div>` : ''}${
     t.list.map((m) => `<div style="margin:6px 0;font-size:13.5px;overflow-wrap:anywhere">
-      <b style="color:${m.theirs ? '#0B1F4B' : '#166534'}">${m.theirs ? 'They texted' : m.auto ? 'Sent automatically' : 'We texted'}</b>
+      <b style="color:${m.theirs ? '#0D0D12' : '#166534'}">${m.theirs ? 'They texted' : m.auto ? 'Sent automatically' : 'We texted'}</b>
       <span class="muted" style="font-size:12px">${escEmail(whenShort(m.at))}${m.failed ? ' &middot; <span style="color:#b91c1c">did not go</span>' : ''}</span>${
       m.body ? `<div style="white-space:pre-wrap">${escEmail(m.body)}</div>` : ''}${
       m.files.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">${m.files.map(file).join('')}</div>`
@@ -32583,7 +32590,7 @@ function leadCardHtml(l, { back = '/admin/quotes', roster = null } = {}) {
   const status = l.lead_status || 'new';
   const chat = l.source === 'chat' || l.source === 'offline';
   const edge = status === 'quoted' ? '#16a34a' : status === 'dismissed' ? '#b6c0d2'
-    : status === 'contacted' && !LEADBOARD.theyReplied(l) ? '#1848B8' : '#b45309';
+    : status === 'contacted' && !LEADBOARD.theyReplied(l) ? '#0E78B8' : '#b45309';
   const lc = l.last_contact;
   /* They wrote after our last word: back under Answer these (LEADBOARD). */
   const replied = LEADBOARD.theyReplied(l);
@@ -32602,7 +32609,7 @@ function leadCardHtml(l, { back = '/admin/quotes', roster = null } = {}) {
     const fu = LEADFU.cardLine(l, l.last_word || null, (t) => new Date(t).toLocaleDateString('en-US', { timeZone: SHOP_TZ, month: 'short', day: 'numeric' }));
     return fu ? `<div class="muted" style="margin-top:2px;font-size:12px">${escEmail(fu)}</div>` : '';
   };
-  const contactedLine = replied ? repliedLine + fuLine() : status === 'contacted' ? `<div style="margin-top:6px;font-size:12.5px;color:#1848B8">${
+  const contactedLine = replied ? repliedLine + fuLine() : status === 'contacted' ? `<div style="margin-top:6px;font-size:12.5px;color:#0E78B8">${
     lc ? `${escEmail({ email: 'Emailed', call: 'Called', text: 'Texted', chat: 'Chatted with', social: 'Messaged' }[lc.kind] || 'Contacted')} ${
       escEmail(whenShort(lc.created_at))}${roster ? ` by ${escEmail(nameOf(roster, lc.staff_id))}` : ''}`
       : `Answered ${escEmail(whenShort(l.first_response_at))}`} &middot; waiting on them</div>${fuLine()}` : '';
@@ -32613,7 +32620,7 @@ function leadCardHtml(l, { back = '/admin/quotes', roster = null } = {}) {
       <div class="card" style="border-left:4px solid ${edge}">
         <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center">
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <b style="color:#0B1F4B">${escEmail(l.name || 'No name given')}</b>${pill(srcLabel, srcTone)}${
+            <b style="color:#0D0D12">${escEmail(l.name || 'No name given')}</b>${pill(srcLabel, srcTone)}${
               /* Shop lead or a salesperson's own, from the moment it came in (tools/lib/sales-credit.js). */
               saleTypePill(l.sale_type || 'shop')}${
               status === 'quoted' ? pill('Quoted', 'green') : status === 'dismissed' ? pill('Let go', 'neutral')
@@ -32659,17 +32666,17 @@ function leadCardHtml(l, { back = '/admin/quotes', roster = null } = {}) {
             <button type="submit" class="btn" style="padding:7px 14px;font-size:13px">Save phone</button></form>`}
         </div>` : ''}
         ${Array.isArray(l.chat_transcript) && l.chat_transcript.length ? `
-        <details style="margin-top:8px"><summary style="cursor:pointer;font-size:13px;color:#1848B8">The chat
+        <details style="margin-top:8px"><summary style="cursor:pointer;font-size:13px;color:#0E78B8">The chat
           (${l.chat_transcript.length} message${l.chat_transcript.length === 1 ? '' : 's'})</summary>
           <div style="margin-top:6px;max-height:320px;overflow:auto;border:1px solid #e3e8f2;border-radius:8px;padding:8px 10px;background:#fafbfd">
           ${l.chat_transcript.map((m) => `<div style="margin:4px 0;font-size:13px${m.who === 'system' ? ';color:#6b7280;font-style:italic' : ''}">
-            <b style="color:${m.who === 'visitor' ? '#0B1F4B' : '#166534'}">${escEmail(m.who === 'visitor' ? (l.name || 'Visitor')
+            <b style="color:${m.who === 'visitor' ? '#0D0D12' : '#166534'}">${escEmail(m.who === 'visitor' ? (l.name || 'Visitor')
               : m.who === 'shop' ? (m.name || 'Shop') : 'tawk')}:</b> ${escEmail(m.text)}</div>`).join('')}
           </div></details>` : ''}
         ${l.sale_type_reason && l.sale_type !== 'shop' ? `<div class="muted" style="margin-top:6px;font-size:12.5px">${escEmail(l.sale_type_reason)}</div>` : ''}
-        ${l.heard_from ? `<div class="muted" style="margin-top:6px;font-size:12.5px">Heard about us: <b style="color:#0B1F4B">${
+        ${l.heard_from ? `<div class="muted" style="margin-top:6px;font-size:12.5px">Heard about us: <b style="color:#0D0D12">${
           escEmail(CREDIT.HEARD_FROM[l.heard_from] || l.heard_from)}</b>${l.heard_rep_text ? ` &middot; named “${escEmail(l.heard_rep_text)}”` : ''}</div>` : ''}
-        ${l.first_touch ? `<div class="muted" style="margin-top:6px;font-size:12.5px">Came from: <b style="color:#0B1F4B">${
+        ${l.first_touch ? `<div class="muted" style="margin-top:6px;font-size:12.5px">Came from: <b style="color:#0D0D12">${
           escEmail(firstTouchLabel(l.first_touch))}</b>${l.first_touch.land ? ` &middot; landed on ${escEmail(l.first_touch.land)}` : ''}${
           l.first_touch.at ? ` &middot; first visit ${escEmail(l.first_touch.at)}` : ''}</div>` : ''}
         ${l.photo_url ? `<div style="margin-top:8px"><a href="${escEmail(l.photo_url)}" target="_blank" rel="noopener">
@@ -33185,7 +33192,7 @@ function googleAdsCard(o) {
     return `<div class="card">${head}${emptyState(what)}</div>`;
   }
   const cell = (label, value, sub) => `<div style="flex:1;min-width:120px"><div class="muted" style="font-size:12px">${
-    label}</div><div style="font-size:20px;font-weight:700;color:#0B1F4B">${value}</div>${
+    label}</div><div style="font-size:20px;font-weight:700;color:#0D0D12">${value}</div>${
     sub ? `<div class="muted" style="font-size:12px">${sub}</div>` : ''}</div>`;
   const conv = Math.round(o.conversions * 10) / 10;
   return `<div class="card">${head}
@@ -33229,14 +33236,14 @@ function googleAnalyticsCard(o) {
     return `<span style="color:${colour}">${pct > 0 ? '&uarr;' : pct < 0 ? '&darr;' : ''}${Math.abs(pct)}%</span> vs the 28 days before`;
   };
   const cell = (label, value, sub) => `<div style="flex:1;min-width:120px"><div class="muted" style="font-size:12px">${
-    label}</div><div style="font-size:20px;font-weight:700;color:#0B1F4B">${value}</div>${
+    label}</div><div style="font-size:20px;font-weight:700;color:#0D0D12">${value}</div>${
     sub ? `<div class="muted" style="font-size:12px">${sub}</div>` : ''}</div>`;
   const total = o.channels.reduce((a, c) => a + c.sessions, 0) || 1;
   const bar = (label, n, of) => `<div style="margin:6px 0">
       <div style="display:flex;justify-content:space-between;font-size:13px"><span>${escEmail(label)}</span>
         <span class="muted">${fmt(n)}${of ? ` &middot; ${Math.round((n / of) * 100)}%` : ''}</span></div>
       <div style="height:6px;background:#eef2f8;border-radius:3px;overflow:hidden">
-        <div style="height:6px;width:${of ? Math.max(2, Math.round((n / of) * 100)) : 0}%;background:#1848B8"></div></div></div>`;
+        <div style="height:6px;width:${of ? Math.max(2, Math.round((n / of) * 100)) : 0}%;background:#0E78B8"></div></div></div>`;
   /* Each step is shown against the step before it, which is where a funnel
      leaks; the first step stands on its own. */
   const funnel = (title, steps) => `<div style="flex:1;min-width:220px">
@@ -33361,7 +33368,7 @@ const NEEDS_CSS = `<style>
 .ny-row{display:flex;align-items:center;gap:12px;padding:12px 2px;border-top:1px solid #eef1f8}
 .ny-row:first-child{border-top:0}
 .ny-row .row-main{white-space:normal;min-width:0}
-.ny-row .row-main b{font-size:15px;color:#0B1F4B;overflow-wrap:anywhere}
+.ny-row .row-main b{font-size:15px;color:#0D0D12;overflow-wrap:anywhere}
 .ny-row .row-sub{white-space:normal;overflow-wrap:anywhere}
 .ny-green{background:#effaf3;border-left:4px solid #1f9d55;padding-left:10px;border-radius:8px}
 .ny-go{flex:none;min-height:44px;display:inline-flex;align-items:center;justify-content:center;padding:8px 16px;border-radius:10px;font-weight:700;font-size:14px;text-align:center}
@@ -33606,7 +33613,7 @@ app.get('/admin/orders', requireAdmin, async (req, res) => {
       : o.delivered_at && balanceOf(o) > 0 ? ['delivered · ' + money(balanceOf(o)) + ' still owed', '#b45309']
       : o.delivered_at ? ['delivered', '#166534']
       : balanceOf(o) > 0 ? ['balance due ' + money(balanceOf(o)), '#b45309']
-      : ['paid', '#1848B8'];
+      : ['paid', '#0E78B8'];
 
     const body = shown.map((o) => {
       const [text, colour] = label(o);
@@ -33661,7 +33668,7 @@ app.get('/admin/orders', requireAdmin, async (req, res) => {
         ${q ? `<p class="muted" style="margin-top:10px;font-size:12.5px">${shown.length} of ${rows.length} shown</p>` : ''}
       </div>
 
-      <p style="margin:16px 0 8px"><b style="color:#0B1F4B">Studio orders</b>
+      <p style="margin:16px 0 8px"><b style="color:#0D0D12">Studio orders</b>
         <span class="muted" style="font-size:12.5px">placed online at design.jtees.net &mdash; a separate system</span>
         <a class="btn btn-ghost" style="padding:6px 14px;font-size:13px;margin-left:8px"
            href="${STUDIO_BASE}/admin.php?lumise-page=orders" target="_blank" rel="noopener">Studio admin &rarr;</a></p>
@@ -34987,7 +34994,7 @@ app.post('/api/order-notification', requireInternalKey, capPerRecipient('order-n
       html: orderShell({
         heading: 'New order received',
         intro: `<strong>${escEmail(b.name || 'A customer')}</strong>${b.email ? ` (${escEmail(b.email)})` : ''} just checked out${b.payment ? ` via ${escEmail(b.payment)}` : ''}.${
-          shipNote ? `<br><span style="display:inline-block;margin-top:8px;padding:8px 12px;border-radius:8px;background:#eef2fd;color:#0B1F4B">${shipNote}</span>` : ''}${
+          shipNote ? `<br><span style="display:inline-block;margin-top:8px;padding:8px 12px;border-radius:8px;background:#eef2fd;color:#0D0D12">${shipNote}</span>` : ''}${
           customerNote ? `<br><span style="display:block;margin-top:8px;padding:8px 12px;border-radius:8px;background:#FFF8E6;border:1px solid #F5D38A;color:#1B2333"><b>Customer note:</b><br>${escEmail(customerNote).replace(/\n/g, '<br>')}</span>` : ''}`,
         orderId: b.order_id, items: b.items, total: b.total,
         shipping: b.shipping, tax: b.tax, address: b.address, exempt, delivery,
@@ -34996,9 +35003,9 @@ app.post('/api/order-notification', requireInternalKey, capPerRecipient('order-n
                <a href="${PUBLIC_BASE_URL}/admin/certificates">Certificates</a>. Approving releases the order;
                refusing puts the tax back on it, to collect with Collect balance.`
             : 'Tax-exempt, on a certificate you have already approved.'}</p>` : '') +
-          `<p style="margin:18px 0;"><a href="https://design.jtees.net/admin.php?lumise-page=order&order_id=${encodeURIComponent(b.order_id)}" style="background:#1848B8;color:#fff;font-weight:700;text-decoration:none;padding:12px 26px;border-radius:100px;display:inline-block;">Open in admin →</a>${
-            STUDIOJOBS.keyOf(b.order_id) ? ` <a href="${PUBLIC_BASE_URL}/admin/studio/${STUDIOJOBS.idOf(STUDIOJOBS.keyOf(b.order_id))}" style="margin-left:8px;color:#1848B8;font-weight:700;text-decoration:none;">Order page and messages →</a>` : ''}${
-            delivery ? ` <a href="${PUBLIC_BASE_URL}/admin/shipping#studio-${encodeURIComponent(b.order_id)}" style="margin-left:8px;color:#1848B8;font-weight:700;text-decoration:none;">Shipping →</a>` : ''}</p>`,
+          `<p style="margin:18px 0;"><a href="https://design.jtees.net/admin.php?lumise-page=order&order_id=${encodeURIComponent(b.order_id)}" style="background:#0E78B8;color:#fff;font-weight:700;text-decoration:none;padding:12px 26px;border-radius:100px;display:inline-block;">Open in admin →</a>${
+            STUDIOJOBS.keyOf(b.order_id) ? ` <a href="${PUBLIC_BASE_URL}/admin/studio/${STUDIOJOBS.idOf(STUDIOJOBS.keyOf(b.order_id))}" style="margin-left:8px;color:#0E78B8;font-weight:700;text-decoration:none;">Order page and messages →</a>` : ''}${
+            delivery ? ` <a href="${PUBLIC_BASE_URL}/admin/shipping#studio-${encodeURIComponent(b.order_id)}" style="margin-left:8px;color:#0E78B8;font-weight:700;text-decoration:none;">Shipping →</a>` : ''}</p>`,
       }),
     });
     res.json({ ok: true });
@@ -35575,7 +35582,7 @@ async function sendDailyDigest() {
         : '';
       return `<tr>
         <td style="padding:8px 0;border-bottom:1px solid #eef1f6">
-          <a href="${quoteLink(q.code)}" style="color:#1848B8;font-weight:600;text-decoration:none">${escEmail(q.code)}</a>
+          <a href="${quoteLink(q.code)}" style="color:#0E78B8;font-weight:600;text-decoration:none">${escEmail(q.code)}</a>
           <span style="color:#6b7280"> ${escEmail(q.name || '')}</span><br>
           <span style="color:#111827;font-size:13px">${escEmail(cl.next.label)}</span>
           <span style="color:#9ca3af;font-size:12px"> — ${escEmail(cl.next.hint)}</span>
@@ -35595,7 +35602,7 @@ async function sendDailyDigest() {
       (atRisk.length ? `⚠️ ${atRisk.length} job${atRisk.length === 1 ? '' : 's'} at risk · ` : '☕ ') +
         `${live.length} job${live.length === 1 ? '' : 's'} need${live.length === 1 ? 's' : ''} you today` +
         (overdue.length ? ` — ${overdue.length} overdue` : ''),
-      `${deliveryHtml}${shipDigestHtml(ship)}<h2 style="color:#1848B8;margin:0 0 2px">Today's jobs</h2>
+      `${deliveryHtml}${shipDigestHtml(ship)}<h2 style="color:#0E78B8;margin:0 0 2px">Today's jobs</h2>
        <p style="color:#6b7280;font-size:13px;margin:0 0 14px">
          ${atRisk.length ? `<b style="color:#b91c1c">${atRisk.length} behind schedule</b> &middot; ` : ''}
          ${overdue.length ? `<b style="color:#b91c1c">${overdue.length} overdue</b> &middot; ` : ''}
@@ -35604,7 +35611,7 @@ async function sendDailyDigest() {
        <table style="width:100%;border-collapse:collapse">${live.map(row).join('')}</table>
        ${teamHtml}${healthHtml}
        <p style="margin-top:16px"><a href="${PUBLIC_BASE_URL}/admin/quotes"
-         style="background:#1848B8;color:#fff;padding:10px 20px;border-radius:8px;text-decoration:none;display:inline-block">Open the board</a></p>
+         style="background:#0E78B8;color:#fff;padding:10px 20px;border-radius:8px;text-decoration:none;display:inline-block">Open the board</a></p>
        <p style="color:#9ca3af;font-size:11.5px;margin-top:14px">
          Each line is the next step for that job. Steps the system can answer are
          ticked automatically; the rest you tap on the quotes page.</p>`);
@@ -35710,7 +35717,7 @@ async function teamDigestHtml() {
   const ranges = [{ label: 'Yesterday', from: y, to: todayIso }];
   if (monday) ranges.push({ ...periodRange('last'), label: 'Last week' });
   const p = { n: await approvalsWaiting() };
-  let html = `<h3 style="color:#1848B8;margin:20px 0 6px">Team</h3>${p.n
+  let html = `<h3 style="color:#0E78B8;margin:20px 0 6px">Team</h3>${p.n
     ? `<p style="margin:0 0 8px"><a href="${PUBLIC_BASE_URL}/admin/approvals" style="color:#b45309"><b>${p.n} waiting for your approval</b></a></p>` : ''}`;
   for (const r of ranges) {
     const scores = await Promise.all(roster.map((s) => helperScore(s.id, r.from, r.to)));
@@ -35721,7 +35728,7 @@ async function teamDigestHtml() {
         x.tasksDone} tasks done${x.overdue ? `, <span style="color:#b91c1c">${x.overdue} overdue</span>` : ''}, ${money(x.collected)} collected</div>`;
     }).join('');
   }
-  return html + `<p style="font-size:12px"><a href="${PUBLIC_BASE_URL}/admin/team" style="color:#1848B8">Open the team scorecard</a></p>`;
+  return html + `<p style="font-size:12px"><a href="${PUBLIC_BASE_URL}/admin/team" style="color:#0E78B8">Open the team scorecard</a></p>`;
 }
 
 /**
@@ -35778,7 +35785,7 @@ async function taxMonthlyCheck() {
     const others = pos.months.filter((m) => m.period !== period && m.outstanding > 0);
 
     await alertShop(subject,
-      `<h2 style="color:#1848B8;margin:0 0 4px">${periodLabel(period)} sales tax</h2>
+      `<h2 style="color:#0E78B8;margin:0 0 4px">${periodLabel(period)} sales tax</h2>
        <p style="color:#6b7280;font-size:13px;margin:0 0 16px">
          ${kind === 'close' ? 'The month just closed. This is not income — it is the state\'s money sitting in your account.'
            : kind === 'due-soon' ? 'The Illinois ST-1 is due on the 20th.'
@@ -35809,8 +35816,8 @@ async function taxMonthlyCheck() {
          <b>Total to have on hand: ${money(pos.setAside)}</b></p>` : ''}
 
        <p style="margin-top:18px">
-         <a href="https://mytax.illinois.gov" style="background:#1848B8;color:#fff;padding:10px 20px;border-radius:8px;text-decoration:none;display:inline-block">File on MyTax Illinois</a>
-         <a href="${PUBLIC_BASE_URL}/admin/tax.csv" style="color:#1848B8;margin-left:14px">Download the detail</a></p>
+         <a href="https://mytax.illinois.gov" style="background:#0E78B8;color:#fff;padding:10px 20px;border-radius:8px;text-decoration:none;display:inline-block">File on MyTax Illinois</a>
+         <a href="${PUBLIC_BASE_URL}/admin/tax.csv" style="color:#0E78B8;margin-left:14px">Download the detail</a></p>
        <p style="color:#9ca3af;font-size:11.5px;margin-top:14px">
          Once you have filed, record it on the quotes page so this stops chasing you
          and the running balance stays right.</p>`);
@@ -36055,15 +36062,15 @@ const shipUrlOk = (u) => /^https:\/\/[^\s"'<>]+$/.test(String(u || ''));
 function shipDigestHtml(w) {
   if (!w) return '';
   const row = (x) => `<tr><td style="padding:7px 0;border-bottom:1px solid #eef1f6">
-      <a href="${PUBLIC_BASE_URL}/admin/shipping#${escEmail(x.anchor)}" style="color:#1848B8;font-weight:600;text-decoration:none">${escEmail(x.title)}</a>
+      <a href="${PUBLIC_BASE_URL}/admin/shipping#${escEmail(x.anchor)}" style="color:#0E78B8;font-weight:600;text-decoration:none">${escEmail(x.title)}</a>
       <span style="color:#6b7280"> ${escEmail(x.who)}</span><br>
       <span style="color:#111827;font-size:13px">${escEmail(x.what)}</span></td>
     <td style="padding:7px 0;border-bottom:1px solid #eef1f6;text-align:right;white-space:nowrap;font-size:12.5px;color:${
       x.days >= 7 ? '#b91c1c' : '#6b7280'}">${x.days === 0 ? 'paid today' : `waiting ${x.days}d`}</td></tr>`;
-  return `<h2 style="color:#1848B8;margin:0 0 2px">Waiting to ship</h2>
+  return `<h2 style="color:#0E78B8;margin:0 0 2px">Waiting to ship</h2>
     <p style="color:#6b7280;font-size:13px;margin:0 0 10px">${escEmail(w.subject.replace(/^\S+\s+/, ''))}</p>
     <table style="width:100%;border-collapse:collapse">${[...w.toShip, ...w.labelled, ...w.pickups].map(row).join('')}</table>
-    <p style="margin:12px 0 24px"><a href="${PUBLIC_BASE_URL}/admin/shipping" style="color:#1848B8;font-weight:600">Open Shipping</a></p>`;
+    <p style="margin:12px 0 24px"><a href="${PUBLIC_BASE_URL}/admin/shipping" style="color:#0E78B8;font-weight:600">Open Shipping</a></p>`;
 }
 
 
@@ -36240,9 +36247,9 @@ function shipCardHtml(x, rates) {
 
 const SHIP_CSS = `<style>
 .ship-card .ship-top{display:flex;justify-content:space-between;gap:10px;align-items:baseline;flex-wrap:wrap}
-.ship-card .ship-top a{color:#0B1F4B;text-decoration:none}
+.ship-card .ship-top a{color:#0D0D12;text-decoration:none}
 .ship-who{color:#46505f;font-size:13.5px;margin-top:4px;overflow-wrap:anywhere}
-.ship-how{margin-top:8px;font-size:14px;color:#0B1F4B}
+.ship-how{margin-top:8px;font-size:14px;color:#0D0D12}
 .ship-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:10px;font-size:13.5px;line-height:1.5}
 .ship-k{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#8b95a5;margin-bottom:2px}
 .ship-owe{margin-top:10px;color:#b45309;font-size:13px;font-weight:600}
@@ -36258,13 +36265,13 @@ const SHIP_CSS = `<style>
 .ship-buy select{flex:1 1 200px}
 .ship-label{margin-top:10px;font-size:14px;line-height:1.8}
 .ship-more{margin-top:10px;font-size:13px}
-.ship-more summary{cursor:pointer;color:#1848B8}
+.ship-more summary{cursor:pointer;color:#0E78B8}
 .ship-inline{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .ship-inline input{flex:1 1 200px}
 .ship-addr{display:flex;flex-direction:column;gap:8px;margin-top:10px}
 .ship-addr-row{display:flex;gap:8px;flex-wrap:wrap}
 .ship-addr-row input{flex:1 1 90px}
-.ship-table td a{color:#1848B8}
+.ship-table td a{color:#0E78B8}
 @media (max-width:640px){.ship-grid{grid-template-columns:1fr}.ship-rate{grid-template-columns:auto 1fr auto}
   .ship-rate .muted{display:none}}
 </style>`;
@@ -36650,7 +36657,7 @@ app.get('/admin/studio/:id', requireAdmin, studioParam, async (req, res) => {
     const stage = !o ? { label: 'Not in the studio’s list now', color: '#6b7280', bg: '#f3f4f6' }
       : job.refunded_full ? { label: 'Refunded', color: '#b91c1c', bg: '#fef2f2' }
       : o.left ? { label: 'Left checkout', color: '#8a5a00', bg: '#fff8ed' }
-      : lane === 0 ? { label: 'To start', color: '#1848B8', bg: '#eef2fd' } : studioStage(o.status, o.paid);
+      : lane === 0 ? { label: 'To start', color: '#0E78B8', bg: '#eef2fd' } : studioStage(o.status, o.paid);
     const refunded = round2(job.refunded);
     const due = STUDIOJOBS.dueOn(job);
     const ship = (o && o.ship_to) || {};
@@ -37045,7 +37052,7 @@ function certificateEmail({ subject, heading, lead, cert, close, replyTo }) {
     replyTo: replyTo || undefined,
     subject,
     html: `<div style="font-family:system-ui,sans-serif;max-width:560px">
-      <h2 style="color:#1848B8;margin:0 0 10px">${escEmail(heading)}</h2>
+      <h2 style="color:#0E78B8;margin:0 0 10px">${escEmail(heading)}</h2>
       <p>${lead} ${escEmail(TAXCERT.certificateLabel(cert))}${cert.expires_on
           ? `, expires ${escEmail(TAXCERT.isoDay(cert.expires_on))}` : ''}.</p>
       <p>${close}</p></div>`,
@@ -37237,7 +37244,7 @@ app.post('/q/:code/photos', photoRateLimit, async (req, res) => {
         replyTo: q.email || undefined,
         subject: `Artwork for quote ${q.code}`,
         html: `<div style="font-family:system-ui,sans-serif;max-width:560px">
-          <h2 style="color:#1848B8;margin:0 0 10px">${escEmail(q.name || q.code)} sent artwork</h2>
+          <h2 style="color:#0E78B8;margin:0 0 10px">${escEmail(q.name || q.code)} sent artwork</h2>
           <p>They are uploading artwork to quote ${escEmail(q.code)}. See it all on the job page:
             <a href="${PUBLIC_BASE_URL}/admin/production/${encodeURIComponent(q.code)}#photos">open the job</a>.</p></div>`,
       }).catch((e) => {
@@ -37552,7 +37559,7 @@ app.get('/admin/certificates', requireAdmin, async (req, res) => {
         c.status === 'pending' ? '#b45309' : c.status === 'approved' ? '#16a34a' : '#b91c1c'}">
         <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center">
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <b style="color:#0B1F4B">${escEmail(c.holder)}</b>${certificatePill(c, today)}
+            <b style="color:#0D0D12">${escEmail(c.holder)}</b>${certificatePill(c, today)}
           </div>
           <span class="muted" style="font-size:12.5px">${escEmail(ageInWords(c.created_at))} &middot; ${
             escEmail({ shop: 'attached by you', quote_page: 'from their quote page', studio: 'from the studio' }[c.source] || c.source)}</span>
@@ -39199,7 +39206,7 @@ async function sendWatchDigest() {
   if (!list.length && !followups) return 'nothing to send';
   await sendEmail({ to: NOTIFY_EMAIL, subject: `Team watch list — ${list.length} item${list.length === 1 ? '' : 's'}${followups ? `, ${followups} to follow up` : ''}`,
     html: `<div style="font-family:system-ui,sans-serif;max-width:620px">
-      <h2 style="color:#1848B8;margin:0 0 10px">What the team did in the last day</h2>
+      <h2 style="color:#0E78B8;margin:0 0 10px">What the team did in the last day</h2>
       ${followups ? `<p><b>${followups}</b> cancelled job${followups === 1 ? '' : 's'} to follow up.</p>` : ''}
       ${list.map((w) => `<p style="margin:6px 0;color:${w.tone === 'red' ? '#b91c1c' : '#374151'}">${w.code ? `<b>${escEmail(w.code)}</b> ` : ''}${escEmail(w.text)}</p>`).join('')}
       <p><a href="https://www.jtees.net/admin/approvals">Open Approvals</a></p></div>` });
@@ -39216,7 +39223,7 @@ const APPROVALS_CSS = `<style>
 .ap-head{display:flex;gap:10px;align-items:flex-start}.ap-head>div{min-width:0;flex:1}
 /* A thumb-sized target around each tick, and the bar that stays in reach. */
 .ap-tick{flex:none;display:inline-flex;align-items:center;justify-content:center;width:40px;min-height:40px;margin:-8px -6px -8px -8px;cursor:pointer}
-.ap-tick input{width:22px;height:22px;margin:0;accent-color:#1848B8}
+.ap-tick input{width:22px;height:22px;margin:0;accent-color:#0E78B8}
 .ap-bar{position:sticky;top:0;z-index:6;display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#fff;border:1px solid #e3e8f2;border-radius:12px;padding:10px;margin:0 0 6px;box-shadow:0 2px 8px rgba(12,28,60,.07)}
 .ap-bar button{min-height:44px;font-size:14px;padding:8px 12px}.ap-bar [data-clear]{margin-left:auto}.ap-bar [data-clear]:disabled{opacity:.45}
 @media (max-width:900px){.ap-bar{top:var(--ap-top,60px)}}
@@ -40073,9 +40080,9 @@ function dailyHoursHtml(w) {
   return `<style>
     .hd-grid{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:6px;margin:10px 0 4px}
     .hd-day{background:#f7f9fc;border:1px solid #e3e8f2;border-radius:10px;padding:7px 8px;text-align:center}
-    .hd-today{border-color:#1848B8;background:#eef3ff}.hd-none .hd-v{color:#9aa3b2}
+    .hd-today{border-color:#0E78B8;background:#eef3ff}.hd-none .hd-v{color:#9aa3b2}
     .hd-l{font-size:11.5px;color:#6b7280}.hd-v{font-weight:700;font-size:14px}
-    .hd-week{background:#0B1F4B;border-color:#0B1F4B;color:#fff}.hd-week .hd-l{color:#c9d3ea}
+    .hd-week{background:#0D0D12;border-color:#0D0D12;color:#fff}.hd-week .hd-l{color:#c9d3ea}
     @media (max-width:640px){.hd-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
   </style><div class="hd-grid">${cells}<div class="hd-day hd-week"><div class="hd-l">Week</div><div class="hd-v">${TRAINING.hm(w.minutes)}</div></div></div>
   <div class="muted" style="font-size:11.5px">Days are Chicago days; a shift counts on the day it started.</div>`;
@@ -40341,7 +40348,7 @@ async function sendEndOfDayReport(now = new Date()) {
   try {
     await sendEmail({ to: NOTIFY_EMAIL, promo: false, urgent: true, subject: `End of day report, ${label}: ${EOD.headline(people)}`,
       html: `<div style="font-family:system-ui,sans-serif;max-width:640px;color:#111827">
-        <h2 style="color:#1848B8;margin:0 0 4px">End of day report</h2><p style="margin:0 0 14px;color:#46505f">${escEmail(label)}. Times are Chicago time. Each person is compared with their own last 30 days.</p>
+        <h2 style="color:#0E78B8;margin:0 0 4px">End of day report</h2><p style="margin:0 0 14px;color:#46505f">${escEmail(label)}. Times are Chicago time. Each person is compared with their own last 30 days.</p>
         ${html}<p><a href="${PUBLIC_BASE_URL}/admin/shift-reports">Open Team reports</a></p></div>` });
   } catch (e) {
     await pool.query('DELETE FROM staff_activity WHERE id = $1', [claim.id]).catch(() => {});
@@ -41085,7 +41092,7 @@ async function earningsFor(staff) {
 /** When commission starts, for the earnings pages. */
 function commissionStartNote(e, forOwner) {
   if (!e.startsAt) {
-    return `<div class="card" style="border-left:4px solid #1848B8"><b>Commission starts after training.</b>
+    return `<div class="card" style="border-left:4px solid #0E78B8"><b>Commission starts after training.</b>
       <span class="muted">${forOwner
         ? 'It counts on quotes they create after you sign off "Ready to send small quotes on their own" on Training.'
         : 'It counts on quotes you create once the owner signs off your training. Until then the owner checks every quote with you.'}</span></div>`;
@@ -43076,7 +43083,7 @@ const TASK_CSS = `<style>
 .tn-card{padding-bottom:6px}
 .tn-head{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;align-items:baseline;margin-bottom:6px}
 .tn-slot{border-top:1px solid #eef1f8;padding:8px 0}
-.tn-slot-h{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#0B1F4B;margin-bottom:4px}
+.tn-slot-h{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#0D0D12;margin-bottom:4px}
 .tn-slot-h .muted{text-transform:none;letter-spacing:0;font-weight:400}
 .tn-task{padding:4px 0}
 .tn-task+.tn-task{border-top:1px dashed #eef1f8}
@@ -43086,7 +43093,7 @@ const TASK_CSS = `<style>
 .tn-task[open]>summary .tn-title::before{content:'▾'}
 .tn-body{padding:4px 0 10px 16px}
 .tn-empty{color:#92400e;background:#fffbeb;border-radius:8px;padding:6px 10px;font-size:13.5px}
-.tb-h{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#0B1F4B;margin:10px 0 3px}
+.tb-h{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#0D0D12;margin:10px 0 3px}
 .tb-p{white-space:pre-wrap;line-height:1.45}
 .tb-pre{white-space:pre-wrap;line-height:1.5;padding:8px 10px;background:#f7f8fb;border-radius:8px}
 .tb-ex{padding:8px 10px;background:#fffbea;border-radius:8px}
@@ -43095,7 +43102,7 @@ const TASK_CSS = `<style>
 .tb-mark{flex:0 0 auto;color:#64748b}
 .tb-time{display:inline-block;font-size:12.5px;color:#475569;background:#eef2f7;border-radius:999px;padding:2px 10px;margin-top:2px}
 .tb-more{cursor:pointer;color:#1d4ed8;font-weight:600;font-size:13.5px}
-.task-lane{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:#0B1F4B;margin:14px 0 2px}
+.task-lane{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:#0D0D12;margin:14px 0 2px}
 .task-lane:first-child{margin-top:0}
 .bl-lanes{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
 .bl-lane{border:1px solid #eef1f8;border-radius:10px;padding:10px 12px}
@@ -44409,13 +44416,13 @@ async function myShiftsCard(staffId, zone = SHIFTS.DEFAULT_STAFF_ZONE, savedRows
     ${next ? `<div style="margin:8px 0;padding:8px 12px;background:#eef4ff;border-radius:10px">${next.start <= now ? '<b>On shift now</b>' : '<b>Next shift</b>'}${
       shiftLines(next, { zone })}</div>` : ''}
     ${myWeek.length ? scheduleCalendarHtml([-7, 0, 7].flatMap((n) => SHIFTS.occurrences(rows, SHIFTS.addDays(myMonday, n))), myDays, zone,
-      () => ({ bg: '#e8f0ff', fg: '#1848B8' }), { names: false }) : '<p class="muted">No shifts this week.</p>'}</div>`;
+      () => ({ bg: '#e8f0ff', fg: '#0E78B8' }), { names: false }) : '<p class="muted">No shifts this week.</p>'}</div>`;
 }
 
 /** Asked once, on My Day, until they answer (owner, 2026-10-16: "when new
  *  hires please ask them their time zones"). */
 function askTimeZoneCard() {
-  return `<div class="card" id="my-zone" style="border-left:4px solid #1848B8">
+  return `<div class="card" id="my-zone" style="border-left:4px solid #0E78B8">
     <b>Which time zone do you work from?</b>
     <p class="muted" style="font-size:13px;margin:4px 0 8px">Your work schedule is shown in your own time. You can ask June to change it later.</p>
     <form method="post" action="/admin/my-time-zone" class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
@@ -44610,8 +44617,8 @@ function scheduleCalendarHtml(occ, days, zone, colorOf, { names = true } = {}) {
     .cal-ruler{padding-top:34px;font-size:10.5px;color:#8b95a5;text-align:right;padding-right:6px}
     .cal-ruler div{border-top:1px solid transparent;transform:translateY(-6px)}
     .cal-col{border-left:1px solid #eef1f6}
-    .cal-h{height:34px;display:flex;align-items:center;justify-content:center;font-size:12.5px;font-weight:700;color:#0B1F4B;border-bottom:1px solid #e3e8f2}
-    .cal-today .cal-h{background:#eef3ff;color:#1848B8}
+    .cal-h{height:34px;display:flex;align-items:center;justify-content:center;font-size:12.5px;font-weight:700;color:#0D0D12;border-bottom:1px solid #e3e8f2}
+    .cal-today .cal-h{background:#eef3ff;color:#0E78B8}
     .cal-body{position:relative;background:repeating-linear-gradient(#fff 0 ${PX - 1}px,#f0f2f7 ${PX - 1}px ${PX}px)}
     .cal-b{position:absolute;border:1px solid;border-left-width:4px;border-radius:7px;padding:3px 5px;font-size:11.5px;line-height:1.25;overflow:hidden}
     .cal-b b,.cal-b span,.cal-b em{display:block}.cal-b em{font-style:normal;opacity:.8}
@@ -44640,10 +44647,10 @@ function monthScheduleHtml(rows, monday, zone, colorOf, { names = true } = {}) {
   return `<style>
     .mo-wrap{overflow-x:auto;border:1px solid #e3e8f2;border-radius:12px;background:#fff}
     .mo{display:grid;grid-template-columns:repeat(7,minmax(96px,1fr));min-width:700px}
-    .mo-h{font-size:12px;font-weight:700;color:#0B1F4B;text-align:center;padding:6px 0;border-bottom:1px solid #e3e8f2}
+    .mo-h{font-size:12px;font-weight:700;color:#0D0D12;text-align:center;padding:6px 0;border-bottom:1px solid #e3e8f2}
     .mo-d{min-height:84px;border-right:1px solid #eef1f6;border-bottom:1px solid #eef1f6;padding:4px}
     .mo-n{font-size:11.5px;color:#46505f;margin-bottom:3px}
-    .mo-today{background:#eef3ff}.mo-today .mo-n{color:#1848B8;font-weight:700}
+    .mo-today{background:#eef3ff}.mo-today .mo-n{color:#0E78B8;font-weight:700}
     .mo-past{opacity:.55}
     .mo-s{border:1px solid;border-left-width:3px;border-radius:5px;padding:1px 4px;font-size:11px;line-height:1.3;margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   </style>
@@ -44675,7 +44682,7 @@ app.get('/admin/work-schedule', requireAdmin, async (req, res) => {
     const week = asked ? SHIFTS.mondayOf(new Date(`${asked}T12:00:00Z`), 'UTC') : SHIFTS.mondayOf(new Date(), zone);
     const [rows, roster] = await Promise.all([shiftRows(owner ? null : (actor && actor.id) || -1), staffRoster({ activeOnly: true })]);
     const occ = SHIFTS.weekOccurrences(rows, week, listZone);
-    const PALETTE = [['#e8f0ff', '#1848B8'], ['#e7f6ec', '#166534'], ['#fff1e6', '#9a3412'], ['#f3e8ff', '#6b21a8'], ['#fdf2f8', '#9d174d'], ['#ecfeff', '#155e75']];
+    const PALETTE = [['#e8f0ff', '#0E78B8'], ['#e7f6ec', '#166534'], ['#fff1e6', '#9a3412'], ['#f3e8ff', '#6b21a8'], ['#fdf2f8', '#9d174d'], ['#ecfeff', '#155e75']];
     const colorOf = (id) => { const ix = roster.findIndex((r) => r.id === id); const c = PALETTE[(ix < 0 ? 0 : ix) % PALETTE.length]; return { bg: c[0], fg: c[1] }; };
     const q = (o) => { const p = new URLSearchParams({ week, ...(req.query.zone ? { zone: req.query.zone } : {}), ...(view !== 'calendar' ? { view } : {}), ...o });
       for (const [k, v] of [...p]) if (v === '') p.delete(k); return `/admin/work-schedule?${p.toString().replace(/&/g, '&amp;')}`; };
@@ -44773,7 +44780,7 @@ app.get('/admin/work-schedule', requireAdmin, async (req, res) => {
     res.send(adminPage('Work schedule', `<style>
       .ws-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px}
       .ws-day{background:#fff;border:1px solid #e3e8f2;border-radius:12px;padding:10px}
-      .ws-head{font-weight:700;color:#0B1F4B;margin-bottom:6px}
+      .ws-head{font-weight:700;color:#0D0D12;margin-bottom:6px}
       .ws-shift{border-top:1px solid #eef1f6;padding:6px 0;font-size:13px}
       .ws-shift:first-of-type{border-top:0}
     </style>
@@ -45016,7 +45023,7 @@ async function sharedLoginsCard(actor, owner, roster) {
         WHERE staff_id = $1 AND sealed IS NOT NULL AND viewed_at IS NULL AND cancelled_at IS NULL AND expires_at > NOW()
         ORDER BY created_at DESC LIMIT 20`, [actor.id]);
     if (!rows.length) return '';
-    return `<div class="card" id="shared-logins" style="border-left:4px solid #1848B8"><b>Logins June shared with you</b>
+    return `<div class="card" id="shared-logins" style="border-left:4px solid #0E78B8"><b>Logins June shared with you</b>
       <p class="muted" style="font-size:12.5px;margin:4px 0 8px">Each one shows <b>once</b>. Save it in your own password manager right away: after you leave this page it is gone, and June has to share it again.</p>
       ${rows.map((r) => `<div class="row-i" data-sl="${escEmail(r.id)}" style="flex-wrap:wrap"><span class="row-main" style="white-space:normal"><b>${escEmail(r.site)}</b>${
         r.note ? `<div class="row-sub" style="white-space:normal">${escEmail(r.note)}</div>` : ''}
@@ -45297,9 +45304,9 @@ app.post('/admin/resources/:id', requireAdmin, async (req, res) => {
 const TEAM_CHAT_MAX = MESSAGE_MAX;
 const TEAM_CHAT_CSS = `<style>
 .tc-log{display:flex;flex-direction:column;gap:8px;max-height:60vh;overflow-y:auto;padding:4px 2px}
-.tc-line{max-width:78%;padding:8px 12px;border-radius:14px;background:#eef2f9;color:#0B1F4B;white-space:pre-wrap;
+.tc-line{max-width:78%;padding:8px 12px;border-radius:14px;background:#eef2f9;color:#0D0D12;white-space:pre-wrap;
   overflow-wrap:anywhere;font-size:14px;line-height:1.45}
-.tc-line.me{align-self:flex-end;background:#0B1F4B;color:#fff}
+.tc-line.me{align-self:flex-end;background:#0D0D12;color:#fff}
 .tc-when{display:block;font-size:11px;opacity:.7;margin-top:2px}
 .tc-seen{display:block;font-size:11px;opacity:.75;margin-top:1px;font-style:italic}
 .tc-who{display:block;font-size:11.5px;opacity:.8;margin-bottom:2px}
@@ -45313,7 +45320,7 @@ const TEAM_CHAT_CSS = `<style>
 .tc-tabs .chip-f .n{background:#dc2626;color:#fff;opacity:1;border-radius:100px;padding:1px 7px;min-width:18px;text-align:center}
 .tc-tabs .chip-f.has-new{border-color:#dc2626;font-weight:700}
 .tc-tag{display:inline-block;margin-top:6px;padding:2px 9px;border-radius:100px;background:#fff3d6;color:#7a4b00;font-size:12.5px;font-weight:700;text-decoration:none}
-.tc-line.me .tc-tag{background:#f4a623;color:#0B1F4B}
+.tc-line.me .tc-tag{background:#f4a623;color:#0D0D12}
 .tc-edited{font-size:11px;opacity:.75;font-style:italic}
 .tc-orig{font-size:12px;opacity:.85;margin-top:4px}
 .tc-orig summary{cursor:pointer}
@@ -46360,14 +46367,14 @@ const MAIL_UPLOAD_JS = `<script>(function(){
 
 const MAIL_CSS = `<style>
 .mb-row{align-items:flex-start}
-.mb-row.is-unread .row-main b{color:#0B1F4B}
-.mb-row.is-unread .mb-link::before{content:'';width:8px;height:8px;border-radius:50%;background:#1848B8;flex:0 0 8px;margin-top:7px}
+.mb-row.is-unread .row-main b{color:#0D0D12}
+.mb-row.is-unread .mb-link::before{content:'';width:8px;height:8px;border-radius:50%;background:#0E78B8;flex:0 0 8px;margin-top:7px}
 .mb-row:hover{background:#f7f9ff}
-.mb-tick{width:20px;height:20px;flex:0 0 20px;margin:2px 0 0;cursor:pointer;accent-color:#1848B8}
+.mb-tick{width:20px;height:20px;flex:0 0 20px;margin:2px 0 0;cursor:pointer;accent-color:#0E78B8}
 .mb-link{display:flex;align-items:flex-start;gap:12px;flex:1 1 auto;min-width:0;color:inherit;text-decoration:none}
 .mb-bulk{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:2px 4px 10px;border-bottom:1px solid #eef1f8;margin-bottom:2px}
 .mb-all{display:flex;align-items:center;gap:8px;margin:0;text-transform:none;letter-spacing:0;font-weight:600;cursor:pointer}
-.mb-all input{width:20px;height:20px;margin:0;accent-color:#1848B8}
+.mb-all input{width:20px;height:20px;margin:0;accent-color:#0E78B8}
 .mb-bulk [data-mbcount]{flex:1 1 auto}
 .mb-states{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
 .mb-msg{border-top:1px solid #eef1f8;padding:12px 2px}
@@ -48363,8 +48370,8 @@ const NOTIFY_CSS = `<style>
 .nt-row:hover{background:#f7f9ff}
 .nt-row .nt-main{flex:1 1 auto;min-width:0}
 .nt-row .nt-title{overflow-wrap:anywhere}
-.nt-row.is-unread .nt-title{font-weight:700;color:#0B1F4B}
-.nt-row.is-unread::before{content:'';width:8px;height:8px;border-radius:50%;background:#1848B8;flex:0 0 8px;margin-top:7px}
+.nt-row.is-unread .nt-title{font-weight:700;color:#0D0D12}
+.nt-row.is-unread::before{content:'';width:8px;height:8px;border-radius:50%;background:#0E78B8;flex:0 0 8px;margin-top:7px}
 .nt-row:not(.is-unread)::before{content:'';width:8px;flex:0 0 8px}
 .nt-form{margin:0}
 @media (max-width:640px){.nt-row{flex-wrap:wrap}.nt-row .row-end{flex:1 0 100%;padding-left:20px}}
@@ -48444,7 +48451,7 @@ const ALERTS_HELP = 'The ding plays on whichever back-office page is open. Keep 
  *  shows only until pop-ups are allowed or refused, or the person closes it;
  *  `always` keeps it (with a plain Test button) on the settings page. */
 function alertsBar(always) {
-  return `<div class="card" id="jt-alerts" ${always ? '' : 'hidden '}style="border-left:4px solid #1848B8;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+  return `<div class="card" id="jt-alerts" ${always ? '' : 'hidden '}style="border-left:4px solid #0E78B8;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
     <span style="flex:1 1 240px"><b>Hear new work arrive.</b> <span id="jt-alerts-say">Turn on the ding and pop-ups so a new task or message gets your attention.</span></span>
     <button type="button" class="btn" id="jt-alerts-on">${always ? 'Test the ding' : 'Turn on sound and pop-ups'}</button>
     ${always ? '' : '<button type="button" class="btn btn-ghost" id="jt-alerts-x">Not now</button>'}</div>
@@ -49041,7 +49048,7 @@ function progressBar(done, total) {
   const pct = total ? Math.round(100 * done / total) : 0;
   return `<div style="background:#eef1f8;border-radius:100px;height:10px;margin:8px 0" role="progressbar"
     aria-valuenow="${done}" aria-valuemin="0" aria-valuemax="${total}">
-    <div style="width:${pct}%;background:${pct === 100 ? '#16a34a' : '#1848B8'};height:10px;border-radius:100px"></div></div>`;
+    <div style="width:${pct}%;background:${pct === 100 ? '#16a34a' : '#0E78B8'};height:10px;border-radius:100px"></div></div>`;
 }
 
 function coachingRow(n) {
@@ -49123,9 +49130,9 @@ app.get('/admin/training', requireAdmin, async (req, res) => {
     const stepRow = (s) => {
       const lessonHref = s.type === 'lesson' ? `/admin/training/lesson/${encodeURIComponent(s.key.slice('lesson:'.length))}` : '';
       const link = s.locked && !owner ? escEmail(s.title)
-        : s.type === 'lesson' ? `<a href="${lessonHref}" style="color:#1848B8;text-decoration:none">${escEmail(s.title)} &rarr;</a>`
+        : s.type === 'lesson' ? `<a href="${lessonHref}" style="color:#0E78B8;text-decoration:none">${escEmail(s.title)} &rarr;</a>`
         : s.article && articleId.has(s.article)
-          ? `<a href="/admin/playbook/${articleId.get(s.article)}" style="color:#1848B8;text-decoration:none">${escEmail(s.title)} &rarr;</a>`
+          ? `<a href="/admin/playbook/${articleId.get(s.article)}" style="color:#0E78B8;text-decoration:none">${escEmail(s.title)} &rarr;</a>`
           : escEmail(s.title);
       let action = '';
       if (s.locked && !owner) {
@@ -49197,7 +49204,7 @@ app.get('/admin/training', requireAdmin, async (req, res) => {
         owner ? [...(roster.length > 1 ? listedStaff(roster, staffId).map((r) => `<a class="btn ${r.id === staffId ? '' : 'btn-ghost'}" href="/admin/training?staff=${r.id}">${escEmail(r.name)}</a>`) : []),
           '<a class="btn btn-ghost" href="/admin/training/paths">Every role\'s training</a>'].join(' ') : '')}
       ${flash(req.query)}
-      ${owner ? `<div class="card" style="border-left:4px solid #1848B8"><b>You are viewing ${escEmail(who.name)}'s training.</b>
+      ${owner ? `<div class="card" style="border-left:4px solid #0E78B8"><b>You are viewing ${escEmail(who.name)}'s training.</b>
         <span class="muted">Nothing on this page acts as ${escEmail(who.name)}. Buttons marked "You:" are your own sign-offs; quiz answers open read-only.</span></div>` : ''}
       <div class="card"><b>${p.done} of ${p.total} done</b>${progressBar(p.done, p.total)}
         ${spent && spent.first ? `<div class="muted">Time on training: ${trainingTimeLine(spent) || 'nothing timed yet'}, over ${spent.activeDays} day${spent.activeDays === 1 ? '' : 's'} &middot; first ${escEmail(whenShort(spent.first))}, last ${escEmail(whenShort(spent.last))}.</div>` : ''}
@@ -49260,7 +49267,7 @@ app.get('/admin/training/paths', requireAdmin, async (req, res) => {
       const href = st.type === 'lesson' ? `/admin/training/lesson/${encodeURIComponent(st.key.slice('lesson:'.length))}`
         : st.type === 'quiz' ? `/admin/training/quiz/${encodeURIComponent(st.quiz)}`
         : st.article && artId.has(st.article) ? `/admin/playbook/${artId.get(st.article)}` : '';
-      const title = href ? `<a href="${href}" style="color:#1848B8;text-decoration:none">${escEmail(st.title)} &rarr;</a>` : escEmail(st.title);
+      const title = href ? `<a href="${href}" style="color:#0E78B8;text-decoration:none">${escEmail(st.title)} &rarr;</a>` : escEmail(st.title);
       return `<div class="row-i"${st.type === 'buffer' ? ' style="opacity:.75"' : ''}><span class="row-main">${st.type === 'buffer' ? escEmail(st.title) : `<b>${title}</b>`}
         <div class="row-sub" style="white-space:normal">${escEmail(kind)}${st.minutes ? ` &middot; ${mins(st.minutes)}` : ''}${st.hint ? ` &middot; ${escEmail(st.hint)}` : ''}</div></span></div>`;
     };
@@ -49400,7 +49407,7 @@ app.get('/admin/training/lesson/:id', requireAdmin, async (req, res) => {
       ${pages > 1 ? `<div class="page-dots" aria-label="Page ${pageNo} of ${pages}">${pageMd.map((_, i) =>
         `<a href="${lessonHref(i + 1)}" class="${i + 1 === pageNo ? 'on' : ''}" aria-label="Page ${i + 1}"></a>`).join('')}</div>` : ''}
       ${pageNo === 1 ? TRAINING_GUIDE.START : ''}
-      ${pageNo === 1 && s.goals && s.goals.length ? `<div class="card" style="border-left:4px solid #1848B8"><b>🎯 By the end of this lesson you can</b>
+      ${pageNo === 1 && s.goals && s.goals.length ? `<div class="card" style="border-left:4px solid #0E78B8"><b>🎯 By the end of this lesson you can</b>
         <ul style="margin:6px 0 8px 20px">${s.goals.map((g) => `<li>${withTips(escEmail(g), seen)}</li>`).join('')}</ul>
         <p class="muted" style="margin:0">Words with a dotted underline have a short explanation: hover, tap or tab to them.</p></div>` : ''}
       ${owner && a && a.needs_review ? '<div class="warn">Starter draft. Check it in the Playbook; saving it there marks it checked.</div>' : ''}
@@ -49775,16 +49782,16 @@ function hireHeaders(res) {
 
 function hirePage(title, body, script = '') {
   return htmlDocument(title, `<div class="wrap" style="max-width:760px;margin:24px auto;padding:0 16px">
-    <div style="font-weight:800;color:#0B1F4B;margin-bottom:12px">June's Tees &amp; Things</div>${body}</div>${
+    <div style="font-weight:800;color:#0D0D12;margin-bottom:12px">June's Tees &amp; Things</div>${body}</div>${
     script ? `<script>${script}</script>` : ''}`, { css: `
-    .hire-q{display:block;font-weight:700;white-space:normal;margin-bottom:6px;text-transform:none;letter-spacing:normal;font-size:16px;color:#0B1F4B;text-align:left}
+    .hire-q{display:block;font-weight:700;white-space:normal;margin-bottom:6px;text-transform:none;letter-spacing:normal;font-size:16px;color:#0D0D12;text-align:left}
     .hire-opt{display:flex;gap:10px;align-items:flex-start;justify-content:flex-start;padding:8px 0;cursor:pointer;
       text-transform:none;letter-spacing:normal;font-size:16px;font-weight:400;color:#1f2937;text-align:left;margin:0}
     .hire-opt input{width:auto;flex:0 0 auto;margin:3px 0 0}
     .hire-ta{width:100%;min-height:150px;font:inherit;padding:10px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box}
-    .hire-clock{position:sticky;top:0;z-index:5;background:#0B1F4B;color:#fff;padding:10px 14px;border-radius:10px;margin-bottom:14px;font-weight:700}
+    .hire-clock{position:sticky;top:0;z-index:5;background:#0D0D12;color:#fff;padding:10px 14px;border-radius:10px;margin-bottom:14px;font-weight:700}
     .hire-clock.low{background:#dc2626}
-    .hire-part{margin:22px 0 8px;font-size:20px;color:#0B1F4B}` });
+    .hire-part{margin:22px 0 8px;font-size:20px;color:#0D0D12}` });
 }
 
 const HIRE_DEAD = () => hirePage('Link not available', `<div class="card"><h1 style="font-size:22px">This link is not available</h1>
@@ -50580,7 +50587,7 @@ function hireRound2Card(r, r2) {
   const waiting = !r2.submitted_at && r2.status !== 'cancelled'
     ? `<p class="muted">It opens on their round-1 link${r2.started_at ? `; started ${escEmail(whenShort(r2.started_at))}` : `, open until ${escEmail(whenShort(r2.expires_at))}`}.
        If they closed the page, press Make a new link and send it to them.</p>` : '';
-  return `<div class="card" style="border-left:4px solid #0B1F4B">
+  return `<div class="card" style="border-left:4px solid #0D0D12">
     <b>Round 2</b> ${pill(st[0], st[1])}${g ? ` ${pill(`${r2.score}/100`, st[1])}` : ''}${r2.late ? ` ${pill('late', 'amber')}` : ''}
     ${r2.grade_error ? `<div class="warn">${escEmail(r2.grade_error)}</div>
       <form method="post" action="/admin/hiring/${r2.id}/grade" onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Grading, about 30 seconds...'"><button class="btn btn-ghost" type="submit">Grade round 2 again</button></form>` : ''}
@@ -53011,7 +53018,7 @@ const DELIVERY_CSS = `
 .dwin{display:flex;align-items:center;gap:8px;padding:6px 0;font-size:14px;text-transform:none;font-weight:400;cursor:pointer}
 .dwin input{width:auto;margin:0}
 .dwin small{color:#b45309}
-.dmore summary{cursor:pointer;color:#1848B8;font-weight:600;font-size:13.5px;margin:4px 0}
+.dmore summary{cursor:pointer;color:#0E78B8;font-weight:600;font-size:13.5px;margin:4px 0}
 .dcard{border:1px solid #e3e8f2;border-radius:10px;padding:12px;margin:8px 0;background:#fff}
 .dcard h3{margin:0 0 4px;font-size:15px}
 .dmeta{color:#6b7280;font-size:13px;line-height:1.5}
@@ -53227,15 +53234,15 @@ async function deliveryDigestHtml() {
   const q = DELIV.boardQueues(await DELIVERY.boardBookings());
   if (!q.today.length && !q.atRisk.length) return '';
   const row = (b, extra) => `<tr><td style="padding:7px 0;border-bottom:1px solid #eef1f6">
-      <a href="${PUBLIC_BASE_URL}/admin/delivery/job/${b.id}" style="color:#1848B8;font-weight:600;text-decoration:none">${escEmail(deliveryOrderName(b.ref))}</a>
+      <a href="${PUBLIC_BASE_URL}/admin/delivery/job/${b.id}" style="color:#0E78B8;font-weight:600;text-decoration:none">${escEmail(deliveryOrderName(b.ref))}</a>
       <span style="color:#6b7280"> ${escEmail(b.name || '')}</span><br>
       <span style="color:#111827;font-size:13px">${escEmail(b.phrase)} &middot; ${escEmail(DELIV.addressLine(b.address))}${extra}</span></td></tr>`;
-  return `<h2 style="color:#1848B8;margin:0 0 6px">Deliveries</h2>
+  return `<h2 style="color:#0E78B8;margin:0 0 6px">Deliveries</h2>
     ${q.atRisk.length ? `<p style="color:#b91c1c;font-size:13px;margin:0 0 6px"><b>${q.atRisk.length} at risk</b> — the job is due ready after its delivery day. Move the delivery so the customer hears before the day.</p>
       <table style="width:100%;border-collapse:collapse">${q.atRisk.map((b) => row(b, ` &middot; ready ${escEmail(b.ready_by || '')}`)).join('')}</table>` : ''}
     ${q.today.length ? `<p style="color:#6b7280;font-size:13px;margin:10px 0 6px">${q.today.length} going out today</p>
       <table style="width:100%;border-collapse:collapse">${q.today.map((b) => row(b, b.courier ? ` &middot; courier: ${escEmail(b.courier.partner)}` : '')).join('')}</table>` : ''}
-    <p style="margin:8px 0 22px"><a href="${PUBLIC_BASE_URL}/admin/delivery" style="color:#1848B8">Open the delivery board →</a></p>`;
+    <p style="margin:8px 0 22px"><a href="${PUBLIC_BASE_URL}/admin/delivery" style="color:#0E78B8">Open the delivery board →</a></p>`;
 }
 
 /* ── The studio checkout asks here ───────────────────────────────────────── */

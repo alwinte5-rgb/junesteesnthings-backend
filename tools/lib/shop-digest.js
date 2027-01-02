@@ -145,7 +145,7 @@ function build(held, { esc, when }) {
   const shown = items.slice(0, MAX_ITEMS);
   const more = items.length - shown.length;
   const list = shown.map((it, n) => `
-    <li style="margin:2px 0"><a href="#item-${n}" style="color:#1848B8">${esc(it.subject || '(no subject)')}</a>
+    <li style="margin:2px 0"><a href="#item-${n}" style="color:#0E78B8">${esc(it.subject || '(no subject)')}</a>
       <span style="color:#6b7280;font-size:12px">${esc(when(it.created_at))}</span></li>`).join('');
   const bodies = shown.map((it, n) => {
     const show = (b) => (b.length > MAX_ITEM_HTML ? cutShort(b) : b);
@@ -154,7 +154,7 @@ function build(held, { esc, when }) {
       : show(String(it.html || ''));
     return `
     <div id="item-${n}" style="border-top:1px solid #e3e8f2;margin-top:18px;padding-top:12px">
-      <div style="font-weight:700;color:#0B1F4B">${esc(it.subject || '(no subject)')}</div>
+      <div style="font-weight:700;color:#0D0D12">${esc(it.subject || '(no subject)')}</div>
       <div style="color:#6b7280;font-size:12px;margin-bottom:8px">${esc(when(it.created_at))}${
         it.reply_to ? ` &middot; reply to <a href="mailto:${esc(it.reply_to)}">${esc(it.reply_to)}</a>` : ''}</div>
       ${body}
@@ -164,7 +164,7 @@ function build(held, { esc, when }) {
     count: items.length,
     subject: `June's Tees daily summary: ${items.length} update${items.length === 1 ? '' : 's'}`,
     html: `<div style="font-family:system-ui,sans-serif;max-width:640px;color:#111827">
-      <h2 style="color:#1848B8;margin:0 0 6px">Everything from the last day, in one email</h2>
+      <h2 style="color:#0E78B8;margin:0 0 6px">Everything from the last day, in one email</h2>
       <p style="color:#6b7280;margin:0 0 10px">These used to arrive one email each.</p>
       <ol style="padding-left:20px;margin:0">${list}</ol>
       ${more > 0 ? `<p style="color:#b45309">And ${more} more, not shown. Something is sending far more than usual.</p>` : ''}

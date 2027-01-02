@@ -180,7 +180,7 @@ test('the profile page shows studio orders, and a studio-only customer gets one'
   assert.match(route, /\.\.\.byEmail\.orders, \.\.\.\(feed \? \(feed\.orders \|\| \[\]\)\.filter\(\(o\) => tel\(o\) === digits\)/);
   assert.match(route, /Found by phone among recent orders: search their email to see every order\./);
   assert.match(route, /if \(!found && !sOrders\.length\)/, 'no page only when there are neither quotes nor studio orders');
-  assert.match(route, /<b style="color:#0B1F4B">Studio orders<\/b>/);
+  assert.match(route, /<b style="color:#0D0D12">Studio orders<\/b>/);
   assert.match(route, /Their studio orders could not be loaded right now/);
   assert.match(route, /money\(allSpent\)/);
 });

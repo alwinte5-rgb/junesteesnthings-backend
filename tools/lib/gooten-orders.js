@@ -267,7 +267,7 @@ function registerGooten(app, d) {
       const ships = SHIP.quoteShips(q);
       body = !art.length
         ? '<div class="muted">No print-ready artwork on this job yet. Gooten needs a PNG or JPG: approve the final art, or ask the customer for a file.</div>'
-        : `<details><summary style="cursor:pointer;color:#1848B8">Prepare a Gooten order</summary>
+        : `<details><summary style="cursor:pointer;color:#0E78B8">Prepare a Gooten order</summary>
         <form method="POST" action="/admin/quote/${c}/gooten/prepare" onsubmit="this.querySelector('button[type=submit]').disabled=true">
           <div class="muted" style="font-size:13px;margin-top:8px">${kinds.size
             ? 'Pick the product, then its size and color: the cost shown is Gooten’s price to the shop. Pictures and print areas are on the <a href="/admin/gooten" target="_blank">Gooten page</a>.'

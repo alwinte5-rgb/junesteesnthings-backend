@@ -338,7 +338,7 @@ function registerCostReview(app, d) {
     const q = quarterInfo(rec.quarter);
     const n = list.filter((f) => f.level !== 'look').length;
     const left = suppliersFor(rec).filter((s) => !hand[s.key]);
-    const button = `<p style="margin-top:16px"><a href="${esc(publicBase + PAGE)}" style="background:#1848B8;color:#fff;padding:10px 20px;border-radius:8px;text-decoration:none;display:inline-block">Open the cost check</a></p>`;
+    const button = `<p style="margin-top:16px"><a href="${esc(publicBase + PAGE)}" style="background:#0E78B8;color:#fff;padding:10px 20px;border-radius:8px;text-decoration:none;display:inline-block">Open the cost check</a></p>`;
     return {
       subject: n ? `Cost check, ${q.label}: ${n} price${n === 1 ? '' : 's'} to decide on` : `Cost check, ${q.label}: no price needs changing so far`,
       html: `<p>${garmentLine(rec)}</p><p>${gootenLine(rec)}</p>

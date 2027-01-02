@@ -72,7 +72,7 @@ function siteHealthDigestHtml({ formFails = [], notFound = [], extra = [], esc, 
   /* Other failures (tools/lib/funnel-health.js problemLines): plain text, an
      optional admin link. */
   html += extra.map((x) => `<div style="font-size:13px;margin:0 0 4px"><b>${esc(x.text)}</b>${
-    x.href ? ` <a href="${esc(base + x.href)}" style="color:#1848B8">open</a>` : ''}</div>`).join('');
+    x.href ? ` <a href="${esc(base + x.href)}" style="color:#0E78B8">open</a>` : ''}</div>`).join('');
   if (real.length) {
     const total = real.reduce((a, f) => a + f.n, 0);
     html += `<p style="margin:0 0 4px;font-size:13px"><b>${total} quote request${total === 1 ? '' : 's'} refused yesterday</b>${
