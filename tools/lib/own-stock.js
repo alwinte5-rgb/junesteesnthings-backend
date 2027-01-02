@@ -33,6 +33,7 @@ function stockTotal(rows){
 const norm = (s) => String(s ?? '').trim().replace(/\s+/g, ' ').toLowerCase();   // as the designer's jt_stock_qty
 
 const label = (o) => o.title || o.value;
+const isDefault = (o) => o.default === '1' || o.default === true;
 
 /** A field's values, and how they were stored. */
 function field(attrs, type) {
@@ -45,13 +46,16 @@ function field(attrs, type) {
 }
 
 /** The full list: what shows now, with what was hidden back in its place. A
- *  hidden default is the default again. */
+ *  hidden default (`jt_default`) is the default again only while the color
+ *  standing in for it (`jt_standin`) still is: a default a person has chosen
+ *  since is theirs. */
 function merge(shown, hidden) {
   const out = shown.map((o) => ({ ...o }));
   for (const h of [...hidden].sort((a, b) => a.jt_at - b.jt_at)) {
-    const { jt_at: at, ...o } = h;
+    const { jt_at: at, jt_default: was, ...o } = h;
     if (out.some((x) => norm(label(x)) === norm(label(o)))) continue;    // a person put it back by hand
-    if (o.default === '1' || o.default === true) for (const x of out) x.default = '';
+    const sub = was === undefined ? null : out.find((x) => x.jt_standin !== undefined && isDefault(x));
+    if (sub) { sub.default = sub.jt_standin; delete sub.jt_standin; o.default = was; }
     out.splice(Math.min(Number(at) || 0, out.length), 0, o);
   }
   return out;
@@ -112,9 +116,11 @@ function ownStock(attrs, rows, price = (v) => v) {
   }
   /* The default is hidden: White, then Black, then the first left, as when a
      discontinued color goes (ssa-sync). Undone by merge() when it returns. */
-  if (c.shown.length && c.hidden.some((o) => o.default === '1' || o.default === true)) {
+  const lost = c.hidden.find(isDefault);
+  if (lost && c.shown.length) {
     const i = ['White', 'Black'].map((t) => c.shown.findIndex((o) => o.title === t)).find((x) => x > -1) ?? 0;
-    c.shown[i].default = '1';
+    c.shown[i].jt_standin = c.shown[i].default ?? ''; c.shown[i].default = '1';
+    lost.jt_default = lost.default; lost.default = '';
   }
 
   const next = { ...attrs };
@@ -135,7 +141,7 @@ function ownStock(attrs, rows, price = (v) => v) {
   const was = { c: col ? hiddenOf(col.values) : [], z: siz ? hiddenOf(siz.values) : [] };
   const less = (a, b) => a.filter((x) => !b.some((y) => norm(x) === norm(y)));
   return {
-    total, attrs: next, changed: JSON.stringify(next) !== JSON.stringify(attrs), colors: colors.length,
+    total, attrs: next, changed: Boolean(attrs) && JSON.stringify(next) !== JSON.stringify(attrs), colors: colors.length,
     hid: { colors: less(t(c.hidden), t(was.c)), sizes: less(t(z.hidden), t(was.z)) },
     back: { colors: less(t(was.c), t(c.hidden)), sizes: less(t(was.z), t(z.hidden)) },
     hidden: { colors: t(c.hidden), sizes: t(z.hidden) },

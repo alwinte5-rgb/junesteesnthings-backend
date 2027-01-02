@@ -68,6 +68,32 @@ test('a hidden default hands over to White, then Black, then the first, and take
   assert.deepEqual(b.attrs, p);
 });
 
+test('a default a person picks while the old one is sold out is kept', () => {
+  const p = product([color('Red', { default: '1' }), color('Black'), color('White')], [size('S')]);
+  const some = [row('Black', 'S', 1), row('White', 'S', 1)];
+  const gone = ownStock(p, some).attrs;
+  assert.equal(ownStock(gone, some).changed, false, 'the stand-in is settled once');
+  const v = val(gone, 'BCOL');                            // as the Studio writes it: known keys only
+  v.options = v.options.map((o) => ({ ...color(o.title), default: o.title === 'Black' ? '1' : '' }));
+  gone.BCOL.values = JSON.stringify(v);
+  const defaults = (a) => val(a, 'BCOL').options.filter((o) => o.default).map((o) => o.title);
+  assert.deepEqual(defaults(ownStock(gone, some).attrs), ['Black']);
+  assert.deepEqual(defaults(ownStock(gone, [...some, row('Red', 'S', 1)]).attrs), ['Black']);
+});
+
+test('the stand-in selling out too hands over again, and it all comes back as it was', () => {
+  const p = product([color('Red', { default: '1' }), color('Black'), color('White')], [size('S')]);
+  const a = ownStock(p, [row('Black', 'S', 1), row('White', 'S', 1)]).attrs;
+  const b = ownStock(a, [row('Black', 'S', 1)]).attrs;
+  assert.deepEqual(val(b, 'BCOL').options.map((o) => [o.title, o.default]), [['Black', '1']]);
+  assert.deepEqual(ownStock(b, ['Red', 'Black', 'White'].map((c) => row(c, 'S', 1))).attrs, p);
+});
+
+test('a product with no fields stored is counted, never written', () => {
+  const r = ownStock(null, [row('Red', 'S', 2)]);
+  assert.equal(r.total, 2); assert.equal(r.changed, false);
+});
+
 test('an answer that is missing, empty or broken changes nothing', () => {
   const p = product([color('Red')], [size('S')]);
   for (const rows of [null, [], {}, [{ colorName: 'Red', sizeName: 'S' }], [row('Red', 'S', null)], [row('Red', 'S', 3), { ...row('Red', 'M', 1), warehouses: [] }]]) assert.equal(ownStock(p, rows), null);
@@ -126,14 +152,22 @@ test('the sync: what it reads, hides and brings back', () => {
   assert.match(src, /const gone = liveSsa && \(!bySize\.allQty \|\| \(own && !own\.total\)\);/, 'switched off on what it sells, not on every color of the style');
   assert.match(src, /const liveSsa = p\.supplier === 'ssa' && !atSanMar\(p\.name\);/, 'Bella+Canvas and staged rows are left alone');
   assert.match(src, /if \(!sanmar && \(!v \|\| !v\.total\)\) continue;/, 'revival needs something it sells');
-  assert.match(src, /return \{ unpriced: true \};/, 'listed without a price is not gone');
+  assert.match(src, /if \(rows === null\) return null;/, 'a 404 is the only "gone"');
+  assert.equal(src.split('return { unpriced: true };').length, 3, 'an empty or odd answer, or one without prices, is not');
   assert.match(src, /if \(!bySize\) delisted\.add\(p\)/, 'only an S&S 404 counts as sold out today');
-  assert.match(src, /const viewsHeld = goneColors > colorsSeen \* HIDE_MAX_SHARE;\n  if \(!viewsHeld\) for \(const x of stockViews\) stmts\.push\(x\.sql\);/);
+  assert.match(src, /const viewsHeld = !ACCEPT_HIDES && goneColors > colorsSeen \* HIDE_MAX_SHARE;/);
+  assert.match(src, /if \(!viewsHeld \|\| !\(x\.v\.hid\.colors\.length \+ x\.v\.hid\.sizes\.length\)\) stmts\.push\(x\.sql\);/, 'a held run still brings back what returned');
   assert.ok(src.indexOf('stmts.push(x.sql)') > src.indexOf("sets.push(attrsSet())"), 'after the run\'s own rewrite of the field, which it builds on');
   const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
   const re = new RegExp(/\/(SKIPPED\|[^/]+)\/\.test\(l\)/.exec(server)[1]);
   assert.ok(!re.test('COLORS AND SIZES S&S HAS NONE OF (3 products changed) — hidden until they return'), 'an ordinary day sends no email');
   assert.ok(re.test('SKIPPED — 900 of 3000 colors read as out of stock in one run'), 'a held run does');
+});
+
+test('a style S&S was too busy for is asked once more at the end of the run (#137, 2027-01-01)', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'tools', 'ssa-sync.js'), 'utf8');
+  assert.match(src, /const queue = \[\.\.\.products\], again = new Set\(\);\n  for \(const p of queue\) \{/);
+  assert.match(src, /if \(!again\.has\(p\)\) \{ again\.add\(p\); queue\.push\(p\); continue; \}\n      unreachable\.push/, 'once, then reported');
 });
 
 test('the hand tools know the hidden ones are still the product\'s own', () => {

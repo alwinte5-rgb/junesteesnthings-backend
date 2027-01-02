@@ -89,14 +89,18 @@ const SOLD_OUT_MAX = 10;
 /* A color or size S&S has none of is hidden until it returns (owner,
    2027-01-01: "make sure only garments that are in stock are on the website";
    lib/own-stock). More than this share of the shop's colors going in one run
-   reads as a feed problem: none are hidden and the run is held for a person. */
+   reads as a feed problem: none are hidden and the run is held for a person,
+   who reviews a dry run and passes --accept-hides. What came back still does. */
 const HIDE_MAX_SHARE = 0.10;
+const ACCEPT_HIDES = process.argv.includes('--accept-hides');
 
 /* ── S&S API ─────────────────────────────────────────────────────────────── */
 
 /* S&S throttles a sustained bulk sweep: 60 back-to-back calls measured 10x 503.
    Pace the requests rather than relying on retries to absorb it. */
 const CALL_SPACING_MS = 350;
+/* Before asking again, at the end of the run, for one S&S was too busy for. */
+const RETRY_PAUSE_MS = 2500;
 let lastCall = 0;
 
 function makeClient(acct, key) {
@@ -177,7 +181,9 @@ async function sizeCosts(ssa, styleId) {
      locally unstocked. The full record is bigger but it is the only shape that
      carries the stock levels. */
   const rows = await ssa('products/?styleid=' + styleId);
-  if (!Array.isArray(rows) || !rows.length) return null;
+  if (rows === null) return null;                              // a 404: S&S no longer lists the style
+  /* An empty list, or a body that is not one, is not that. */
+  if (!Array.isArray(rows) || !rows.length) return { unpriced: true };
   /* WHICH PRICE. Every S&S garment is priced from piecePrice, S&S's regular
    * (list) price (owner, 2026-10-28: "regular price for everything"; a sale
    * is the shop's margin, never passed on unlabelled). customerPrice is what
@@ -305,16 +311,23 @@ process.stdin.on('end', async () => {
      statement: held together when there are too many (HIDE_MAX_SHARE). */
   const stockViews = []; let colorsSeen = 0;
 
-  for (const p of products) {
+  /* One S&S was too busy for is asked once more after all the others. #137
+     fell on the same throttled spot every night and went unpriced from
+     2026-10-26 to 2027-01-01, though S&S answers for it in a third of a
+     second. */
+  const queue = [...products], again = new Set();
+  for (const p of queue) {
     let style, bySize;
     /* Supplies bought at retail (supplier 'shop': Michaels mugs) are the
        shop's own too: no S&S style to look up (tools/add-shop-mugs.js). */
     if ((!p.supplier || p.supplier === 'shop') && !Number(p.sid)) { ownProducts.push(p); continue; }
     try {
+      if (again.has(p)) await new Promise((r) => setTimeout(r, RETRY_PAUSE_MS));
       style = await resolveStyle(ssa, p);
       if (!style) { unresolved.push(p); continue; }
       bySize = await sizeCosts(ssa, style.id);
     } catch (e) {
+      if (!again.has(p)) { again.add(p); queue.push(p); continue; }
       unreachable.push({ p, why: e.message });
       continue;
     }
@@ -432,7 +445,7 @@ process.stdin.on('end', async () => {
     if (Math.abs(cost - was) >= 0.01) {
       repriced.push({ p, cost, price });
       sets.push(`supplier_cost=${cost}`, `price=${price}`, 'cost_updated=NOW()');
-    } else if (!resized.length || resized[resized.length - 1].p !== p) {
+    } else if ((!resized.length || resized[resized.length - 1].p !== p) && (!stockViews.length || stockViews[stockViews.length - 1].p !== p)) {
       unchanged.push(p);                         // a rebuilt size field is not "already correct"
     }
     stmts.push(`UPDATE lumise_products SET ${sets.join(', ')} WHERE id=${p.id};`);
@@ -462,8 +475,8 @@ process.stdin.on('end', async () => {
     for (const p of soldOut) stmts.push(`UPDATE lumise_products SET active=0, ssa_auto_off=NOW() WHERE id=${p.id};`);
   }
   const goneColors = stockViews.reduce((n, x) => n + x.v.hid.colors.length, 0);
-  const viewsHeld = goneColors > colorsSeen * HIDE_MAX_SHARE;
-  if (!viewsHeld) for (const x of stockViews) stmts.push(x.sql);
+  const viewsHeld = !ACCEPT_HIDES && goneColors > colorsSeen * HIDE_MAX_SHARE;
+  for (const x of stockViews) if (!viewsHeld || !(x.v.hid.colors.length + x.v.hid.sizes.length)) stmts.push(x.sql);
 
   /* Bring back only what THIS TOOL switched off.
    *
@@ -597,7 +610,7 @@ process.stdin.on('end', async () => {
   if (stockViews.length) {
     /* Worded so a normal day sends no email: colors come and go every week. */
     console.log(viewsHeld
-      ? 'SKIPPED — ' + goneColors + ' of ' + colorsSeen + ' colors read as out of stock in one run: looks like a feed problem, none hidden. Check S&S.'
+      ? 'SKIPPED — ' + goneColors + ' of ' + colorsSeen + ' colors read as out of stock in one run: looks like a feed problem, none hidden. Check S&S, then run with --accept-hides if it is right.'
       : 'COLORS AND SIZES S&S HAS NONE OF (' + stockViews.length + ' products changed) — hidden until they return');
     for (const { p, v } of stockViews) {
       const part = [['hide', v.hid], ['back', v.back]].map(([w, x]) => {
