@@ -10,9 +10,9 @@ const { shapeBrief, GOALS } = require('../tools/lib/task-flow');
 const fakePool = (people, had = []) => {
   const made = [];
   return { made, query: async (sql, args) => {
-    if (/^SELECT 1 FROM staff_tasks/.test(sql)) return { rows: had.includes(args[0]) || made.some((m) => m[6] === args[0]) ? [{}] : [] };
+    if (/^SELECT 1 FROM once_fixes/.test(sql)) return { rows: had.includes(args[0]) || made.some((m) => m[6] === args[0]) ? [{}] : [] };
     if (/^SELECT id FROM staff/.test(sql)) return { rows: people.filter((p) => p.first === args[0]).map((p) => ({ id: p.id })) };
-    if (/^INSERT INTO staff_tasks/.test(sql)) { made.push(args); return { rowCount: 1 }; }
+    if (/^WITH claim AS \(INSERT INTO once_fixes \(name\) VALUES \(\$7::text\) ON CONFLICT DO NOTHING RETURNING name\)\s+INSERT INTO staff_tasks/.test(sql)) { made.push(args); return { rowCount: 1 }; }
     throw new Error('unexpected: ' + sql);
   } };
 };

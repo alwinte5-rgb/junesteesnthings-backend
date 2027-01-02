@@ -1,7 +1,7 @@
 'use strict';
 /* Tasks June asks for in a working session, put on one person's list once.
-   auto_ref is unique, so a restart never adds a second one, and a task June
-   deletes or changes on the Tasks page is not written over. */
+   The name is claimed in once_fixes in the same statement that adds it, so a
+   restart never adds a second one, nor puts back one June deleted. */
 
 const TASKS = [
   {
@@ -16,7 +16,7 @@ const TASKS = [
       '2. Business card, front: change info@jtees.net to support@jtees.net.',
       '3. Business card, front: change the address to 3047 N Lincoln Ave #435, Chicago, IL 60657.',
       '4. Car magnet: change the address to 3047 N Lincoln Ave #435, Chicago, IL 60657. It prints at 16 x 12 inches and our picture is low quality (about 90 dots per inch), so rebuild it at 150 or more if you have the layers. If you do not, tell June.',
-      '5. Thank-you card: the small line in the logo says "PRINIING". Put in the correct logo, which says "CUSTOM PRINTING". If you already fixed this in your other new logo task, just check it again.',
+      '5. Thank-you card: the small line in the logo says "PRINIING". Put in the correct logo, Junes-Tees-logo-clear-background.png from the Logo, icon and colors folder. It says "CUSTOM PRINTING". If you already fixed this in your other new logo task, just check it again.',
       '6. Thank-you card: make sure no faint box shows around "Thank You". Zoom in and look at the black around it. Leave the discount line as it is; June is checking it.',
       '7. On every piece, keep 0.125 inch of extra background on each side for trimming, and keep words away from the edge.',
       '8. Print each one on paper. Read every word out loud, and scan the QR code with your phone. It should open jtees.net.',
@@ -36,7 +36,6 @@ const TASKS = [
       proof: 'The three finished PDFs, attached here. June checks them before anything is printed.',
       proof_required: true,
       time: 'About 2 to 3 hours',
-      resources: [{ label: 'The correct logo', url: 'https://www.jtees.net/assets/images/brand/logo-2026.png' }],
     },
   },
 ];
@@ -46,14 +45,15 @@ const TASKS = [
 async function addOwnerTasks(pool, { shapeBrief, tasks = TASKS }) {
   let added = 0;
   for (const t of tasks) {
-    const { rows: had } = await pool.query('SELECT 1 FROM staff_tasks WHERE auto_ref = $1', [t.ref]);
+    const { rows: had } = await pool.query('SELECT 1 FROM once_fixes WHERE name = $1', [t.ref]);
     if (had.length) continue;
     const { rows: who } = await pool.query(
       `SELECT id FROM staff WHERE active AND archived_at IS NULL AND lower(split_part(trim(name), ' ', 1)) = $1`, [t.to]);
     if (who.length !== 1) throw new Error(`task "${t.title}" was not added: ${who.length} active people are called ${t.to}`);
     const { rowCount } = await pool.query(
-      `INSERT INTO staff_tasks (title, assigned_to, business, description, how_to, goal, brief, auto_ref, starts_on, due_on)
-       VALUES ($1, $2, 'jtees', $3, $4, $5, $6::jsonb, $7, $8::date, $9::date)
+      `WITH claim AS (INSERT INTO once_fixes (name) VALUES ($7::text) ON CONFLICT DO NOTHING RETURNING name)
+       INSERT INTO staff_tasks (title, assigned_to, business, description, how_to, goal, brief, auto_ref, starts_on, due_on)
+       SELECT $1::text, $2::int, 'jtees', $3::text, $4::text, $5::text, $6::jsonb, name, $8::date, $9::date FROM claim
        ON CONFLICT (auto_ref) DO NOTHING`,
       [t.title, who[0].id, t.description, t.how_to, t.goal, JSON.stringify(shapeBrief(t.brief)), t.ref, t.starts_on, t.due_on]);
     added += rowCount;
